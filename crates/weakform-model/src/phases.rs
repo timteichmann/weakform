@@ -1,13 +1,13 @@
 //! The section `[phases]`: two fluids that do not mix.
 
 use weakform_fem::{Element, Field, Region, cell_size};
-use weakform_physics::PhaseField;
+use weakform_physics::{FlowMethod, PhaseField};
 use weakform_symbolic::{Expr, sum};
 
 use crate::ModelError;
 use crate::physics::{
     Active, Initial, StudyKind, boundaries, conditions, create_field, no_condition, prescribe,
-    read_element,
+    read_element, read_flow_method,
 };
 use crate::setup::{Check, Setup};
 
@@ -30,7 +30,13 @@ pub(crate) fn create_phases<'a>(
         let message = "[phases] needs a [study] with an \"end\"";
         return Err(ModelError::new(section.line, message));
     }
-    let element = read_element(section, Element::Quadratic)?;
+    // What a flow with linear elements carries along would not be more accurate, and at
+    // rest, the pressure can only balance the tension if both are linear.
+    let default = match setup.document.section("flow") {
+        Some(flow) => read_flow_method(setup, flow)?.0,
+        None => Element::Quadratic,
+    };
+    let element = read_element(section, default)?;
     let active = create_field(setup, section, "phase", 1, element)?;
     let potential = create_field(setup, section, "phase_potential", 1, element)?.field;
     setup.define_unknown("phase", active.field, 0)?;
@@ -49,6 +55,12 @@ pub(crate) fn add_phases(
     let tension = section.require("surface_tension")?;
     let thickness = section.require("thickness")?.formula(&setup.given)?;
     let speed = section.require("speed")?.formula(&setup.given)?;
+    // Slow currents due to the size of the cells must not determine the time steps.
+    if let Some(flow) = flow
+        && let Ok(speed) = section.require("speed")?.positive(&setup.given)
+    {
+        setup.problem.set_typical_size(flow.field, 0.01 * speed);
+    }
     let surface_tension = tension.formula(&setup.names)?;
     let phase = PhaseField {
         fraction: active.field,
@@ -60,9 +72,22 @@ pub(crate) fn add_phases(
     };
     for &domain in &active.domains {
         let region = Region::Domain(domain);
-        phase.add_separation(&mut setup.problem, region);
+        let velocity = flow.map(|flow| flow.field);
+        let mut linear = setup.linear_flows.iter();
+        let linear =
+            linear.find(|(place, flow)| *place == domain && Some(flow.velocity()) == velocity);
+        let volumes = setup
+            .volume_flows
+            .iter()
+            .find(|(place, _)| *place == domain);
+        let (method, stores) = match (volumes, linear) {
+            (Some((_, flow)), _) => (FlowMethod::Volumes(flow), flow.stores()),
+            (None, Some((_, flow))) => (FlowMethod::Linear(flow), region),
+            (None, None) => (FlowMethod::Quadratic, region),
+        };
+        phase.add_separation(&mut setup.problem, region, stores);
         if let Some(flow) = flow.filter(|flow| flow.domains.contains(&domain))
-            && !phase.add_flow(&mut setup.problem, region, flow.field)
+            && !phase.add_flow(&mut setup.problem, region, flow.field, method)
         {
             return Err(tension.error("must not depend on derivatives"));
         }

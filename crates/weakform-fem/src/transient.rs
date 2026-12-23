@@ -191,7 +191,10 @@ impl Problem {
                 let error = dynamic
                     .iter()
                     .filter(|&&field| errors[field] > 0.0)
-                    .map(|&field| errors[field] / (tolerance * sizes[field].max(largest[field])))
+                    .map(|&field| {
+                        let least = self.typical_value(&self.fields[field]);
+                        errors[field] / (tolerance * sizes[field].max(largest[field]).max(least))
+                    })
                     .fold(0.0, f64::max);
                 let growth = 0.85 * error.max(1e-10).powf(-1.0 / (order + 1.0));
                 if error > 1.5 {

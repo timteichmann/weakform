@@ -2215,118 +2215,186 @@ fn charges_stiffen_vibrating_ceramics() {
 }
 
 #[test]
+fn volumes_and_elements_agree_about_a_bubble() {
+    // It rises in a liquid that is ten times as heavy.
+    let results = |method: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 0.5, 2
+            [mesh]
+            divisions = 24, 96
+            [material.fluids]
+            density = 1000 - 900*phase
+            viscosity = 10 - 9*phase
+            [phases]
+            surface_tension = 24.5
+            thickness = 1/16
+            speed = 0.25
+            distance = 0.25 - sqrt(x^2 + (y - 0.5)^2)
+            [flow]
+            {method}
+            gravity = 0, -0.98
+            zero_pressure_at = 0.5, 2
+            [flow.sides]
+            boundaries = x_min, x_max
+            velocity = 0, free
+            [flow.walls]
+            boundaries = y_min, y_max
+            wall
+            [study]
+            end = 1
+            tolerance = 5e-3
+            [results]
+            area = integral: phase
+            height = integral: phase*y
+            speed = integral: phase*vy
+            "
+        ))
+    };
+    let expected = results("");
+    for method in ["order = 1", "method = volumes"] {
+        let results = results(method);
+        for name in ["area", "height", "speed"] {
+            check(&results, name, find(&expected, name), 0.01);
+        }
+    }
+}
+
+#[test]
 fn surface_tension_compresses_drops() {
     // A quarter of a sphere at rest in another fluid.
-    let results = solve(
-        "
-        [geometry]
-        rectangle = 0, 0, 0.5, 0.5
-        axisymmetric
-        [mesh]
-        divisions = 12, 12
-        [material.fluids]
-        density = 1 + 9*phase
-        viscosity = 1 + 9*phase
-        [phases]
-        surface_tension = 2
-        thickness = 0.08
-        speed = 1
-        distance = 0.3 - sqrt(r^2 + z^2)
-        [flow]
-        zero_pressure_at = 0.5, 0.5
-        [flow.y_min]
-        velocity = free, 0
-        [flow.walls]
-        boundaries = x_max, y_max
-        wall
-        [study]
-        end = 1
-        tolerance = 5e-3
-        [results]
-        volume = integral: phase
-        area = integral(y_min): phase
-        pressure = at(0, 0): p
-        ",
-    );
-    let radius = (results[1].1 / PI).sqrt();
-    check(&results, "volume", 2.0 / 3.0 * PI * 0.027, 0.05);
-    check(&results, "pressure", 4.0 / radius, 0.05);
+    for (method, divisions) in [
+        ("", "12, 12"),
+        ("order = 1", "24, 24"),
+        ("method = volumes", "24, 24"),
+    ] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 0.5, 0.5
+            axisymmetric
+            [mesh]
+            divisions = {divisions}
+            [material.fluids]
+            density = 1 + 9*phase
+            viscosity = 1 + 9*phase
+            [phases]
+            surface_tension = 2
+            thickness = 0.08
+            speed = 1
+            distance = 0.3 - sqrt(r^2 + z^2)
+            [flow]
+            {method}
+            zero_pressure_at = 0.5, 0.5
+            [flow.y_min]
+            velocity = free, 0
+            [flow.walls]
+            boundaries = x_max, y_max
+            wall
+            [study]
+            end = 1
+            tolerance = 5e-3
+            [results]
+            volume = integral: phase
+            area = integral(y_min): phase
+            pressure = at(0, 0): p
+                "
+        ));
+        let radius = (results[1].1 / PI).sqrt();
+        check(&results, "volume", 2.0 / 3.0 * PI * 0.027, 0.05);
+        check(&results, "pressure", 4.0 / radius, 0.05);
+    }
 }
 
 #[test]
 fn drops_meet_walls_at_an_angle() {
     // Half a drop flattens until it meets the wall at 60 degrees.
-    let results = solve(
-        "
-        [geometry]
-        rectangle = 0, 0, 0.8, 0.5
-        [mesh]
-        divisions = 16, 10
-        [material.fluids]
-        density = 1
-        viscosity = 1
-        [phases]
-        surface_tension = 1
-        thickness = 0.08
-        speed = 3
-        distance = 0.3 - sqrt(x^2 + y^2)
-        [phases.y_min]
-        contact_angle = 60
-        [flow]
-        zero_pressure_at = 0.8, 0.5
-        [flow.x_min]
-        velocity = 0, free
-        [flow.walls]
-        boundaries = x_max, y_max, y_min
-        wall
-        [study]
-        end = 10
-        tolerance = 5e-3
-        [results]
-        height = integral(x_min): phase
-        width = integral(y_min): phase
-        ",
-    );
-    let angle = PI / 3.0;
-    let radius = 0.3 * (PI / 2.0 / (angle - angle.sin() * angle.cos())).sqrt();
-    check(&results, "height", radius * (1.0 - angle.cos()), 0.07);
-    check(&results, "width", radius * angle.sin(), 0.04);
+    for (method, divisions) in [
+        ("", "16, 10"),
+        ("order = 1", "32, 20"),
+        ("method = volumes", "32, 20"),
+    ] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 0.8, 0.5
+            [mesh]
+            divisions = {divisions}
+            [material.fluids]
+            density = 1
+            viscosity = 1
+            [phases]
+            surface_tension = 1
+            thickness = 0.08
+            speed = 3
+            distance = 0.3 - sqrt(x^2 + y^2)
+            [phases.y_min]
+            contact_angle = 60
+            [flow]
+            {method}
+            zero_pressure_at = 0.8, 0.5
+            [flow.x_min]
+            velocity = 0, free
+            [flow.walls]
+            boundaries = x_max, y_max, y_min
+            wall
+            [study]
+            end = 10
+            tolerance = 5e-3
+            [results]
+            height = integral(x_min): phase
+            width = integral(y_min): phase
+                "
+        ));
+        let angle = PI / 3.0;
+        let radius = 0.3 * (PI / 2.0 / (angle - angle.sin() * angle.cos())).sqrt();
+        check(&results, "height", radius * (1.0 - angle.cos()), 0.07);
+        check(&results, "width", radius * angle.sin(), 0.04);
+    }
 }
 
 #[test]
 fn varying_tension_drags_fluids() {
     // Two layers between plates, the lower one twice as viscous.
-    let results = solve(
-        "
-        [geometry]
-        rectangle = 0, 0, 1, 1
-        [mesh]
-        divisions = 4, 30
-        [material.fluids]
-        density = 1
-        viscosity = 1 + phase
-        [phases]
-        surface_tension = 1 + 0.1*x
-        thickness = 0.1
-        speed = 1
-        distance = 0.5 - y
-        [flow]
-        [flow.plates]
-        boundaries = y_min, y_max
-        wall
-        [flow.sides]
-        boundaries = x_min, x_max
-        velocity = free, 0
-        [study]
-        end = 5
-        tolerance = 5e-3
-        [results]
-        middle = at(0.5, 0.5): vx
-        lower = at(0.5, 0.25): vx
-        ",
-    );
-    check(&results, "middle", 0.1 / 6.0, 0.05);
-    check(&results, "lower", 0.1 / 12.0, 0.03);
+    for (method, divisions) in [
+        ("", "4, 30"),
+        ("order = 1", "8, 60"),
+        ("method = volumes", "8, 60"),
+    ] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 1
+            [mesh]
+            divisions = {divisions}
+            [material.fluids]
+            density = 1
+            viscosity = 1 + phase
+            [phases]
+            surface_tension = 1 + 0.1*x
+            thickness = 0.1
+            speed = 1
+            distance = 0.5 - y
+            [flow]
+            {method}
+            [flow.plates]
+            boundaries = y_min, y_max
+            wall
+            [flow.sides]
+            boundaries = x_min, x_max
+            velocity = free, 0
+            [study]
+            end = 5
+            tolerance = 5e-3
+            [results]
+            middle = at(0.5, 0.5): vx
+            lower = at(0.5, 0.25): vx
+                "
+        ));
+        check(&results, "middle", 0.1 / 6.0, 0.05);
+        check(&results, "lower", 0.1 / 12.0, 0.03);
+    }
 }
 
 #[test]

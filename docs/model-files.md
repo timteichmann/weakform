@@ -710,8 +710,9 @@ axis, as in stirred vessels, bearings and cyclones. Its velocity is `vt`, and th
 Boundaries without a condition are open to still surroundings at the pressure 0. Where
 fluid enters there, its pressure is lower by the energy `rho*speed^2/2` that it needs to
 speed up. With `pressure`, it is as given, whether the fluid enters or leaves. If a flow
-that a pressure drives through an inlet grows without limit, leave out the condition or use
-`velocity`. If the velocity is prescribed everywhere, `zero_pressure_at = x, y` in `[flow]` fixes the pressure.
+that a pressure drives through an inlet grows without limit, leave out the condition or
+use `velocity`. If the velocity is prescribed everywhere, `zero_pressure_at = x, y` in
+`[flow]` fixes the pressure.
 
 A flow that carries heat or momentum quickly may cause oscillations on a coarse
 mesh, which `weakform run` warns of. The switch `stabilized` in `[flow]` and
@@ -729,9 +730,8 @@ substances, turbulence, solids and meshes that move.
 Without these entries, turbulent flow in three dimensions uses linear elements. All other
 flows use quadratic elements, which `order = 2` also selects.
 
-With linear elements and volumes, temperatures and concentrations also use linear elements, unless `[heat]` or
-`[species]` has an `order` of its own. They cannot be combined
-with `[phases]` so far.
+With linear elements and volumes, temperatures, concentrations and the fraction of two
+fluids also use linear elements, unless their section has an `order` of its own.
 
 The switch `turbulent` in `[flow]` computes the mean flow at high Reynolds numbers.
 It can name a model:

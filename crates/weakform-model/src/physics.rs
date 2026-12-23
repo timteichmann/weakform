@@ -678,9 +678,7 @@ pub(crate) fn read_flow_method(
     setup: &Setup<'_>,
     section: &Section,
 ) -> Result<(Element, bool), ModelError> {
-    let is_linear = setup.problem.dimension() == 3
-        && section.get("turbulent").is_some()
-        && setup.document.section("phases").is_none();
+    let is_linear = setup.problem.dimension() == 3 && section.get("turbulent").is_some();
     let has_volumes = match section.get("method") {
         None => false,
         Some(entry) => match entry.value.as_str() {
@@ -2514,12 +2512,6 @@ fn create_flow<'a>(
         return Err(ModelError::new(section.line, message));
     }
     let (element, has_volumes) = read_flow_method(setup, section)?;
-    if element == Element::Linear
-        && let Some(phases) = setup.document.section("phases")
-    {
-        let message = "[phases] needs \"order = 2\" in [flow]";
-        return Err(ModelError::new(phases.line, message));
-    }
     let velocity = create_field(setup, section, "flow_velocity", dimension, element)?;
     let pressure = create_field(setup, section, "pressure", 1, Element::Linear)?.field;
     for (i, axis) in setup.axes().iter().enumerate() {

@@ -3,6 +3,8 @@
 use weakform_fem::{Field, Problem, Region};
 use weakform_symbolic::{Expr, Graph, Part, Slot, Symbol, sum};
 
+use crate::elasticity::add_force;
+use crate::flow::FlowMethod;
 use crate::operators::{add_flux, divergence};
 
 /// An interface between two fluids, described by the fraction of the first one.
@@ -49,7 +51,10 @@ impl PhaseField {
     }
 
     /// Adds the motion of the interface due to its own tension.
-    pub fn add_separation(&self, problem: &mut Problem, region: Region) {
+    ///
+    /// `stores` is where the amount of the fluids is stored, which is `region` unless
+    /// control volumes describe their flow.
+    pub fn add_separation(&self, problem: &mut Problem, region: Region, stores: Region) {
         let (fraction, potential) = (self.fraction, self.potential);
         let axes = 0..problem.dimension();
         let flux: Vec<Expr> = axes
@@ -57,7 +62,7 @@ impl PhaseField {
             .map(|axis| &self.mobility * potential.derivative(0, axis))
             .collect();
         add_flux(problem, region, fraction, 0, &flux);
-        problem.add_term(region, fraction.value_slot(0), fraction.rate(0));
+        problem.add_term(stores, fraction.value_slot(0), fraction.rate(0));
 
         let stiffness = self.stiffness();
         let flux: Vec<Expr> = axes
@@ -72,8 +77,17 @@ impl PhaseField {
     /// Adds the transport by an incompressible flow and the force on it.
     ///
     /// Returns `false` if the tension depends on something whose gradient is unknown.
+    ///
+    /// With a linear velocity, the fraction and the potential should be linear as well, so
+    /// that the pressure can balance the tension exactly at rest.
     #[must_use]
-    pub fn add_flow(&self, problem: &mut Problem, region: Region, velocity: Field) -> bool {
+    pub fn add_flow(
+        &self,
+        problem: &mut Problem,
+        region: Region,
+        velocity: Field,
+        method: FlowMethod<'_>,
+    ) -> bool {
         let fraction = self.fraction;
         let axes = 0..problem.dimension();
         // The last part vanishes for the exact flow. It keeps the amount constant.
@@ -81,20 +95,41 @@ impl PhaseField {
             .clone()
             .map(|axis| velocity.value(axis) * fraction.derivative(0, axis)))
             + fraction.value(0) * divergence(problem, velocity);
-        problem.add_term(region, fraction.value_slot(0), transport);
+        let capacity = Expr::constant(1.0);
+        // How fast differences in each of the fluids disappear.
+        let curvature = (24.0 * HALF_WIDTH) * &self.surface_tension / &self.thickness;
+        let diffusivity = &self.mobility * curvature;
+        match method {
+            FlowMethod::Quadratic => {
+                problem.add_term(region, fraction.value_slot(0), transport);
+            }
+            FlowMethod::Linear(flow) => {
+                problem.add_term(region, fraction.value_slot(0), transport.clone());
+                let excess = transport + fraction.rate(0);
+                let factors = (&capacity, &diffusivity);
+                flow.stabilize(problem, region, fraction, factors, &excess);
+            }
+            FlowMethod::Volumes(flow) => {
+                flow.add_transport(problem, (fraction, 0), &capacity, &diffusivity, &0.1.into());
+            }
+        }
 
         let squares = sum(axes
             .clone()
             .map(|axis| fraction.derivative(0, axis).pow(2.0)));
         let thickness = (0.75 / HALF_WIDTH) * &self.thickness;
         let energy = thickness * squares + self.mixing();
+        let mut force = Vec::new();
         for axis in axes {
             let Some(slope) = spatial_derivative(&self.surface_tension, axis) else {
                 return false;
             };
             // Where the tension varies, it pulls along the interface.
-            let force = self.potential.value(0) * fraction.derivative(0, axis) + &energy * slope;
-            problem.add_term(region, velocity.value_slot(axis), -force);
+            force.push(self.potential.value(0) * fraction.derivative(0, axis) + &energy * slope);
+        }
+        match method {
+            FlowMethod::Linear(flow) => flow.add_force(problem, region, &force),
+            _ => add_force(problem, region, velocity, &force),
         }
         true
     }
