@@ -282,6 +282,7 @@ impl SurfaceMesh {
                 mesh.repeat(first.min(second), first.max(second), opposite);
             }
         }
+        mesh.separate_edges();
         mesh.grade_edges(options.max_angle);
         mesh.minimum_length = 1e-3
             * mesh
@@ -448,6 +449,27 @@ impl SurfaceMesh {
             segment
         };
         Some((twin, segment))
+    }
+
+    /// Divides curved edges that would otherwise coincide with another edge between the
+    /// same vertices, so that the region between them would vanish.
+    fn separate_edges(&mut self) {
+        let mut undivided: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
+        for (index, edge) in self.edges.iter().enumerate() {
+            if let &[a, b] = &edge.vertices[..] {
+                undivided.entry(sorted2([a, b])).or_default().push(index);
+            }
+        }
+        let shared = undivided.into_values().filter(|edges| edges.len() > 1);
+        let mut shared: Vec<usize> = shared.flatten().collect();
+        shared.sort_unstable();
+        for edge in shared {
+            // A twin may have been divided already.
+            let mesh = &self.edges[edge];
+            if mesh.vertices.len() == 2 && !matches!(mesh.curve, Curve::Line { .. }) {
+                self.divide(edge, 0);
+            }
+        }
     }
 
     /// Subdivides edges near places with small elements.

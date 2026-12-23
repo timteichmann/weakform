@@ -34,6 +34,10 @@ pub fn mesh_sketch(sketch: &Sketch, options: &MeshOptions) -> Result<Mesh, MeshE
         .triangles()
         .map(|(cell, faces)| (cell, faces[0]))
         .unzip();
+    if cells.iter().flatten().any(|&v| v >= surface.points.len()) {
+        // The outside of the sketch counts as a part of a domain.
+        return Err(MeshError::Inconsistent);
+    }
     // Edges that belong to no domain leave unused points behind.
     let mut indices = vec![usize::MAX; surface.points.len()];
     let mut points: Vec<Point> = Vec::new();
@@ -121,6 +125,25 @@ fn smooth(mesh: &mut Mesh) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thin_regions_between_two_edges_remain() {
+        // A flat arc above a line between the same points, both shorter than a cell.
+        let mut sketch = Sketch::default();
+        let [a, b] = [-0.6, 0.6].map(|x| sketch.point(x, 0.0));
+        let line = sketch.line("line", a, b);
+        let arc = sketch.arc("arc", [0.0, -0.8], b, a);
+        sketch.domain("sliver", &[&[line, arc]]);
+        let options = MeshOptions {
+            max_angle: 3.0,
+            ..MeshOptions::with_size(9.0)
+        };
+        let mesh = mesh_sketch(&sketch, &options).unwrap();
+        let area: f64 = (0..mesh.cell_count()).map(|c| mesh.cell_measure(c)).sum();
+        // A segment of a circle with a radius of 1.
+        let exact = 0.6f64.asin() - 0.48;
+        assert!((area / exact - 1.0).abs() < 0.01, "{area} {exact}");
+    }
 
     fn smallest_angle(mesh: &Mesh) -> f64 {
         (0..mesh.cell_count())
