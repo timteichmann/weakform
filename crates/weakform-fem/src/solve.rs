@@ -121,7 +121,24 @@ impl Problem {
         rates: &RateFormula,
         options: &SolveOptions,
     ) -> Result<SolveReport, Error> {
-        let mut fixed = self.apply_constraints(state)?;
+        // Prescribed values are not imposed at once, which would create steep
+        // gradients next to the boundary. They are part of the first step instead,
+        // so that the linearized equations spread the change over the volume.
+        let mut target = state.clone();
+        let mut fixed = self.apply_constraints(&mut target)?;
+        let target = target.values;
+        let gap_to_target = |state: &State, fixed: &[bool]| -> Vec<f64> {
+            (0..fixed.len())
+                .map(|i| {
+                    if fixed[i] {
+                        target[i] - state.values[i]
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        };
+        let mut gap = gap_to_target(state, &fixed);
         rates.update(state);
         let mut linear_iterations = 0;
         // Size of the terms `J x` before they cancel, from the previous iteration.
@@ -135,7 +152,8 @@ impl Problem {
         let mut last_step = f64::INFINITY;
         for iteration in 0.. {
             let (field, size) = self.worst_field(&residual, &cancelling, &mut peaks);
-            if size <= options.tolerance || last_step <= NEGLIGIBLE_STEP {
+            let is_constrained = gap.iter().all(|&gap| gap == 0.0);
+            if is_constrained && (size <= options.tolerance || last_step <= NEGLIGIBLE_STEP) {
                 return Ok(SolveReport {
                     newton_iterations: iteration,
                     linear_iterations,
@@ -152,6 +170,7 @@ impl Problem {
 
             let matrix = &mut system.matrix;
             matrix.set_zero();
+            let mut inactive = Vec::new();
             self.assemble(&system.kernels, state, rates.factor, Some(matrix));
             for (row, size) in cancelling.iter_mut().enumerate() {
                 let (columns, values) = matrix.row(row);
@@ -159,23 +178,41 @@ impl Problem {
                     // No equation refers to this unknown, for instance because
                     // its field exists only in another domain.
                     fixed[row] = true;
+                    inactive.push(row);
                 }
                 *size = columns
                     .iter()
                     .zip(values)
-                    .map(|(&column, value)| (value * state.values[column as usize]).abs())
+                    .map(|(&column, value)| {
+                        let column = column as usize;
+                        let size = state.values[column].abs() + gap[column].abs();
+                        value.abs() * size
+                    })
                     .sum();
             }
+            for row in inactive {
+                gap[row] = 0.0;
+            }
+            let mut lifting = vec![0.0; gap.len()];
+            matrix.multiply(&gap, &mut lifting);
             eliminate(matrix, &fixed);
             // Fields may differ by many orders of magnitude. Scaling the diagonal
             // to one makes their residuals comparable.
             let scale = scaling(matrix);
             matrix.scale_symmetrically(&scale);
-            let scaled = |residual: &Residual| -> Vec<f64> {
-                let pairs = residual.values.iter().zip(&scale);
-                pairs.map(|(r, s)| -r * s).collect()
+            // Right-hand side for a residual and a fraction of the gap that remains.
+            let right_hand_side = |residual: &Residual, remaining: f64| -> Vec<f64> {
+                (0..gap.len())
+                    .map(|i| {
+                        if fixed[i] {
+                            remaining * gap[i]
+                        } else {
+                            -(residual.values[i] + remaining * lifting[i]) * scale[i]
+                        }
+                    })
+                    .collect()
             };
-            let rhs = scaled(&residual);
+            let rhs = right_hand_side(&residual, 1.0);
             let mut step = vec![0.0; rhs.len()];
             let matrix = &system.matrix;
             let old = state.values.clone();
@@ -203,7 +240,7 @@ impl Problem {
                     residual = self.residual(system, state, rates.factor, &fixed);
                     // The next step with the same Jacobian shows whether this one
                     // comes closer to the solution, independent of any scaling.
-                    let mut next = scaled(&residual);
+                    let mut next = right_hand_side(&residual, 1.0 - damping);
                     factors.apply(&mut next);
                     let (next, current) = (norm(&next), norm(&step));
                     let is_negligible = current <= 1e-8 * position;
@@ -231,6 +268,15 @@ impl Problem {
                 rates.update(state);
                 residual = self.residual(system, state, rates.factor, &fixed);
             }
+            if damping == 1.0 {
+                // Without rounding errors, so that the gap vanishes exactly.
+                for (i, value) in state.values.iter_mut().enumerate() {
+                    if fixed[i] && gap[i] != 0.0 {
+                        *value = target[i];
+                    }
+                }
+            }
+            gap = gap_to_target(state, &fixed);
         }
         unreachable!("the iteration only ends by returning")
     }

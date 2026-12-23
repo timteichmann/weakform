@@ -44,6 +44,7 @@ name = "weakform-physics"
 version = "0.1.0"
 dependencies = [
  "weakform-fem",
+ "weakform-geometry",
  "weakform-mesh",
  "weakform-step",
  "weakform-symbolic",

@@ -13,5 +13,6 @@ weakform-symbolic.workspace = true
 weakform-fem.workspace = true
 
 [dev-dependencies]
+weakform-geometry.workspace = true
 weakform-mesh.workspace = true
 weakform-step.workspace = true
