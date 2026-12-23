@@ -1,5 +1,7 @@
 //! Fill-reducing elimination orders.
 
+use weakform_kernels::map;
+
 use crate::CsrMatrix;
 
 /// Neighbors of each unknown in the symmetrized pattern, without itself.
@@ -36,6 +38,20 @@ impl Graph {
 
     pub fn neighbors(&self, vertex: usize) -> &[u32] {
         &self.neighbors[self.starts[vertex]..self.starts[vertex + 1]]
+    }
+
+    /// The graph of some vertices, which have the numbers given by `places`. Others with
+    /// a number must not be neighbors of them.
+    fn extract(&self, vertices: &[usize], places: &[u32]) -> Graph {
+        let mut starts = Vec::with_capacity(vertices.len() + 1);
+        starts.push(0);
+        let mut neighbors = Vec::new();
+        for &vertex in vertices {
+            let places = self.neighbors(vertex).iter().map(|&n| places[n as usize]);
+            neighbors.extend(places.filter(|&place| place != u32::MAX));
+            starts.push(neighbors.len());
+        }
+        Graph { starts, neighbors }
     }
 
     /// Merges unknowns with the same neighbors, such as the components at a mesh node.
@@ -105,56 +121,75 @@ impl Graph {
 /// Parts with at most this many vertices are not divided further.
 const LEAF_SIZE: usize = 40;
 
+/// Parts above this size are divided further by several threads at once.
+const PARALLEL_SIZE: usize = 2000;
+
 /// Orders unknowns by nested dissection.
 ///
 /// Separators are eliminated after the parts that they separate. Unknowns for
 /// which `last` is set come after the others of the same part.
 pub(crate) fn nested_dissection(graph: &Graph, last: &[bool]) -> Vec<usize> {
     let (compressed, members) = graph.compress();
-    let size = compressed.size();
-    let mut dissection = Dissection {
-        graph: &compressed,
-        part: vec![0; size],
-        part_count: 1,
-        level: vec![u32::MAX; size],
-    };
-    let mut reversed: Vec<usize> = Vec::with_capacity(size);
-    // Separators are found from the outside in, which is the reversed order.
-    let mut stack: Vec<Vec<usize>> = vec![(0..size).collect()];
-    let mut order_part = |part: Vec<usize>| {
-        let (late, early): (Vec<usize>, Vec<usize>) = part
-            .into_iter()
-            .partition(|&v| members[v].iter().any(|&m| last[m]));
-        reversed.extend(late.into_iter().chain(early));
-    };
-    while let Some(part) = stack.pop() {
-        if part.len() <= LEAF_SIZE {
-            order_part(part);
-            continue;
-        }
-        let (separator, parts) = dissection.split(part);
-        order_part(separator);
-        stack.extend(parts);
-    }
-    reversed
+    let is_late: Vec<bool> = members
+        .iter()
+        .map(|members| members.iter().any(|&m| last[m]))
+        .collect();
+    let vertices = (0..compressed.size() as u32).collect();
+    order_part(&compressed, vertices, &is_late)
         .into_iter()
-        .rev()
-        .flat_map(|v| members[v].iter().copied())
+        .flat_map(|v| members[v as usize].iter().copied())
         .collect()
+}
+
+/// Orders a part of a graph. `vertices` are the original numbers of its vertices.
+fn order_part(graph: &Graph, vertices: Vec<u32>, is_late: &[bool]) -> Vec<u32> {
+    let late_last = |part: Vec<u32>| {
+        let (late, mut early): (Vec<u32>, Vec<u32>) =
+            part.into_iter().partition(|&v| is_late[v as usize]);
+        early.extend(late);
+        early
+    };
+    if vertices.len() <= LEAF_SIZE {
+        return late_last(vertices);
+    }
+    let mut dissection = Dissection {
+        graph,
+        level: vec![u32::MAX; vertices.len()],
+    };
+    let (separator, parts) = dissection.split();
+    let original = |part: &[usize]| part.iter().map(|&v| vertices[v]).collect::<Vec<u32>>();
+    let mut places = dissection.level;
+    places.fill(u32::MAX);
+    for part in &parts {
+        for (place, &vertex) in part.iter().enumerate() {
+            places[vertex] = place as u32;
+        }
+    }
+    let order = |index: usize| {
+        let part = &parts[index];
+        if part.len() <= LEAF_SIZE {
+            return late_last(original(part));
+        }
+        order_part(&graph.extract(part, &places), original(part), is_late)
+    };
+    let mut orders = if vertices.len() > PARALLEL_SIZE {
+        map(parts.len(), order)
+    } else {
+        (0..parts.len()).map(order).collect()
+    };
+    orders.push(late_last(original(&separator)));
+    orders.concat()
 }
 
 struct Dissection<'a> {
     graph: &'a Graph,
-    /// The part that each vertex currently belongs to.
-    part: Vec<usize>,
-    part_count: usize,
+    /// Distance of each vertex from the start of the last search.
     level: Vec<u32>,
 }
 
 impl Dissection<'_> {
     /// Visits the component of `start` breadth first and records distances.
     fn search(&mut self, start: usize) -> Vec<usize> {
-        let part = self.part[start];
         self.level[start] = 0;
         let mut order = vec![start];
         let mut next = 0;
@@ -163,7 +198,7 @@ impl Dissection<'_> {
             next += 1;
             for &n in self.graph.neighbors(vertex) {
                 let n = n as usize;
-                if self.part[n] == part && self.level[n] == u32::MAX {
+                if self.level[n] == u32::MAX {
                     self.level[n] = self.level[vertex] + 1;
                     order.push(n);
                 }
@@ -176,25 +211,18 @@ impl Dissection<'_> {
         vertices.iter().for_each(|&v| self.level[v] = u32::MAX);
     }
 
-    fn assign(&mut self, vertices: &[usize]) {
-        vertices
-            .iter()
-            .for_each(|&v| self.part[v] = self.part_count);
-        self.part_count += 1;
-    }
-
-    /// Splits a part into a separator and independent smaller parts.
-    fn split(&mut self, vertices: Vec<usize>) -> (Vec<usize>, Vec<Vec<usize>>) {
-        let mut order = self.search(vertices[0]);
-        if order.len() < vertices.len() {
+    /// Finds a separator and the independent parts that remain without it.
+    fn split(&mut self) -> (Vec<usize>, Vec<Vec<usize>>) {
+        let size = self.graph.size();
+        let mut order = self.search(0);
+        if order.len() < size {
             // The part is not connected, so no separator is needed.
             let mut parts = vec![order];
-            for &v in &vertices {
+            for v in 0..size {
                 if self.level[v] == u32::MAX {
                     parts.push(self.search(v));
                 }
             }
-            self.reset(&vertices);
             // Tiny parts are kept together to limit the number of parts.
             let (small, mut large): (Vec<_>, Vec<_>) =
                 parts.into_iter().partition(|part| part.len() <= LEAF_SIZE);
@@ -209,7 +237,6 @@ impl Dissection<'_> {
             if !group.is_empty() {
                 large.push(group);
             }
-            large.iter().for_each(|part| self.assign(part));
             return (Vec::new(), large);
         }
         // Starting from an end of the graph gives many thin levels.
@@ -225,8 +252,6 @@ impl Dissection<'_> {
         let depth = self.level[order[order.len() - 1]] as usize;
         if depth < 2 {
             // Almost everything is connected to everything else.
-            self.reset(&order);
-            self.assign(&order);
             return (order, Vec::new());
         }
         let mut counts = vec![0usize; depth + 1];
@@ -261,13 +286,8 @@ impl Dissection<'_> {
                 std::cmp::Ordering::Greater => high.push(v),
                 std::cmp::Ordering::Equal => {
                     // Vertices without a neighbor beyond need not be in the separator.
-                    let beyond = |&n: &u32| {
-                        let n = n as usize;
-                        self.part[n] == self.part[v]
-                            && self.level[n] != u32::MAX
-                            && self.level[n] > middle
-                    };
-                    if self.graph.neighbors(v).iter().any(beyond) {
+                    let mut others = self.graph.neighbors(v).iter();
+                    if others.any(|&n| self.level[n as usize] > middle) {
                         separator.push(v);
                     } else {
                         low.push(v);
@@ -275,10 +295,6 @@ impl Dissection<'_> {
                 }
             }
         }
-        self.reset(&order);
-        self.assign(&separator);
-        self.assign(&low);
-        self.assign(&high);
         (separator, vec![low, high])
     }
 }

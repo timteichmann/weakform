@@ -36,6 +36,10 @@ impl Region {
         matches!(self, Region::InnerFacets | Region::InnerFacetsOf(_))
     }
 
+    pub(crate) fn is_cells(self) -> bool {
+        matches!(self, Region::Volume | Region::Domain(_))
+    }
+
     pub(crate) fn is_facets(self) -> bool {
         !matches!(self, Region::Volume | Region::Domain(_))
     }

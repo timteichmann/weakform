@@ -8,6 +8,7 @@ use crate::assembly::{
     Kernel, Layout, LocalMap, Location, Piece, Residual, Rules, Side, uses_neighbors,
 };
 use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES};
+use crate::volume::{CellBuffers, CellPlan};
 use crate::{Problem, Region, State};
 
 /// Number of parts of the mesh that are processed at the same time. It does not depend
@@ -16,7 +17,7 @@ const SEGMENTS: usize = 64;
 /// Fewer pieces than this are processed by a single thread.
 const PARALLEL_PIECES: usize = 64;
 /// Number of pieces whose quadrature points are evaluated together.
-const GROUP: usize = LANES;
+pub(crate) const GROUP: usize = LANES;
 /// Largest number of values that are collected before they are added up.
 const BATCH_VALUES: usize = 1 << 20;
 
@@ -26,25 +27,25 @@ type Values = [f64; MAX_FUNCTIONS];
 
 /// Values or derivatives of basis functions, which several fields may share.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Basis {
-    neighbor: bool,
-    element: Element,
+pub(crate) struct Basis {
+    pub neighbor: bool,
+    pub element: Element,
     /// The axis of the derivative, if any.
-    axis: Option<usize>,
+    pub axis: Option<usize>,
     /// Only for elements on edges.
-    component: usize,
+    pub component: usize,
 }
 
 /// Unknowns of one component of a field within those of a cell.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Unknowns {
-    first: usize,
-    stride: usize,
-    count: usize,
+pub(crate) struct Unknowns {
+    pub first: usize,
+    pub stride: usize,
+    pub count: usize,
 }
 
 /// Where the value of a symbol comes from.
-enum Input {
+pub(crate) enum Input {
     Coordinate(usize),
     Normal(usize),
     CellSize,
@@ -60,61 +61,67 @@ enum Input {
 }
 
 /// A coefficient multiplied with a trial function.
-struct TrialPart {
-    output: usize,
-    basis: usize,
-    factor: f64,
+pub(crate) struct TrialPart {
+    pub output: usize,
+    pub basis: usize,
+    pub factor: f64,
 }
 
 /// Couples one component of a field to another one.
-struct Block {
-    row_component: usize,
-    column_component: usize,
+pub(crate) struct Block {
+    pub row_component: usize,
+    pub column_component: usize,
     /// Position of the values within those of a piece.
-    offset: usize,
+    pub offset: usize,
     /// The basis of the test function with everything it is multiplied with.
-    parts: Vec<(usize, Vec<TrialPart>)>,
+    pub parts: Vec<(usize, Vec<TrialPart>)>,
 }
 
 /// All blocks between two fields.
-struct Coupling {
-    neighbor: bool,
-    rows: Unknowns,
-    columns: Unknowns,
-    blocks: Vec<Block>,
+pub(crate) struct Coupling {
+    pub neighbor: bool,
+    pub rows: Unknowns,
+    pub columns: Unknowns,
+    pub blocks: Vec<Block>,
 }
 
 /// A kernel with everything that is the same for all pieces.
-struct Plan<'a> {
-    kernel: &'a Kernel,
-    rules: Rules,
-    layout: Layout,
-    state: &'a State,
-    is_boundary: bool,
-    bases: Vec<Basis>,
-    inputs: Vec<Input>,
+pub(crate) struct Plan<'a> {
+    pub kernel: &'a Kernel,
+    pub rules: Rules,
+    pub layout: Layout,
+    pub state: &'a State,
+    pub is_boundary: bool,
+    pub bases: Vec<Basis>,
+    pub inputs: Vec<Input>,
     /// Unknowns and basis of each test function.
-    tests: Vec<(Unknowns, usize)>,
-    couplings: Vec<Coupling>,
+    pub tests: Vec<(Unknowns, usize)>,
+    pub couplings: Vec<Coupling>,
     /// Number of matrix entries of a piece.
-    entries: usize,
+    pub entries: usize,
 }
 
 /// Buffers and results of one thread, reused between batches.
 #[derive(Default)]
-struct Worker {
-    inputs: Vec<Lanes>,
-    registers: Vec<Lanes>,
-    outputs: Vec<Lanes>,
-    bases: Vec<Values>,
-    weights: Vec<f64>,
-    sides: Vec<(Side, Option<Side>)>,
+pub(crate) struct Worker {
+    pub inputs: Vec<Lanes>,
+    pub registers: Vec<Lanes>,
+    pub outputs: Vec<Lanes>,
+    pub bases: Vec<Values>,
+    pub weights: Vec<f64>,
+    pub sides: Vec<(Side, Option<Side>)>,
     /// Unknowns of each piece and of its neighbor.
-    rows: Vec<u32>,
-    neighbor_rows: Vec<u32>,
+    pub rows: Vec<u32>,
+    pub neighbor_rows: Vec<u32>,
     /// Residual and its magnitude for the unknowns of each piece.
-    residuals: Vec<[f64; 2]>,
-    matrix: Vec<f64>,
+    pub residuals: Vec<[f64; 2]>,
+    pub matrix: Vec<f64>,
+    pub cells: CellBuffers,
+}
+
+/// Length of rows of local matrices, which are extended to suit vector instructions.
+pub(crate) const fn padded(count: usize) -> usize {
+    count.next_multiple_of(4)
 }
 
 impl Problem {
@@ -216,7 +223,7 @@ impl Problem {
                     offset: entries,
                     parts: Vec::new(),
                 });
-                entries += rows.count * columns.count;
+                entries += rows.count * padded(columns.count);
                 blocks.len() - 1
             });
             let parts = &mut blocks[place].parts;
@@ -270,6 +277,7 @@ impl Problem {
         let mut workers: Vec<Worker> = Vec::new();
         for kernel in kernels {
             let plan = self.plan(kernel, state, rate_factors, matrix.is_some());
+            let cells = CellPlan::new(&plan);
             let pieces = self.pieces(kernel.region, uses_neighbors(&kernel.program));
             let is_parallel = pieces.len() >= PARALLEL_PIECES;
             // Threads work on distant parts of the mesh at the same time, so that their
@@ -284,7 +292,7 @@ impl Problem {
                     let first = (index * segment + start).min(pieces.len());
                     let end = ((index + 1) * segment).min(pieces.len());
                     let pieces = &pieces[first..end.max(first).min(first + part)];
-                    worker[0].process(self, &plan, pieces);
+                    worker[0].process(self, (&plan, cells.as_ref()), pieces);
                 });
                 let workers = &workers[..segments];
                 let blocks = if is_parallel { 4 * thread_count() } else { 1 };
@@ -315,7 +323,12 @@ impl Problem {
 
 impl Worker {
     /// Computes the contributions of some pieces and stores them.
-    fn process(&mut self, problem: &Problem, plan: &Plan, pieces: &[Piece]) {
+    fn process(
+        &mut self,
+        problem: &Problem,
+        (plan, cells): (&Plan, Option<&CellPlan>),
+        pieces: &[Piece],
+    ) {
         self.rows.clear();
         self.neighbor_rows.clear();
         self.residuals.clear();
@@ -324,7 +337,10 @@ impl Worker {
         self.matrix.clear();
         self.matrix.resize(pieces.len() * plan.entries, 0.0);
         for (index, group) in pieces.chunks(GROUP).enumerate() {
-            self.process_group(problem, plan, group, index * GROUP);
+            match cells {
+                Some(cells) => self.process_cells(problem, (plan, cells), group, index * GROUP),
+                None => self.process_group(problem, plan, group, index * GROUP),
+            }
         }
     }
 
@@ -414,7 +430,7 @@ impl Worker {
             }
         }
         let program = &plan.kernel.program;
-        let outputs = plan.kernel.tests.len() + plan.kernel.jacobian.len();
+        let outputs = plan.kernel.output_count();
         let blocks = self.weights.len().div_ceil(LANES);
         self.outputs.resize(blocks * outputs, [0.0; LANES]);
         for block in 0..blocks {
@@ -489,7 +505,8 @@ impl Worker {
                             }
                             is_located = true;
                         }
-                        let values = &values[block.offset + i * columns.count..][..columns.count];
+                        let start = block.offset + i * padded(columns.count);
+                        let values = &values[start..][..columns.count];
                         for (place, value) in places.iter().zip(values) {
                             entries[place + block.column_component] += value;
                         }
@@ -579,7 +596,7 @@ fn accumulate(
     }
     vectorized(|| {
         for coupling in &plan.couplings {
-            let (rows, columns) = (coupling.rows.count, coupling.columns.count);
+            let (rows, columns) = (coupling.rows.count, padded(coupling.columns.count));
             for block in &coupling.blocks {
                 let target = &mut matrix[block.offset..][..rows * columns];
                 for (test, trials) in &block.parts {

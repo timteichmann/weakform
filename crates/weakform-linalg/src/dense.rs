@@ -240,27 +240,34 @@ fn update(matrix: &mut [f64], size: usize, pivots: Columns, columns: Columns, pa
     if pivots.is_empty() || columns.is_empty() {
         return;
     }
-    // Rows of U.
-    for i in pivots.start + 1..pivots.end {
-        let (top, bottom) = matrix.split_at_mut(i * size);
-        for k in pivots.start..i {
-            let factor = bottom[k];
-            if factor != 0.0 {
-                let source = &top[k * size..][columns.clone()];
-                weakform_kernels::add_scaled(&mut bottom[columns.clone()], -factor, source);
-            }
-        }
-    }
+    let (inner, rows) = (pivots.len(), size - pivots.end);
     let rest = pivots.end * size;
-    if rest == matrix.len() {
+    let parallel = parallel && rows * columns.len() * inner > PARALLEL_WORK;
+    let (first, count) = (pivots.start * size, columns.len());
+    // Rows of U.
+    let upper = &matrix[first..rest];
+    let right = Right::solved(
+        &upper[pivots.start..],
+        &upper[columns.start..],
+        size,
+        count,
+        parallel,
+    );
+    let copy = |row: usize, target: &mut [f64]| {
+        right.copy_row(row, &mut target[columns.clone()]);
+    };
+    if parallel {
+        for_each_chunk(&mut matrix[first..rest], size, copy);
+    } else {
+        let rows = matrix[first..rest].chunks_exact_mut(size);
+        rows.enumerate().for_each(|(row, target)| copy(row, target));
+    }
+    if rows == 0 {
         return;
     }
-    let (inner, rows) = (pivots.len(), size - pivots.end);
-    let upper = &matrix[pivots.start * size + columns.start..rest];
-    let right = Right::new(upper, size, columns.len());
-    let left = Left::new(&matrix[rest + pivots.start..], size, inner);
+    let left = Left::new(&matrix[rest + pivots.start..], size, inner, parallel);
     let target = &mut matrix[rest + columns.start..];
-    if parallel && rows * columns.len() * inner > PARALLEL_WORK {
+    if parallel {
         // More parts than threads, as some threads may be busy with something else.
         let part = rows.div_ceil(3 * thread_count());
         let part = part.next_multiple_of(left.granularity());

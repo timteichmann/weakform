@@ -19,6 +19,7 @@ mod refine;
 mod solve;
 mod tangential;
 mod transient;
+mod volume;
 
 pub use basis::Element;
 pub use distant::DistantSource;

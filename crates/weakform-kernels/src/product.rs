@@ -4,6 +4,8 @@
 //! gaps. That loop keeps a small tile of the result in registers.
 
 use crate::level::{Level, level};
+use crate::pool::{for_each_chunk, thread_count};
+use crate::vector::vectorized;
 
 /// Size of the tiles: rows and columns.
 fn tile(level: Level) -> (usize, usize) {
@@ -40,25 +42,32 @@ pub struct Right {
 
 impl Left {
     /// `values` has rows at a distance of `stride`, which start with `inner` values.
-    pub fn new(values: &[f64], stride: usize, inner: usize) -> Self {
-        Self::with_level(level(), values, stride, inner)
+    ///
+    /// If `parallel` is set, several threads copy them.
+    pub fn new(values: &[f64], stride: usize, inner: usize, parallel: bool) -> Self {
+        Self::with_level(level(), values, (stride, inner), parallel)
     }
 
-    fn with_level(level: Level, values: &[f64], stride: usize, inner: usize) -> Self {
+    fn with_level(
+        level: Level,
+        values: &[f64],
+        (stride, inner): (usize, usize),
+        parallel: bool,
+    ) -> Self {
         assert!(inner <= stride);
         let height = tile(level).0;
         let rows = (values.len() + stride - inner) / stride;
         let mut packed = vec![0.0; rows.div_ceil(height) * height * inner];
         if inner > 0 {
-            let panels = packed.chunks_exact_mut(height * inner);
-            for (panel, rows) in panels.zip(values.chunks(height * stride)) {
-                for (i, row) in rows.chunks(stride).enumerate() {
+            for_each_panel(&mut packed, height * inner, parallel, |index, panel| {
+                let rows = values[index * height * stride..].chunks(stride);
+                for (i, row) in rows.take(height).enumerate() {
                     let places = panel[i..].iter_mut().step_by(height);
                     for (place, value) in places.zip(&row[..inner]) {
                         *place = *value;
                     }
                 }
-            }
+            });
         }
         Left {
             level,
@@ -80,22 +89,42 @@ impl Left {
 
 impl Right {
     /// `values` has rows at a distance of `stride`, which start with `columns` values.
-    pub fn new(values: &[f64], stride: usize, columns: usize) -> Self {
-        Self::with_level(level(), values, stride, columns)
+    ///
+    /// They are multiplied by the inverse of `lower` first. This square matrix also has
+    /// rows at a distance of `stride`, whose diagonal and upper part are not used, as if
+    /// the diagonal was one. If `parallel` is set, several threads do this.
+    pub fn solved(
+        lower: &[f64],
+        values: &[f64],
+        stride: usize,
+        columns: usize,
+        parallel: bool,
+    ) -> Self {
+        Self::with_level(level(), Some(lower), values, (stride, columns), parallel)
     }
 
-    fn with_level(level: Level, values: &[f64], stride: usize, columns: usize) -> Self {
+    fn with_level(
+        level: Level,
+        lower: Option<&[f64]>,
+        values: &[f64],
+        (stride, columns): (usize, usize),
+        parallel: bool,
+    ) -> Self {
         assert!(columns <= stride);
         let width = tile(level).1;
         let inner = (values.len() + stride - columns) / stride;
         let mut packed = vec![0.0; columns.div_ceil(width) * width * inner];
         if inner > 0 {
-            for (k, row) in values.chunks(stride).enumerate() {
-                let panels = packed.chunks_exact_mut(width * inner);
-                for (panel, row) in panels.zip(row[..columns].chunks(width)) {
-                    panel[k * width..][..row.len()].copy_from_slice(row);
+            for_each_panel(&mut packed, width * inner, parallel, |index, panel| {
+                let first = index * width;
+                let count = width.min(columns - first);
+                for (row, target) in values.chunks(stride).zip(panel.chunks_exact_mut(width)) {
+                    target[..count].copy_from_slice(&row[first..first + count]);
                 }
-            }
+                if let Some(lower) = lower {
+                    solve_lower(lower, stride, panel, width);
+                }
+            });
         }
         Right {
             level,
@@ -104,6 +133,52 @@ impl Right {
             values: packed,
         }
     }
+}
+
+impl Right {
+    /// Copies a row of the prepared factor.
+    pub fn copy_row(&self, row: usize, target: &mut [f64]) {
+        let width = tile(self.level).1;
+        let panels = self.values.chunks_exact(width * self.inner);
+        for (panel, target) in panels.zip(target[..self.columns].chunks_mut(width)) {
+            target.copy_from_slice(&panel[row * width..][..target.len()]);
+        }
+    }
+}
+
+fn for_each_panel(
+    values: &mut [f64],
+    size: usize,
+    parallel: bool,
+    work: impl Fn(usize, &mut [f64]) + Sync,
+) {
+    let panels = values.len() / size;
+    // Several panels per task.
+    let group = if parallel {
+        panels.div_ceil(2 * thread_count()).max(1)
+    } else {
+        panels
+    };
+    for_each_chunk(values, group * size, |index, part| {
+        for (offset, panel) in part.chunks_exact_mut(size).enumerate() {
+            work(index * group + offset, panel);
+        }
+    });
+}
+
+/// Multiplies a matrix with rows of length `width` by the inverse of a triangular one.
+fn solve_lower(lower: &[f64], stride: usize, values: &mut [f64], width: usize) {
+    vectorized(|| {
+        for (i, factors) in lower.chunks(stride).enumerate() {
+            let (known, rest) = values.split_at_mut(i * width);
+            let target = &mut rest[..width];
+            for (factor, row) in factors[..i].iter().zip(known.chunks_exact(width)) {
+                for (t, value) in target.iter_mut().zip(row) {
+                    *t -= factor * value;
+                }
+            }
+        }
+    });
 }
 
 /// Subtracts some rows of a product, beginning with `first`, from `target`.
@@ -290,8 +365,8 @@ mod tests {
                 let (left_stride, right_stride, stride) = (inner + 2, columns + 1, columns + 3);
                 let a: Vec<f64> = (0..rows * left_stride).map(value).collect();
                 let b: Vec<f64> = (0..inner * right_stride).map(|i| value(i + 50)).collect();
-                let left = Left::with_level(level, &a, left_stride, inner);
-                let right = Right::with_level(level, &b, right_stride, columns);
+                let left = Left::with_level(level, &a, (left_stride, inner), rows > 100);
+                let right = Right::with_level(level, None, &b, (right_stride, columns), rows > 100);
                 assert_eq!(left.rows(), rows);
                 let mut target = vec![1.0; rows * stride];
                 let half = rows / 2 / left.granularity() * left.granularity();
@@ -309,6 +384,29 @@ mod tests {
                         let found = target[row * stride + column];
                         assert!((found - expected).abs() < 1e-10, "{level:?} {row} {column}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn triangular_systems_are_solved() {
+        let (inner, columns, stride) = (9, 30, 41);
+        let value = |i: usize| ((i * 7919) % 1009) as f64 / 1000.0;
+        // The first columns are the triangular matrix, the others the right-hand side.
+        let matrix: Vec<f64> = (0..inner * stride).map(value).collect();
+        for level in supported() {
+            let values = &matrix[inner..];
+            let right = Right::with_level(level, Some(&matrix), values, (stride, columns), true);
+            let mut solution = vec![0.0; inner * columns];
+            for (i, row) in solution.chunks_mut(columns).enumerate() {
+                right.copy_row(i, row);
+            }
+            for i in 0..inner {
+                for j in 0..columns {
+                    let known = (0..i).map(|k| matrix[i * stride + k] * solution[k * columns + j]);
+                    let sum = known.sum::<f64>() + solution[i * columns + j];
+                    assert!((sum - matrix[i * stride + inner + j]).abs() < 1e-12);
                 }
             }
         }

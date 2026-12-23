@@ -30,6 +30,13 @@ pub(crate) struct Kernel {
     pub jacobian: Vec<(usize, Trial)>,
 }
 
+impl Kernel {
+    /// Number of values that the program computes.
+    pub fn output_count(&self) -> usize {
+        self.tests.len() + self.jacobian.len()
+    }
+}
+
 /// Whether a program uses fields on the other side of facets.
 pub(crate) fn uses_neighbors(program: &Program) -> bool {
     let is_neighbor = |symbol: &Symbol| matches!(symbol, Symbol::Neighbor(_));
@@ -44,8 +51,8 @@ pub(crate) struct Geometry {
     /// Column `d` is the image of reference axis `d`.
     columns: [Point; 3],
     /// Row `d` is the physical gradient of reference coordinate `d`.
-    inverse: [Point; 3],
-    determinant: f64,
+    pub inverse: [Point; 3],
+    pub determinant: f64,
 }
 
 impl Geometry {
@@ -147,8 +154,12 @@ impl Shape {
     }
 
     /// The length of a side of a cube that is as large as the cell, up to a factor.
-    fn size(&self) -> f64 {
+    pub(crate) fn size(&self) -> f64 {
         self.straight.determinant.powf(1.0 / self.dimension as f64)
+    }
+
+    pub(crate) fn is_curved(&self) -> bool {
+        self.bends.is_some()
     }
 
     /// The position and the linear part of the map at a point of the reference
@@ -211,9 +222,9 @@ pub(crate) struct Side {
 
 /// A point of the reference cell with precomputed basis functions.
 pub(crate) struct ReferencePoint {
-    position: Point,
-    weight: f64,
-    tables: Tables,
+    pub position: Point,
+    pub weight: f64,
+    pub tables: Tables,
 }
 
 /// A cell, or one of its facets, that is integrated over.
@@ -246,9 +257,9 @@ pub(crate) struct Residual {
 
 /// Quadrature points for each facet, or for the whole cell.
 pub(crate) struct Rules {
-    straight: Vec<Vec<ReferencePoint>>,
+    pub straight: Vec<Vec<ReferencePoint>>,
     /// The map of curved cells adds to the degree of the integrands.
-    curved: Vec<Vec<ReferencePoint>>,
+    pub curved: Vec<Vec<ReferencePoint>>,
 }
 
 fn reference_points(mesh: &Mesh, region: Region, degree: usize) -> Vec<Vec<ReferencePoint>> {
