@@ -68,7 +68,7 @@ changes them for one run.
 | `box = 0, 0, 0, x1, y1, z1` | Three dimensions |
 | `step = part.step` | Solids from a STEP file, relative to the model file |
 
-or is followed by a `[sketch]`. With `axisymmetric`, a rectangle or sketch is
+or is followed by a `[sketch]`, which can also be turned into a solid. With `axisymmetric`, a rectangle or sketch is
 rotated around the axis `x = 0`; formulas then use `r` and `z`.
 
 **STEP files** keep the names of their faces; `weakform mesh part.step` lists
@@ -107,6 +107,30 @@ plate = domain ground, side, top; hole
 
 A line may connect more than two points. A domain is given by its outline and
 its holes, separated by semicolons. Neighboring domains share curves.
+
+**Solids from sketches:** `extrude = 0.01` in `[geometry]` moves the sketch along
+`z`, and `revolve = 360` turns it around the axis `x = 0`, by an angle in degrees.
+`y` of the sketch becomes `z` of a turned solid. Sides are named after the curves,
+and the ends are `bottom` and `top`, or `start` and `end`. `divisions` in
+`[geometry]` sets the number of cells along the movement.
+
+Instead of `extrude`, sections `[layer.NAME]` stack layers from below:
+
+```
+[layer.board]
+thickness = 0.0016
+names = board              # one name for all domains of the sketch
+
+[layer.pins]
+thickness = 0.015
+domains = pin_1, pin_2     # the others are empty here
+names = copper, sink       # instead of those of the sketch
+divisions = 5
+```
+
+Domains with the same name become one. The boundaries of a layer have its name in
+front: `pins_rim` for the curve `rim`, `pins_bottom` and `pins_top` where nothing
+follows. `weakform mesh FILE.model` lists all names.
 
 The mesh of sketches and STEP files is controlled by `[mesh]`:
 

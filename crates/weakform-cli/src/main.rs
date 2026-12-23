@@ -13,7 +13,9 @@ use weakform_fem::{
 };
 use weakform_geometry::Solid;
 use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_solid, quality};
-use weakform_model::{MATERIAL_LIBRARY, OscillatingResult, Simulation, draw_mesh, read_sweep};
+use weakform_model::{
+    MATERIAL_LIBRARY, OscillatingResult, Simulation, draw_mesh, read_mesh, read_sweep,
+};
 use weakform_physics::{
     Elasticity, add_elasticity, add_heat_conduction, thermal_strain, von_mises,
 };
@@ -34,9 +36,10 @@ Solves the model described in a file, see docs/model-files.md.
 
 weakform mesh FILE [OPTIONS]
 
-Meshes the solid in a STEP file and lists its faces.
+Meshes the solid in a STEP file, or the geometry of a model file (.model), and
+lists its faces.
 
-  --mesh-size VALUE       Length of mesh edges [default: based on the part]
+  --mesh-size VALUE       Length of mesh edges of a STEP file [default: based on it]
   --output PATH           Mesh file in VTK format (.vtu), or an image with the names
                           of the faces (.png) [default: none]
   --view AROUND,ABOVE     Direction of the image: angles in degrees around the z axis
@@ -85,6 +88,12 @@ fn find_boundary(mesh: &Mesh, name: &str) -> Result<BoundaryId, String> {
         .ok_or_else(|| format!("there is no face \"{name}\", see the mesh command"))
 }
 
+fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    let first = characters.next().map(|c| c.to_ascii_uppercase());
+    first.into_iter().chain(characters).collect()
+}
+
 #[derive(Default)]
 struct MeshCommand {
     file: String,
@@ -121,22 +130,42 @@ impl MeshCommand {
             }
         }
         if options.file.is_empty() {
-            return Err("the STEP file is missing".to_owned());
+            return Err("the file is missing".to_owned());
         }
         Ok(options)
     }
 
     fn run(&self) -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
-        let (solid, mesh) = mesh_file(&self.file, self.size)?;
+        let (faces, mesh) = if self.file.ends_with(".model") {
+            if self.size.is_some() {
+                return Err("--mesh-size: a model file contains the size of its mesh".into());
+            }
+            let in_file = |error: &dyn Error| format!("{}: {error}", self.file);
+            let text = std::fs::read_to_string(&self.file).map_err(|e| in_file(&e))?;
+            let directory = Path::new(&self.file).parent().unwrap_or(Path::new(""));
+            let mesh = read_mesh(&text, directory).map_err(|e| in_file(&e))?;
+            (Vec::new(), mesh)
+        } else {
+            let (solid, mesh) = mesh_file(&self.file, self.size)?;
+            (solid.faces, mesh)
+        };
+        let dimension = mesh.dimension();
+        let cells = ["", "segments", "triangles", "tetrahedra"][dimension];
+        let measures = ["", "length in m", "area in m^2", "volume in m^3"];
         let worst = (0..mesh.cell_count())
             .map(|cell| quality(mesh.cell_points(cell)))
             .fold(f64::INFINITY, f64::min);
         println!(
-            "Meshed in {:.2} s: {} tetrahedra, {} vertices, lowest quality {worst:.2}",
+            "Meshed in {:.2} s: {} {cells}, {} vertices{}",
             start.elapsed().as_secs_f64(),
             mesh.cell_count(),
-            mesh.vertices().len()
+            mesh.vertices().len(),
+            if dimension == 3 {
+                format!(", lowest quality {worst:.2}")
+            } else {
+                String::new()
+            }
         );
         let domains = mesh.domain_names();
         if domains.len() > 1 {
@@ -144,21 +173,32 @@ impl MeshCommand {
             for cell in 0..mesh.cell_count() {
                 volumes[mesh.cell_domain(cell).0] += mesh.cell_measure(cell);
             }
-            println!("{:<36}Volume in m^3", "Body");
+            println!("{:<36}{}", "Domain", capitalized(measures[dimension]));
             for (name, volume) in domains.iter().zip(volumes) {
                 println!("{name:<36}{volume:.4e}");
             }
         }
-        println!("{:<24}{:<12}Area in m^2", "Face", "Shape");
+        let kinds = if faces.is_empty() { "" } else { "Shape" };
+        let measure = capitalized(measures[dimension - 1]);
+        println!("{:<24}{kinds:<12}{measure}", "Boundary");
         for (index, name) in mesh.boundary_names().iter().enumerate() {
             let area = mesh.boundary_measure(BoundaryId(index));
-            let kind = solid.faces.get(index).map(|face| face.surface.kind());
+            let kind = match faces.get(index) {
+                Some(face) => face.surface.kind(),
+                None if faces.is_empty() => "",
+                None => "contact",
+            };
             // Faces that touch another body everywhere have no area left.
             if area > 0.0 {
-                println!("{name:<24}{:<12}{area:.4e}", kind.unwrap_or("contact"));
+                println!("{name:<24}{kind:<12}{area:.4e}");
             }
         }
         if let Some(path) = &self.output {
+            if path.ends_with(".png") && dimension < 3 {
+                return Err(
+                    "--output: images need three dimensions; use a [plot] with \"mesh\"".into(),
+                );
+            }
             let in_file = |error| format!("{path}: {error}");
             let mut writer = BufWriter::new(File::create(path).map_err(in_file)?);
             if path.ends_with(".png") {

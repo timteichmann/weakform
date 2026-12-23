@@ -5,13 +5,15 @@ use std::path::Path;
 
 use weakform_geometry::Sketch;
 use weakform_mesh::{
-    Mesh, MeshOptions, box_mesh, interval_mesh, mesh_sketch, mesh_solid, rectangle_mesh,
+    Layer, Mesh, MeshOptions, box_mesh, extrude, interval_mesh, mesh_sketch, mesh_solid,
+    rectangle_mesh, revolve,
 };
 use weakform_step::read_step;
 
 use crate::ModelError;
 use crate::document::{Document, Entry, Section};
 use crate::formula::Names;
+use crate::setup::unknown;
 
 /// Edges of a sketch that are drawn by one entry, connected in order.
 struct Chain {
@@ -48,9 +50,17 @@ pub(crate) fn build_mesh(
         }
         (None, Some(section)) => {
             let sketch = build_sketch(section, document, names)?;
-            let options = mesh_options(options, names, sketch.geometry().diagonal())?;
-            mesh_sketch(&sketch, &options)
-                .map_err(|error| ModelError::new(section.line, error.to_string()))
+            let is_swept = ["extrude", "revolve"].map(|key| geometry.get(key).is_some());
+            let is_swept = is_swept.contains(&true) || document.subsections("layer").count() > 0;
+            let diagonal = sketch.geometry().diagonal() * if is_swept { 2.0 } else { 1.0 };
+            let options = mesh_options(options, names, diagonal)?;
+            let mesh = mesh_sketch(&sketch, &options)
+                .map_err(|error| ModelError::new(section.line, error.to_string()))?;
+            if is_swept {
+                sweep(mesh, geometry, document, names, &options)
+            } else {
+                Ok(mesh)
+            }
         }
         (Some(entry), None) if entry.key == "step" => {
             let path = directory.join(&entry.value);
@@ -83,6 +93,104 @@ fn mesh_options(
         }
     }
     Ok(options)
+}
+
+/// Turns the mesh of a sketch into one of a solid.
+fn sweep(
+    base: Mesh,
+    geometry: &Section,
+    document: &Document,
+    names: &Names,
+    options: &MeshOptions,
+) -> Result<Mesh, ModelError> {
+    let divisions = |entry: Option<&Entry>, default: f64| match entry {
+        Some(entry) => entry.count(names),
+        None => Ok((default - 1e-9).ceil().max(1.0) as usize),
+    };
+    let layers: Vec<&Section> = document.subsections("layer").collect();
+    let number = geometry.get("divisions");
+    if let Some(entry) = geometry.get("revolve") {
+        let other = geometry.get("extrude").map(|entry| entry.line);
+        if let Some(line) = other.or(layers.first().map(|section| section.line)) {
+            let message = "a sketch can be either extruded or revolved";
+            return Err(ModelError::new(line, message));
+        }
+        let angle = entry.positive(names)?;
+        if angle > 360.0 {
+            return Err(entry.error("must be an angle of up to 360 degrees"));
+        }
+        let radii = base.vertices().iter().map(|point| point[0]);
+        let largest = radii.clone().fold(0.0, f64::max);
+        if radii.fold(f64::INFINITY, f64::min) < -1e-9 * largest {
+            return Err(entry.error("the sketch must not have points with a negative x"));
+        }
+        let angle = angle.to_radians();
+        let default = (angle / options.max_angle).max(angle * largest / options.size);
+        let count = divisions(number, default)?;
+        if angle / count as f64 > 2.2 {
+            return Err(entry.error("needs more divisions"));
+        }
+        return Ok(revolve(&base, angle, count));
+    }
+    let same = || base.domain_names().iter().cloned().map(Some);
+    if let Some(entry) = geometry.get("extrude") {
+        if let Some(section) = layers.first() {
+            let message = "use either \"extrude\" or layers";
+            return Err(ModelError::new(section.line, message));
+        }
+        let thickness = entry.positive(names)?;
+        let layer = Layer {
+            name: None,
+            thickness,
+            divisions: divisions(number, thickness / options.size)?,
+            domains: same().collect(),
+        };
+        return Ok(extrude(&base, &[layer]));
+    }
+    let layers = layers.into_iter().map(|section| {
+        let thickness = section.require("thickness")?.positive(names)?;
+        let mut domains: Vec<Option<String>> = same().collect();
+        let selection = section.get("domains");
+        if let Some(entry) = selection {
+            domains.fill(None);
+            for name in crate::formula::split_list(&entry.value) {
+                let id = base.domain(name);
+                let id =
+                    id.ok_or_else(|| entry.error(unknown("domain", name, base.domain_names())))?;
+                domains[id.0] = Some(name.to_owned());
+            }
+        }
+        if let Some(entry) = section.get("names") {
+            // In the order of the selection, or of the sketch.
+            let selected: Vec<usize> = match selection {
+                Some(entry) => crate::formula::split_list(&entry.value)
+                    .into_iter()
+                    .filter_map(|name| Some(base.domain(name)?.0))
+                    .collect(),
+                None => (0..domains.len()).collect(),
+            };
+            let mut new = crate::formula::split_list(&entry.value);
+            if new.len() == 1 {
+                // The whole layer is one domain.
+                new = vec![new[0]; selected.len()];
+            }
+            if new.len() != selected.len() {
+                let message = format!("expected {} names for the domains", selected.len());
+                return Err(entry.error(message));
+            }
+            for (index, name) in selected.into_iter().zip(new) {
+                domains[index] = Some(name.to_owned());
+            }
+        }
+        Ok(Layer {
+            name: Some(section.path[1].clone()),
+            thickness,
+            divisions: divisions(section.get("divisions"), thickness / options.size)?,
+            domains,
+        })
+    });
+    let layers = layers.collect::<Result<Vec<_>, _>>()?;
+    Ok(extrude(&base, &layers))
 }
 
 fn structured_mesh(

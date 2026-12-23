@@ -30,7 +30,8 @@ Early development. Implemented so far:
   - Compressible flow with shocks and friction (not coupled to others yet)
 - A library of common materials
 - Import of STEP files with solids and assemblies, including spline surfaces
-- Sketches of planar geometry with several domains
+- Sketches of planar geometry with several domains, and solids that are extruded in
+  layers or turned from them
 - Triangular and tetrahedral meshing, graded towards small features, with curved
   cells along round surfaces
 - Physics in weak form, with exact Jacobians derived automatically, including

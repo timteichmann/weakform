@@ -1731,3 +1731,113 @@ fn resonances_of_a_closed_box() {
         assert!((frequency / expected - 1.0).abs() < 1e-3, "{frequency}");
     }
 }
+
+#[test]
+fn turned_solids_agree_with_axial_symmetry() {
+    let model = |kind: &str, first: &str, bottom: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            {kind}
+            [sketch]
+            a = point 0.02, 0
+            b = point 0.05, 0
+            c = point 0.05, 0.03
+            d = point 0.02, 0.03
+            bottom = line a, b
+            outside = line b, c
+            top = line c, d
+            hole = line d, a
+            ring = domain bottom, outside, top, hole
+            [mesh]
+            size = 0.01
+            [material.steel]
+            like = steel
+            [solid]
+            reference_temperature = 300
+            [solid.bottom]
+            {bottom}
+            [solid.hole]
+            pressure = 1e6
+            [heat]
+            [heat.hole]
+            temperature = 400
+            [heat.outside]
+            temperature = 300
+            [results]
+            heat = reaction(hole): T
+            movement = {first}
+            volume = integral: 1
+            "
+        ))
+    };
+    let flat = model(
+        "axisymmetric",
+        "average(outside): ur",
+        "displacement = free, 0",
+    );
+    let solid = model(
+        // A quarter with planes of symmetry.
+        "revolve = 90",
+        "average(outside): (ux*x + uy*y)/sqrt(x^2 + y^2)",
+        "displacement = free, free, 0
+            [solid.start]
+            displacement = free, 0, free
+            [solid.end]
+            displacement = 0, free, free",
+    );
+    check(&solid, "movement", flat[1].1, 2e-3);
+    check(&solid, "heat", flat[0].1 / 4.0, 2e-3);
+    check(&solid, "volume", flat[2].1 / 4.0, 1e-3);
+}
+
+#[test]
+fn heat_passes_through_layers() {
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        a = point 0, 0
+        b = point 1, 0
+        c = point 1, 1
+        d = point 0, 1
+        rim = line a, b, c, d, a
+        hole = circle 0.5, 0.5, 0.2
+        plate = domain rim; hole
+        pin = domain hole
+        [layer.lower]
+        thickness = 0.5
+        names = steel
+        [layer.upper]
+        thickness = 0.25
+        domains = plate
+        names = wood
+        [mesh]
+        size = 0.25
+        [material.steel]
+        domains = steel
+        conductivity = 50
+        [material.wood]
+        domains = wood
+        conductivity = 0.2
+        [heat]
+        [heat.lower_bottom]
+        temperature = 300
+        [heat.upper_top]
+        temperature = 400
+        [heat.lower_top]
+        convection = 10, 300
+        [results]
+        size = integral(steel/wood): 1
+        hole = integral(upper_hole): 1
+        heat = reaction(upper_top): T
+        volume = integral(wood): 1
+        ",
+    );
+    let area = 1.0 - PI * 0.04;
+    check(&results, "size", area, 1e-3);
+    check(&results, "volume", area / 4.0, 1e-3);
+    check(&results, "hole", 0.1 * PI, 1e-3);
+    // Steel hardly resists compared to the wood.
+    check(&results, "heat", 100.0 * area * 0.2 / 0.25, 0.02);
+}

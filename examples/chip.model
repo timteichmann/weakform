@@ -1,0 +1,81 @@
+# A chip on a circuit board under an aluminium heat sink with round pins. The
+# layers of the model are drawn as a sketch and stacked.
+
+[parameters]
+power = 5
+
+[geometry]
+
+[sketch]
+p0 = point -0.02, -0.02
+p1 = point 0.02, -0.02
+p2 = point 0.02, 0.02
+p3 = point -0.02, 0.02
+c0 = point -0.006, -0.006
+c1 = point 0.006, -0.006
+c2 = point 0.006, 0.006
+c3 = point -0.006, 0.006
+rim = line p0, p1, p2, p3, p0
+edge = line c0, c1, c2, c3, c0
+pin_1 = circle -0.013, -0.013, 0.003
+pin_2 = circle 0.013, -0.013, 0.003
+pin_3 = circle 0.013, 0.013, 0.003
+pin_4 = circle -0.013, 0.013, 0.003
+pin_5 = circle 0, 0, 0.003
+outside = domain rim; edge; pin_1; pin_2; pin_3; pin_4
+inside = domain edge; pin_5
+corner_1 = domain pin_1
+corner_2 = domain pin_2
+corner_3 = domain pin_3
+corner_4 = domain pin_4
+center = domain pin_5
+
+[layer.board]
+thickness = 0.0016
+names = board
+
+[layer.chip]
+thickness = 0.001
+domains = inside, center
+names = chip
+
+[layer.sink]
+thickness = 0.003
+names = sink
+
+[layer.pins]
+thickness = 0.015
+domains = corner_1, corner_2, corner_3, corner_4, center
+names = sink
+
+[mesh]
+size = 0.004
+
+[material.board]
+domains = board
+conductivity = 0.8
+
+[material.chip]
+domains = chip
+like = silicon
+
+[material.sink]
+domains = sink
+like = aluminium
+
+[heat]
+
+[heat.chip]
+source = power/(0.012^2*0.001)
+
+[heat.air]
+boundaries = board_bottom, board_top, sink_bottom, sink_top, sink_rim, pins_top, pins_pin_1, pins_pin_2, pins_pin_3, pins_pin_4, pins_pin_5
+convection = 25, 293
+
+[results]
+hottest = max: T
+top_of_sink = average(pins_top): T
+
+[plot.chip]
+color = T
+view = -35, 25

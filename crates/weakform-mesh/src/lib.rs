@@ -16,12 +16,14 @@ mod prepare;
 mod size;
 mod sketch;
 mod surface;
+mod sweep;
 mod volume;
 
 pub use distance::NearestFacet;
 pub use generate::{box_mesh, interval_mesh, rectangle_mesh};
 pub use optimize::quality;
 pub use sketch::mesh_sketch;
+pub use sweep::{Layer, extrude, revolve};
 pub use volume::{MeshError, MeshOptions, mesh_solid};
 pub use weakform_geometry::vector::Point;
 

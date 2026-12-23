@@ -554,6 +554,14 @@ fn read_study(
     Ok((solver, Kind::Transient(options)))
 }
 
+/// The mesh of a model, with the names of its boundaries and domains.
+pub fn read_mesh(text: &str, directory: &Path) -> Result<weakform_mesh::Mesh, ModelError> {
+    let mut document = Document::parse(text)?;
+    complete_materials(&mut document)?;
+    let setup = Setup::new(&document, &[], directory)?;
+    Ok(setup.problem.mesh().clone())
+}
+
 /// The parameter that a model varies, with its values.
 ///
 /// The model is meant to be solved for one value after another, each time
