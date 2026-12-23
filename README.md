@@ -21,6 +21,7 @@ Early development. Implemented so far:
   - Contact with friction, press fits and gaps
   - Induction heating
   - Electrostatics, electric currents and Joule heating, with electrodes in circuits
+  - Thermocouples and Peltier coolers
   - Magnetic fields and eddy currents
   - Forces and torques of electric and magnetic fields, also on deformable solids
   - Microwaves, antennas and light, with absorbing layers and heating

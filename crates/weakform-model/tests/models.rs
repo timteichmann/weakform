@@ -2921,3 +2921,64 @@ fn slow_flow_through_an_array_of_cylinders() {
     ));
     check(&results, "flux", 1.0 / 51.53, 1e-2);
 }
+
+#[test]
+fn currents_carry_heat_in_thermoelectric_materials() {
+    let model = |coefficient: &str, end: &str| {
+        format!(
+            "
+            [geometry]
+            interval = 0, 0.01
+            [mesh]
+            divisions = 20
+            [material.telluride]
+            conductivity = 1.5
+            electrical_conductivity = 1e5
+            seebeck_coefficient = {coefficient}
+            [heat]
+            initial = 300
+            [heat.x_min]
+            temperature = 280
+            [heat.x_max]
+            temperature = 320
+            [electric]
+            kind = currents
+            [electric.x_min]
+            {end}
+            [electric.x_max]
+            potential = 0
+            [results]
+            cold = reaction(x_min): T
+            hot = reaction(x_max): T
+            voltage = average(x_min): V
+            "
+        )
+    };
+    // A thermocouple.
+    let results = solve(&model("2e-4", "floating"));
+    check(&results, "voltage", 2e-4 * 40.0, 1e-9);
+    // A cooler. The heat of the resistance leaves through both ends in equal parts.
+    let current = 1e5;
+    let results = solve(&model("2e-4", "current = 1e5"));
+    let resistance = 0.01 / 1e5;
+    let leak = 1.5 * 40.0 / 0.01;
+    let loss = resistance * current * current;
+    let carried = |temperature: f64| 2e-4 * temperature * current;
+    check(&results, "cold", carried(280.0) - loss / 2.0 - leak, 1e-9);
+    check(&results, "hot", -carried(320.0) - loss / 2.0 + leak, 1e-9);
+    check(
+        &results,
+        "voltage",
+        2e-4 * 40.0 + resistance * current,
+        1e-9,
+    );
+
+    // If the coefficient changes with temperature, the energy is still complete.
+    let results = solve(&model("1e-6*T - 1e-4", "current = 1e5"));
+    let find = |name: &str| results.iter().find(|(n, _)| n == name).unwrap().1;
+    let balance = find("cold") + find("hot") + find("voltage") * current;
+    assert!(balance.abs() < 1e-6 * find("cold").abs(), "{balance}");
+    // The integral of the coefficient over temperature adds to the resistance.
+    let expected = 1e-6 * (320.0f64.powi(2) - 280.0f64.powi(2)) / 2.0 - 1e-4 * 40.0;
+    check(&results, "voltage", expected + resistance * current, 1e-7);
+}

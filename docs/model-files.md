@@ -306,6 +306,11 @@ of these entries:
 In planar models, currents and charges are those per depth.
 `average(NAME): V` and `reaction(NAME): V` give the potential and what flows in.
 
+With `[heat]`, materials with a `seebeck_coefficient` in V/K generate a voltage from
+differences in temperature, as in thermocouples, and currents carry heat, as in
+Peltier coolers. `T` must be absolute then. The heat flux includes what the
+currents carry, so `reaction(cold): T` is the power of a cooler at its cold side.
+
 Piezoelectric materials deform in an electric field and generate one if they are
 deformed. This couples `[solid]` with `[electric]` of `kind = static`, also for
 oscillations and natural frequencies. They need two properties:

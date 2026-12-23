@@ -283,7 +283,7 @@ pub(crate) fn add_physics(
     let mut contacts = Vec::new();
     if let Some(electric) = &electric {
         let charges = body.as_ref().map_or(&[][..], |body| &body.charges);
-        contacts = add_electric(setup, electric, charges, study, &mut initial)?;
+        contacts = add_electric(setup, electric, heat.as_ref(), charges, study, &mut initial)?;
         if !charges.is_empty() && matches!(study, StudyKind::Modes) {
             setup.vibrating.push(electric.potential.field);
         }
@@ -779,7 +779,6 @@ fn add_heat(
             }
         }
         add_flux(&mut setup.problem, region, temperature, 0, &flow);
-        fluxes.push((domain, flow.iter().map(|value| -value).collect()));
         let is_seeping = stream.is_some_and(|stream| stream.is_seeping);
         if has_rates || (stream.is_some() && !is_seeping) {
             let capacity =
@@ -805,10 +804,21 @@ fn add_heat(
             && electric.potential.domains.contains(&domain)
         {
             let field = electric_field(&setup.problem, electric.potential.field);
-            let current = setup.directional_product(domain, "electrical_conductivity", &field)?;
+            let current = current_density(setup, domain, &field, Some(heat))?;
             let power = sum(field.iter().zip(&current).map(|(e, j)| e * j));
             add_heat_source(&mut setup.problem, region, temperature, &power);
+            if let Some(coefficient) = setup.optional_property(domain, "seebeck_coefficient")? {
+                // The effect of Peltier, for absolute temperatures.
+                let carried = &coefficient * temperature.value(0);
+                let carried: Vec<Expr> = current.iter().map(|j| &carried * j).collect();
+                let gradient: Vec<Expr> = carried.iter().map(|value| -value).collect();
+                add_flux(&mut setup.problem, region, temperature, 0, &gradient);
+                for (flow, carried) in flow.iter_mut().zip(&carried) {
+                    *flow = &*flow - carried;
+                }
+            }
         }
+        fluxes.push((domain, flow.iter().map(|value| -value).collect()));
         for (_, power) in induction.iter().filter(|(id, _)| *id == domain) {
             add_heat_source(&mut setup.problem, region, temperature, power);
         }
@@ -1604,10 +1614,31 @@ fn add_outflow(setup: &mut Setup<'_>, region: Region, field: Field, flux: &[Expr
     add_flux(&mut setup.problem, region, field, 0, &flux);
 }
 
+/// The current due to a field and, in thermoelectric materials, to differences in
+/// temperature.
+fn current_density(
+    setup: &Setup<'_>,
+    domain: DomainId,
+    field: &[Expr],
+    heat: Option<&Active<'_>>,
+) -> Result<Vec<Expr>, ModelError> {
+    let mut driving = field.to_vec();
+    if let Some(heat) = heat
+        && heat.domains.contains(&domain)
+        && let Some(coefficient) = setup.optional_property(domain, "seebeck_coefficient")?
+    {
+        for (axis, value) in driving.iter_mut().enumerate() {
+            *value = &*value - &coefficient * heat.field.derivative(0, axis);
+        }
+    }
+    setup.directional_product(domain, "electrical_conductivity", &driving)
+}
+
 /// Returns the interfaces that resist the current, with their conductance.
 fn add_electric(
     setup: &mut Setup<'_>,
     electric: &Electric<'_>,
+    heat: Option<&Active<'_>>,
     charges: &[(DomainId, [Expr; 3])],
     study: StudyKind,
     initial: &mut Vec<Initial>,
@@ -1620,7 +1651,7 @@ fn add_electric(
         let region = Region::Domain(domain);
         let mut flux: Vec<Expr>;
         if electric.is_conducting {
-            flux = setup.directional_product(domain, "electrical_conductivity", &field)?;
+            flux = current_density(setup, domain, &field, heat)?;
             powers.push((domain, sum(field.iter().zip(&flux).map(|(e, j)| e * j))));
             let mut total = flux.clone();
             // Changing fields also cause a displacement current.
