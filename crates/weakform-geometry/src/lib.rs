@@ -2,6 +2,7 @@
 
 mod chart;
 mod patch;
+mod placement;
 mod sketch;
 mod spline;
 pub mod vector;
@@ -120,6 +121,57 @@ impl Surface {
         }
         let chart = Chart::new(self);
         chart.point(chart.coordinates(point))
+    }
+
+    /// The distance from the surface, positive on the side to which the normal
+    /// points, and the normal at the closest point.
+    pub fn signed_distance(&self, point: Point) -> (f64, Point) {
+        // The distance from the axis with the direction away from it.
+        let radial = |frame: &Frame, x: f64, y: f64| {
+            let distance = x.hypot(y);
+            let direction = if distance > 0.0 {
+                add(scale(frame.x, x / distance), scale(frame.y, y / distance))
+            } else {
+                frame.x
+            };
+            (distance, direction)
+        };
+        match self {
+            Surface::Plane(frame) => (frame.local(point)[2], frame.z),
+            Surface::Cylinder { frame, radius } => {
+                let [x, y, _] = frame.local(point);
+                let (distance, direction) = radial(frame, x, y);
+                (distance - radius, direction)
+            }
+            Surface::Cone(cone) => {
+                let [x, y, _] = cone.frame.local(point);
+                let (distance, direction) = radial(&cone.frame, x, y);
+                let (sin, cos) = cone.half_angle.sin_cos();
+                let normal = sub(scale(direction, cos), scale(cone.frame.z, sin));
+                ((distance - cone.radius_at(point)) * cos, normal)
+            }
+            Surface::Sphere { frame, radius } => {
+                let offset = sub(point, frame.origin);
+                (norm(offset) - radius, unit(offset).unwrap_or(frame.z))
+            }
+            Surface::Torus {
+                frame,
+                major,
+                minor,
+            } => {
+                let [x, y, z] = frame.local(point);
+                let (distance, direction) = radial(frame, x, y);
+                let offset = add(scale(direction, distance - major), scale(frame.z, z));
+                (norm(offset) - minor, unit(offset).unwrap_or(direction))
+            }
+            Surface::Patch(patch) => {
+                let local = patch.at(patch.project(point, None));
+                let offset = sub(point, local.point);
+                let normal = unit(cross(local.first[0], local.first[1]));
+                let normal = normal.or_else(|| unit(offset)).unwrap_or([0.0, 0.0, 1.0]);
+                (norm(offset).copysign(dot(offset, normal)), normal)
+            }
+        }
     }
 
     /// The smallest radius of curvature at a point, if the surface is curved.
@@ -281,6 +333,8 @@ pub struct Face {
     /// seen from the tip of the normal of the surface, because a loop alone does
     /// not tell its two sides apart. Elsewhere their direction does not matter.
     pub loops: Vec<Vec<EdgeUse>>,
+    /// Largest elements on the face, if they should be smaller than elsewhere.
+    pub mesh_size: Option<f64>,
 }
 
 /// One of several bodies, given by the indices of all faces around it.
@@ -318,6 +372,9 @@ impl Solid {
                         major,
                         minor,
                     } => (frame, major + minor, *minor),
+                    Surface::Patch(patch) if face.loops.is_empty() => {
+                        return patch.samples().collect();
+                    }
                     _ => return Vec::new(),
                 };
                 if !face.loops.is_empty() {
@@ -415,6 +472,47 @@ mod tests {
             bodies: Vec::new(),
         };
         assert!((solid.diagonal() - 8.0_f64.sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn distances_agree_with_the_closest_point() {
+        let frame = Frame::new([1.0, 2.0, 3.0], [1.0, 1.0, 0.2], None).unwrap();
+        let place = Frame::rotation([1.0, 2.0, -1.0], 0.7).unwrap();
+        let curve = Curve::Arc {
+            center: [0.0, 0.0, 1.0],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 2.0, 0.0],
+            start_angle: 0.0,
+            sweep: 1.0,
+        };
+        let shape = Shape::Extrusion {
+            curve,
+            direction: [0.1, 0.0, 1.0],
+        };
+        for surface in [
+            Surface::Plane(frame),
+            Surface::Cylinder { frame, radius: 2.0 },
+            Surface::Sphere { frame, radius: 1.5 },
+            Surface::Torus {
+                frame,
+                major: 2.0,
+                minor: 0.5,
+            },
+            Surface::Cone(Cone {
+                frame,
+                radius: 2.0,
+                half_angle: 0.4,
+            }),
+            Surface::Patch(Arc::new(Patch::new(shape, 3.0).unwrap())),
+        ] {
+            let point = [0.8, 1.1, 0.9];
+            let (distance, normal) = surface.signed_distance(point);
+            let foot = sub(point, scale(normal, distance));
+            assert!(norm(sub(surface.project(foot), foot)) < 1e-12);
+            let (moved, turned) = surface.placed(&place).signed_distance(place.global(point));
+            assert!((moved - distance).abs() < 1e-12);
+            assert!(norm(sub(turned, place.direction(normal))) < 1e-12);
+        }
     }
 
     #[test]

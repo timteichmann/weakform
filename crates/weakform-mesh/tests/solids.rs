@@ -299,6 +299,7 @@ fn ball_inside_of_a_shell() {
             radius,
         },
         loops: Vec::new(),
+        mesh_size: None,
     };
     let up = [0.0, 0.0, 1.0];
     let body = |name: &str, faces: &[usize]| Body {

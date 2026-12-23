@@ -101,6 +101,7 @@ changes them for one run.
 | `stl = part.stl` | Solids from an STL file, with `unit = 0.001` for millimeters |
 | `dxf = part.dxf` | A planar drawing from a DXF file |
 | `msh = part.msh` | A mesh from an MSH file, with `unit = 0.001` for millimeters |
+| `shapes = part, air` | Solids described by sections `[shape.NAME]` |
 
 or is followed by a `[sketch]`. Sketches and drawings can also be turned into solids. With
 `axisymmetric`, a rectangle, sketch or drawing is rotated around the axis `x = 0`; formulas then use `r` and `z`.
@@ -161,6 +162,45 @@ chip = 0.01, 0, 0.02, 0.005
 
 The remainder is the domain `rest`. The boundary between two domains is named
 after both, in the order of the file with `rest` first: `rest/chip`.
+
+**Shapes** are solids that can be combined, also with imported ones. This cuts the air
+around a part out of a box:
+
+```
+[geometry]
+shapes = part, air
+
+[shape.part]
+step = part.step
+turn = 0, 0, 1, 90         # axis and angle in degrees, around the origin
+move = 0, 0, 0.1           # after turning
+size = 0.002               # largest elements on its surface
+
+[shape.air]
+box = -1, -1, -1, 1, 1, 1
+```
+
+Each `[shape.NAME]` contains one of
+
+| Entry | Meaning | Faces |
+|---|---|---|
+| `box = x0, y0, z0, x1, y1, z1` | Two opposite corners | `NAME_x_min`, ... |
+| `cylinder = x, y, z, dx, dy, dz, r` | Center of the bottom, axis with its length, radius | `NAME_bottom`, `NAME_top`, `NAME_side` |
+| `cone = x, y, z, dx, dy, dz, r1, r2` | The same with the radii at the bottom and top | as above |
+| `sphere = x, y, z, r` | Center and radius | `NAME_surface` |
+| `torus = x, y, z, ax, ay, az, R, r` | Center, axis, radii of the ring and of its tube | `NAME_surface` |
+| `step = part.step` | An imported part; also `stl` with `unit` | `NAME_` and the name in the file |
+| `copy = other` | Another shape again, to `turn` and `move` it | as in the other one, with the new name |
+| `union = a, b` | What is in any of the shapes | those of the shapes |
+| `difference = a, b` | What is in the first shape but not in the others | those of the shapes |
+| `intersection = a, b` | What is in all shapes | those of the shapes |
+
+Shapes listed in `[geometry]` become domains with their names. Where they overlap, the
+first one remains, so that `air` above surrounds the part. Their contact is a boundary
+like `part/air`. To leave the part out, use the `difference` of the box and the part,
+whose faces keep their names. An imported assembly has one domain per solid, such as
+`part_bolt`. Faces that only touch without crossing, such as a ball lying on a plate,
+should be moved apart or into each other a little.
 
 **Sketches** draw curves between points and form domains from them:
 

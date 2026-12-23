@@ -1,9 +1,13 @@
 //! Curves and surfaces made of rational polynomials (NURBS).
 
+use crate::Frame;
 use crate::vector::{Point, add, distance, dot, norm, scale, sub};
 
 /// Largest polynomial degree that is accepted.
 const MAX_DEGREE: usize = 25;
+
+/// Values of all basis functions that do not vanish somewhere, followed by zeros.
+type Values = [f64; MAX_DEGREE + 1];
 
 /// Piecewise polynomial basis functions of one parameter.
 #[derive(Clone, Debug)]
@@ -40,7 +44,7 @@ impl Basis {
 
     /// Index of the first basis function that does not vanish at `t`, and the
     /// values and first two derivatives of all that do not.
-    fn evaluate(&self, t: f64) -> (usize, [Vec<f64>; 3]) {
+    fn evaluate(&self, t: f64) -> (usize, [Values; 3]) {
         let (p, knots) = (self.degree, &self.knots);
         let last = knots.len() - p - 2;
         // The knot interval that contains the parameter.
@@ -49,24 +53,10 @@ impl Basis {
             .rev()
             .find(|&i| knots[i] < knots[i + 1])
             .unwrap_or(p);
-        // Functions of increasing degree; `levels[d]` has d + 1 of them.
-        let mut levels = vec![vec![1.0]];
-        for degree in 1..=p {
-            let previous = &levels[degree - 1];
-            let mut next = vec![0.0; degree + 1];
-            for (i, value) in previous.iter().enumerate() {
-                let low = knots[span + 1 + i - degree];
-                let high = knots[span + 1 + i];
-                let part = value / (high - low);
-                next[i] += part * (high - t);
-                next[i + 1] += part * (t - low);
-            }
-            levels.push(next);
-        }
         // The derivative of a function follows from two of the next lower degree.
-        let differentiate = |values: &[f64], degree: usize| -> Vec<f64> {
-            let mut result = vec![0.0; degree + 1];
-            for (i, value) in values.iter().enumerate() {
+        let differentiate = |values: &Values, degree: usize| -> Values {
+            let mut result = [0.0; MAX_DEGREE + 1];
+            for (i, value) in values.iter().enumerate().take(degree) {
                 let width = knots[span + 1 + i] - knots[span + 1 + i - degree];
                 let slope = degree as f64 * value / width;
                 result[i] -= slope;
@@ -74,13 +64,43 @@ impl Basis {
             }
             result
         };
-        let first = differentiate(&levels[p - 1], p);
-        let second = if p >= 2 {
-            differentiate(&differentiate(&levels[p - 2], p - 1), p)
-        } else {
-            vec![0.0; p + 1]
-        };
-        (span - p, [levels.swap_remove(p), first, second])
+        // Functions of increasing degree `d`, of which there are d + 1.
+        let mut values = [0.0; MAX_DEGREE + 1];
+        values[0] = 1.0;
+        let mut first = [0.0; MAX_DEGREE + 1];
+        let mut second = [0.0; MAX_DEGREE + 1];
+        for degree in 1..=p {
+            if degree + 1 == p {
+                second = differentiate(&differentiate(&values, degree), p);
+            }
+            if degree == p {
+                first = differentiate(&values, p);
+            }
+            let mut next = [0.0; MAX_DEGREE + 1];
+            for (i, value) in values.iter().enumerate().take(degree) {
+                let low = knots[span + 1 + i - degree];
+                let high = knots[span + 1 + i];
+                let part = value / (high - low);
+                next[i] += part * (high - t);
+                next[i + 1] += part * (t - low);
+            }
+            values = next;
+        }
+        (span - p, [values, first, second])
+    }
+
+    /// Places between two pieces that may meet at an angle.
+    fn joints(&self) -> Vec<f64> {
+        let [low, high] = self.range();
+        let mut joints: Vec<f64> = self
+            .knots
+            .windows(self.degree)
+            .filter(|knots| knots[0] == knots[self.degree - 1])
+            .map(|knots| knots[0])
+            .filter(|&knot| knot > low && knot < high)
+            .collect();
+        joints.dedup();
+        joints
     }
 
     /// Parameters spread over all polynomial pieces.
@@ -128,6 +148,15 @@ fn split(value: Weighted) -> (Point, f64) {
     ([value[0], value[1], value[2]], value[3])
 }
 
+fn placed(points: &[Weighted], place: &Frame) -> Vec<Weighted> {
+    let place = |point: &Weighted| {
+        let (value, weight) = split(*point);
+        let [x, y, z] = scale(place.global(scale(value, 1.0 / weight)), weight);
+        [x, y, z, weight]
+    };
+    points.iter().map(place).collect()
+}
+
 /// Moves a parameter into a range, or to its closest end if the ends do not meet.
 pub(crate) fn wrap(t: f64, [low, high]: [f64; 2], is_closed: bool) -> f64 {
     if is_closed && !(low..=high).contains(&t) {
@@ -170,6 +199,15 @@ impl SplineCurve {
         Ok(curve)
     }
 
+    pub(crate) fn placed(&self, place: &Frame) -> Self {
+        let samples = self.samples.iter().map(|&(t, p)| (t, place.global(p)));
+        SplineCurve {
+            points: placed(&self.points, place),
+            samples: samples.collect(),
+            ..self.clone()
+        }
+    }
+
     fn size(&self) -> f64 {
         let first = self.samples[0].1;
         let distances = self.samples.iter().map(|(_, p)| distance(first, *p));
@@ -179,6 +217,11 @@ impl SplineCurve {
     /// The first and the last parameter.
     pub fn range(&self) -> [f64; 2] {
         self.basis.range()
+    }
+
+    /// Places where the direction of the curve can change suddenly.
+    pub(crate) fn joints(&self) -> Vec<f64> {
+        self.basis.joints()
     }
 
     /// Whether the curve ends where it starts.
@@ -192,6 +235,7 @@ impl SplineCurve {
         let (first, functions) = self.basis.evaluate(t);
         let [a, da, dda] = functions.map(|values| {
             let mut sum = [0.0; 4];
+            let values = &values[..=self.basis.degree];
             for (value, point) in values.iter().zip(&self.points[first..]) {
                 for (s, x) in sum.iter_mut().zip(point) {
                     *s += value * x;
@@ -297,6 +341,18 @@ impl SplineSurface {
         })
     }
 
+    pub(crate) fn placed(&self, place: &Frame) -> Self {
+        SplineSurface {
+            bases: self.bases.clone(),
+            points: placed(&self.points, place),
+        }
+    }
+
+    /// Parameters along which the direction of the surface can change suddenly.
+    pub(crate) fn joints(&self) -> [Vec<f64>; 2] {
+        [0, 1].map(|axis| self.bases[axis].joints())
+    }
+
     pub(crate) fn ranges(&self) -> [[f64; 2]; 2] {
         [self.bases[0].range(), self.bases[1].range()]
     }
@@ -309,18 +365,28 @@ impl SplineSurface {
         let (first_u, along_u) = self.bases[0].evaluate(u);
         let (first_v, along_v) = self.bases[1].evaluate(v);
         let columns = self.points.len() / (self.bases[0].knots.len() - self.bases[0].degree - 1);
-        let sum = |i: usize, j: usize| {
-            let mut sum = [0.0; 4];
-            for (row, a) in along_u[i].iter().enumerate() {
-                let start = (first_u + row) * columns + first_v;
-                for (b, point) in along_v[j].iter().zip(&self.points[start..]) {
+        // Sums with the values and derivatives along the second parameter.
+        let mut rows = [[[0.0; 4]; 3]; 3];
+        for row in 0..=self.bases[0].degree {
+            let start = (first_u + row) * columns + first_v;
+            let mut along = [[0.0; 4]; 3];
+            let points = &self.points[start..=start + self.bases[1].degree];
+            for (k, point) in points.iter().enumerate() {
+                for (sum, values) in along.iter_mut().zip(&along_v) {
                     for (s, x) in sum.iter_mut().zip(point) {
-                        *s += a * b * x;
+                        *s += values[k] * x;
                     }
                 }
             }
-            split(sum)
-        };
+            for (sums, values) in rows.iter_mut().zip(&along_u) {
+                for (sum, part) in sums.iter_mut().zip(&along) {
+                    for (s, x) in sum.iter_mut().zip(part) {
+                        *s += values[row] * x;
+                    }
+                }
+            }
+        }
+        let sum = |i: usize, j: usize| split(rows[i][j]);
         let (value, w) = sum(0, 0);
         let point = scale(value, 1.0 / w);
         let quotient = |(value, _): (Point, f64), known: Point| scale(sub(value, known), 1.0 / w);

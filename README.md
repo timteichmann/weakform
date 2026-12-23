@@ -48,6 +48,8 @@ Early development. Implemented so far:
 - Import of STL files
 - Import of meshes from MSH files
 - Import of DXF drawings, whose enclosed regions are found automatically
+- Solids made of simple shapes and imported parts by union, difference and intersection,
+  such as the air around a part
 - Sketches of planar geometry with several domains, and solids that are extruded in
   layers or turned from them
 - Triangular and tetrahedral meshing, graded towards small features, with thin layers at
@@ -81,6 +83,7 @@ cargo run --release -- --help
 | `weakform-kernels` | Threads and vector instructions |
 | `weakform-linalg` | Sparse matrices and linear solvers |
 | `weakform-geometry` | Boundary representation of solids |
+| `weakform-solids` | Combination of solids and connection of touching ones |
 | `weakform-step` | STEP import |
 | `weakform-stl` | STL import |
 | `weakform-dxf` | DXF import |

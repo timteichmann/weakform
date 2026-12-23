@@ -136,6 +136,7 @@ impl Sketch {
                 z: [0.0, 0.0, 1.0],
             }),
             loops,
+            mesh_size: None,
         });
     }
 

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use weakform_geometry::vector::{Point, add, cross, distance, scale, sub, unit};
+use weakform_geometry::vector::{Point, add, cross, distance, dot, scale, sub, unit};
 
 use crate::delaunay3::sorted3;
 use crate::{EDGE_VERTICES, FACE_VERTICES, signed_volume};
@@ -11,9 +11,13 @@ use crate::{EDGE_VERTICES, FACE_VERTICES, signed_volume};
 pub fn quality(corners: [Point; 4]) -> f64 {
     let squares: f64 = EDGE_VERTICES
         .iter()
-        .map(|&[a, b]| distance(corners[a], corners[b]).powi(2))
+        .map(|&[a, b]| {
+            let edge = sub(corners[b], corners[a]);
+            dot(edge, edge)
+        })
         .sum();
-    6.0 * std::f64::consts::SQRT_2 * signed_volume(corners) / (squares / 6.0).powf(1.5)
+    let mean = squares / 6.0;
+    6.0 * std::f64::consts::SQRT_2 * signed_volume(corners) / (mean * mean.sqrt())
 }
 
 /// Elements that are better than this are left alone.
@@ -33,6 +37,14 @@ pub(crate) struct Optimizer {
     /// Vertices below this index are on the surface and do not move.
     fixed: usize,
     surface: HashSet<[usize; 3]>,
+    /// Counts the attempts to improve something.
+    clock: usize,
+    /// When the cells around each vertex changed last.
+    changed: Vec<usize>,
+    /// When reconnecting each cell was tried last.
+    tried: Vec<usize>,
+    /// When moving each vertex was tried last.
+    moved: Vec<usize>,
 }
 
 impl Optimizer {
@@ -47,6 +59,10 @@ impl Optimizer {
             cell.iter().for_each(|&v| incident[v].push(index));
         }
         Optimizer {
+            clock: 1,
+            changed: vec![1; points.len()],
+            tried: vec![0; cells.len()],
+            moved: vec![0; points.len()],
             points,
             bodies: cells.iter().map(|&(_, body)| body).collect(),
             cells: cells.into_iter().map(|(cell, _)| Some(cell)).collect(),
@@ -60,13 +76,23 @@ impl Optimizer {
         for _ in 0..MAX_PASSES {
             let mut changes = 0;
             for index in 0..self.cells.len() {
-                let is_bad = |cell| self.quality_of(cell) < GOOD;
-                if self.cells[index].is_some_and(is_bad) {
+                // Without changes nearby, another attempt would fail again.
+                let is_due = |cell: [usize; 4]| {
+                    cell.iter().any(|&v| self.changed[v] > self.tried[index])
+                        && self.quality_of(cell) < GOOD
+                };
+                if self.cells[index].is_some_and(is_due) {
+                    self.tried[index] = self.clock;
+                    self.clock += 1;
                     changes += usize::from(self.reconnect(index));
                 }
             }
             for vertex in self.fixed..self.points.len() {
-                changes += usize::from(self.smooth(vertex));
+                if self.changed[vertex] > self.moved[vertex] {
+                    self.moved[vertex] = self.clock;
+                    self.clock += 1;
+                    changes += usize::from(self.smooth(vertex));
+                }
             }
             if changes == 0 {
                 return;
@@ -115,6 +141,7 @@ impl Optimizer {
         for &index in old {
             for v in self.cell(index) {
                 self.incident[v].retain(|&other| other != index);
+                self.changed[v] = self.clock;
             }
             self.cells[index] = None;
         }
@@ -124,10 +151,12 @@ impl Optimizer {
                 None => {
                     self.cells.push(None);
                     self.bodies.push(body);
+                    self.tried.push(0);
                     self.cells.len() - 1
                 }
             };
             self.cells[index] = Some(cell);
+            self.tried[index] = 0;
             cell.iter().for_each(|&v| self.incident[v].push(index));
         }
     }
@@ -154,23 +183,23 @@ impl Optimizer {
             return false;
         }
         // Each cell leads from one vertex of the ring to the next one.
-        let mut next = HashMap::new();
-        for &c in &around {
-            let cell = self.cell(c);
-            let others: Vec<usize> = cell.into_iter().filter(|&v| v != a && v != b).collect();
-            let corners = [a, b, others[0], others[1]].map(|v| self.points[v]);
-            if signed_volume(corners) > 0.0 {
-                next.insert(others[0], others[1]);
+        let mut steps = [[usize::MAX; 2]; MAX_RING];
+        for (step, &c) in steps.iter_mut().zip(&around) {
+            let mut others = self.cell(c).into_iter().filter(|&v| v != a && v != b);
+            let (Some(first), Some(second)) = (others.next(), others.next()) else {
+                return false;
+            };
+            let corners = [a, b, first, second].map(|v| self.points[v]);
+            *step = if signed_volume(corners) > 0.0 {
+                [first, second]
             } else {
-                next.insert(others[1], others[0]);
-            }
+                [second, first]
+            };
         }
-        let start = self
-            .cell(around[0])
-            .into_iter()
-            .find(|v| next.contains_key(v));
-        let mut ring: Vec<usize> = start.into_iter().collect();
-        while let Some(&v) = ring.last().and_then(|v| next.get(v)) {
+        let steps = &steps[..around.len()];
+        let next = |v: usize| steps.iter().find(|step| step[0] == v).map(|step| step[1]);
+        let mut ring = vec![steps[0][0]];
+        while let Some(v) = next(ring[ring.len() - 1]) {
             if v == ring[0] {
                 break;
             }
@@ -180,7 +209,7 @@ impl Optimizer {
             ring.push(v);
         }
         // Around an edge on the surface the ring is not closed.
-        if ring.len() != around.len() || next.get(&ring[ring.len() - 1]) != Some(&ring[0]) {
+        if ring.len() != around.len() || next(ring[ring.len() - 1]) != Some(ring[0]) {
             return false;
         }
         // On thin parts the edge can be closed off by surface faces on both sides.
@@ -192,24 +221,35 @@ impl Optimizer {
         }
         let current = self.worst(around.iter().map(|&c| self.cell(c)));
         let count = ring.len();
-        let best = (0..count)
-            .map(|apex| {
-                let mut cells = Vec::with_capacity(2 * count - 4);
-                for i in 1..count - 1 {
-                    let [p, q, r] = [apex, apex + i, apex + i + 1].map(|k| ring[k % count]);
-                    cells.push([p, q, r, b]);
-                    cells.push([p, r, q, a]);
-                }
-                (self.worst(cells.iter().copied()), cells)
+        let cells = |apex: usize| {
+            (1..count - 1).flat_map(move |i| {
+                let corner = move |k: usize| (apex + k) % count;
+                [[0, i, i + 1], [0, i + 1, i]].map(|corners| corners.map(corner))
             })
-            .max_by(|x, y| x.0.total_cmp(&y.0));
-        match best {
-            Some((quality, cells)) if quality > current + 1e-6 => {
-                self.replace(&around, &cells);
-                true
+        };
+        let mut best = (current + 1e-6, None);
+        for apex in 0..count {
+            let mut worst = f64::INFINITY;
+            for (position, [p, q, r]) in cells(apex).enumerate() {
+                let end = [b, a][position % 2];
+                worst = worst.min(self.quality_of([ring[p], ring[q], ring[r], end]));
+                if worst <= best.0 {
+                    break;
+                }
             }
-            _ => false,
+            if worst > best.0 {
+                best = (worst, Some(apex));
+            }
         }
+        let Some(apex) = best.1 else {
+            return false;
+        };
+        let new: Vec<[usize; 4]> = cells(apex)
+            .enumerate()
+            .map(|(position, [p, q, r])| [ring[p], ring[q], ring[r], [b, a][position % 2]])
+            .collect();
+        self.replace(&around, &new);
+        true
     }
 
     /// Replaces two cells with a common face by three around a new edge.
@@ -299,6 +339,11 @@ impl Optimizer {
                 break;
             }
             improved = true;
+        }
+        if improved {
+            for v in cells.into_iter().flatten() {
+                self.changed[v] = self.clock;
+            }
         }
         improved
     }

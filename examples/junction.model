@@ -1,0 +1,87 @@
+# Hot water joins cold water in a pipe of steel with a branch.
+
+[parameters]
+inflow = 0.005
+hot = 340
+cold = 290
+r = 0.005                 # of the pipe and of the branch
+r_branch = 0.004
+rho = 1000
+mu = 1e-3
+
+[geometry]
+shapes = water, pipe      # the first one remains where they overlap
+
+[shape.run]
+cylinder = 0, 0, 0, 0, 0, 0.06, r
+
+[shape.branch]
+cylinder = 0, 0, 0.02, 0.025, 0, 0, r_branch
+
+[shape.water]
+union = run, branch
+
+[shape.outer_run]
+cylinder = 0, 0, 0, 0, 0, 0.06, r + 0.002
+
+[shape.outer_branch]
+cylinder = 0, 0, 0.02, 0.025, 0, 0, r_branch + 0.002
+
+[shape.pipe]
+union = outer_run, outer_branch
+
+[mesh]
+size = 0.002
+
+[material.water]
+domains = water
+conductivity = 0.6
+density = rho
+heat_capacity = 4180
+viscosity = mu
+
+[material.steel]
+domains = pipe
+conductivity = 15
+
+[flow]
+domains = water
+
+[flow.water/pipe]
+velocity = 0, 0, 0
+
+[flow.run_bottom]
+velocity = 0, 0, 2*inflow*(1 - (x^2 + y^2)/r^2)
+
+[flow.branch_top]
+velocity = -2*inflow*(1 - (y^2 + (z - 0.02)^2)/r_branch^2), 0, 0
+
+[flow.run_top]
+pressure = 0
+
+[heat]
+stabilized
+
+[heat.run_bottom]
+temperature = cold
+
+[heat.branch_top]
+temperature = hot
+
+[heat.air]
+boundaries = outer_run_side, outer_branch_side
+convection = 10, 293
+
+[results]
+outflow = integral(run_top): vz          # pi*(r^2 + r_branch^2)*inflow = 6.44e-7
+pipe_temperature = average(pipe): T
+heat_lost = integral(outer_run_side, outer_branch_side): 10*(T - 293)
+pressure_drop = average(run_bottom): p
+
+[output]
+file = junction.vtu
+
+[plot.junction]
+title = Temperature in K
+color = T
+cut = y, 0

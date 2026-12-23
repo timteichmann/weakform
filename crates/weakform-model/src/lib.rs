@@ -30,6 +30,7 @@ mod refinement;
 mod remeshing;
 mod results;
 mod setup;
+mod shapes;
 mod species;
 mod waves;
 

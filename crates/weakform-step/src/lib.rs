@@ -491,6 +491,7 @@ impl<'a> Reader<'a> {
             name,
             surface,
             loops,
+            mesh_size: None,
         })
     }
 

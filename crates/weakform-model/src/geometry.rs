@@ -10,13 +10,12 @@ use weakform_mesh::{
     mesh_solid, rectangle_mesh, revolve,
 };
 use weakform_msh::read_msh;
-use weakform_step::read_step;
-use weakform_stl::read_stl;
 
 use crate::ModelError;
 use crate::document::{Document, Entry, Section};
 use crate::formula::Names;
 use crate::setup::unknown;
+use crate::shapes::{build_shapes, import};
 
 /// Edges of a sketch that are drawn by one entry, connected in order.
 struct Chain {
@@ -123,7 +122,16 @@ fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result
     let geometry = document
         .section("geometry")
         .ok_or_else(|| ModelError::general("the section [geometry] is missing"))?;
-    let kinds = ["interval", "rectangle", "box", "step", "stl", "dxf", "msh"];
+    let kinds = [
+        "interval",
+        "rectangle",
+        "box",
+        "step",
+        "stl",
+        "dxf",
+        "msh",
+        "shapes",
+    ];
     let mut chosen = kinds.iter().filter_map(|kind| geometry.get(kind));
     let shape = chosen.next();
     if let Some(second) = chosen.next() {
@@ -134,7 +142,7 @@ fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result
     match (shape, sketch) {
         (None, None) => {
             let message = "[geometry] needs one of \"interval\", \"rectangle\", \"box\", \
-                           \"step\", \"stl\", \"dxf\" and \"msh\", or a section [sketch]";
+                           \"step\", \"stl\", \"dxf\", \"msh\" and \"shapes\", or a section [sketch]";
             Err(ModelError::new(geometry.line, message))
         }
         (Some(_), Some(sketch)) => {
@@ -165,17 +173,13 @@ fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result
             let sketch = import_drawing(entry, geometry, document, names, directory)?;
             mesh_drawing(&sketch, entry.line, geometry, document, names)
         }
+        (Some(entry), None) if entry.key == "shapes" => {
+            let solid = build_shapes(entry, document, names, directory)?;
+            let options = mesh_options(options, names, solid.diagonal())?;
+            mesh_solid(&solid, &options).map_err(|error| entry.error(error))
+        }
         (Some(entry), None) if ["step", "stl"].contains(&entry.key.as_str()) => {
-            let path = directory.join(&entry.value);
-            let text = std::fs::read(&path)
-                .map_err(|error| entry.error(format!("{}: {error}", path.display())))?;
-            let solid = if entry.key == "step" {
-                read_step(&text).map_err(|error| entry.error(error))?
-            } else {
-                // The files do not tell their unit.
-                let unit = geometry.require("unit")?.positive(names)?;
-                read_stl(&text, unit).map_err(|error| entry.error(error))?
-            };
+            let solid = import(entry, geometry, names, directory)?;
             let options = mesh_options(options, names, solid.diagonal())?;
             mesh_solid(&solid, &options).map_err(|error| entry.error(error))
         }

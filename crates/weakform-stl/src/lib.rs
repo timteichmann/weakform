@@ -397,6 +397,7 @@ impl Triangulation {
                 name: format!("face_{}", number + 1),
                 surface: Surface::Plane(face.frame),
                 loops,
+                mesh_size: None,
             });
         }
         solid.bodies = self.find_bodies(&faces)?;

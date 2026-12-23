@@ -4685,3 +4685,102 @@ fn graphs_and_tables_show_a_sweep() {
         assert!(error.contains(message), "{error}");
     }
 }
+
+/// Heat flows from a ball to the outside through a shell around it.
+#[test]
+fn shapes_are_combined() {
+    let results = solve(
+        "
+        [geometry]
+        shapes = ball, shell
+        [shape.core]
+        sphere = 0, 0, 0, 0.5
+        [shape.half_space]
+        box = 0, -2, -2, 2, 2, 2
+        [shape.ball]
+        intersection = core, half_space
+        [shape.shell]
+        intersection = surroundings, half_space
+        [shape.surroundings]
+        sphere = 0, 0, 0, 1
+        [mesh]
+        size = 0.2
+        [material.inside]
+        domains = ball
+        conductivity = 1
+        [material.outside]
+        domains = shell
+        conductivity = 2
+        [heat]
+        [heat.ball]
+        source = 3
+        [heat.surroundings_surface]
+        temperature = 0
+        [results]
+        volume = integral(ball): 1
+        shell = integral(shell): 1
+        contact = integral(ball/shell): 1
+        center = at(0.001, 0, 0): T
+        ",
+    );
+    let half_ball = |radius: f64| 2.0 * PI / 3.0 * radius.powi(3);
+    check(&results, "volume", half_ball(0.5), 1e-3);
+    check(&results, "shell", half_ball(1.0) - half_ball(0.5), 1e-3);
+    check(&results, "contact", 0.5 * PI, 1e-3);
+    // The flux is the radius within the ball, and falls with its square outside.
+    let shell = 0.125 / 2.0 * (1.0 / 0.5 - 1.0);
+    check(&results, "center", shell + 0.125, 2e-3);
+}
+
+#[test]
+fn imported_shapes_are_placed() {
+    let text = "
+        [geometry]
+        shapes = pegs, second, air
+        [shape.pegs]
+        step = ../weakform-step/tests/data/pegs.step
+        size = 0.01
+        [shape.second]
+        copy = pegs
+        turn = 0, 0, 1, 90
+        move = 0.2, 0.1, 0.05
+        [shape.air]
+        box = -0.2, -0.2, -0.2, 0.4, 0.4, 0.3
+        [material.any]
+        conductivity = 1
+        [heat]
+        [heat.air_x_min]
+        temperature = 0
+        [results]
+        first = integral(pegs_base_plate, pegs_peg_1): 1
+        second = integral(second_base_plate, second_peg_1): 1
+        x = integral(pegs_base_plate): x
+        y = integral(pegs_base_plate): y
+        turned = integral(second_base_plate): x
+        plate = integral(second_base_plate): 1
+        everything = integral: 1
+        ";
+    let results = solve(text);
+    let get = |name: &str| results.iter().find(|(n, _)| n == name).unwrap().1;
+    check(&results, "second", get("first"), 1e-5);
+    check(&results, "turned", 0.2 * get("plate") - get("y"), 1e-5);
+    check(&results, "everything", 0.6 * 0.6 * 0.5, 1e-9);
+
+    for (old, new, line, message) in [
+        ("pegs, second, air", "pegs, first", 3, "pegs, second, air"),
+        ("pegs, second, air", "pegs, pegs", 3, "two bodies"),
+        ("copy = pegs", "copy = second", 8, "contains itself"),
+        ("copy = pegs", "union = pegs", 8, "at least two"),
+        ("copy = pegs", "", 7, "needs one of"),
+        ("0, 0, 1, 90", "0, 0, 0, 90", 9, "direction"),
+        ("0.4, 0.4, 0.3", "-0.4, 0.4, 0.3", 12, "no volume"),
+        ("pegs, second, air", "pegs, air", 20, "second_base_plate"),
+    ] {
+        let text = text.replacen(old, new, 1);
+        let Err(error) = Simulation::new(&text, Path::new(""), &[]) else {
+            panic!("{new} is accepted");
+        };
+        assert_eq!(error.line, Some(line), "{new}: {error}");
+        assert!(error.message.contains(message), "{new}: {error}");
+    }
+}

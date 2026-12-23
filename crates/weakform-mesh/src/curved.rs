@@ -156,13 +156,18 @@ impl Mesh {
                 .collect();
             edges.sort_unstable();
             edges.dedup();
-            for edge in edges {
+            for &edge in &edges {
                 attempts[edge] += 1;
                 let factor = if attempts[edge] < ATTEMPTS { 0.5 } else { 0.0 };
                 self.bends[edge] = scale(self.bends[edge], factor);
             }
             // The other cells at these edges have changed as well.
-            suspects = (0..self.cell_count()).collect();
+            suspects = (0..self.cell_count())
+                .filter(|&cell| {
+                    let mut own = self.cell_edges(cell).iter();
+                    own.any(|edge| edges.binary_search(edge).is_ok())
+                })
+                .collect();
         }
     }
 
@@ -178,25 +183,29 @@ impl Mesh {
             return 1.0;
         };
         let straight = 6.0 * signed_volume(self.cell_points(cell));
+        let determinant = self.determinant(cell, &bends);
         points
             .iter()
-            .map(|point| self.determinant(cell, &bends, point) / straight)
+            .map(|point| determinant(point) / straight)
             .fold(f64::INFINITY, f64::min)
     }
 
     /// The local volume of a cell relative to the reference simplex.
-    fn determinant(&self, cell: usize, bends: &[Point; 6], position: &[f64]) -> f64 {
+    fn determinant(&self, cell: usize, bends: &[Point; 6]) -> impl Fn(&[f64]) -> f64 {
         let edges: Vec<_> = EDGE_VERTICES
             .into_iter()
             .zip(*bends)
             .take(self.cell_edges(cell).len())
+            .filter(|(_, bend)| *bend != [0.0; 3])
             .collect();
         let corners = self.corners(cell);
-        let mut columns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        for (column, tangent) in columns.iter_mut().zip(tangents(&corners, &edges, position)) {
-            *column = tangent;
+        move |position| {
+            let mut columns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            for (column, tangent) in columns.iter_mut().zip(tangents(&corners, &edges, position)) {
+                *column = tangent;
+            }
+            dot(columns[0], cross(columns[1], columns[2]))
         }
-        dot(columns[0], cross(columns[1], columns[2]))
     }
 
     /// Length, area or volume of a cell.
@@ -223,9 +232,10 @@ impl Mesh {
                 ([SIDE, SIDE, SIDE, 0.5], 0.45),
             ]
         };
+        let determinant = self.determinant(cell, &bends);
         let terms = rule.iter();
         let sum: f64 = terms
-            .map(|(point, weight)| weight * self.determinant(cell, &bends, point))
+            .map(|(point, weight)| weight * determinant(point))
             .sum();
         sum / divisor
     }

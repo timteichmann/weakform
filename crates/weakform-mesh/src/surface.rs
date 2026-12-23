@@ -5,9 +5,11 @@ use std::sync::Arc;
 
 use weakform_geometry::vector::{Point, add, cross, distance, scale, sub, unit};
 use weakform_geometry::{Chart, Curve, Frame, Solid, Surface};
+use weakform_solids::{Part, prepare};
 
 use crate::delaunay2::{Delaunay2, Metric, Point2, sorted2};
-use crate::prepare::{Part, prepare};
+use crate::delaunay3::sorted3;
+
 use crate::size::{SizeField, noise};
 use crate::volume::{MeshError, MeshOptions};
 
@@ -33,6 +35,8 @@ struct CurvatureLimit {
     max_angle: f64,
     /// Lowest limit, which keeps elements at the tip of a cone from vanishing.
     floor: f64,
+    /// Highest limit, which is chosen for the face.
+    ceiling: f64,
 }
 
 impl CurvatureLimit {
@@ -42,7 +46,7 @@ impl CurvatureLimit {
     }
 
     fn with_radius(&self, radius: f64) -> f64 {
-        (radius * self.max_angle).max(self.floor)
+        (radius * self.max_angle).max(self.floor).min(self.ceiling)
     }
 }
 
@@ -149,7 +153,7 @@ fn distance2(a: Point2, b: Point2) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-pub(crate) fn polygon_contains(polygon: &[Point2], point: Point2) -> bool {
+fn polygon_contains(polygon: &[Point2], point: Point2) -> bool {
     let mut inside = false;
     for (i, a) in polygon.iter().enumerate() {
         let b = polygon[(i + 1) % polygon.len()];
@@ -162,7 +166,7 @@ pub(crate) fn polygon_contains(polygon: &[Point2], point: Point2) -> bool {
     inside
 }
 
-pub(crate) fn polygon_area(polygon: &[Point2]) -> f64 {
+fn polygon_area(polygon: &[Point2]) -> f64 {
     (0..polygon.len())
         .map(|i| {
             let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
@@ -234,11 +238,7 @@ impl SurfaceMesh {
         let solid = prepare(solid).map_err(MeshError::InvalidSolid)?;
         let mut mesh = SurfaceMesh {
             points: solid.vertices.clone(),
-            sizes: SizeField {
-                maximum: options.size,
-                growth: options.growth,
-                sources: Vec::new(),
-            },
+            sizes: SizeField::new(options.size, options.growth),
             origins: solid.origins,
             edges: Vec::new(),
             faces: Vec::new(),
@@ -252,10 +252,13 @@ impl SurfaceMesh {
                     let curve = &solid.edges[edge.edge].curve;
                     (0..=4).map(|i| curve.point(f64::from(i) / 4.0))
                 });
+                let sizes = part.faces.iter();
+                let sizes = sizes.filter_map(|&face| solid_faces[face].mesh_size);
                 let limit = CurvatureLimit {
                     surface: part.surface.clone(),
                     max_angle: options.max_angle,
                     floor: 0.0,
+                    ceiling: sizes.fold(f64::INFINITY, f64::min),
                 };
                 let floor = match part.surface {
                     // Splines may have arbitrarily sharp bends and corners.
@@ -475,7 +478,7 @@ impl SurfaceMesh {
     /// Subdivides edges near places with small elements.
     fn grade_edges(&mut self, max_angle: f64) {
         loop {
-            self.sizes.sources = self
+            let sources = self
                 .segments()
                 .map(|(a, b)| {
                     let [a, b] = [a, b].map(|v| self.points[v]);
@@ -484,6 +487,7 @@ impl SurfaceMesh {
                 })
                 .filter(|&(_, size)| size < 0.95 * self.sizes.maximum)
                 .collect();
+            self.sizes.set_sources(sources);
             let mut changed = false;
             for edge in 0..self.edges.len() {
                 if self.edges[edge].twin.is_some_and(|(twin, _)| twin < edge) {
@@ -1058,15 +1062,55 @@ impl SurfaceMesh {
                 if shortest < self.minimum_length {
                     return Err(MeshError::NoTermination);
                 }
+                let middle = face.middle(vertices);
                 if let Some(segment) = face.encroached_segment(center) {
                     segments.insert(segment);
-                } else if self.insert_in_face(index, center).is_none() {
+                } else if let Some(segment) = face.crossed_segment(middle, center) {
+                    segments.insert(segment);
+                } else if self.insert_in_face(index, center).is_none()
+                    && self.insert_in_face(index, middle).is_none()
+                {
                     return Err(MeshError::NoTermination);
                 }
             }
         }
         self.split_segments(segments.into_iter().collect())?;
         Ok(changed)
+    }
+
+    /// Refines triangles that are the same in two faces, so that the thin region between
+    /// both faces would vanish. Returns whether there were any.
+    pub fn separate_faces(&mut self) -> bool {
+        let mut known: HashMap<[usize; 3], usize> = HashMap::new();
+        let mut shared = Vec::new();
+        for (index, face) in self.faces.iter().enumerate() {
+            for (_, vertices) in face.inside_triangles() {
+                let key = sorted3(vertices.map(|v| face.vertices[v]));
+                if let Some(other) = known.insert(key, index) {
+                    shared.push((key, [index, other]));
+                }
+            }
+        }
+        let mut changed = false;
+        for (key, faces) in shared {
+            for index in faces {
+                let face = &self.faces[index];
+                if matches!(face.chart, Chart::Plane(_)) {
+                    continue;
+                }
+                let is_same =
+                    |vertices: &[usize; 3]| sorted3(vertices.map(|v| face.vertices[v])) == key;
+                let middle = face
+                    .inside_triangles()
+                    .map(|triangle| triangle.1)
+                    .find(is_same)
+                    .map(|vertices| face.middle(vertices));
+                if let Some(middle) = middle {
+                    changed |= self.insert_in_face(index, middle).is_some();
+                }
+            }
+        }
+        changed
     }
 
     /// Points on the curves and surfaces for the middles of all edges of triangles,
@@ -1158,6 +1202,20 @@ impl FaceMesh {
             .triangles()
             .filter(|&t| self.triangulation.is_inside(t))
             .map(|t| (t, self.triangulation.vertices(t)))
+    }
+
+    /// Edge and segment index of a segment that separates two points.
+    fn crossed_segment(&self, from: Point2, to: Point2) -> Option<(usize, usize)> {
+        let side = |a: Point2, b: Point2, p: Point2| {
+            (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0.0
+        };
+        self.edges.iter().find_map(|edge| {
+            let segment = edge.vertices.windows(2).position(|pair| {
+                let [a, b] = [pair[0], pair[1]].map(|v| self.triangulation.point(v));
+                side(a, b, from) != side(a, b, to) && side(from, to, a) != side(from, to, b)
+            })?;
+            Some((edge.edge, segment))
+        })
     }
 
     /// Edge and segment index of a segment whose diametral circle contains the point.

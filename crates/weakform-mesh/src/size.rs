@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use weakform_geometry::vector::{Point, distance};
 
 /// The desired length of mesh edges at each point.
@@ -6,17 +8,118 @@ use weakform_geometry::vector::{Point, distance};
 pub(crate) struct SizeField {
     pub maximum: f64,
     /// Growth of the size per unit of distance.
-    pub growth: f64,
-    /// Places with a smaller size.
-    pub sources: Vec<(Point, f64)>,
+    growth: f64,
+    /// Places with a smaller size, grouped by the leaves of the tree.
+    sources: Vec<(Point, f64)>,
+    /// A binary tree of groups of sources. The first one contains all of them.
+    groups: Vec<Group>,
 }
 
+/// Sources that are close to each other.
+struct Group {
+    low: Point,
+    high: Point,
+    smallest: f64,
+    content: Content,
+}
+
+enum Content {
+    Sources(Range<usize>),
+    /// Two smaller groups.
+    Groups([usize; 2]),
+}
+
+/// Most sources in a group that is not divided.
+const LEAF: usize = 8;
+
 impl SizeField {
+    pub fn new(maximum: f64, growth: f64) -> Self {
+        SizeField {
+            maximum,
+            growth,
+            sources: Vec::new(),
+            groups: Vec::new(),
+        }
+    }
+
+    pub fn set_sources(&mut self, sources: Vec<(Point, f64)>) {
+        self.sources = sources;
+        self.groups.clear();
+        if !self.sources.is_empty() {
+            self.group(0..self.sources.len());
+        }
+    }
+
+    /// Adds the group of a range of sources and returns its index.
+    fn group(&mut self, range: Range<usize>) -> usize {
+        let sources = &mut self.sources[range.clone()];
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        let mut smallest = f64::INFINITY;
+        for &(point, size) in sources.iter() {
+            low = std::array::from_fn(|i| low[i].min(point[i]));
+            high = std::array::from_fn(|i| high[i].max(point[i]));
+            smallest = smallest.min(size);
+        }
+        let index = self.groups.len();
+        self.groups.push(Group {
+            low,
+            high,
+            smallest,
+            content: Content::Sources(range.clone()),
+        });
+        if range.len() > LEAF {
+            let extent = |i: usize| high[i] - low[i];
+            let axis = (1..3).fold(0, |a, b| if extent(b) > extent(a) { b } else { a });
+            let half = range.len() / 2;
+            sources.select_nth_unstable_by(half, |a, b| a.0[axis].total_cmp(&b.0[axis]));
+            let middle = range.start + half;
+            let parts = [range.start..middle, middle..range.end].map(|part| self.group(part));
+            self.groups[index].content = Content::Groups(parts);
+        }
+        index
+    }
+
     pub fn at(&self, point: Point) -> f64 {
-        self.sources
-            .iter()
-            .map(|&(source, size)| size + self.growth * distance(source, point))
-            .fold(self.maximum, f64::min)
+        match self.groups.is_empty() {
+            true => self.maximum,
+            false => self.search(0, point, self.maximum),
+        }
+    }
+
+    /// The least size that the sources of a group allow in its surroundings.
+    fn bound(&self, group: usize, point: Point) -> f64 {
+        let Group {
+            low,
+            high,
+            smallest,
+            ..
+        } = &self.groups[group];
+        let nearest = std::array::from_fn(|i| point[i].max(low[i]).min(high[i]));
+        smallest + self.growth * distance(nearest, point)
+    }
+
+    /// The smaller one of `best` and the size due to the sources of a group.
+    fn search(&self, group: usize, point: Point, best: f64) -> f64 {
+        match &self.groups[group].content {
+            Content::Sources(range) => self.sources[range.clone()]
+                .iter()
+                .map(|&(source, size)| size + self.growth * distance(source, point))
+                .fold(best, f64::min),
+            &Content::Groups(parts) => {
+                let mut parts = parts.map(|part| (self.bound(part, point), part));
+                if parts[1].0 < parts[0].0 {
+                    parts.swap(0, 1);
+                }
+                parts.into_iter().fold(best, |best, (bound, part)| {
+                    if bound < best {
+                        self.search(part, point, best)
+                    } else {
+                        best
+                    }
+                })
+            }
+        }
     }
 }
 
@@ -29,4 +132,26 @@ pub(crate) fn noise(index: usize) -> f64 {
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^= x >> 31;
     x as f64 / u64::MAX as f64 - 0.5
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tree_finds_the_smallest_size() {
+        let point = |i: usize| [0, 1, 2].map(|axis| 10.0 * noise(3 * i + axis));
+        let sources: Vec<_> = (0..300)
+            .map(|i| (point(i), 0.6 + noise(5000 + i)))
+            .collect();
+        let mut field = SizeField::new(2.0, 0.4);
+        assert_eq!(field.at([0.0; 3]), 2.0);
+        field.set_sources(sources.clone());
+        for i in 1000..1500 {
+            let sizes = sources
+                .iter()
+                .map(|&(source, size)| size + 0.4 * distance(source, point(i)));
+            assert_eq!(field.at(point(i)), sizes.fold(2.0, f64::min));
+        }
+    }
 }

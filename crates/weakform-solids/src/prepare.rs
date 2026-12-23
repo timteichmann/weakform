@@ -2,15 +2,17 @@
 
 use std::collections::HashMap;
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 use weakform_geometry::vector::{Point, scale};
-use weakform_geometry::{Curve, Edge, EdgeUse, Solid, Surface};
+use weakform_geometry::{Chart, Curve, Edge, EdgeUse, Patch, Solid, Surface};
 
 use crate::join::{join, same_closed_surface};
+use crate::open::open;
 
 /// A face, or a part of one or of several that touch.
-#[derive(Clone)]
-pub(crate) struct Part {
+#[derive(Clone, Debug)]
+pub struct Part {
     /// Indices of the faces in the solid.
     pub faces: Vec<usize>,
     pub surface: Surface,
@@ -18,7 +20,7 @@ pub(crate) struct Part {
 }
 
 /// The boundary of a solid without edges that only cut a closed surface open.
-pub(crate) struct Prepared {
+pub struct Prepared {
     pub vertices: Vec<Point>,
     pub edges: Vec<Edge>,
     /// Index of each edge in the solid, if it is part of it.
@@ -47,7 +49,47 @@ fn remove_seams(edges: Vec<EdgeUse>) -> Vec<Vec<EdgeUse>> {
         .collect()
 }
 
-pub(crate) fn prepare(solid: &Solid) -> Result<Prepared, String> {
+/// Simplifies a solid and connects its bodies where they touch.
+pub fn prepare(solid: &Solid) -> Result<Prepared, String> {
+    let result = simplify(solid);
+    let size = solid.diagonal();
+    if solid.bodies.len() < 2 {
+        return open(result, 1e-6 * size);
+    }
+    let mut body_of = vec![0; solid.faces.len()];
+    for (index, body) in solid.bodies.iter().enumerate() {
+        body.faces.iter().for_each(|&face| body_of[face] = index);
+    }
+    open(join(result, &body_of, size)?, 1e-6 * size)
+}
+
+/// A curve around a surface that is closed on all sides.
+fn ring(patch: &Arc<Patch>) -> Option<Curve> {
+    let is_closed = |axis: usize| {
+        let has_poles = patch.poles(axis).iter().all(Option::is_some);
+        patch.periods()[axis].is_some() || has_poles
+    };
+    let around = (0..2).find(|&axis| patch.periods()[axis].is_some())?;
+    if !is_closed(1 - around) {
+        return None;
+    }
+    let limits = patch.limits();
+    let ends = [0, 1].map(|end| {
+        let mut position = limits.map(|[low, high]| (low + high) / 2.0);
+        position[around] = limits[around][end];
+        position
+    });
+    Some(Curve::OnSurface {
+        chart: Chart::Patch {
+            patch: Arc::clone(patch),
+            turned: false,
+        },
+        start: ends[0],
+        end: ends[1],
+    })
+}
+
+pub(crate) fn simplify(solid: &Solid) -> Prepared {
     let mut result = Prepared {
         vertices: solid.vertices.clone(),
         edges: solid.edges.clone(),
@@ -67,14 +109,7 @@ pub(crate) fn prepare(solid: &Solid) -> Result<Prepared, String> {
         }
     }
     result.remove_unused();
-    if solid.bodies.len() < 2 {
-        return Ok(result);
-    }
-    let mut body_of = vec![0; solid.faces.len()];
-    for (index, body) in solid.bodies.iter().enumerate() {
-        body.faces.iter().for_each(|&face| body_of[face] = index);
-    }
-    join(result, &body_of, solid.diagonal())
+    result
 }
 
 impl Prepared {
@@ -86,37 +121,45 @@ impl Prepared {
             .find(|known| same_closed_surface(known, &surface))
             .cloned();
         let surface = same.unwrap_or(surface);
-        let (center, x, y) = match surface {
-            Surface::Sphere { frame, radius } => {
-                // The equator, between two halves.
-                (frame.origin, scale(frame.x, radius), scale(frame.y, radius))
-            }
-            Surface::Torus {
-                frame,
-                major,
-                minor,
-            } => (
-                frame.global([major, 0.0, 0.0]),
-                scale(frame.x, minor),
-                scale(frame.z, minor),
-            ),
-            // The mesher reports faces of other surfaces that have no boundary.
-            _ => {
-                let loops = Vec::new();
-                self.parts.push(Part {
-                    faces: vec![face],
-                    surface,
-                    loops,
-                });
-                return;
-            }
-        };
-        let curve = Curve::Arc {
+        let circle = |center: Point, x: Point, y: Point| Curve::Arc {
             center,
             x,
             y,
             start_angle: 0.0,
             sweep: TAU,
+        };
+        let curve = match &surface {
+            // The equator, between two halves.
+            Surface::Sphere { frame, radius } => Some(circle(
+                frame.origin,
+                scale(frame.x, *radius),
+                scale(frame.y, *radius),
+            )),
+            Surface::Torus {
+                frame,
+                major,
+                minor,
+            } => Some(circle(
+                frame.global([*major, 0.0, 0.0]),
+                scale(frame.x, *minor),
+                scale(frame.z, *minor),
+            )),
+            Surface::Patch(patch) => ring(patch),
+            _ => None,
+        };
+        let Some(curve) = curve else {
+            // The mesher reports faces that have no boundary.
+            self.parts.push(Part {
+                faces: vec![face],
+                surface,
+                loops: Vec::new(),
+            });
+            return;
+        };
+        let is_ring = match &surface {
+            Surface::Patch(patch) => !patch.periods().contains(&None),
+            Surface::Torus { .. } => true,
+            _ => false,
         };
         self.vertices.push(curve.point(0.0));
         let vertex = self.vertices.len() - 1;
@@ -132,9 +175,10 @@ impl Prepared {
                 reversed,
             }]
         });
-        let loops = match surface {
-            Surface::Sphere { .. } => vec![vec![forward], vec![backward]],
-            _ => vec![vec![forward, backward]],
+        let loops = if is_ring {
+            vec![vec![forward, backward]]
+        } else {
+            vec![vec![forward], vec![backward]]
         };
         self.parts.extend(loops.into_iter().map(|loops| Part {
             faces: vec![face],
@@ -143,7 +187,7 @@ impl Prepared {
         }));
     }
 
-    pub fn remove_unused(&mut self) {
+    pub(crate) fn remove_unused(&mut self) {
         let (mut edges, mut origins) = (Vec::new(), Vec::new());
         let mut edge_indices = HashMap::new();
         let uses = self.parts.iter_mut().flat_map(|part| &mut part.loops);
