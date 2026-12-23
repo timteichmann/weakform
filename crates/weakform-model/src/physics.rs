@@ -75,6 +75,16 @@ pub(crate) struct Fluids {
     streams: Vec<Stream>,
     /// Kinematic viscosities that turbulence adds.
     turbulent: Vec<(DomainId, Expr)>,
+    /// Walls next to turbulent flow.
+    walls: Vec<Wall>,
+}
+
+/// A wall with a thin layer of turbulent flow that the mesh does not contain.
+struct Wall {
+    boundary: BoundaryId,
+    domain: DomainId,
+    turbulence: Turbulence,
+    velocity: Field,
 }
 
 impl Fluids {
@@ -298,6 +308,24 @@ pub(crate) fn add_physics(
                 fluids
                     .turbulent
                     .push((domain, turbulence.eddy_viscosity(&viscosity)));
+            }
+        }
+        if let Some(turbulence) = flow.turbulence {
+            let active = &flow.velocity;
+            for (section, target) in conditions(setup, "flow")? {
+                let Some(entry) = section.get("wall") else {
+                    continue;
+                };
+                for &wall in boundaries(entry, &target)? {
+                    for (boundary, domain) in domain_sides(setup, wall, &active.domains) {
+                        fluids.walls.push(Wall {
+                            boundary,
+                            domain,
+                            turbulence,
+                            velocity: active.field,
+                        });
+                    }
+                }
             }
         }
     }
@@ -636,7 +664,7 @@ pub(crate) fn prescribe(
     values: &[Option<Expr>],
 ) -> Result<(), ModelError> {
     for &boundary in targets {
-        setup.sides(section, boundary, &active.domains)?;
+        setup.sides(section.line, boundary, &active.domains)?;
         for (component, value) in values.iter().enumerate() {
             if let Some(value) = value {
                 setup
@@ -821,6 +849,7 @@ fn add_heat(
             }
         }
     }
+    let layers = add_wall_layers(setup, heat, fluids)?;
     let flux = setup.piecewise_vector(&fluxes);
     setup.define_vector("q", &flux)?;
     setup.output("heat_flux", flux);
@@ -841,8 +870,25 @@ fn add_heat(
         let mut any = false;
         if let Some(entry) = section.get("temperature") {
             any = true;
-            let value = Some(entry.formula(&setup.given)?);
-            prescribe(setup, heat, section, boundaries(entry, &target)?, &[value])?;
+            let value = entry.formula(&setup.given)?;
+            for &boundary in boundaries(entry, &target)? {
+                let mut is_shielded = false;
+                for layer in layers.iter().filter(|layer| layer.boundary == boundary) {
+                    if layer.is_interface {
+                        let message = "cannot be prescribed between a turbulent flow and a solid";
+                        return Err(entry.error(message));
+                    }
+                    is_shielded = true;
+                    let transfer = &layer.transfer;
+                    let region = Region::Side(boundary, layer.domain);
+                    add_convection(&mut setup.problem, region, temperature, transfer, &value);
+                    let supply = transfer * (&value - temperature.value(0));
+                    setup.supplies.push((temperature, boundary, region, supply));
+                }
+                if !is_shielded {
+                    prescribe(setup, heat, section, &[boundary], &[Some(value.clone())])?;
+                }
+            }
         }
         if let Some(entry) = section.get("contact_conductance") {
             any = true;
@@ -870,7 +916,21 @@ fn add_heat(
             }
             for entry in [convection, radiation].into_iter().flatten() {
                 boundaries(entry, &target)?;
-                let values = entry.formulas(&names, 2)?;
+                let mut values = entry.formulas(&names, 2)?;
+                if let Target::Boundaries(ids) = &target
+                    && entry.key == "convection"
+                {
+                    // The surroundings exchange heat with the wall, which does so with
+                    // the fluid.
+                    for layer in layers.iter().filter(|layer| ids.contains(&layer.boundary)) {
+                        if ids.len() > 1 {
+                            let message = "needs a section for each wall next to turbulent flow";
+                            return Err(entry.error(message));
+                        }
+                        let transfer = &layer.transfer;
+                        values[0] = &values[0] * transfer / (&values[0] + transfer);
+                    }
+                }
                 let add = if entry.key == "convection" {
                     add_convection
                 } else {
@@ -893,6 +953,63 @@ fn add_heat(
         }
     }
     Ok(())
+}
+
+/// The thin layer of turbulent flow next to a wall, which resists heat.
+struct HeatLayer {
+    boundary: BoundaryId,
+    domain: DomainId,
+    /// Heat per area and difference between the temperatures of wall and fluid.
+    transfer: Expr,
+    /// Whether there is heat conduction on the other side as well.
+    is_interface: bool,
+}
+
+/// Lets the temperature change suddenly at walls next to turbulent flow.
+fn add_wall_layers(
+    setup: &mut Setup<'_>,
+    heat: &Active<'_>,
+    fluids: &Fluids,
+) -> Result<Vec<HeatLayer>, ModelError> {
+    let mut layers = Vec::new();
+    for wall in &fluids.walls {
+        let (boundary, domain) = (wall.boundary, wall.domain);
+        if !heat.domains.contains(&domain) {
+            continue;
+        }
+        let density = setup.property(domain, "density")?;
+        let viscosity = setup.property(domain, "viscosity")? / &density;
+        let capacity = density * setup.property(domain, "heat_capacity")?;
+        let conductivity = setup.first_value(domain, "conductivity")?;
+        let transfer = wall.turbulence.heat_transfer(
+            &setup.problem,
+            wall.velocity,
+            &viscosity,
+            &capacity,
+            &conductivity,
+        );
+        let others = touching_domains(setup, &[domain], &heat.domains);
+        let others = others.iter().filter(|(id, ..)| *id == boundary);
+        let mut is_interface = false;
+        for &(_, inside, outside) in others {
+            if is_interface {
+                let name = &setup.problem.mesh().boundary_names()[boundary.0];
+                let message = format!("several domains lie beyond the wall \"{name}\"");
+                return Err(ModelError::new(heat.section.line, message));
+            }
+            is_interface = true;
+            setup.problem.separate(heat.field, &[boundary]);
+            let problem = &mut setup.problem;
+            add_layer_exchange(problem, boundary, [inside, outside], &transfer, heat.field);
+        }
+        layers.push(HeatLayer {
+            boundary,
+            domain,
+            transfer,
+            is_interface,
+        });
+    }
+    Ok(layers)
 }
 
 /// How the material of a solid behaves.
@@ -1835,7 +1952,7 @@ fn add_magnetic_part(
             entry.switch()?;
             (any, has_insulation) = (true, true);
             for &boundary in boundaries(entry, &target)? {
-                setup.sides(section, boundary, &active.domains)?;
+                setup.sides(section.line, boundary, &active.domains)?;
                 match gauge {
                     None => setup.problem.constrain(active.field, 0, boundary, 0.0),
                     Some(gauge) => {
@@ -2126,7 +2243,7 @@ fn add_turbulent_walls(
     walls: &[BoundaryId],
 ) -> Result<(), ModelError> {
     for &wall in walls {
-        setup.sides(section, wall, &active.domains)?;
+        setup.sides(section.line, wall, &active.domains)?;
         // Materials can differ along the wall.
         for (boundary, domain) in domain_sides(setup, wall, &active.domains) {
             let density = setup.property(domain, "density")?;

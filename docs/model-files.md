@@ -389,7 +389,9 @@ at the wall is not zero but that at a small distance from it. Where all componen
 of the velocity are prescribed, the fluid enters, and `turbulence` sets how much it
 is turbulent there: `3` (default) for calm air, 100 or more behind obstacles. The
 name `nu_t` stands for the kinematic viscosity that the turbulence adds, which also
-spreads heat. Heat transfer at walls is too large unless the mesh is fine there.
+spreads heat. The temperature next to a wall also follows from a known profile, so `T`
+in the fluid differs from the temperature of the wall, which is the one that is
+prescribed or that of a domain with `[heat]` behind the wall.
 `turbulent` cannot be combined with solids in the flow so far.
 
 A stationary flow that is not found directly is approached step by step in time.
@@ -574,12 +576,12 @@ Entries of `[results]` are printed at the end.
 | `average(steel): T` | Mean value |
 | `at(0.1, 0.2): T` | Value at a point |
 | `reaction(left): T` | What a prescribed value supplies: heat, force, current |
-
 | `force(magnet): x` | Force of magnetic and static electric fields on domains |
 | `torque(rotor): z` | Torque of these fields around an axis through the origin |
 
 At boundaries between domains, derivatives are taken from the first domain. A
-domain after the boundary selects a side: `integral(a/b, b): qx*nx`.
+domain after the boundary selects a side: `integral(a/b, b): qx*nx`. Domains without the
+fields of a formula do not count, for example the wall of a pipe in `average(inlet): vz`.
 `force` and `torque` need cells without currents and charges, usually air, around the
 domains. If the field oscillates with the `frequency` in `[magnetic]`, they are the
 mean over time. `reaction` is much more accurate than an integral of fluxes or stresses. With

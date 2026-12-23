@@ -148,6 +148,49 @@ impl Turbulence {
         problem.add_term(side, self.viscosity.value_slot(0), exchange * difference);
     }
 
+    /// The flow at the edge of the mesh next to a wall.
+    fn wall_layer(&self, problem: &Problem, velocity: Field, viscosity: &Expr) -> WallLayer {
+        let axes = 0..problem.dimension();
+        let height = self.distance.value(0);
+        let through = sum(axes.clone().map(|i| velocity.value(i) * Expr::normal(i)));
+        let along: Vec<Expr> = axes
+            .map(|i| velocity.value(i) - &through * Expr::normal(i))
+            .collect();
+        // Far below any relevant velocity in this layer.
+        let floor = 1e-3 * viscosity / &height;
+        let speed = (sum(along.iter().map(|v| v.pow(2.0))) + floor.pow(2.0)).sqrt();
+        WallLayer {
+            distance: wall_units(&(&speed * &height / viscosity)),
+            through,
+            along,
+            speed,
+        }
+    }
+
+    /// The heat that passes from a wall into the fluid per area and difference between
+    /// their temperatures, by the profile of Kader.
+    ///
+    /// The temperature of the fluid is that at the edge of the mesh. `viscosity` is
+    /// kinematic, and `capacity` the heat capacity per volume.
+    pub fn heat_transfer(
+        &self,
+        problem: &Problem,
+        velocity: Field,
+        viscosity: &Expr,
+        capacity: &Expr,
+        conductivity: &Expr,
+    ) -> Expr {
+        let y = self.wall_layer(problem, velocity, viscosity).distance;
+        let prandtl = viscosity * capacity / conductivity;
+        let blending = 0.01 * (&prandtl * &y).pow(4.0) / (1.0 + 5.0 * prandtl.pow(3.0) * &y);
+        let layer = (3.85 * prandtl.pow(1.0 / 3.0) - 1.3).pow(2.0) + 2.12 * prandtl.ln();
+        // The difference of the temperatures, in units like those of the velocity.
+        let difference = &prandtl * &y * (-&blending).exp()
+            + (2.12 * (1.0 + &y).ln() + layer) * (-1.0 / blending).exp();
+        let friction_velocity = y * viscosity / self.distance.value(0);
+        capacity * friction_velocity / difference
+    }
+
     /// Adds the friction at a wall, which must be one of those for the distances.
     ///
     /// `side` is the wall as seen from the fluid. `viscosity` is kinematic.
@@ -165,14 +208,13 @@ impl Turbulence {
         // At the edge of the mesh, this is the height of the bridged layer.
         let height = self.distance.value(0);
         let normal = |axis: usize| Expr::normal(axis);
-        let through = sum((0..dimension).map(|i| velocity.value(i) * normal(i)));
-        let along: Vec<Expr> = (0..dimension)
-            .map(|i| velocity.value(i) - &through * normal(i))
-            .collect();
-        // Far below any relevant velocity in this layer.
-        let floor = 1e-3 * viscosity / &height;
-        let speed = (sum(along.iter().map(|v| v.pow(2.0))) + floor.pow(2.0)).sqrt();
-        let friction_velocity = wall_units(&(&speed * &height / viscosity)) * viscosity / &height;
+        let WallLayer {
+            through,
+            along,
+            speed,
+            distance,
+        } = self.wall_layer(problem, velocity, viscosity);
+        let friction_velocity = distance * viscosity / &height;
         let friction = density * friction_velocity.pow(2.0) / &speed;
 
         // Nothing passes the wall. The pressure of the fluid is the exact force.
@@ -195,6 +237,18 @@ impl Turbulence {
         let exchange = RESISTANCE * density * (viscosity + expected) / cell_size();
         problem.add_term(side, self.viscosity.value_slot(0), exchange * difference);
     }
+}
+
+/// The flow in the thin layer between a wall and the mesh.
+struct WallLayer {
+    /// Velocity through the wall.
+    through: Expr,
+    /// Components of the velocity along it.
+    along: Vec<Expr>,
+    /// Their magnitude, which is never zero.
+    speed: Expr,
+    /// The height of the layer in units of the viscous one.
+    distance: Expr,
 }
 
 /// The part of the turbulence that is effective so close to a wall.

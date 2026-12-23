@@ -149,8 +149,7 @@ fn magnetic_field_of_a_wire() {
 #[test]
 fn flow_through_a_pipe_cools_its_wall() {
     // The wall is heated from outside, and the flow carries all heat away.
-    let results = solve(
-        "
+    let model = "
         [geometry]
         rectangle = 0, 0, 0.015, 0.1
         axisymmetric
@@ -191,9 +190,8 @@ fn flow_through_a_pipe_cools_its_wall() {
         fastest = max: vz
         carried = integral(y_max, water): 1000*100*vz*(T - 300)
         conducted = reaction(y_min): T
-        wall_speed = max(wall): speed
-        ",
-    );
+        ";
+    let results = solve(model);
     let radius: f64 = 0.01;
     let rate = PI * radius.powi(4) * 8.0 / (8.0 * 0.1 * 0.1);
     check(&results, "flow_rate", rate, 1e-6);
@@ -207,6 +205,11 @@ fn flow_through_a_pipe_cools_its_wall() {
     let conducted = results.iter().find(|(n, _)| n == "conducted").unwrap().1;
     check(&results, "carried", heating + conducted, 1e-3);
     assert!(conducted < 0.0);
+    // There is no flow in the wall.
+    let model = format!("{model}wall_speed = max(wall): speed");
+    let simulation = Simulation::new(&model, Path::new(""), &[]);
+    let error = simulation.err().unwrap().to_string();
+    assert!(error.contains("do not exist there"), "{error}");
 }
 
 #[test]
@@ -2406,4 +2409,77 @@ fn nozzles_limit_the_mass_flow() {
     check(&results, "flow", flow, 0.08);
     // An area ratio of 2.25 belongs to Mach 2.33.
     check(&results, "mach", 2.33, 0.12);
+}
+
+#[test]
+fn turbulent_flow_takes_heat_from_walls() {
+    // Water-like fluid in a pipe, with a warm wall and with a warm tube around it.
+    let model = |radius: f64, fluid: &str, wall: &str, others: &str| {
+        let results = solve(&format!(
+            "
+            [geometry]
+            axisymmetric
+            rectangle = 0, 0, {radius}, 100
+            [mesh]
+            divisions = {}, 120
+            {others}
+            [material.fluid]
+            domains = {fluid}
+            density = 1
+            viscosity = 1e-5
+            heat_capacity = 1
+            conductivity = 1e-5/0.7
+            [flow]
+            domains = {fluid}
+            turbulent
+            stabilized
+            [flow.y_min]
+            velocity = 0, 1
+            turbulence = 100
+            [flow.y_max]
+            pressure = 0
+            [flow.wall]
+            boundaries = {wall}
+            wall
+            [heat]
+            stabilized
+            [heat.y_min]
+            temperature = 0
+            [heat.x_max]
+            temperature = 1
+            [results]
+            heat = reaction(x_max): T
+            inflow = integral(y_min): vz
+            speed = average(y_min): vz
+            outflow = integral(y_max): vz",
+            (radius * 10.0).round()
+        ));
+        // The tube does not take part in the integrals of the velocity.
+        assert!((results[1].1 / (PI / 4.0) - 1.0).abs() < 1e-9);
+        assert!((results[2].1 - 1.0).abs() < 1e-9);
+        assert!((results[3].1 / results[1].1 - 1.0).abs() < 1e-4);
+        // The temperature in the pipe approaches that outside exponentially. The
+        // result is the heat transfer per area of the pipe.
+        -(1.0 - results[0].1 / (PI / 4.0)).ln() / 400.0
+    };
+    let direct = model(0.5, "domain_1", "x_max", "");
+    // The correlation of Gnielinski.
+    let expected = 178.7 * 1e-5 / 0.7;
+    assert!(
+        (direct / expected - 1.0).abs() < 0.08,
+        "{direct} {expected}"
+    );
+    let tube = "
+            [domains]
+            fluid = 0, 0, 0.5, 100
+            tube = 0.5, 0, 0.6, 100
+            [material.tube]
+            domains = tube
+            conductivity = 2e-4";
+    let total = model(0.6, "fluid", "fluid/tube", tube);
+    let resistance = 1.0 / direct + 0.5 * 1.2_f64.ln() / 2e-4;
+    assert!(
+        (total * resistance - 1.0).abs() < 0.03,
+        "{total} {resistance}"
+    );
 }

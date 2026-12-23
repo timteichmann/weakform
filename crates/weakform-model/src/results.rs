@@ -20,7 +20,8 @@ enum Operation {
     Integral(Vec<Region>, Expr),
     Average(Vec<Region>, Expr),
     At(Point, Expr),
-    Reaction(Vec<BoundaryId>, Field, usize),
+    /// Boundaries, a component of a field, and further supplies per area.
+    Reaction(Vec<BoundaryId>, Field, usize, Vec<(Region, Expr)>),
     /// A flux of momentum into domains.
     Around(Vec<DomainId>, Vec<Expr>),
 }
@@ -80,7 +81,15 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             let names: Vec<String> = unknowns.iter().map(|(name, ..)| name.clone()).collect();
             return Err(entry.error(unknown("unknown", formula, &names)));
         };
-        return Ok(Operation::Reaction(boundaries, *field, *component));
+        let supplies = setup
+            .supplies
+            .iter()
+            .filter(|(other, id, ..)| other.id() == field.id() && boundaries.contains(id));
+        let supplies = supplies.map(|(_, _, region, supply)| (*region, supply.clone()));
+        let supplies = supplies.collect();
+        return Ok(Operation::Reaction(
+            boundaries, *field, *component, supplies,
+        ));
     }
 
     if matches!(kind, "force" | "torque") {
@@ -127,20 +136,6 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             return Err(entry.error(unknown("boundary or domain", name, &known)));
         }
     }
-    let regions: Vec<Region> = match (boundaries.as_slice(), domains.as_slice()) {
-        // Quantities may jump between domains, so these are kept apart.
-        ([], []) => setup
-            .all_domains()
-            .into_iter()
-            .map(Region::Domain)
-            .collect(),
-        ([], domains) => domains.iter().map(|&id| Region::Domain(id)).collect(),
-        (boundaries, []) => boundaries.iter().map(|&id| Region::Boundary(id)).collect(),
-        (boundaries, domains) => boundaries
-            .iter()
-            .flat_map(|&b| domains.iter().map(move |&d| Region::Side(b, d)))
-            .collect(),
-    };
     if !boundaries.is_empty() {
         setup.define_normal(&mut names);
         if matches!(kind, "max" | "min") {
@@ -148,12 +143,7 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
         }
     }
     let expr = parse(formula, &names).map_err(|message| entry.error(message))?;
-    // Without a selection, only domains count in which the quantity has a meaning.
-    let regions = if arguments.is_empty() && kind != "integral" {
-        meaningful(setup, &expr).unwrap_or(regions)
-    } else {
-        regions
-    };
+    let regions = regions(setup, entry, &expr, &boundaries, &domains)?;
     match kind {
         "max" => Ok(Operation::Largest(regions, expr)),
         "min" => Ok(Operation::Smallest(regions, expr)),
@@ -207,30 +197,56 @@ fn field_force(setup: &Setup<'_>, is_torque: bool, axis: &str) -> Result<Vec<Exp
     Ok(setup.piecewise_vector(&rows))
 }
 
-/// Domains in which all fields of a formula exist, unless this is not clear.
-fn meaningful(setup: &Setup<'_>, expr: &Expr) -> Option<Vec<Region>> {
-    let symbols = std::cell::RefCell::new(Vec::new());
-    expr.substitute(&|symbol| {
-        symbols.borrow_mut().push(symbol);
+/// Where a formula is evaluated if boundaries, domains or nothing was selected.
+///
+/// Only domains count in which its fields exist. Cells of other domains know
+/// fields only at the nodes they share.
+fn regions(
+    setup: &Setup<'_>,
+    entry: &Entry,
+    expr: &Expr,
+    boundaries: &[BoundaryId],
+    domains: &[DomainId],
+) -> Result<Vec<Region>, ModelError> {
+    let mut selected = if domains.is_empty() {
+        setup.all_domains()
+    } else {
+        domains.to_vec()
+    };
+    selected.retain(|&domain| is_defined(setup, expr, domain));
+    if selected.is_empty() {
+        return Err(entry.error("the fields of this formula do not exist there"));
+    }
+    if boundaries.is_empty() {
+        // Quantities may jump between domains, so these are kept apart.
+        return Ok(selected.into_iter().map(Region::Domain).collect());
+    }
+    let mut regions = Vec::new();
+    for &boundary in boundaries {
+        if domains.is_empty() {
+            regions.extend(setup.sides(entry.line, boundary, &selected)?);
+        } else {
+            regions.extend(selected.iter().map(|&id| Region::Side(boundary, id)));
+        }
+    }
+    Ok(regions)
+}
+
+/// Whether all fields exist that a formula needs in a domain.
+fn is_defined(setup: &Setup<'_>, expr: &Expr, domain: DomainId) -> bool {
+    let is_defined = std::cell::Cell::new(true);
+    // Formulas can consist of parts for different domains.
+    let part = expr.substitute(&|symbol| match symbol {
+        Symbol::Domain(index) => Some(f64::from(u8::from(index == domain.0)).into()),
+        _ => None,
+    });
+    part.substitute(&|symbol| {
+        if let Symbol::Field(slot) = symbol {
+            is_defined.set(is_defined.get() && setup.problem.is_active(slot.field, domain));
+        }
         None
     });
-    let symbols = symbols.into_inner();
-    if symbols
-        .iter()
-        .any(|symbol| matches!(symbol, Symbol::Domain(_)))
-    {
-        // Composed of different formulas for each domain.
-        return None;
-    }
-    let is_defined = |domain: &DomainId| {
-        symbols.iter().all(|symbol| match symbol {
-            Symbol::Field(slot) => setup.problem.is_active(slot.field, *domain),
-            _ => true,
-        })
-    };
-    let domains = setup.all_domains().into_iter().filter(is_defined);
-    let regions: Vec<Region> = domains.map(Region::Domain).collect();
-    (!regions.is_empty()).then_some(regions)
+    is_defined.get()
 }
 
 /// The value of a result that oscillates.
@@ -324,11 +340,17 @@ impl Quantity {
             Operation::Around(domains, flux) => problem
                 .integrate_around(state, domains, flux, DEGREE)
                 .map(Some),
-            Operation::Reaction(boundaries, field, component) => boundaries
-                .iter()
-                .map(|&id| problem.reaction(state, *field, *component, id))
-                .sum::<Result<f64, _>>()
-                .map(Some),
+            Operation::Reaction(boundaries, field, component, supplies) => {
+                let prescribed: f64 = boundaries
+                    .iter()
+                    .map(|&id| problem.reaction(state, *field, *component, id))
+                    .sum::<Result<f64, _>>()?;
+                let others: f64 = supplies
+                    .iter()
+                    .map(|(region, supply)| problem.integrate(state, *region, supply, DEGREE))
+                    .sum::<Result<f64, _>>()?;
+                Ok(Some(prescribed + others))
+            }
         }
     }
 }

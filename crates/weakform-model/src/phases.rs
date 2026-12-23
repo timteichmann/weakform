@@ -99,7 +99,7 @@ pub(crate) fn add_phases(
             let targets = boundaries(entry, &target)?;
             let angle: Expr = entry.formula(&setup.given)? * (std::f64::consts::PI / 180.0);
             for &boundary in targets {
-                for region in setup.sides(section, boundary, &active.domains)? {
+                for region in setup.sides(section.line, boundary, &active.domains)? {
                     phase.add_wall(&mut setup.problem, region, &angle);
                 }
             }

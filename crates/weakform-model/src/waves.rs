@@ -489,7 +489,7 @@ fn prescribe_field(
         }
     };
     for &boundary in boundaries(entry, target)? {
-        setup.sides(section, boundary, &waves.active.domains)?;
+        setup.sides(section.line, boundary, &waves.active.domains)?;
         for (field, values) in [Some(field), imaginary].into_iter().flatten().zip(&parts) {
             if values.len() == 1 {
                 let value = values[0].clone();
@@ -538,7 +538,7 @@ fn add_open_boundary(
     };
     let ids = boundaries(entry, target)?.to_vec();
     for id in ids {
-        setup.sides(section, id, &active.domains)?;
+        setup.sides(section.line, id, &active.domains)?;
         for (domain, material) in materials {
             // Every domain has its own impedance.
             if !touches(setup, id, *domain) {

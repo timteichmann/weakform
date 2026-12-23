@@ -82,6 +82,8 @@ pub(crate) struct Setup<'a> {
     pub can_approach: bool,
     /// What the turbulence needs before the solution starts.
     pub turbulence: Option<TurbulenceStart>,
+    /// What conditions supply that are similar to prescribed values, per area.
+    pub supplies: Vec<(Field, BoundaryId, Region, Expr)>,
     /// Stresses of electric and magnetic fields.
     pub field_stresses: Vec<(DomainId, Tensor)>,
     /// The fraction of the first one of two fluids.
@@ -190,6 +192,7 @@ impl<'a> Setup<'a> {
             vibrating: Vec::new(),
             can_approach: false,
             turbulence: None,
+            supplies: Vec::new(),
             field_stresses: Vec::new(),
             phase: None,
         };
@@ -304,7 +307,7 @@ impl<'a> Setup<'a> {
     /// Regions that cover a boundary once, seen from the given domains.
     pub fn sides(
         &self,
-        section: &Section,
+        line: usize,
         boundary: BoundaryId,
         domains: &[DomainId],
     ) -> Result<Vec<Region>, ModelError> {
@@ -330,8 +333,8 @@ impl<'a> Setup<'a> {
         }
         let name = &mesh.boundary_names()[boundary.0];
         if touching.is_empty() {
-            let message = format!("\"{name}\" does not touch a domain with this physics");
-            return Err(ModelError::new(section.line, message));
+            let message = format!("\"{name}\" does not touch a domain with these fields");
+            return Err(ModelError::new(line, message));
         }
         if all_first {
             return Ok(vec![Region::Boundary(boundary)]);
@@ -341,7 +344,7 @@ impl<'a> Setup<'a> {
                 "\"{name}\" lies partly inside and partly at the edge of the domains with \
                  this physics; use different names for these parts"
             );
-            return Err(ModelError::new(section.line, message));
+            return Err(ModelError::new(line, message));
         }
         Ok(touching
             .into_iter()
@@ -373,7 +376,7 @@ impl<'a> Setup<'a> {
                 self.define_normal(&mut names);
                 let mut regions = Vec::new();
                 for &boundary in targets {
-                    regions.extend(self.sides(section, boundary, domains)?);
+                    regions.extend(self.sides(section.line, boundary, domains)?);
                 }
                 Ok((regions, names))
             }

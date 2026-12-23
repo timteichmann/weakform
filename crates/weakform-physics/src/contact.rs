@@ -40,6 +40,26 @@ pub fn add_exchange(
     }
 }
 
+/// Adds the exchange of a scalar quantity through a thin layer that belongs to one of
+/// two domains.
+///
+/// The `coefficient` is that of [`add_exchange`], formed with the fields in the
+/// first domain.
+pub fn add_layer_exchange(
+    problem: &mut Problem,
+    boundary: BoundaryId,
+    [inside, outside]: [DomainId; 2],
+    coefficient: &Expr,
+    field: Field,
+) {
+    let seen_from_outside = other_side(coefficient, inside);
+    for (domain, coefficient) in [(inside, coefficient), (outside, &seen_from_outside)] {
+        let difference = field.value(0) - field.neighbor(0);
+        let region = Region::Side(boundary, domain);
+        problem.add_term(region, field.value_slot(0), coefficient * difference);
+    }
+}
+
 /// Adds the heat that a current generates in a thin layer that resists it.
 ///
 /// Half of it goes to each side.
