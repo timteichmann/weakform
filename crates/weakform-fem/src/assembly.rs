@@ -296,6 +296,7 @@ impl Problem {
             Symbol::CellSize => location.cell_size,
             Symbol::Time => state.time,
             Symbol::TimeStep => state.time_step,
+            Symbol::Approach => f64::from(u8::from(state.is_approaching)),
             Symbol::Domain(index) => {
                 f64::from(u8::from(self.mesh.cell_domain(side.cell).0 == index))
             }

@@ -21,6 +21,7 @@ Early development. Implemented so far:
   - Magnetic fields, eddy currents and electromagnetic waves
   - Sound, also coupled to vibrating solids
   - Incompressible flow, also carrying heat and moving solids
+  - Turbulence with wall functions
   - Compressible flow with shocks and friction (not coupled to others yet)
 - Import of STEP files with solids and assemblies, including spline surfaces
 - Sketches of planar geometry with several domains

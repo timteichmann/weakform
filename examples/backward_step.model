@@ -1,0 +1,63 @@
+# Turbulent flow over a step in the floor of a wind tunnel. Behind the step, the
+# flow turns back until it touches the floor again, about six step heights further.
+
+[parameters]
+reynolds = 36000        # with the height of the step
+layer = 1.5             # thickness of the layer that the floor has slowed down
+
+[geometry]
+[sketch]
+a = point -4, 1
+b = point 0, 1
+c = point 0, 0
+d = point 30, 0
+e = point 30, 9
+f = point -4, 9
+floor = line a, b
+step = line b, c
+bottom = line c, d
+outlet = line d, e
+roof = line e, f
+inlet = line f, a
+air = domain floor, step, bottom, outlet, roof, inlet
+
+[mesh]
+size = 1
+growth = 0.2
+
+[mesh.curves]
+floor = 0.15
+step = 0.1
+bottom = 0.15
+
+[material.air]
+density = 1
+viscosity = 1/reynolds
+
+[flow]
+turbulent
+stabilized
+
+[flow.walls]
+boundaries = floor, step, bottom
+wall
+
+[flow.roof]
+velocity = free, 0
+
+[flow.inlet]
+velocity = min((abs(y - 1)/layer)^(1/7), 1), 0
+turbulence = 3 + 100*exp(-(y - 1 - layer/2)^2/(0.3*layer)^2)
+
+[flow.outlet]
+pressure = 0
+
+[results]
+# Next to the floor. Negative where the flow turns back.
+speed_5 = at(5, 0.001): vx
+speed_6 = at(6, 0.001): vx
+speed_7 = at(7, 0.001): vx
+backflow = min: vx
+
+[output]
+file = backward_step.vtu

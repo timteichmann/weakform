@@ -241,8 +241,20 @@ everywhere, `zero_pressure_at = x, y` in `[flow]` fixes the pressure.
 
 A flow that carries heat or momentum quickly may cause oscillations on a coarse
 mesh, which `weakform run` warns of. The switch `stabilized` in `[flow]` and
-`[heat]` suppresses them and hardly affects smooth solutions. If a fast flow is
-not found at all, a `[sweep]` can approach it in steps.
+`[heat]` suppresses them and hardly affects smooth solutions.
+
+The switch `turbulent` in `[flow]` computes the mean flow at high Reynolds numbers
+with the model of Spalart and Allmaras, which suits flow along walls and with
+moderate separation. Friction follows from the known velocity profile next to a
+`wall`, so the mesh need not resolve the thin viscous layer. For that, the velocity
+at the wall is not zero but that at a small distance from it. Where all components
+of the velocity are prescribed, the fluid enters, and `turbulence` sets how much it
+is turbulent there: `3` (default) for calm air, 100 or more behind obstacles. The
+name `nu_t` stands for the kinematic viscosity that the turbulence adds, which also
+spreads heat. Heat transfer at walls is too large unless the mesh is fine there.
+`turbulent` cannot be combined with solids in the flow so far.
+
+A stationary flow that is not found directly is approached step by step in time.
 
 Where the fluid touches a domain with `[solid]`, it sticks to the solid and both
 act on each other, without any condition. With the switch `deforms` in `[flow]`,

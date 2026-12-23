@@ -2,7 +2,9 @@
 
 use std::f64::consts::{PI, TAU};
 
-use weakform_fem::{Coordinates, Element, Field, Region, cell_size, imaginary_unit};
+use weakform_fem::{
+    Coordinates, Element, Error, Field, Problem, Region, State, cell_size, imaginary_unit,
+};
 use weakform_mesh::{BoundaryId, DomainId};
 use weakform_physics::*;
 use weakform_symbolic::{Expr, Symbol, sum};
@@ -11,6 +13,10 @@ use crate::ModelError;
 use crate::document::{Entry, Section};
 use crate::formula::Names;
 use crate::setup::{Setup, Target, components, magnitude};
+
+/// Viscosity in the turbulence model of a fluid that enters, compared to its own.
+const INCOMING_TURBULENCE: f64 = 3.0;
+const TURBULENT_PRANDTL_NUMBER: f64 = 0.9;
 
 /// A physics that is part of the model, with its unknowns.
 struct Active<'a> {
@@ -24,6 +30,7 @@ struct Flow<'a> {
     pressure: Field,
     /// Movement of the mesh if the region of the fluid changes its shape.
     mesh: Option<MovingMesh>,
+    turbulence: Option<Turbulence>,
 }
 
 struct Electric<'a> {
@@ -65,6 +72,45 @@ impl StudyKind {
 /// Initial values: a formula for a component of a field.
 pub(crate) type Initial = (Field, usize, Expr);
 
+/// What the turbulence needs before the solution starts.
+pub(crate) struct TurbulenceStart {
+    turbulence: Turbulence,
+    walls: Vec<BoundaryId>,
+    /// Kinematic viscosities of the fluid.
+    viscosities: Vec<(DomainId, Expr)>,
+}
+
+impl TurbulenceStart {
+    /// Sets the distances from walls, which stay the same.
+    pub fn set_distances(&self, problem: &Problem, state: &mut State) {
+        self.turbulence.set_distances(problem, state, &self.walls);
+    }
+
+    /// Sets initial values that allow the turbulence to grow.
+    pub fn initialize(&self, problem: &Problem, state: &mut State) -> Result<(), Error> {
+        for (domain, viscosity) in &self.viscosities {
+            let region = Region::Domain(*domain);
+            let values = problem.nodal_average(state, region, viscosity)?;
+            let field = self.turbulence.viscosity;
+            let known = state.clone();
+            let old = problem.nodal_average(&known, region, &field.value(0))?;
+            problem.set_values(state, field, 0, |vertex, _| {
+                if values[vertex].is_nan() {
+                    // Another domain is responsible.
+                    if old[vertex].is_nan() {
+                        0.0
+                    } else {
+                        old[vertex]
+                    }
+                } else {
+                    INCOMING_TURBULENCE * values[vertex]
+                }
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Adds all physics of the document to the problem.
 pub(crate) fn add_physics(
     setup: &mut Setup<'_>,
@@ -96,7 +142,7 @@ pub(crate) fn add_physics(
     }
     let electric = create_electric(setup)?;
     let magnetic = create_magnetic(setup, study)?;
-    let flow = create_flow(setup)?;
+    let flow = create_flow(setup, study)?;
     let sound = create(setup, "sound", "sound_pressure", |_| 1)?;
     if let Some(sound) = &sound {
         setup.define_unknown("p", sound.field, 0)?;
@@ -154,7 +200,7 @@ pub(crate) fn add_physics(
         add_sound_waves(setup, sound, solid, study, &mut initial)?;
     }
     if let Some(flow) = &flow {
-        add_flow(setup, flow, solid.as_ref(), has_rates, &mut initial)?;
+        add_flow(setup, flow, solid.as_ref(), &mut initial)?;
     }
     Ok(initial)
 }
@@ -508,19 +554,26 @@ fn add_heat(
     let mut fluxes = Vec::new();
     for &domain in &heat.domains {
         let region = Region::Domain(domain);
-        let conductivity = setup.property(domain, "conductivity")?;
+        let mut conductivity = setup.property(domain, "conductivity")?;
+        let flow = flow.filter(|flow| flow.velocity.domains.contains(&domain));
+        if let Some(turbulence) = flow.and_then(|flow| flow.turbulence.as_ref()) {
+            // Turbulence spreads heat almost as fast as momentum.
+            let density = setup.property(domain, "density")?;
+            let capacity = &density * setup.property(domain, "heat_capacity")?;
+            let viscosity = setup.property(domain, "viscosity")? / density;
+            let spreading = turbulence.eddy_viscosity(&viscosity) / TURBULENT_PRANDTL_NUMBER;
+            conductivity = conductivity + capacity * spreading;
+        }
         add_heat_conduction(&mut setup.problem, region, temperature, &conductivity);
         let flux: Vec<Expr> = (0..setup.problem.dimension())
             .map(|axis| -&conductivity * temperature.derivative(0, axis))
             .collect();
         fluxes.push((domain, flux));
-        let flow = flow.filter(|flow| flow.velocity.domains.contains(&domain));
         if has_rates || flow.is_some() {
             let capacity =
                 setup.property(domain, "density")? * setup.property(domain, "heat_capacity")?;
-            if has_rates {
-                add_heat_storage(&mut setup.problem, region, temperature, &capacity);
-            }
+            // Without a study in time, this helps to find the stationary flow.
+            add_heat_storage(&mut setup.problem, region, temperature, &capacity);
             if let Some(flow) = flow {
                 let velocity = flow.velocity.field;
                 add_advection(&mut setup.problem, region, velocity, temperature, &capacity);
@@ -1322,7 +1375,10 @@ fn add_magnetic_part(
     Ok(())
 }
 
-fn create_flow<'a>(setup: &mut Setup<'a>) -> Result<Option<Flow<'a>>, ModelError> {
+fn create_flow<'a>(
+    setup: &mut Setup<'a>,
+    study: StudyKind,
+) -> Result<Option<Flow<'a>>, ModelError> {
     let Some(section) = setup.document.section("flow") else {
         return Ok(None);
     };
@@ -1354,10 +1410,33 @@ fn create_flow<'a>(setup: &mut Setup<'a>) -> Result<Option<Flow<'a>>, ModelError
             Some(MovingMesh::new(&setup.problem, field))
         }
     };
+    let turbulence = match section.get("turbulent") {
+        None => None,
+        Some(entry) => {
+            entry.switch()?;
+            if mesh.is_some() {
+                return Err(entry.error("cannot be combined with \"deforms\" so far"));
+            }
+            if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
+                return Err(entry.error("needs a stationary study or one in time"));
+            }
+            let turbulence = Turbulence::add_fields(&mut setup.problem);
+            if velocity.domains.len() < setup.all_domains().len() {
+                setup
+                    .problem
+                    .restrict(turbulence.viscosity, &velocity.domains);
+                setup
+                    .problem
+                    .restrict(turbulence.distance, &velocity.domains);
+            }
+            Some(turbulence)
+        }
+    };
     Ok(Some(Flow {
         velocity,
         pressure,
         mesh,
+        turbulence,
     }))
 }
 
@@ -1365,12 +1444,12 @@ fn add_flow(
     setup: &mut Setup<'_>,
     flow: &Flow<'_>,
     solid: Option<&Active<'_>>,
-    has_rates: bool,
     initial: &mut Vec<Initial>,
 ) -> Result<(), ModelError> {
     let active = &flow.velocity;
     let dimension = setup.problem.dimension();
     constrain_axis(setup, active);
+    let (mut eddies, mut viscosities) = (Vec::new(), Vec::new());
     for &domain in &active.domains {
         let region = Region::Domain(domain);
         let density = setup.property(domain, "density")?;
@@ -1383,24 +1462,55 @@ fn add_flow(
             stabilize(setup, active, domain, velocity, &density, &viscosity)?;
             continue;
         }
+        let mut total = viscosity.clone();
+        if let Some(turbulence) = &flow.turbulence {
+            let kinematic = &viscosity / &density;
+            let eddy = turbulence.eddy_viscosity(&kinematic);
+            total = viscosity + &density * &eddy;
+            eddies.push((domain, eddy));
+            viscosities.push((domain, kinematic.clone()));
+            let problem = &mut setup.problem;
+            turbulence.add_transport(problem, region, active.field, &density, &kinematic);
+            turbulence.add_storage(problem, region, &density);
+            if active.section.get("stabilized").is_some() {
+                let field = turbulence.viscosity;
+                add_transport_stabilization(problem, domain, active.field, field, &density);
+            }
+        }
         add_incompressible_flow(
             &mut setup.problem,
             region,
             active.field,
             flow.pressure,
             &density,
-            &viscosity,
+            &total,
         );
-        stabilize(setup, active, domain, active.field, &density, &viscosity)?;
-        if has_rates {
-            add_momentum_storage(&mut setup.problem, region, active.field, &density);
-        }
+        stabilize(setup, active, domain, active.field, &density, &total)?;
+        // Without a study in time, these help to find the stationary flow.
+        add_momentum_storage(&mut setup.problem, region, active.field, &density);
     }
     read_initial(setup, active, initial)?;
+    if let Some(turbulence) = &flow.turbulence {
+        let eddy = setup.piecewise(&eddies);
+        setup.define("nu_t", eddy.clone())?;
+        setup.output("eddy_viscosity", vec![eddy]);
+        setup.turbulence = Some(TurbulenceStart {
+            turbulence: *turbulence,
+            walls: Vec::new(),
+            viscosities,
+        });
+    }
     let contacts = match solid {
         Some(solid) => find_contacts(setup, active, solid)?,
         None => Vec::new(),
     };
+    if let Some(entry) = active
+        .section
+        .get("turbulent")
+        .filter(|_| !contacts.is_empty())
+    {
+        return Err(entry.error("cannot be combined with a [solid] in the flow so far"));
+    }
     if let Some(solid) = solid {
         for &(boundary, domain) in &contacts {
             let viscosity = setup.property(domain, "viscosity")?;
@@ -1447,7 +1557,15 @@ fn add_flow(
             return Err(ModelError::new(section.line, message));
         }
         let mut values = None;
-        if let Some(entry) = section.get("wall") {
+        if let (Some(turbulence), Some(entry)) = (&flow.turbulence, section.get("wall")) {
+            entry.switch()?;
+            any = true;
+            if let Some(entry) = section.get("velocity") {
+                return Err(entry.error("cannot be combined with \"wall\""));
+            }
+            let walls = boundaries(entry, &target)?;
+            add_turbulent_walls(setup, active, flow.pressure, turbulence, section, walls)?;
+        } else if let Some(entry) = section.get("wall") {
             entry.switch()?;
             values = Some((entry, vec![Some(Expr::constant(0.0)); dimension]));
         }
@@ -1459,7 +1577,13 @@ fn add_flow(
         }
         if let Some((entry, values)) = values {
             any = true;
-            prescribe(setup, active, section, boundaries(entry, &target)?, &values)?;
+            let targets = boundaries(entry, &target)?;
+            prescribe(setup, active, section, targets, &values)?;
+            if let Some(turbulence) = &flow.turbulence
+                && values.iter().all(Option::is_some)
+            {
+                add_turbulent_inlet(setup, active, turbulence, section, targets)?;
+            }
         }
         any |= read_forces(setup, active, section, &target, deformation)?;
         if !any {
@@ -1468,6 +1592,70 @@ fn add_flow(
         }
     }
     Ok(())
+}
+
+fn add_turbulent_walls(
+    setup: &mut Setup<'_>,
+    active: &Active<'_>,
+    pressure: Field,
+    turbulence: &Turbulence,
+    section: &Section,
+    walls: &[BoundaryId],
+) -> Result<(), ModelError> {
+    for &wall in walls {
+        setup.sides(section, wall, &active.domains)?;
+        // Materials can differ along the wall.
+        for (boundary, domain) in domain_sides(setup, wall, &active.domains) {
+            let density = setup.property(domain, "density")?;
+            let viscosity = setup.property(domain, "viscosity")? / &density;
+            turbulence.add_wall(
+                &mut setup.problem,
+                Region::Side(boundary, domain),
+                (active.field, pressure),
+                &density,
+                &viscosity,
+            );
+        }
+    }
+    if let Some(start) = &mut setup.turbulence {
+        start.walls.extend(walls);
+    }
+    Ok(())
+}
+
+/// Prescribes the turbulence in the fluid that enters.
+fn add_turbulent_inlet(
+    setup: &mut Setup<'_>,
+    active: &Active<'_>,
+    turbulence: &Turbulence,
+    section: &Section,
+    inlets: &[BoundaryId],
+) -> Result<(), ModelError> {
+    let ratio = match section.get("turbulence") {
+        Some(entry) => entry.formula(&setup.given)?,
+        None => INCOMING_TURBULENCE.into(),
+    };
+    for &inlet in inlets {
+        for (boundary, domain) in domain_sides(setup, inlet, &active.domains) {
+            let density = setup.property(domain, "density")?;
+            let value = &ratio * setup.property(domain, "viscosity")? / &density;
+            let side = Region::Side(boundary, domain);
+            turbulence.add_inlet(&mut setup.problem, side, active.field, &density, &value);
+        }
+    }
+    Ok(())
+}
+
+/// The domains among those given that touch a boundary.
+fn domain_sides(
+    setup: &Setup<'_>,
+    boundary: BoundaryId,
+    domains: &[DomainId],
+) -> Vec<(BoundaryId, DomainId)> {
+    let touching = domains
+        .iter()
+        .filter(|&&domain| touches(setup, boundary, domain));
+    touching.map(|&domain| (boundary, domain)).collect()
 }
 
 /// Reads density, velocity and pressure of a gas as conserved quantities.

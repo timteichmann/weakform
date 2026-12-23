@@ -160,6 +160,8 @@ pub struct State {
     pub time: f64,
     /// The time since the previous step, or 1 without one.
     pub time_step: f64,
+    /// Whether the state gradually approaches a stationary one, see [`delayed`](crate::delayed).
+    pub is_approaching: bool,
 }
 
 /// A coupled system of partial differential equations on a mesh.
@@ -402,6 +404,7 @@ impl Problem {
             rates: vec![0.0; self.dof_count()],
             time: 0.0,
             time_step: 1.0,
+            is_approaching: false,
         }
     }
 
@@ -431,6 +434,29 @@ impl Problem {
                 function.evaluate(position, state.time);
         }
         Ok(())
+    }
+
+    /// Sets one component of a field to the values of a function at its nodes.
+    ///
+    /// The function receives the index and the position of the node. For linear
+    /// elements, nodes are the vertices of the mesh.
+    ///
+    /// # Panics
+    /// If the field uses edge elements.
+    pub fn set_values(
+        &self,
+        state: &mut State,
+        field: Field,
+        component: usize,
+        function: impl Fn(usize, Point) -> f64,
+    ) {
+        assert!(component < field.components);
+        let data = self.data(field);
+        assert!(data.element != Element::Edge);
+        for node in 0..data.element.node_count(&self.mesh) {
+            let position = data.element.node_position(&self.mesh, node);
+            state.values[data.offset + node * data.stride + component] = function(node, position);
+        }
     }
 
     /// Writes the prescribed values into `state` and returns which entries are fixed.

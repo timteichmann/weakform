@@ -883,6 +883,43 @@ fn a_field_heats_only_the_domain_with_heat() {
     check(&results, "heat", 10.0 * power, 1e-6);
 }
 
+/// Compares the pressure loss with the friction law of Prandtl.
+#[test]
+fn turbulent_flow_through_a_pipe() {
+    let results = solve(
+        "
+        [geometry]
+        axisymmetric
+        rectangle = 0, 0, 0.5, 100
+        [mesh]
+        divisions = 6, 50
+        [material.fluid]
+        density = 1
+        viscosity = 1e-5
+        [flow]
+        turbulent
+        stabilized
+        [flow.y_min]
+        velocity = 0, 1
+        turbulence = 100
+        [flow.y_max]
+        pressure = 0
+        [flow.x_max]
+        wall
+        [results]
+        first = at(0.1, 70): p
+        second = at(0.1, 90): p",
+    );
+    let friction = (results[0].1 - results[1].1) / 20.0 * 2.0;
+    // The solution of 1/sqrt(f) = 2 log10(Re sqrt(f)) - 0.8 for Re = 1e5.
+    check(
+        &[("friction".to_owned(), friction)],
+        "friction",
+        0.017993,
+        0.08,
+    );
+}
+
 #[test]
 fn mistakes_in_sketches_are_errors() {
     let model = |sketch: &str| {

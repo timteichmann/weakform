@@ -3,7 +3,7 @@
 use weakform_symbolic::{Expr, Graph, Part, Symbol};
 
 use crate::solve::{RateFormula, System};
-use crate::{Error, Problem, SolveOptions, State};
+use crate::{Error, Field, Problem, SolveOptions, SolveReport, State};
 
 #[derive(Clone, Copy, Debug)]
 pub struct TransientOptions {
@@ -141,6 +141,88 @@ impl Problem {
         }
     }
 
+    /// Solves the stationary system by following how the state develops in time.
+    ///
+    /// This finds solutions that are too far from `state` for [`Problem::solve`]. The
+    /// equations must contain the rates of the unknowns. The steps are not accurate
+    /// in time and grow as fast as the solver allows.
+    pub fn solve_gradually(
+        &self,
+        state: &mut State,
+        options: &SolveOptions,
+    ) -> Result<SolveReport, Error> {
+        const LARGEST_STEP_COUNT: usize = 300;
+        /// Changes in a step below which the stationary solution should be close.
+        const SMALL_CHANGE: f64 = 0.02;
+        let coarse = SolveOptions {
+            tolerance: options.tolerance.max(1e-6),
+            max_iterations: options.max_iterations.min(12),
+            ..*options
+        };
+        let mut system = System::new(self)?;
+        let mut report = SolveReport {
+            newton_iterations: 0,
+            linear_iterations: 0,
+            residual: f64::INFINITY,
+        };
+        let mut step = 1.0;
+        let mut last_error = None;
+        let dynamic = self.dynamic_fields();
+        for _ in 0..LARGEST_STEP_COUNT {
+            let mut next = state.clone();
+            next.time_step = step;
+            next.is_approaching = true;
+            let rates = self.rate_formula(std::slice::from_ref(state), step);
+            let outcome = match self.newton(&mut system, &mut next, &rates, &coarse) {
+                Ok(outcome) => outcome,
+                Err(error @ (Error::NotConverged { .. } | Error::Singular)) => {
+                    step /= 8.0;
+                    if step < 1e-30 {
+                        return Err(error);
+                    }
+                    last_error = Some(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            report.newton_iterations += outcome.newton_iterations;
+            report.linear_iterations += outcome.linear_iterations;
+            let changes = next.values.iter().zip(&state.values).map(|(a, b)| a - b);
+            let changes = self.field_sizes(&changes.collect::<Vec<f64>>());
+            let sizes = self.field_sizes(&next.values);
+            let is_close = dynamic
+                .iter()
+                .all(|&field| changes[field] <= SMALL_CHANGE * sizes[field]);
+            next.rates.fill(0.0);
+            next.time_step = state.time_step;
+            next.is_approaching = false;
+            *state = next;
+            step *= match outcome.newton_iterations {
+                0..=4 => 4.0,
+                5..=7 => 2.0,
+                _ => 1.0,
+            };
+            if is_close {
+                let mut last = state.clone();
+                match self.solve(&mut last, options) {
+                    Ok(outcome) => {
+                        *state = last;
+                        report.newton_iterations += outcome.newton_iterations;
+                        report.linear_iterations += outcome.linear_iterations;
+                        report.residual = outcome.residual;
+                        return Ok(report);
+                    }
+                    Err(error) => last_error = Some(error),
+                }
+            }
+        }
+        Err(last_error.unwrap_or(Error::NotConverged {
+            iterations: report.newton_iterations,
+            field: String::new(),
+            residual: f64::INFINITY,
+        }))
+    }
+
     /// Root mean square of the values of each field.
     fn field_sizes(&self, values: &[f64]) -> Vec<f64> {
         self.fields
@@ -265,4 +347,14 @@ pub fn time() -> Expr {
 /// It serves to write equations for the change in a step rather than for a rate.
 pub fn time_step() -> Expr {
     Expr::symbol(Symbol::TimeStep)
+}
+
+/// The value of a field, or its previous value in [`Problem::solve_gradually`].
+///
+/// There, steps can be longer than the time in which something grows by itself. With
+/// this value in the term that describes the growth, such steps are possible. The
+/// solution is not affected, since nothing changes any more in the end.
+pub fn delayed(field: Field, component: usize) -> Expr {
+    let change = time_step() * field.rate(component);
+    field.value(component) - Expr::symbol(Symbol::Approach) * change
 }

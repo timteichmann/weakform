@@ -10,6 +10,7 @@ use crate::ModelError;
 use crate::document::{Document, Entry, Section};
 use crate::formula::{Names, split_list};
 use crate::geometry::build_mesh;
+use crate::physics::TurbulenceStart;
 
 /// Properties that materials may have.
 const PROPERTIES: [&str; 13] = [
@@ -51,6 +52,8 @@ pub(crate) struct Setup<'a> {
     /// How much faster a flow transports something through a cell than diffusion
     /// spreads it, with the section and domain, where nothing stabilizes it.
     pub transport_ratios: Vec<(String, DomainId, Expr)>,
+    /// What the turbulence needs before the solution starts.
+    pub turbulence: Option<TurbulenceStart>,
 }
 
 /// Names of the coordinates.
@@ -151,6 +154,7 @@ impl<'a> Setup<'a> {
             outputs: Vec::new(),
             axis,
             transport_ratios: Vec::new(),
+            turbulence: None,
         };
         setup.check_materials()?;
         Ok(setup)

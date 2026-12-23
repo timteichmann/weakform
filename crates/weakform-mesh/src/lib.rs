@@ -6,6 +6,7 @@ use weakform_geometry::vector::{add, cross, dot, norm, scale, sub};
 
 mod delaunay2;
 mod delaunay3;
+mod distance;
 mod generate;
 mod join;
 mod optimize;
@@ -16,6 +17,7 @@ mod sketch;
 mod surface;
 mod volume;
 
+pub use distance::NearestFacet;
 pub use generate::{box_mesh, interval_mesh, rectangle_mesh};
 pub use optimize::quality;
 pub use sketch::mesh_sketch;

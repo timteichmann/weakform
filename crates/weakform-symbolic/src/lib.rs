@@ -49,6 +49,8 @@ pub enum Symbol {
     Time,
     /// The time since the previous step.
     TimeStep,
+    /// 1 during a gradual approach to a stationary solution and 0 otherwise.
+    Approach,
     /// 1 in the domain with this index and 0 elsewhere.
     Domain(usize),
 }

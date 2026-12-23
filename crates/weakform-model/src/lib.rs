@@ -14,7 +14,7 @@ use std::f64::consts::FRAC_PI_2;
 use std::path::Path;
 
 use weakform_fem::{
-    DomainId, EigenOptions, Field, LinearSolver, Oscillation, Output, Problem, Region,
+    DomainId, EigenOptions, Error, Field, LinearSolver, Oscillation, Output, Problem, Region,
     SolveOptions, State, TransientOptions, write_vtu,
 };
 
@@ -23,7 +23,7 @@ use weakform_symbolic::Expr;
 pub use document::ModelError;
 use document::{Document, Section};
 use formula::Names;
-use physics::{Initial, StudyKind, add_physics};
+use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
 pub use results::OscillatingResult;
 use results::{Quantity, read_results};
 use setup::{Setup, check_name};
@@ -35,6 +35,9 @@ pub struct Simulation {
     solver: SolveOptions,
     kind: Kind,
     transport_ratios: Vec<(String, DomainId, Expr)>,
+    turbulence: Option<TurbulenceStart>,
+    /// Whether the flow can be followed in time to find a stationary one.
+    has_flow: bool,
     outputs: Vec<Output>,
     results: Vec<Quantity>,
     output_file: Option<String>,
@@ -140,6 +143,8 @@ impl Simulation {
             solver,
             kind,
             transport_ratios: std::mem::take(&mut setup.transport_ratios),
+            turbulence: setup.turbulence.take(),
+            has_flow: document.section("flow").is_some(),
             results,
             output_file: None,
             output_interval: None,
@@ -254,6 +259,12 @@ impl Simulation {
                 .interpolate(&mut state, *field, *component, value)
                 .map_err(|e| failed(&e))?;
         }
+        if let Some(turbulence) = &self.turbulence {
+            turbulence.set_distances(&self.problem, &mut state);
+            turbulence
+                .initialize(&self.problem, &mut state)
+                .map_err(|e| failed(&e))?;
+        }
         if let Kind::Harmonic(frequency) = self.kind {
             let oscillation = self.problem.solve_harmonic(frequency);
             let oscillation = oscillation.map_err(|e| failed(&e))?;
@@ -273,11 +284,19 @@ impl Simulation {
         let Kind::Transient(options) = &self.kind else {
             if let Some(start) = start.filter(|start| self.problem.fits(start)) {
                 state = start.clone();
+                if let Some(turbulence) = &self.turbulence {
+                    turbulence.set_distances(&self.problem, &mut state);
+                }
             }
-            let report = self
-                .problem
-                .solve(&mut state, &self.solver)
-                .map_err(|e| failed(&e))?;
+            let first = state.clone();
+            let report = match self.problem.solve(&mut state, &self.solver) {
+                Err(Error::NotConverged { .. } | Error::Singular) if self.has_flow => {
+                    state = first;
+                    self.problem.solve_gradually(&mut state, &self.solver)
+                }
+                report => report,
+            }
+            .map_err(|e| failed(&e))?;
             let report = Report {
                 steps: 0,
                 newton_iterations: report.newton_iterations,

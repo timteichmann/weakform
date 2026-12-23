@@ -39,6 +39,7 @@ impl Oscillation {
             rates: combine(-self.angular_frequency * sin, -self.angular_frequency * cos),
             time: 0.0,
             time_step: 1.0,
+            is_approaching: false,
         }
     }
 }

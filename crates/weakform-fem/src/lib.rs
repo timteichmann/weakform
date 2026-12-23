@@ -23,5 +23,5 @@ pub use harmonic::{Oscillation, imaginary_unit};
 pub use output::{Output, write_mesh_vtu, write_vtu};
 pub use problem::{Coordinates, Field, Problem, Region, State, cell_size};
 pub use solve::{LinearSolver, SolveOptions, SolveReport};
-pub use transient::{TransientOptions, TransientReport, time, time_step};
+pub use transient::{TransientOptions, TransientReport, delayed, time, time_step};
 pub use weakform_mesh::{BoundaryId, DomainId};

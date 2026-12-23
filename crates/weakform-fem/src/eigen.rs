@@ -244,6 +244,7 @@ impl Problem {
                             rates: vec![0.0; size],
                             time: state.time,
                             time_step: state.time_step,
+                            is_approaching: false,
                         },
                     })
                     .collect();

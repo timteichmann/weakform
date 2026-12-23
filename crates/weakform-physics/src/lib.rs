@@ -17,6 +17,7 @@ mod moving;
 mod operators;
 mod plasticity;
 mod sound;
+mod turbulence;
 
 pub use compressible::{
     Gas, add_compressible_boundary, add_compressible_flow, add_compressible_storage,
@@ -48,3 +49,4 @@ pub use moving::{MovingMesh, add_flow_contact};
 pub use operators::{Tensor, add_flux, add_tensor_flux, divergence, gradient, trace};
 pub use plasticity::Plasticity;
 pub use sound::{add_sound, add_sound_absorption, add_sound_contact, add_sound_source};
+pub use turbulence::Turbulence;
