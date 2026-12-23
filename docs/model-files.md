@@ -342,6 +342,36 @@ the solid can carry, and no solution beyond it.
 Materials that depend on the direction cannot be used with `large_deformation`,
 `plasticity` or `[porous]` so far.
 
+### Plates and beams
+
+Parts that are thin compared to their length are better described by their middle:
+`[plate]` in two dimensions, where the sketch is the plate seen from above, and `[beam]`
+in one. Unknowns: deflection `w` and the slopes `rx`, `ry` of the cross-section.
+Derived: moments `Mxx`, `Mxy`, `Myy` per length and shear forces `Qx`, `Qy`, or `M`
+and `Q` in beams, and `bending_stress`, the equivalent stress at both surfaces. Moments
+are positive where the plate curves towards positive `w`. Shear deformation is
+included, so thick plates are possible as well.
+
+| Entry | Where | Meaning |
+|---|---|---|
+| `thickness` | `[plate]` or domain | |
+| `width`, `height` | `[beam]` or domain | Rectangular cross-section |
+| `area`, `second_moment` | `[beam]` or domain | Any other one; `height` adds stresses |
+| `load` | `[plate]`, `[beam]` or domain | Force per area, or per length of a beam |
+| `tension` | `[plate]`, `[beam]` or domain | Force per length, or of a beam, that pulls it straight |
+| `temperature_difference` | `[plate]`, `[beam]` or domain | Upper minus lower surface, with the `expansion` of the material |
+| `shear_factor` | `[plate]`, `[beam]` | 5/6 by default |
+| `clamped` | boundary | Neither deflection nor rotation |
+| `supported` | boundary | No deflection, free to rotate |
+| `deflection`, `rotation = 0, free` | boundary | Prescribed values |
+| `force`, `moment` | boundary | Per length of an edge, or at the end of a beam |
+
+`inertia` and studies with `modes` or a `frequency` work as for solids. An elastic
+foundation is a load that depends on the deflection: `load = -1e6*w`. A `[solid]` with
+`out_of_plane = stress` in the same model describes how the plate stretches; its stress
+then acts as tension, or as compression that makes the plate softer until it buckles.
+The opposite effect, stretching by a large deflection, is not included.
+
 ### Thin films
 
 Foils, coatings and traces on circuit boards are too thin for a mesh. A film adds what

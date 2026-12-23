@@ -41,8 +41,8 @@ pub struct Mode {
 const BLOCK: usize = 4;
 /// Largest number of basis vectors in addition to four per eigenvalue.
 const EXTRA: usize = 120;
-/// How far the shift is from the requested value, relative to the ratio of the
-/// diagonals. It avoids an equation that has no solution.
+/// How far the shift is from the requested value, relative to the smallest ratio of
+/// the diagonals. It avoids an equation that has no solution.
 const OFFSET: f64 = 1e-8;
 
 /// Applies the inverse of `K - shift M`, followed by `M`.
@@ -134,12 +134,14 @@ impl Problem {
         let (stiffness, mass, fixed) = self.linearize(state, &options.fields)?;
         let size = self.dof_count();
         let free = fixed.iter().filter(|&&fixed| !fixed).count();
-        // Typical size of the eigenvalues that the mesh can represent.
+        // The smallest eigenvalue is below all these ratios. The largest one may be much
+        // larger, for example with stiff supports.
         let ratios = (0..size).filter(|&i| !fixed[i] && mass.get(i, i) > 0.0);
         let ratio = ratios
             .map(|i| stiffness.get(i, i).abs() / mass.get(i, i))
-            .fold(0.0, f64::max);
-        if free == 0 || ratio == 0.0 {
+            .filter(|&ratio| ratio > 0.0)
+            .fold(f64::INFINITY, f64::min);
+        if free == 0 || ratio.is_infinite() {
             return Err(Error::Eigenvalues(
                 "the equations have no terms with time derivatives".to_owned(),
             ));

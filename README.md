@@ -15,6 +15,7 @@ Early development. Implemented so far:
   - Heat conduction, convection and radiation, also between surfaces that see each other
   - Linear elasticity, thermal expansion and vibrations
   - Large deformations of rubber-like solids, natural frequencies and buckling
+  - Bending and vibration of plates and beams
   - Composites, wood and other materials that depend on the direction
   - Piezoelectric sensors, actuators and resonators
   - Metals that yield and harden, and the stresses that remain afterwards

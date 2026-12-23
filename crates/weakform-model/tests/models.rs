@@ -3548,3 +3548,72 @@ fn parts_of_boundaries_have_names() {
         );
     }
 }
+
+#[test]
+fn thin_plates_bend_without_locking() {
+    let (e, nu) = (2e11, 0.3);
+    for (thickness, load) in [(1e-3, 1.0), (0.2, 1e7)] {
+        let results = solve(&format!(
+            "[geometry]\n[sketch]\nrim = circle 0, 0, 1\nd = domain rim\n[mesh]\nsize = 0.2\n\
+             [material.steel]\nyoungs_modulus = {e}\npoisson_ratio = {nu}\n\
+             [plate]\nthickness = {thickness}\nload = {load}\n[plate.rim]\nclamped\n\
+             [results]\nw = max: w\nr = reaction(rim): w"
+        ));
+        let stiffness = e * f64::powi(thickness, 3) / 12.0 / (1.0 - nu * nu);
+        let shear = e / 2.0 / (1.0 + nu) * 5.0 / 6.0 * thickness;
+        let exact = load / 64.0 / stiffness + load / 4.0 / shear;
+        check(&results, "w", exact, 3e-3);
+        check(&results, "r", -load * std::f64::consts::PI, 1e-3);
+    }
+    let square = |rest: &str| {
+        format!(
+            "[geometry]\nrectangle = 0, 0, 1, 1\n[mesh]\ndivisions = 16, 16\n\
+             [material.steel]\nyoungs_modulus = {e}\npoisson_ratio = {nu}\ndensity = 7800\n\
+             [plate]\nthickness = 0.005\n{rest}\n[plate.rim]\n\
+             boundaries = x_min, x_max, y_min, y_max\nsupported\n"
+        )
+    };
+    let stiffness = e * 0.005f64.powi(3) / 12.0 / (1.0 - nu * nu);
+    let results = solve(&format!("{}[results]\nw = max: w", square("load = 100")));
+    check(&results, "w", 0.00406235 * 100.0 / stiffness, 1e-3);
+
+    let mut simulation = Simulation::new(
+        &format!("{}[study]\nmodes = 3", square("")),
+        Path::new(""),
+        &[],
+    )
+    .unwrap();
+    let (modes, _) = simulation.run(None, |_| ()).unwrap();
+    for (mode, waves) in modes.iter().zip([2.0, 5.0, 5.0]) {
+        let pi = std::f64::consts::PI;
+        let expected = waves * pi / 2.0 * (stiffness / (7800.0 * 0.005)).sqrt();
+        assert!((mode.frequency.unwrap() / expected - 1.0).abs() < 2e-3);
+    }
+}
+
+#[test]
+fn beams_bend_and_buckle() {
+    let beam = |rest: &str| {
+        solve(&format!(
+            "[geometry]\ninterval = 0, 2\n[mesh]\ndivisions = 20\n\
+             [material.steel]\nyoungs_modulus = 2e11\npoisson_ratio = 0.3\n\
+             expansion = 1e-5\n[beam]\nwidth = 0.02\nheight = 0.05\n{rest}\n\
+             [results]\ntop = max: w\nlow = min: w\nend = average(x_min): M"
+        ))
+    };
+    let bending = 2e11 * 0.02 * 0.05f64.powi(3) / 12.0;
+    let shear = 5.0 / 6.0 * 2e11 / 2.6 * 0.02 * 0.05;
+    let results = beam("[beam.x_min]\nclamped\n[beam.x_max]\nforce = 100");
+    check(&results, "top", 800.0 / 3.0 / bending + 200.0 / shear, 1e-4);
+    check(&results, "end", 200.0, 1e-3);
+    let results = beam("[beam.x_min]\nclamped\n[beam.x_max]\nmoment = -100");
+    check(&results, "low", -200.0 / bending, 1e-6);
+    let results = beam("temperature_difference = 30\n[beam.x_min]\nclamped");
+    check(&results, "low", -1e-5 * 30.0 / 0.05 * 2.0, 1e-6);
+    // Half of the critical force doubles the deflection.
+    let critical = std::f64::consts::PI.powi(2) * bending / 4.0;
+    let ends = "[beam.x_min]\nsupported\n[beam.x_max]\nsupported";
+    let results = beam(&format!("load = 50\ntension = {}\n{ends}", -critical / 2.0));
+    let without = 5.0 * 50.0 * 16.0 / 384.0 / bending;
+    check(&results, "top", 2.0 * without, 1e-2);
+}

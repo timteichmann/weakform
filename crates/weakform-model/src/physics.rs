@@ -20,6 +20,7 @@ use crate::global::{add_globals, create_globals};
 use crate::moving_mesh::{add_moving_mesh, check_moving_mesh, convert_names, create_moving_mesh};
 use crate::periodic::{add_periodic_boundaries, total_area};
 use crate::phases::{add_phases, create_phases};
+use crate::plate::{add_plate, create_plate};
 use crate::plot::extent;
 use crate::porous::{add_porous, biot_coefficient, create_porous};
 use crate::radiation::add_surface_radiation;
@@ -202,6 +203,7 @@ pub(crate) fn add_physics(
             setup.define_unknown(&format!("u{axis}"), solid.field, i)?;
         }
     }
+    let plate = create_plate(setup)?;
     let electric = create_electric(setup)?;
     let magnetic = create_magnetic(setup, study)?;
     let mut waves = create_waves(setup, study)?;
@@ -229,8 +231,13 @@ pub(crate) fn add_physics(
             .flatten()
             .map(|part| part.field);
         setup.vibrating = vibrating.collect();
-        if setup.vibrating.len() + usize::from(waves.is_some()) != 1 {
-            let message = "natural frequencies need one of [solid], [sound] and [waves]";
+        if let Some(plate) = &plate {
+            // A solid only provides its tension.
+            let parts = [&plate.deflection, &plate.rotation, &plate.shear];
+            setup.vibrating = parts.map(|part| part.field).to_vec();
+        } else if setup.vibrating.len() + usize::from(waves.is_some()) != 1 {
+            let message =
+                "natural frequencies need one of [solid], [plate], [beam], [sound] and [waves]";
             return Err(ModelError::general(message));
         }
     }
@@ -238,7 +245,7 @@ pub(crate) fn add_physics(
     if setup.unknowns.is_empty() && !has_others {
         let message = "the model needs at least one of the sections [heat], [solid], \
                        [sound], [electric], [magnetic], [waves], [flow], [porous], \
-                       [phases], [species], [gas], [equation.NAME] and [global.NAME]";
+                       [phases], [species], [gas], [plate], [beam], [equation.NAME] and [global.NAME]";
         return Err(ModelError::general(message));
     }
 
@@ -424,6 +431,14 @@ pub(crate) fn add_physics(
         solid: solid.as_ref().zip(body.as_ref()),
     };
     add_films(setup, &fields, has_rates)?;
+    if let Some(plate) = &plate {
+        if !setup.shapes.is_empty() {
+            let line = plate.deflection.section.line;
+            let message = "plates cannot be combined with changing shapes so far";
+            return Err(ModelError::new(line, message));
+        }
+        add_plate(setup, plate, fields.solid, study, &mut initial)?;
+    }
     add_surface_radiation(setup, heat.as_ref(), study)?;
     add_globals(setup, &globals, has_rates, &mut initial)?;
     // Now all fields have their nodes.
@@ -1029,7 +1044,7 @@ pub(crate) struct Body {
     pub motion: Option<Motion>,
     /// Electric displacement that stresses cause.
     charges: Vec<(DomainId, [Expr; 3])>,
-    materials: Vec<Stiff>,
+    pub materials: Vec<Stiff>,
     deformation: Option<Deformation>,
 }
 
@@ -1457,7 +1472,7 @@ fn add_yielding(
 }
 
 /// How a quantity with inertia changes in the study, if it does.
-fn create_motion(
+pub(crate) fn create_motion(
     setup: &mut Setup<'_>,
     active: &Active<'_>,
     rate_name: &str,

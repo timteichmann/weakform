@@ -21,6 +21,7 @@ mod moving;
 mod operators;
 mod phase_field;
 mod plasticity;
+mod plate;
 mod porous;
 mod sound;
 mod species;
@@ -64,6 +65,7 @@ pub use operators::{
 };
 pub use phase_field::PhaseField;
 pub use plasticity::Plasticity;
+pub use plate::{Plate, PlateForces, PlateStiffness};
 pub use porous::{add_consolidation, add_porous_flow, add_seepage_contact, seepage_velocity};
 pub use sound::{add_sound, add_sound_absorption, add_sound_contact, add_sound_source};
 pub use species::{FARADAY, GAS_CONSTANT, diffusive_flux, migration_flux};

@@ -17,6 +17,7 @@ mod optimization;
 mod periodic;
 mod phases;
 mod physics;
+mod plate;
 mod plot;
 mod porous;
 mod radiation;
