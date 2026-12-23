@@ -51,6 +51,11 @@ pub enum MeshError {
         face: String,
         reason: String,
     },
+    /// Two curves of a sketch cross at a point.
+    Crossing {
+        curves: [String; 2],
+        point: [f64; 2],
+    },
     /// Refinement does not end, for instance at very sharp angles.
     NoTermination,
     /// The mesh does not enclose a volume although all faces were meshed.
@@ -63,6 +68,13 @@ impl std::fmt::Display for MeshError {
             MeshError::InvalidOptions => write!(f, "mesh sizes must be positive numbers"),
             MeshError::InvalidSolid(message) => write!(f, "invalid solid: {message}"),
             MeshError::Face { face, reason } => write!(f, "cannot mesh {face}: {reason}"),
+            MeshError::Crossing {
+                curves: [a, b],
+                point: [x, y],
+            } => write!(
+                f,
+                "the curves \"{a}\" and \"{b}\" cross near ({x:.4e}, {y:.4e})"
+            ),
             MeshError::NoTermination => write!(
                 f,
                 "mesh refinement does not end; \

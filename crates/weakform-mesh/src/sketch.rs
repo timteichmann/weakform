@@ -13,6 +13,45 @@ use crate::{Mesh, MeshError, MeshOptions, Point};
 /// Domains of the mesh are the domains of the sketch, and boundaries are its edges.
 pub fn mesh_sketch(sketch: &Sketch, options: &MeshOptions) -> Result<Mesh, MeshError> {
     options.validate()?;
+    // Curves that cross are the most likely reason of any failure.
+    try_mesh_sketch(sketch, options).map_err(|error| find_crossing(sketch).unwrap_or(error))
+}
+
+/// Finds two curves that cross away from their ends.
+fn find_crossing(sketch: &Sketch) -> Option<MeshError> {
+    const PARTS: usize = 64;
+    let edges = &sketch.geometry().edges;
+    let paths: Vec<Vec<Point>> = edges
+        .iter()
+        .map(|edge| {
+            let points = (0..=PARTS).map(|i| edge.curve.point(i as f64 / PARTS as f64));
+            points.collect()
+        })
+        .collect();
+    let flat = |p: Point| [p[0], p[1]];
+    let is_crossed = |[a, b]: [Point; 2], [c, d]: [Point; 2]| {
+        let side = |a, b, c| orient2(flat(a), flat(b), flat(c));
+        side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
+    };
+    for (i, first) in paths.iter().enumerate() {
+        for (j, second) in paths[..i].iter().enumerate() {
+            for a in first.windows(2) {
+                for b in second.windows(2) {
+                    if is_crossed([a[0], a[1]], [b[0], b[1]]) {
+                        let names = sketch.edge_names();
+                        return Some(MeshError::Crossing {
+                            curves: [names[j].clone(), names[i].clone()],
+                            point: flat(scale(add(a[0], a[1]), 0.5)),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn try_mesh_sketch(sketch: &Sketch, options: &MeshOptions) -> Result<Mesh, MeshError> {
     let geometry = sketch.geometry();
     let mut surface = SurfaceMesh::new(geometry, sketch.repeated(), options)?;
     surface.improve_boundary_triangles()?;
@@ -125,6 +164,22 @@ fn smooth(mesh: &mut Mesh) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossing_curves_are_named() {
+        let mut sketch = Sketch::default();
+        let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let sides = sketch.polygon(&square, &["south", "east", "north", "west"]);
+        let hole = sketch.circle("hole", [0.9, 0.5], 0.2);
+        sketch.domain("plate", &[&sides, &[hole]]);
+        match mesh_sketch(&sketch, &MeshOptions::with_size(0.1)) {
+            Err(MeshError::Crossing { curves, point }) => {
+                assert_eq!(curves, ["east", "hole"]);
+                assert!((point[0] - 1.0).abs() < 0.03, "{point:?}");
+            }
+            other => panic!("{:?}", other.map(|mesh| mesh.cell_count())),
+        }
+    }
 
     #[test]
     fn thin_regions_between_two_edges_remain() {
