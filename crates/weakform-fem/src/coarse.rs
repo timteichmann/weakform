@@ -48,11 +48,19 @@ impl Problem {
                     dofs: Vec::new(),
                     modes: vec![Vec::new(); mode_count(field.components)],
                 };
-                for &node in part
-                    .iter()
-                    .filter(|&&n| n < field.element.node_count(&self.mesh))
-                {
-                    let arm: Point = std::array::from_fn(|a| positions[node][a] - center[a]);
+                let own = field.element.node_count(&self.mesh);
+                let nodes = part.iter().filter(|&&n| n < own);
+                let copies = |place: usize| {
+                    let copies = field.copies.iter().enumerate();
+                    copies
+                        .filter(move |(_, original)| **original == place)
+                        .map(move |(i, _)| own + i)
+                };
+                let nodes = nodes.flat_map(|&n| {
+                    std::iter::once((n, n)).chain(copies(n).map(move |copy| (n, copy)))
+                });
+                for (place, node) in nodes {
+                    let arm: Point = std::array::from_fn(|a| positions[place][a] - center[a]);
                     for component in 0..field.components {
                         let dof = field.offset + node * field.components + component;
                         if fixed[dof] {

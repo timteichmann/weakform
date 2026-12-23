@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::io::{self, Write};
 
-use weakform_mesh::Mesh;
+use weakform_mesh::{DomainId, Mesh};
 use weakform_symbolic::Expr;
 
 use crate::basis::Element;
-use crate::{Field, Problem, Region, State};
+use crate::{Error, Field, Problem, Region, State};
 
 /// An additional quantity to write, with one expression per component.
 pub struct Output {
@@ -22,8 +23,9 @@ const QUADRATIC_TYPES: [i64; 4] = [1, 21, 22, 24];
 
 /// Writes all fields and the given derived quantities as a VTK XML file (`.vtu`).
 ///
-/// Cells are written as quadratic ones if any field is quadratic or cells are curved. Fields that
-/// are not continuous are averaged at the vertices.
+/// Cells are written as quadratic ones if any field is quadratic or cells are
+/// curved. Every domain has its own points, since quantities may jump between
+/// them. Within a domain, those that are not continuous are averaged.
 pub fn write_vtu(
     writer: &mut dyn Write,
     problem: &Problem,
@@ -42,22 +44,36 @@ pub fn write_vtu(
         (Element::Linear, LINEAR_TYPES)
     };
     let nodes_per_cell = element.local_count(mesh.dimension());
-    let node_count = element.node_count(mesh);
     let cell_count = mesh.cell_count();
+    // The points of each domain, given by their nodes, and the point of each
+    // node of each cell.
+    let domain_count = mesh.domain_names().len();
+    let mut points: Vec<(usize, usize)> = Vec::new();
+    let mut known = vec![HashMap::new(); domain_count];
+    let mut connectivity = Vec::with_capacity(cell_count * nodes_per_cell);
+    for cell in 0..cell_count {
+        let domain = mesh.cell_domain(cell).0;
+        for local in 0..nodes_per_cell {
+            let node = element.node(mesh, cell, local);
+            let point = *known[domain].entry(node).or_insert_with(|| {
+                points.push((domain, node));
+                points.len() - 1
+            });
+            connectivity.push(point as i64);
+        }
+    }
+    let node_count = points.len();
     writeln!(writer, "{HEADER}")?;
     writeln!(
         writer,
         r#"<Piece NumberOfPoints="{node_count}" NumberOfCells="{cell_count}">"#
     )?;
     writeln!(writer, "<Points>")?;
-    write_array(writer, "Points", 3, node_count, |node, component| {
-        element.node_position(mesh, node)[component]
+    write_array(writer, "Points", 3, node_count, |point, component| {
+        element.node_position(mesh, points[point].1)[component]
     })?;
     writeln!(writer, "</Points>\n<Cells>")?;
-    let connectivity = (0..cell_count).flat_map(|cell| {
-        (0..nodes_per_cell).map(move |local| element.node(mesh, cell, local) as i64)
-    });
-    write_integers(writer, "Int64", "connectivity", connectivity)?;
+    write_integers(writer, "Int64", "connectivity", connectivity.into_iter())?;
     let offsets = (1..=cell_count).map(|cell| (cell * nodes_per_cell) as i64);
     write_integers(writer, "Int64", "offsets", offsets)?;
     let types = (0..cell_count).map(|_| types[mesh.dimension()]);
@@ -66,8 +82,15 @@ pub fn write_vtu(
     let mut write = |name: &str, components: &[Expr]| -> io::Result<()> {
         let mut values = components
             .iter()
-            .map(|expr| problem.nodal_average(state, Region::Volume, expr))
-            .collect::<Result<Vec<_>, _>>()
+            .map(|expr| {
+                let mut parts = Vec::with_capacity(domain_count);
+                for domain in (0..domain_count).map(DomainId) {
+                    parts.push(problem.nodal_average(state, Region::Domain(domain), expr)?);
+                }
+                let values = points.iter().map(|&(domain, node)| parts[domain][node]);
+                Ok(values.collect::<Vec<f64>>())
+            })
+            .collect::<Result<Vec<_>, Error>>()
             .map_err(io::Error::other)?;
         if values.len() == 2 {
             // Programs that read the file expect vectors to have three components.

@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
 use weakform_mesh::{BoundaryId, DomainId, Mesh, Point};
 use weakform_symbolic::{Expr, FieldId, Graph, Part, Program, Slot, Symbol};
 
@@ -12,7 +14,8 @@ pub enum Region {
     /// The cells of one domain.
     Domain(DomainId),
     /// The facets of a boundary or interface. At an interface, fields are taken
-    /// from the cell that its normal points out of.
+    /// from the cell that its normal points out of, and [`Field::neighbor`] gives
+    /// access to the other one.
     Boundary(BoundaryId),
     /// The facets of a boundary or interface that touch a domain, seen from
     /// that domain.
@@ -27,9 +30,13 @@ pub enum Region {
 }
 
 impl Region {
-    /// Whether the region consists of facets with a cell on both sides.
-    pub(crate) fn has_neighbors(self) -> bool {
+    /// Whether the region consists of facets inside of domains.
+    pub(crate) fn is_inner(self) -> bool {
         matches!(self, Region::InnerFacets | Region::InnerFacetsOf(_))
+    }
+
+    pub(crate) fn is_facets(self) -> bool {
+        !matches!(self, Region::Volume | Region::Domain(_))
     }
 }
 
@@ -113,6 +120,11 @@ impl Field {
         Expr::symbol(Symbol::Neighbor(self.derivative_slot(component, axis)))
     }
 
+    /// The time derivative of a component on the other side of an inner facet.
+    pub fn neighbor_rate(self, component: usize) -> Expr {
+        Expr::symbol(Symbol::Neighbor(self.slot(component, Part::Rate)))
+    }
+
     /// The value of a component on the other side of an inner facet.
     pub fn neighbor(self, component: usize) -> Expr {
         Expr::symbol(Symbol::Neighbor(self.value_slot(component)))
@@ -131,6 +143,13 @@ pub(crate) struct FieldData {
     pub domains: Option<Vec<DomainId>>,
     /// Whether rates may jump, so that they are taken from the last step alone.
     pub is_sudden: bool,
+    /// Boundaries across which the field may jump.
+    pub gaps: Vec<BoundaryId>,
+    /// Nodes in addition to those of the mesh, one on each further side of a gap,
+    /// given by the node at the same place.
+    pub copies: Vec<usize>,
+    /// The nodes of cells that use copies.
+    pub moved: HashMap<usize, Vec<usize>>,
 }
 
 pub(crate) struct Term {
@@ -260,6 +279,9 @@ impl Problem {
             stride,
             domains: None,
             is_sudden: false,
+            gaps: Vec::new(),
+            copies: Vec::new(),
+            moved: HashMap::new(),
         });
         Field {
             id: FieldId(self.fields.len() - 1),
@@ -287,9 +309,125 @@ impl Problem {
         self.fields[field.id.0].domains = Some(domains.to_vec());
     }
 
+    /// Lets a continuous field jump across some interfaces, whose sides get their
+    /// own values.
+    ///
+    /// Without further terms, the sides do not know of each other. Terms on the
+    /// interface can connect them with [`Field::neighbor`].
+    ///
+    /// # Panics
+    /// If the field is not continuous.
+    pub fn separate(&mut self, field: Field, boundaries: &[BoundaryId]) {
+        let data = &self.fields[field.id.0];
+        assert!(data.element.is_nodal(), "the field may already jump");
+        let mut gaps = data.gaps.clone();
+        gaps.extend(boundaries.iter().filter(|id| !data.gaps.contains(id)));
+        let (copies, moved) = self.divide_nodes(data.element, &gaps);
+        let data = &mut self.fields[field.id.0];
+        (data.gaps, data.copies, data.moved) = (gaps, copies, moved);
+        let mut offset = 0;
+        for index in 0..self.fields.len() {
+            self.fields[index].offset = offset;
+            offset = self.dof_range(&self.fields[index]).end;
+        }
+    }
+
+    /// Creates copies of nodes for all sides of gaps, see [`FieldData`].
+    ///
+    /// Around the end of a gap inside of the mesh, cells stay connected.
+    fn divide_nodes(
+        &self,
+        element: Element,
+        gaps: &[BoundaryId],
+    ) -> (Vec<usize>, HashMap<usize, Vec<usize>>) {
+        let (mesh, dimension) = (&self.mesh, self.dimension());
+        let mut closed: HashSet<(usize, usize)> = HashSet::new();
+        // Cells around the nodes on gaps, with their local number of the node.
+        let mut around: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        for facet in mesh.boundary_facets() {
+            if gaps.contains(&facet.boundary) {
+                closed.extend(mesh.facet_sides(facet));
+                for local in element.facet_nodes(dimension, facet.facet) {
+                    around
+                        .entry(element.node(mesh, facet.cell, local))
+                        .or_default();
+                }
+            }
+        }
+        for cell in 0..mesh.cell_count() {
+            for local in 0..element.local_count(dimension) {
+                if let Some(cells) = around.get_mut(&element.node(mesh, cell, local)) {
+                    cells.push((cell, local));
+                }
+            }
+        }
+        let count = element.node_count(mesh);
+        let mut copies = Vec::new();
+        let mut moved: HashMap<usize, Vec<usize>> = HashMap::new();
+        let facet_nodes: Vec<Vec<usize>> = (0..=dimension)
+            .map(|facet| element.facet_nodes(dimension, facet))
+            .collect();
+        for (node, mut left) in around {
+            let mut is_first = true;
+            while let Some(start) = left.pop() {
+                // All cells that can be reached without crossing a gap.
+                let mut group = vec![start];
+                let mut next = 0;
+                while next < group.len() {
+                    let (cell, local) = group[next];
+                    next += 1;
+                    for (facet, nodes) in facet_nodes.iter().enumerate() {
+                        if !nodes.contains(&local) || closed.contains(&(cell, facet)) {
+                            continue;
+                        }
+                        let neighbor = mesh.neighbor(cell, facet);
+                        let index = left.iter().position(|(other, _)| Some(*other) == neighbor);
+                        if let Some(index) = index {
+                            group.push(left.swap_remove(index));
+                        }
+                    }
+                }
+                if is_first {
+                    is_first = false;
+                    continue;
+                }
+                for (cell, local) in group {
+                    let nodes = moved.entry(cell).or_insert_with(|| {
+                        let locals = 0..element.local_count(dimension);
+                        locals
+                            .map(|local| element.node(mesh, cell, local))
+                            .collect()
+                    });
+                    nodes[local] = count + copies.len();
+                }
+                copies.push(node);
+            }
+        }
+        (copies, moved)
+    }
+
+    pub(crate) fn node(&self, field: &FieldData, cell: usize, local: usize) -> usize {
+        match field.moved.get(&cell) {
+            Some(nodes) => nodes[local],
+            None => field.element.node(&self.mesh, cell, local),
+        }
+    }
+
+    pub(crate) fn node_count(&self, field: &FieldData) -> usize {
+        field.element.node_count(&self.mesh) + field.copies.len()
+    }
+
+    fn node_position(&self, field: &FieldData, node: usize) -> Point {
+        let own = field.element.node_count(&self.mesh);
+        let node = node
+            .checked_sub(own)
+            .map_or(node, |copy| field.copies[copy]);
+        field.element.node_position(&self.mesh, node)
+    }
+
     /// Whether each node of a field belongs to a domain in which the field exists.
     fn active_nodes(&self, field: &FieldData) -> Vec<bool> {
-        let count = field.element.node_count(&self.mesh);
+        let count = self.node_count(field);
         let Some(domains) = &field.domains else {
             return vec![true; count];
         };
@@ -297,7 +435,7 @@ impl Problem {
         for cell in 0..self.mesh.cell_count() {
             if domains.contains(&self.mesh.cell_domain(cell)) {
                 for local in 0..field.element.local_count(self.dimension()) {
-                    active[field.element.node(&self.mesh, cell, local)] = true;
+                    active[self.node(field, cell, local)] = true;
                 }
             }
         }
@@ -384,7 +522,7 @@ impl Problem {
 
     /// The range of degrees of freedom that belong to a field.
     pub(crate) fn dof_range(&self, field: &FieldData) -> std::ops::Range<usize> {
-        let count = field.element.node_count(&self.mesh) * field.stride;
+        let count = self.node_count(field) * field.stride;
         field.offset..field.offset + count
     }
 
@@ -395,7 +533,7 @@ impl Problem {
     /// Adds the degrees of freedom of a field in a cell, components varying fastest.
     pub(crate) fn cell_dofs(&self, field: &FieldData, cell: usize, dofs: &mut Vec<usize>) {
         for local in 0..field.element.local_count(self.dimension()) {
-            let node = field.element.node(&self.mesh, cell, local);
+            let node = self.node(field, cell, local);
             let first = field.offset + node * field.stride;
             dofs.extend(first..first + field.stride);
         }
@@ -432,8 +570,8 @@ impl Problem {
         let data = self.data(field);
         assert!(data.element != Element::Edge);
         let function = PointFunction::new(value)?;
-        for node in 0..data.element.node_count(&self.mesh) {
-            let position = data.element.node_position(&self.mesh, node);
+        for node in 0..self.node_count(data) {
+            let position = self.node_position(data, node);
             state.values[data.offset + node * data.stride + component] =
                 function.evaluate(position, state.time);
         }
@@ -457,8 +595,8 @@ impl Problem {
         assert!(component < field.components);
         let data = self.data(field);
         assert!(data.element != Element::Edge);
-        for node in 0..data.element.node_count(&self.mesh) {
-            let position = data.element.node_position(&self.mesh, node);
+        for node in 0..self.node_count(data) {
+            let position = self.node_position(data, node);
             state.values[data.offset + node * data.stride + component] = function(node, position);
         }
     }
@@ -479,7 +617,7 @@ impl Problem {
                     let function = PointFunction::new(value)?;
                     for node in self.boundary_nodes(data, *boundary) {
                         let dof = data.offset + node * data.stride + component;
-                        let position = data.element.node_position(&self.mesh, node);
+                        let position = self.node_position(data, node);
                         fixed[dof] = true;
                         state.values[dof] = function.evaluate(position, time);
                     }
@@ -517,7 +655,7 @@ impl Problem {
                 } => {
                     let data = self.data(*field);
                     let distance = |node: &usize| {
-                        let p = data.element.node_position(&self.mesh, *node);
+                        let p = self.node_position(data, *node);
                         (0..3).map(|i| (p[i] - position[i]).powi(2)).sum::<f64>()
                     };
                     let active = self.active_nodes(data);
@@ -526,7 +664,7 @@ impl Problem {
                         .min_by(|a, b| distance(a).total_cmp(&distance(b)))
                         .expect("a field exists somewhere");
                     let dof = data.offset + node * data.stride + component;
-                    let position = data.element.node_position(&self.mesh, node);
+                    let position = self.node_position(data, node);
                     fixed[dof] = true;
                     state.values[dof] = PointFunction::new(value)?.evaluate(position, time);
                 }
@@ -556,7 +694,7 @@ impl Problem {
                     .element
                     .facet_nodes(self.dimension(), facet.facet)
                     .into_iter()
-                    .map(|local| field.element.node(&self.mesh, facet.cell, local))
+                    .map(|local| self.node(field, facet.cell, local))
             })
             .collect();
         nodes.sort_unstable();

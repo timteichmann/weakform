@@ -1,7 +1,7 @@
 //! Evaluation and assembly of integrals over the mesh.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::thread;
 
 use weakform_linalg::{CsrMatrix, thread_count};
@@ -27,6 +27,12 @@ pub(crate) struct Kernel {
     tests: Vec<Slot>,
     /// Index into `tests` and trial function of each Jacobian coefficient.
     jacobian: Vec<(usize, Trial)>,
+}
+
+/// Whether a program uses fields on the other side of facets.
+fn uses_neighbors(program: &Program) -> bool {
+    let is_neighbor = |symbol: &Symbol| matches!(symbol, Symbol::Neighbor(_));
+    program.symbols().iter().any(is_neighbor)
 }
 
 /// Affine map from the reference tetrahedron to a cell, or the linear part of a
@@ -391,13 +397,25 @@ impl Problem {
         }));
     }
 
+    /// Whether the region consists of facets with a cell on both sides.
+    fn has_neighbors(&self, region: Region) -> bool {
+        let boundary = match region {
+            Region::Volume | Region::Domain(_) => return false,
+            Region::InnerFacets | Region::InnerFacetsOf(_) => return true,
+            Region::Boundary(boundary) | Region::Side(boundary, _) => boundary,
+        };
+        let mut facets = self.mesh.boundary_facets().iter();
+        facets.all(|f| f.boundary != boundary || self.mesh.neighbor(f.cell, f.facet).is_some())
+    }
+
     /// Checks that all symbols of a program are defined in a region.
     fn check_symbols(&self, program: &Program, region: Region) -> Result<(), Error> {
-        let on_facet = !matches!(region, Region::Volume | Region::Domain(_));
+        let on_facet = region.is_facets();
+        let has_neighbors = !uses_neighbors(program) || self.has_neighbors(region);
         for symbol in program.symbols() {
             let valid = match symbol {
                 Symbol::Normal(_) => on_facet,
-                Symbol::Neighbor(_) if !region.has_neighbors() => false,
+                Symbol::Neighbor(_) if !has_neighbors => false,
                 Symbol::Field(slot) | Symbol::Neighbor(slot) => self
                     .fields
                     .get(slot.field.0)
@@ -475,26 +493,57 @@ impl Problem {
 
     /// Creates a zero matrix with an entry for every coupling in the kernels.
     pub(crate) fn create_matrix(&self, kernels: &[Kernel]) -> CsrMatrix {
-        // Row field, column field, and whether the column belongs to a neighbor.
-        let couplings: HashSet<(usize, usize, bool)> = kernels
-            .iter()
-            .flat_map(|kernel| {
-                kernel.jacobian.iter().map(|&(test, trial)| {
-                    let row = kernel.tests[test].field.0;
-                    (row, trial.slot.field.0, trial.neighbor)
-                })
+        // Row and column field, separately for columns that belong to a neighbor.
+        let mut couplings: HashSet<(usize, usize)> = HashSet::new();
+        let mut outer_couplings: HashSet<(usize, usize)> = HashSet::new();
+        let mut inner_regions = Vec::new();
+        // Facets of boundaries across which fields are connected.
+        let mut crossings: HashMap<(usize, usize), usize> = HashMap::new();
+        for kernel in kernels {
+            let mut has_neighbors = false;
+            for &(test, trial) in &kernel.jacobian {
+                let pair = (kernel.tests[test].field.0, trial.slot.field.0);
+                if trial.neighbor {
+                    has_neighbors = true;
+                    outer_couplings.insert(pair);
+                } else {
+                    couplings.insert(pair);
+                }
+            }
+            match kernel.region {
+                _ if !has_neighbors => {}
+                Region::InnerFacets | Region::InnerFacetsOf(_) => inner_regions.push(kernel.region),
+                region => {
+                    for piece in self.pieces(region, true) {
+                        if let (Some(facet), Some(neighbor)) = (piece.facet, piece.neighbor) {
+                            crossings.insert((piece.cell, facet), neighbor);
+                        }
+                    }
+                }
+            }
+        }
+        let connected = |cell: usize, facet: usize| {
+            let known = crossings.get(&(cell, facet)).copied();
+            known.or_else(|| {
+                let neighbor = self.mesh.neighbor(cell, facet)?;
+                let domains = [cell, neighbor].map(|cell| self.mesh.cell_domain(cell));
+                let is_inside = |region: &Region| match region {
+                    Region::InnerFacetsOf(domain) => domains == [*domain; 2],
+                    _ => true,
+                };
+                inner_regions.iter().any(is_inside).then_some(neighbor)
             })
-            .collect();
+        };
         let size = self.dof_count();
         let mut row_starts = Vec::with_capacity(size + 1);
         row_starts.push(0);
         let mut columns: Vec<u32> = Vec::new();
         let mut dofs = Vec::new();
         for (row_field, data) in self.fields.iter().enumerate() {
-            let mut node_cells = vec![Vec::new(); data.element.node_count(&self.mesh)];
+            let mut node_cells = vec![Vec::new(); self.node_count(data)];
             for cell in 0..self.mesh.cell_count() {
                 for local in 0..data.element.local_count(self.dimension()) {
-                    node_cells[data.element.node(&self.mesh, cell, local)].push(cell);
+                    node_cells[self.node(data, cell, local)].push(cell);
                 }
             }
             for cells in &node_cells {
@@ -504,13 +553,13 @@ impl Problem {
                     for (column_field, column_data) in self.fields.iter().enumerate() {
                         // The diagonal block is always present to hold constraint rows.
                         if row_field == column_field
-                            || couplings.contains(&(row_field, column_field, false))
+                            || couplings.contains(&(row_field, column_field))
                         {
                             self.cell_dofs(column_data, cell, &mut dofs);
                         }
-                        if couplings.contains(&(row_field, column_field, true)) {
+                        if outer_couplings.contains(&(row_field, column_field)) {
                             for facet in 0..=self.dimension() {
-                                if let Some(neighbor) = self.mesh.neighbor(cell, facet) {
+                                if let Some(neighbor) = connected(cell, facet) {
                                     self.cell_dofs(column_data, neighbor, &mut dofs);
                                 }
                             }
@@ -537,8 +586,12 @@ impl Problem {
         2 * largest.unwrap_or(1) + self.extra_degree
     }
 
-    /// Cells or facets of a region.
-    fn pieces(&self, region: Region) -> Vec<Piece> {
+    /// Cells or facets of a region, optionally with the cells beyond a boundary.
+    fn pieces(&self, region: Region, with_neighbors: bool) -> Vec<Piece> {
+        let beyond = |cell: usize, facet: usize| {
+            let neighbor = self.mesh.neighbor(cell, facet);
+            neighbor.filter(|_| with_neighbors)
+        };
         let cells = 0..self.mesh.cell_count();
         let whole = |cell| Piece {
             cell,
@@ -559,7 +612,7 @@ impl Problem {
                 .map(|facet| Piece {
                     cell: facet.cell,
                     facet: Some(facet.facet),
-                    neighbor: None,
+                    neighbor: beyond(facet.cell, facet.facet),
                 })
                 .collect(),
             Region::Side(boundary, domain) => self
@@ -572,7 +625,7 @@ impl Problem {
                 .map(|(cell, facet)| Piece {
                     cell,
                     facet: Some(facet),
-                    neighbor: None,
+                    neighbor: beyond(cell, facet),
                 })
                 .collect(),
             Region::InnerFacets => cells.flat_map(|cell| self.inner_facets(cell)).collect(),
@@ -626,13 +679,18 @@ impl Problem {
     fn visit_points(
         &self,
         piece: Piece,
+        is_boundary: bool,
         rules: &Rules,
         side: &mut Side,
         neighbor: &mut Option<Side>,
         mut visit: impl FnMut(f64, &Location, &Side, Option<&Side>),
     ) {
         let dimension = self.dimension();
-        let cell_size = side.shape.size();
+        let mut cell_size = side.shape.size();
+        if let Some(neighbor) = neighbor.as_ref().filter(|_| is_boundary) {
+            // Both sides of an interface have to agree.
+            cell_size = cell_size.min(neighbor.shape.size());
+        }
         let points = match side.shape.bends {
             None => &rules.straight,
             Some(_) => &rules.curved,
@@ -698,8 +756,10 @@ impl Problem {
             outputs,
         } = scratch;
         outputs.resize(kernel.tests.len() + kernel.jacobian.len(), 0.0);
+        let is_boundary = matches!(kernel.region, Region::Boundary(_) | Region::Side(..));
         self.visit_points(
             piece,
+            is_boundary,
             &job.points,
             &mut side,
             &mut neighbor,
@@ -794,7 +854,7 @@ impl Problem {
                     .map(|&piece| self.contribution(&job, piece, &mut scratch))
                     .collect()
             };
-            let pieces = self.pieces(kernel.region);
+            let pieces = self.pieces(kernel.region, uses_neighbors(&kernel.program));
             for batch in pieces.chunks(BATCH * threads) {
                 let results: Vec<Vec<Contribution>> = if batch.len() < BATCH / 4 {
                     vec![process(batch)]
@@ -878,11 +938,13 @@ impl Problem {
         let points = self.rules(region, degree, 2 * degree + self.dimension());
         let (mut inputs, mut registers) = (Vec::new(), Vec::new());
         let mut total = 0.0;
-        for piece in self.pieces(region) {
+        let is_boundary = matches!(region, Region::Boundary(_) | Region::Side(..));
+        for piece in self.pieces(region, uses_neighbors(&program)) {
             let mut side = self.side(piece.cell);
             let mut neighbor = piece.neighbor.map(|cell| self.side(cell));
             self.visit_points(
                 piece,
+                is_boundary,
                 &points,
                 &mut side,
                 &mut neighbor,
@@ -938,7 +1000,7 @@ impl Problem {
         let count = Element::Quadratic.node_count(&self.mesh);
         let (mut sums, mut weights) = (vec![0.0; count], vec![0.0; count]);
         let (mut inputs, mut registers) = (Vec::new(), Vec::new());
-        for Piece { cell, .. } in self.pieces(region) {
+        for Piece { cell, .. } in self.pieces(region, false) {
             let mut side = self.side(cell);
             let size = side.shape.straight.determinant;
             for (local, (point, tables)) in points.iter().enumerate() {

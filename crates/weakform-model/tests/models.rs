@@ -1256,3 +1256,220 @@ fn equations_of_the_user() {
     check(&results, "start", 23.0 / 7.0, 1e-9);
     check(&results, "contact", 11.0 / 7.0, 1e-9);
 }
+
+#[test]
+fn a_gap_closes_before_two_bars_push_each_other() {
+    let model = |push: f64| {
+        format!(
+            "
+            [geometry]
+            interval = 0, 2
+            [domains]
+            a = 0, 1
+            b = 1, 2
+            [mesh]
+            divisions = 10
+            [material.soft]
+            domains = a
+            youngs_modulus = 1e9
+            poisson_ratio = 0
+            conductivity = 2
+            [material.hard]
+            domains = b
+            youngs_modulus = 3e9
+            poisson_ratio = 0
+            conductivity = 1
+            [solid]
+            [solid.x_min]
+            displacement = {push}
+            [solid.x_max]
+            fixed
+            [solid.a/b]
+            contact
+            gap = 1e-3
+            [heat]
+            [heat.x_min]
+            temperature = 100
+            [heat.x_max]
+            temperature = 0
+            [heat.a/b]
+            contact_conductance = 1 + 2e-6*contact_pressure
+            [results]
+            force = reaction(x_min): ux
+            pressure = integral(a/b): contact_pressure
+            contact = at(0.999999999): ux
+            other = at(1.000000001): ux
+            heat = reaction(x_min): T
+            "
+        )
+    };
+    let results = solve(&model(0.5e-3));
+    assert!(results[0].1.abs() < 1e-3 && results[1].1.abs() < 1e-3);
+    check(&results, "contact", 0.5e-3, 1e-9);
+    check(&results, "heat", 100.0 / 2.5, 1e-9);
+    let results = solve(&model(3e-3));
+    // What is left of the push after closing the gap shortens both bars.
+    let force = 2e-3 / (1e-9 + 1.0 / 3e9);
+    check(&results, "force", force, 1e-9);
+    check(&results, "pressure", force, 1e-9);
+    check(&results, "contact", 3e-3 - force / 1e9, 1e-7);
+    check(&results, "other", force / 3e9, 1e-7);
+    let resistance = 0.5 + 1.0 + 1.0 / (1.0 + 2e-6 * force);
+    check(&results, "heat", 100.0 / resistance, 1e-9);
+}
+
+#[test]
+fn a_ring_is_shrunk_onto_a_shaft() {
+    let results = solve(
+        "
+        [parameters]
+        interference = 2e-5
+        [geometry]
+        [sketch]
+        o = point 0, 0
+        a = point 0.02, 0
+        b = point 0.04, 0
+        c = point 0, 0.04
+        d = point 0, 0.02
+        shaft_bottom = line o, a
+        ring_bottom = line a, b
+        outside = arc o, b, c
+        ring_left = line c, d
+        shaft_left = line d, o
+        fit = arc o, a, d
+        shaft = domain shaft_bottom, fit, shaft_left
+        ring = domain ring_bottom, outside, ring_left, fit
+        [mesh]
+        size = 0.003
+        [material.steel]
+        domains = shaft
+        youngs_modulus = 210e9
+        poisson_ratio = 0.3
+        [material.aluminium]
+        domains = ring
+        youngs_modulus = 70e9
+        poisson_ratio = 0.33
+        [solid]
+        out_of_plane = stress
+        [solid.bottom]
+        boundaries = shaft_bottom, ring_bottom
+        displacement = free, 0
+        [solid.left]
+        boundaries = shaft_left, ring_left
+        displacement = 0, free
+        [solid.fit]
+        contact
+        gap = -interference
+        [results]
+        pressure = average(fit): contact_pressure
+        shaft_stress = at(0.005, 0.005): sxx
+        hoop = at(0.03, 0): syy
+        ",
+    );
+    // The solution of Lamé.
+    let (a, b): (f64, f64) = (0.02, 0.04);
+    let ratio = (b * b + a * a) / (b * b - a * a);
+    let pressure = 2e-5 / (a * ((ratio + 0.33) / 70e9 + 0.7 / 210e9));
+    check(&results, "pressure", pressure, 1e-3);
+    check(&results, "shaft_stress", -pressure, 1e-3);
+    let r: f64 = 0.03;
+    let hoop = pressure * a * a / (b * b - a * a) * (1.0 + b * b / (r * r));
+    check(&results, "hoop", hoop, 1e-2);
+}
+
+#[test]
+fn friction_holds_a_block_until_the_pull_is_too_strong() {
+    let solve_block = |pull: &str, contact: &str, study: &str| {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 1
+            [domains]
+            base = 0, 0, 1, 0.5
+            block = 0, 0.5, 1, 1
+            [mesh]
+            divisions = 4, 4
+            [material.any]
+            youngs_modulus = 1e9
+            poisson_ratio = 0
+            [solid]
+            [solid.y_min]
+            fixed
+            {contact}
+            [solid.y_max]
+            displacement = {pull}, -1e-3
+            {study}
+            [results]
+            shear = reaction(y_max): ux
+            normal = reaction(y_max): uy
+            "
+        ));
+        [results[0].1, results[1].1]
+    };
+    let contact = "[solid.base/block]\ncontact\nfriction = 0.3";
+    // A weak pull changes nothing compared to a single piece.
+    let [glued, _] = solve_block("2e-5", "", "");
+    let [held, _] = solve_block("2e-5", contact, "");
+    assert!((held / glued - 1.0).abs() < 1e-3, "{held} {glued}");
+    let [shear, normal] = solve_block("5e-3", contact, "");
+    assert!((shear / normal + 0.3).abs() < 1e-6, "{shear} {normal}");
+    // Without friction, the block moves freely.
+    let [shear, _] = solve_block("5e-3", "[solid.base/block]\ncontact", "");
+    assert!(shear.abs() < 1e-3);
+    // On the way back, friction acts in the other direction.
+    let pull = "5e-3*min(t, 2 - t)";
+    let forth = solve_block(pull, contact, "[study]\nend = 1\nstep = 0.1");
+    let back = solve_block(pull, contact, "[study]\nend = 2\nstep = 0.1");
+    assert!((forth[0] / forth[1] + 0.3).abs() < 1e-6, "{forth:?}");
+    assert!((back[0] / back[1] - 0.3).abs() < 1e-6, "{back:?}");
+}
+
+#[test]
+fn a_current_heats_a_poor_contact() {
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 2
+        [domains]
+        a = 0, 1
+        b = 1, 2
+        [mesh]
+        divisions = 4
+        [material.metal]
+        electrical_conductivity = 100
+        conductivity = 10
+        diffusivity = 2
+        [electric]
+        kind = currents
+        [electric.x_min]
+        potential = 1
+        [electric.x_max]
+        potential = 0
+        [electric.a/b]
+        contact_conductance = 50
+        [heat]
+        [heat.x_min]
+        temperature = 0
+        [heat.x_max]
+        temperature = 0
+        [species]
+        names = c
+        [species.x_min]
+        concentration = 3
+        [species.x_max]
+        concentration = 0
+        [species.a/b]
+        membrane = 0.5
+        [results]
+        current = reaction(x_min): V
+        heat_1 = reaction(x_min): T
+        heat_2 = reaction(x_max): T
+        amount = reaction(x_min): c
+        ",
+    );
+    // Three resistances in series: 1/100, 1/50 and 1/100.
+    check(&results, "current", 25.0, 1e-9);
+    check(&results, "heat_1", -12.5, 1e-9);
+    check(&results, "heat_2", -12.5, 1e-9);
+    check(&results, "amount", 3.0 / 3.0, 1e-9);
+}

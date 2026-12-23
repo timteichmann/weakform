@@ -6,6 +6,7 @@
 //! unless they state otherwise.
 
 mod compressible;
+mod contact;
 mod elasticity;
 mod electric;
 mod flow;
@@ -25,6 +26,7 @@ pub use compressible::{
     Gas, add_compressible_boundary, add_compressible_flow, add_compressible_storage,
     add_no_slip_wall, add_viscous_flow,
 };
+pub use contact::{Contact, add_contact_heating, add_exchange, add_support};
 pub use elasticity::{
     Elasticity, OutOfPlane, add_elasticity, add_force, add_inertia, add_mass, thermal_strain,
     von_mises,

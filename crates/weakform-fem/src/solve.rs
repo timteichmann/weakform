@@ -303,7 +303,7 @@ impl Problem {
             LinearSolver::Iterative => false,
             LinearSolver::Automatic => {
                 let is_simple = self.fields.iter().all(|f| f.element.is_nodal())
-                    && self.terms.iter().all(|t| !t.region.has_neighbors())
+                    && self.terms.iter().all(|t| !t.region.is_inner())
                     && (0..matrix.size()).all(|row| matrix.get(row, row) != 0.0);
                 self.dimension() < 3 || matrix.size() < DIRECT_LIMIT || !is_simple
             }

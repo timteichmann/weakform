@@ -349,6 +349,13 @@ pub fn time_step() -> Expr {
     Expr::symbol(Symbol::TimeStep)
 }
 
+/// The number 1 in [`Problem::solve_gradually`] until the solution is found, else 0.
+///
+/// Terms with this factor can guide the way to a solution without affecting it.
+pub fn approaching() -> Expr {
+    Expr::symbol(Symbol::Approach)
+}
+
 /// The value of a field, or its previous value in [`Problem::solve_gradually`].
 ///
 /// There, steps can be longer than the time in which something grows by itself. With
@@ -356,5 +363,5 @@ pub fn time_step() -> Expr {
 /// solution is not affected, since nothing changes any more in the end.
 pub fn delayed(field: Field, component: usize) -> Expr {
     let change = time_step() * field.rate(component);
-    field.value(component) - Expr::symbol(Symbol::Approach) * change
+    field.value(component) - approaching() * change
 }

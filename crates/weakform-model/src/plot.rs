@@ -690,7 +690,7 @@ fn flat(corners: [Sample; 3], sides: [Side; 3]) -> Triangle {
 }
 
 /// The size of a mesh along each axis.
-fn extent(mesh: &Mesh) -> [f64; 3] {
+pub(crate) fn extent(mesh: &Mesh) -> [f64; 3] {
     let vertices = mesh.vertices();
     std::array::from_fn(|axis| {
         let values = vertices.iter().map(|v| v[axis]);

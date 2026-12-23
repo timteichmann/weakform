@@ -10,9 +10,11 @@ use weakform_physics::*;
 use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
+use crate::contact::{Interface, Stiff, add_barrier, read_contact};
 use crate::document::{Entry, Section};
 use crate::equation::{add_equations, create_equations};
 use crate::formula::Names;
+use crate::plot::extent;
 use crate::porous::{add_porous, biot_coefficient, create_porous};
 use crate::setup::{Setup, Target, components, magnitude};
 use crate::species::{Drift, add_species, create_species};
@@ -222,8 +224,17 @@ pub(crate) fn add_physics(
 
     let mut initial = Vec::new();
     // Physics whose results others depend on come first.
+    let body = match &solid {
+        Some(solid) => {
+            let porous = porous.as_ref();
+            let heat = heat.as_ref();
+            Some(add_solid(setup, solid, heat, porous, study, &mut initial)?)
+        }
+        None => None,
+    };
+    let mut contacts = Vec::new();
     if let Some(electric) = &electric {
-        add_electric(setup, electric, study, &mut initial)?;
+        contacts = add_electric(setup, electric, study, &mut initial)?;
     }
     let mut heating = Vec::new();
     if let Some(magnetic) = &magnetic {
@@ -266,7 +277,7 @@ pub(crate) fn add_physics(
         add_heat(
             setup,
             heat,
-            electric.as_ref(),
+            electric.as_ref().map(|electric| (electric, &contacts[..])),
             &heating,
             &fluids,
             has_rates,
@@ -288,21 +299,19 @@ pub(crate) fn add_physics(
             &mut initial,
         )?;
     }
-    let motion = match &solid {
-        Some(solid) => {
-            let porous = porous.as_ref();
-            add_solid(setup, solid, heat.as_ref(), porous, study, &mut initial)?
-        }
-        None => None,
-    };
     if let Some(sound) = &sound {
-        let solid = solid.as_ref().zip(motion);
+        let solid = solid
+            .as_ref()
+            .zip(body.as_ref().and_then(|body| body.motion));
         add_sound_waves(setup, sound, solid, study, &mut initial)?;
     }
     if let Some(flow) = &flow {
         add_flow(setup, flow, solid.as_ref(), &mut initial)?;
     }
     add_equations(setup, &equations, has_rates, &mut initial)?;
+    if let (Some(solid), Some(body)) = (&solid, &body) {
+        load_solid(setup, solid, body, study)?;
+    }
     Ok(initial)
 }
 
@@ -651,7 +660,7 @@ pub(crate) fn stabilize(
 fn add_heat(
     setup: &mut Setup<'_>,
     heat: &Active<'_>,
-    electric: Option<&Electric<'_>>,
+    electric: Option<(&Electric<'_>, &[(Interface, Expr)])>,
     induction: &[(DomainId, Expr)],
     fluids: &Fluids,
     has_rates: bool,
@@ -693,7 +702,7 @@ fn add_heat(
             add_advection(&mut setup.problem, region, velocity, temperature, &capacity);
             stabilize(setup, heat, domain, velocity, &capacity, &conductivity)?;
         }
-        if let Some(electric) = electric
+        if let Some((electric, _)) = electric
             && electric.is_conducting
             && electric.potential.domains.contains(&domain)
         {
@@ -703,6 +712,21 @@ fn add_heat(
         }
         for (_, power) in induction.iter().filter(|(id, _)| *id == domain) {
             add_heat_source(&mut setup.problem, region, temperature, power);
+        }
+    }
+    if let Some((electric, contacts)) = electric {
+        for ((boundary, sides), conductance) in contacts {
+            if sides.iter().all(|side| heat.domains.contains(side)) {
+                let (problem, potential) = (&mut setup.problem, electric.potential.field);
+                add_contact_heating(
+                    problem,
+                    *boundary,
+                    *sides,
+                    conductance,
+                    potential,
+                    temperature,
+                );
+            }
         }
     }
     let flux = setup.piecewise_vector(&fluxes);
@@ -727,6 +751,13 @@ fn add_heat(
             any = true;
             let value = Some(entry.formula(&setup.given)?);
             prescribe(setup, heat, section, boundaries(entry, &target)?, &[value])?;
+        }
+        if let Some(entry) = section.get("contact_conductance") {
+            any = true;
+            let (_, names) = setup.load_regions(section, &target, &heat.domains)?;
+            let conductance = entry.formula(&names)?;
+            let quantity = (temperature, &heat.domains[..]);
+            add_barrier(setup, entry, &target, quantity, &conductance)?;
         }
         let entries = ["source", "flux", "convection", "radiation"].map(|key| section.get(key));
         if entries.iter().any(Option::is_some) {
@@ -765,11 +796,18 @@ fn add_heat(
             }
         }
         if !any {
-            let known = "temperature, flux, convection, radiation and source";
+            let known = "temperature, flux, convection, radiation, source and contact_conductance";
             return Err(no_condition(section, known));
         }
     }
     Ok(())
+}
+
+/// How the material of a solid behaves.
+struct Body {
+    motion: Option<Motion>,
+    materials: Vec<Stiff>,
+    deformation: Option<Deformation>,
 }
 
 fn add_solid(
@@ -779,7 +817,7 @@ fn add_solid(
     porous: Option<&Active<'_>>,
     study: StudyKind,
     initial: &mut Vec<Initial>,
-) -> Result<Option<Motion>, ModelError> {
+) -> Result<Body, ModelError> {
     let displacement = solid.field;
     let dimension = setup.problem.dimension();
     let out_of_plane = match solid.section.get("out_of_plane") {
@@ -826,9 +864,11 @@ fn add_solid(
     };
     let mut stresses: Vec<(DomainId, Vec<Expr>)> = Vec::new();
     let mut equivalent = Vec::new();
+    let mut materials: Vec<Stiff> = Vec::new();
     for &domain in &solid.domains {
         let region = Region::Domain(domain);
         let youngs_modulus = setup.property(domain, "youngs_modulus")?;
+        let stiffness = youngs_modulus.clone();
         let poisson_ratio = setup.property(domain, "poisson_ratio")?;
         let mut free_strain = Expr::constant(0.0);
         if let Some(heat) = heat.filter(|heat| heat.domains.contains(&domain))
@@ -865,6 +905,7 @@ fn add_solid(
             }
         };
         add_elasticity(&mut setup.problem, region, displacement, &stress);
+        materials.push((domain, stress.clone(), stiffness));
         if let Some(deformation) = &deformation {
             stress = deformation.true_stress(&stress);
         }
@@ -888,15 +929,36 @@ fn add_solid(
     }
     let equivalent = setup.piecewise(&equivalent);
     setup.define("von_mises", equivalent.clone())?;
+    let pressure = sum((0..dimension).flat_map(|i| {
+        let row = &stress[3 * i..3 * i + dimension];
+        let row = row.iter().enumerate();
+        row.map(move |(j, s)| -Expr::normal(i) * s * Expr::normal(j))
+    }));
+    setup.define_on_boundaries("contact_pressure", pressure);
     setup.output("stress", stress);
     setup.output("von_mises_stress", vec![equivalent]);
     read_initial(setup, solid, initial)?;
+    Ok(Body {
+        motion,
+        materials,
+        deformation,
+    })
+}
 
+/// Reads what acts on a solid, which may depend on the results of all other physics.
+fn load_solid(
+    setup: &mut Setup<'_>,
+    solid: &Active<'_>,
+    body: &Body,
+    study: StudyKind,
+) -> Result<(), ModelError> {
+    let dimension = setup.problem.dimension();
     if let Some(entry) = solid.section.get("force") {
         let force = entry.formulas(&setup.names, dimension)?;
         let regions: Vec<Region> = solid.domains.iter().map(|&d| Region::Domain(d)).collect();
         add_force_everywhere(setup, solid, &regions, &force);
     }
+    let mut has_contact = false;
     for (section, target) in conditions(setup, "solid")? {
         let mut any = false;
         let mut values = None;
@@ -914,13 +976,26 @@ fn add_solid(
             any = true;
             prescribe(setup, solid, section, boundaries(entry, &target)?, &values)?;
         }
-        any |= read_forces(setup, solid, section, &target, deformation.as_ref())?;
+        any |= read_forces(setup, solid, section, &target, body.deformation.as_ref())?;
+        if read_contact(setup, solid, section, &target, &body.materials, study)? {
+            any = true;
+            has_contact = true;
+        }
         if !any {
-            let known = "fixed, displacement, force and pressure";
+            let known = "fixed, displacement, force, pressure and contact";
             return Err(no_condition(section, known));
         }
     }
-    Ok(motion)
+    if has_contact && !matches!(study, StudyKind::Transient) {
+        // A body may be loose until it touches another one.
+        let length = extent(setup.problem.mesh()).into_iter().fold(0.0, f64::max);
+        for (domain, _, stiffness) in &body.materials {
+            let region = Region::Domain(*domain);
+            add_support(&mut setup.problem, region, solid.field, stiffness, length);
+        }
+        setup.can_approach = true;
+    }
+    Ok(())
 }
 
 /// Plastic strain in the domains whose material has a yield stress.
@@ -1176,12 +1251,13 @@ fn create_electric<'a>(setup: &mut Setup<'a>) -> Result<Option<Electric<'a>>, Mo
     }))
 }
 
+/// Returns the interfaces that resist the current, with their conductance.
 fn add_electric(
     setup: &mut Setup<'_>,
     electric: &Electric<'_>,
     study: StudyKind,
     initial: &mut Vec<Initial>,
-) -> Result<(), ModelError> {
+) -> Result<Vec<(Interface, Expr)>, ModelError> {
     let active = &electric.potential;
     let field = electric_field(&setup.problem, active.field);
     let mut fluxes = Vec::new();
@@ -1233,6 +1309,7 @@ fn add_electric(
     } else {
         ("charge_density", "current_density")
     };
+    let mut contacts = Vec::new();
     for (section, target) in conditions(setup, "electric")? {
         let mut any = false;
         if let Some(entry) = section.get("potential") {
@@ -1246,6 +1323,18 @@ fn add_electric(
                 &[value],
             )?;
         }
+        if let Some(entry) = section.get("contact_conductance") {
+            any = true;
+            if !electric.is_conducting {
+                return Err(entry.error("needs \"kind = currents\""));
+            }
+            let (_, names) = setup.load_regions(section, &target, &active.domains)?;
+            let conductance = entry.formula(&names)?;
+            let quantity = (active.field, &active.domains[..]);
+            for contact in add_barrier(setup, entry, &target, quantity, &conductance)? {
+                contacts.push((contact, conductance.clone()));
+            }
+        }
         if let Some(entry) = section.get(wrong_key) {
             return Err(entry.error(format!("this kind of model uses \"{key}\"")));
         }
@@ -1258,10 +1347,11 @@ fn add_electric(
             }
         }
         if !any {
-            return Err(no_condition(section, &format!("potential and {key}")));
+            let known = format!("potential, contact_conductance and {key}");
+            return Err(no_condition(section, &known));
         }
     }
-    Ok(())
+    Ok(contacts)
 }
 
 fn create_magnetic<'a>(
@@ -1620,6 +1710,7 @@ fn add_flow(
         // Without a study in time, these help to find the stationary flow.
         add_momentum_storage(&mut setup.problem, region, active.field, &density);
     }
+    setup.can_approach = true;
     read_initial(setup, active, initial)?;
     if let Some(turbulence) = &flow.turbulence {
         let eddy = setup.piecewise(&eddies);

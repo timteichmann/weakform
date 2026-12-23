@@ -1,0 +1,64 @@
+# A steel roller is pressed onto a steel plate. The width of the contact follows
+# from the load. Hertz found a half width of 0.24 mm and a pressure of 264 MPa in the
+# middle. Only the surroundings of the contact are modelled, where the shape of
+# the roller is given as a gap. Symmetry leaves the right half.
+
+[parameters]
+force = 1e5      # per length
+radius = 0.05
+
+[geometry]
+[sketch]
+a = point 0, -0.02
+b = point 0.02, -0.02
+c = point 0.02, 0
+d = point 0.0015, 0
+e = point 0, 0
+f = point 0.02, 0.02
+g = point 0, 0.02
+bottom = line a, b
+s1 = line b, c
+fit_far = line c, d
+fit_near = line d, e
+l1 = line e, a
+s2 = line c, f
+top = line f, g
+l2 = line g, e
+lower = domain bottom, s1, fit_far, fit_near, l1
+upper = domain fit_near, fit_far, s2, top, l2
+
+[mesh]
+size = 0.002
+
+[mesh.curves]
+fit_near = 0.00005
+
+[material.steel]
+like = steel
+
+[solid]
+
+[solid.bottom]
+fixed
+
+[solid.sym]
+boundaries = l1, l2
+displacement = 0, free
+
+[solid.top]
+force = 0, -force/2/0.02   # half of the force on a width of 20 mm
+
+[solid.fit]
+boundaries = fit_near, fit_far
+contact
+gap = x^2/(2*radius)
+
+[results]
+load = integral(fit_near, fit_far): contact_pressure
+pressure = at(0, 0): -syy
+largest = max: von_mises
+
+[plot.roller]
+title = Von Mises stress in Pa
+color = von_mises
+range = 0, 1.5e8

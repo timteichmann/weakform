@@ -3,6 +3,7 @@
 //! A [`Simulation`] is created from the text of a model file. The format is
 //! described in `docs/model-files.md`.
 
+mod contact;
 mod document;
 mod equation;
 mod formula;
@@ -45,8 +46,8 @@ pub struct Simulation {
     kind: Kind,
     transport_ratios: Vec<(String, DomainId, Expr)>,
     turbulence: Option<TurbulenceStart>,
-    /// Whether the flow can be followed in time to find a stationary one.
-    has_flow: bool,
+    /// Whether a stationary solution can be approached step by step.
+    can_approach: bool,
     outputs: Vec<Output>,
     results: Vec<Quantity>,
     plots: Vec<Plot>,
@@ -156,7 +157,7 @@ impl Simulation {
             kind,
             transport_ratios: std::mem::take(&mut setup.transport_ratios),
             turbulence: setup.turbulence.take(),
-            has_flow: document.section("flow").is_some(),
+            can_approach: setup.can_approach,
             results,
             plots,
             output_file: None,
@@ -303,7 +304,7 @@ impl Simulation {
             }
             let first = state.clone();
             let report = match self.problem.solve(&mut state, &self.solver) {
-                Err(Error::NotConverged { .. } | Error::Singular) if self.has_flow => {
+                Err(Error::NotConverged { .. } | Error::Singular) if self.can_approach => {
                     state = first;
                     self.problem.solve_gradually(&mut state, &self.solver)
                 }

@@ -50,6 +50,8 @@ pub(crate) struct Setup<'a> {
     pub given: Names,
     /// All names that are defined so far, including fields.
     pub names: Names,
+    /// Names that are only defined on boundaries.
+    boundary_names: Names,
     /// Scalar unknowns by their name in formulas.
     pub unknowns: Vec<(String, Field, usize)>,
     /// Derived quantities that are written to result files.
@@ -59,6 +61,9 @@ pub(crate) struct Setup<'a> {
     /// How much faster a flow transports something through a cell than diffusion
     /// spreads it, with the section and domain, where nothing stabilizes it.
     pub transport_ratios: Vec<(String, DomainId, Expr)>,
+    /// Whether the equations allow to approach a stationary solution step by step,
+    /// see [`Problem::solve_gradually`].
+    pub can_approach: bool,
     /// What the turbulence needs before the solution starts.
     pub turbulence: Option<TurbulenceStart>,
 }
@@ -157,10 +162,12 @@ impl<'a> Setup<'a> {
             problem,
             names: given.clone(),
             given,
+            boundary_names: Names::new(),
             unknowns: Vec::new(),
             outputs: Vec::new(),
             axis,
             transport_ratios: Vec::new(),
+            can_approach: false,
             turbulence: None,
         };
         setup.check_materials()?;
@@ -354,6 +361,14 @@ impl<'a> Setup<'a> {
         for (index, axis) in self.axes().iter().enumerate() {
             names.insert(format!("n{axis}"), Expr::normal(index));
         }
+        for (name, value) in &self.boundary_names {
+            names.insert(name.clone(), value.clone());
+        }
+    }
+
+    /// Defines a name that has no meaning inside of domains.
+    pub fn define_on_boundaries(&mut self, name: &str, value: Expr) {
+        self.boundary_names.insert(name.to_owned(), value);
     }
 
     fn materials(&self) -> impl Iterator<Item = &'a Section> {

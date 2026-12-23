@@ -6,6 +6,7 @@ use weakform_physics::*;
 use weakform_symbolic::Expr;
 
 use crate::ModelError;
+use crate::contact::add_barrier;
 use crate::document::{Entry, Section};
 use crate::formula::split_list;
 use crate::physics::{
@@ -169,6 +170,15 @@ pub(crate) fn add_species(
                 prescribe(setup, part, section, targets, &[value])?;
             }
         }
+        if let Some(entry) = section.get("membrane") {
+            any = true;
+            let (_, names) = setup.load_regions(section, &target, &species.domains)?;
+            let permeances = entry.formulas(&names, count)?;
+            for (part, permeance) in species.parts.iter().zip(permeances) {
+                let quantity = (part.field, &species.domains[..]);
+                add_barrier(setup, entry, &target, quantity, &permeance)?;
+            }
+        }
         for (key, is_boundary) in [("inflow", true), ("source", false)] {
             let Some(entry) = section.get(key) else {
                 continue;
@@ -187,7 +197,10 @@ pub(crate) fn add_species(
             }
         }
         if !any {
-            return Err(no_condition(section, "concentration, inflow and source"));
+            return Err(no_condition(
+                section,
+                "concentration, inflow, source and membrane",
+            ));
         }
     }
     Ok(())
