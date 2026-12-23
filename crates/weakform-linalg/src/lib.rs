@@ -1,11 +1,15 @@
-//! Sparse matrices and iterative linear solvers.
+//! Sparse matrices and linear solvers.
 
 mod csr;
+mod dense;
+mod direct;
 mod gmres;
 mod ilu;
+mod ordering;
 mod two_level;
 
 pub use csr::CsrMatrix;
+pub use direct::SparseLu;
 pub use gmres::{GmresOptions, GmresOutcome, gmres};
 pub use ilu::{Ilu0, ZeroPivot};
 pub use two_level::{Aggregate, TwoLevel};
