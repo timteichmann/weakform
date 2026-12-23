@@ -197,4 +197,14 @@ fn parts_with_several_surfaces() {
         ],
     );
     check_curved("shaft", shaft, 0.05);
+    // The same with splines instead of the cone, the torus and the sphere.
+    check_curved("spline_shaft", shaft, 0.05);
+}
+
+#[test]
+fn splines_and_swept_curves() {
+    // Volumes from integration of the curves and control points.
+    check_curved("wave", 14403.077220598045e-9, 0.05);
+    check_curved("vase", 12608.37819e-9, 0.05);
+    check_curved("cam", 4645.76097e-9, 0.05);
 }

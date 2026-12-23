@@ -1,25 +1,31 @@
 //! Triangulation of the boundary of a solid.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use weakform_geometry::vector::{Point, add, cross, distance, scale, sub, unit};
 use weakform_geometry::{Chart, Curve, Frame, Solid, Surface};
 
-use crate::delaunay2::{Delaunay2, Point2, sorted2};
+use crate::delaunay2::{Delaunay2, Metric, Point2, sorted2};
 use crate::prepare::{Part, prepare};
 use crate::size::{SizeField, noise};
 use crate::volume::{MeshError, MeshOptions};
+
+/// Smallest elements due to the curvature of splines, relative to the largest ones.
+const SMALLEST: f64 = 0.02;
 
 /// A subdivided edge of the solid, shared by the adjacent faces.
 struct EdgeMesh {
     curve: Curve,
     limits: Vec<CurvatureLimit>,
+    /// Lowest limit for the curvature of the edge itself.
+    floor: f64,
     parameters: Vec<f64>,
     vertices: Vec<usize>,
 }
 
 /// Limits the size of elements on a curved surface.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct CurvatureLimit {
     surface: Surface,
     max_angle: f64,
@@ -29,10 +35,32 @@ struct CurvatureLimit {
 
 impl CurvatureLimit {
     fn at(&self, point: Point) -> f64 {
-        self.surface
-            .curvature_radius(point)
-            .map_or(f64::INFINITY, |r| (r * self.max_angle).max(self.floor))
+        let radius = self.surface.curvature_radius(point);
+        self.with_radius(radius.unwrap_or(f64::INFINITY))
     }
+
+    fn with_radius(&self, radius: f64) -> f64 {
+        (radius * self.max_angle).max(self.floor)
+    }
+}
+
+impl EdgeMesh {
+    /// The largest size that the curvature allows between two parameters.
+    fn limit(&self, t: f64, max_angle: f64) -> f64 {
+        let point = self.curve.point(t);
+        let own = self.curve.curvature_radius(t) * max_angle;
+        let limits = self.limits.iter().map(|limit| limit.at(point));
+        limits.fold(own.max(self.floor), f64::min)
+    }
+}
+
+/// The circle through the corners of a triangle on a surface.
+struct Circle {
+    /// In the chart.
+    center: Point2,
+    radius: f64,
+    /// Length of the shortest side of the triangle.
+    shortest: f64,
 }
 
 /// An edge as seen in the chart of a face.
@@ -79,8 +107,14 @@ struct Outline {
     rings: Vec<(Vec<usize>, [f64; 2])>,
 }
 
-fn encroaches(a: Point2, b: Point2, point: Point2) -> bool {
-    (a[0] - point[0]) * (b[0] - point[0]) + (a[1] - point[1]) * (b[1] - point[1]) < 0.0
+fn stretch([u, v]: Point2, [a, b, c]: Metric) -> Point2 {
+    [a * u + b * v, c * v]
+}
+
+/// Whether two points are seen from a third one at an obtuse angle.
+fn encroaches(a: Point2, b: Point2, point: Point2, metric: Metric) -> bool {
+    let [p, q] = [a, b].map(|p| stretch([p[0] - point[0], p[1] - point[1]], metric));
+    p[0] * q[0] + p[1] * q[1] < 0.0
 }
 
 fn circumcenter([a, b, c]: [Point2; 3]) -> Point2 {
@@ -191,15 +225,17 @@ impl SurfaceMesh {
             .iter()
             .map(|part| {
                 let boundary = part.loops.iter().flatten().flat_map(|edge| {
-                    let curve = solid.edges[edge.edge].curve;
-                    (0..=4).map(move |i| curve.point(f64::from(i) / 4.0))
+                    let curve = &solid.edges[edge.edge].curve;
+                    (0..=4).map(|i| curve.point(f64::from(i) / 4.0))
                 });
                 let limit = CurvatureLimit {
-                    surface: part.surface,
+                    surface: part.surface.clone(),
                     max_angle: options.max_angle,
                     floor: 0.0,
                 };
                 let floor = match part.surface {
+                    // Splines may have arbitrarily sharp bends and corners.
+                    Surface::Patch(_) => SMALLEST * options.size,
                     Surface::Cone(_) => boundary.map(|p| 0.15 * limit.at(p)).fold(0.0, f64::max),
                     _ => 0.0,
                 };
@@ -209,16 +245,14 @@ impl SurfaceMesh {
         let mut edge_limits: Vec<Vec<CurvatureLimit>> = vec![Vec::new(); solid.edges.len()];
         for (part, limit) in solid.parts.iter().zip(&limits) {
             for edge in part.loops.iter().flatten() {
-                edge_limits[edge.edge].push(*limit);
+                edge_limits[edge.edge].push(limit.clone());
             }
         }
         for (edge, limits) in solid.edges.iter().zip(edge_limits) {
             let size = edge.mesh_size.unwrap_or(f64::INFINITY).min(options.size);
-            let radius = edge.curve.curvature_radius().unwrap_or(f64::INFINITY);
-            let size = size.min(radius * options.max_angle);
-            mesh.add_edge(edge.curve, edge.vertices, size, limits);
+            mesh.add_edge(&edge.curve, edge.vertices, size, limits, options);
         }
-        mesh.grade_edges();
+        mesh.grade_edges(options.max_angle);
         mesh.minimum_length = 1e-3
             * mesh
                 .segments()
@@ -263,13 +297,10 @@ impl SurfaceMesh {
             let mut segments = HashSet::new();
             for face in &self.faces {
                 for (_, vertices) in face.inside_triangles() {
-                    let corners = vertices.map(|v| face.triangulation.point(v));
-                    let center = circumcenter(corners);
-                    let shortest = (0..3)
-                        .map(|i| distance2(corners[i], corners[(i + 1) % 3]))
-                        .fold(f64::INFINITY, f64::min);
-                    if distance2(center, corners[0]) > 1.3 * shortest
-                        && let Some((edge, segment)) = face.encroached_segment(center)
+                    let circle = face.circle(vertices);
+                    let shortest = circle.shortest;
+                    if circle.radius > 1.3 * shortest
+                        && let Some((edge, segment)) = face.encroached_segment(circle.center)
                     {
                         let ends =
                             [0, 1].map(|i| self.points[self.edges[edge].vertices[segment + i]]);
@@ -294,17 +325,32 @@ impl SurfaceMesh {
 
     fn add_edge(
         &mut self,
-        curve: Curve,
+        curve: &Curve,
         [start, end]: [usize; 2],
         size: f64,
         limits: Vec<CurvatureLimit>,
+        options: &MeshOptions,
     ) {
-        // Places with lower limits than the average are divided later.
-        let average = |limit: &CurvatureLimit| {
-            let inverse = (0..8).map(|i| limit.at(curve.point((f64::from(i) + 0.5) / 8.0)).recip());
-            8.0 / inverse.sum::<f64>()
+        let mut edge = EdgeMesh {
+            curve: curve.clone(),
+            limits,
+            floor: match curve {
+                Curve::Spline { .. } => SMALLEST * options.size,
+                _ => 0.0,
+            },
+            parameters: Vec::new(),
+            vertices: Vec::new(),
         };
-        let size = limits.iter().map(average).fold(size, f64::min);
+        // Places with lower limits than the average are divided later.
+        let average = match curve {
+            // Cuts through a surface have no curvature of their own.
+            Curve::OnSurface { .. } | Curve::Line { .. } if edge.limits.is_empty() => f64::INFINITY,
+            _ => {
+                let limit = |i| edge.limit((f64::from(i) + 0.5) / 8.0, options.max_angle);
+                8.0 / (0..8).map(|i| limit(i).recip()).sum::<f64>()
+            }
+        };
+        let size = size.min(average);
         let count = (curve.length() / size).ceil().max(1.0) as usize;
         let count = if start == end { count.max(4) } else { count };
         let mut parameters = vec![0.0];
@@ -320,16 +366,13 @@ impl SurfaceMesh {
         }
         parameters.push(1.0);
         vertices.push(end);
-        self.edges.push(EdgeMesh {
-            curve,
-            limits,
-            parameters,
-            vertices,
-        });
+        edge.parameters = parameters;
+        edge.vertices = vertices;
+        self.edges.push(edge);
     }
 
     /// Subdivides edges near places with small elements.
-    fn grade_edges(&mut self) {
+    fn grade_edges(&mut self, max_angle: f64) {
         loop {
             self.sizes.sources = self
                 .segments()
@@ -346,9 +389,12 @@ impl SurfaceMesh {
                     let [a, b] =
                         [0, 1].map(|i| self.points[self.edges[edge].vertices[segment + i]]);
                     let middle = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
-                    let limits = self.edges[edge].limits.iter().map(|limit| limit.at(middle));
-                    let size = limits.fold(self.sizes.at(middle), f64::min);
-                    if distance(a, b) > 1.5 * size {
+                    let current = &self.edges[edge];
+                    let t = (current.parameters[segment] + current.parameters[segment + 1]) / 2.0;
+                    let length = distance(a, b);
+                    if length > 1.5 * self.sizes.at(middle)
+                        || length > 1.5 * current.limit(t, max_angle)
+                    {
                         self.divide(edge, segment);
                         changed = true;
                     }
@@ -455,10 +501,31 @@ impl SurfaceMesh {
     fn outline(&mut self, part: &Part) -> Result<(Chart, Outline), &'static str> {
         let loops = self.loop_points(part);
         match part.surface {
+            Surface::Patch(ref patch) => {
+                let chart = |turned| Chart::Patch {
+                    patch: Arc::clone(patch),
+                    turned,
+                };
+                let mut result = (chart(false), self.trace(part, &chart(false))?);
+                if result.1.rings.iter().any(|(_, turns)| turns[1] != 0.0) {
+                    result = (chart(true), self.trace(part, &chart(true))?);
+                }
+                if let [(_, turns)] = &result.1.rings[..]
+                    && let Some(chart) = result.0.around_pole(turns[0] > 0.0)
+                {
+                    let mut outline = self.trace(part, &chart)?;
+                    outline.charts.push([0.0; 2]);
+                    outline.vertices.push(self.points.len());
+                    self.points.push(chart.point([0.0; 2]));
+                    return Ok((chart, outline));
+                }
+                Ok(result)
+            }
             Surface::Sphere { frame, radius } => {
                 let chart = sphere_chart(frame.origin, radius, &loops)
                     .ok_or("its boundary does not enclose an area")?;
-                Ok((chart, self.trace(part, &chart)?))
+                let outline = self.trace(part, &chart)?;
+                Ok((chart, outline))
             }
             Surface::Cone(cone) => {
                 let radii = || loops.iter().flatten().map(|&p| cone.radius_at(p));
@@ -502,7 +569,8 @@ impl SurfaceMesh {
             }
             _ => {
                 let chart = Chart::new(&part.surface);
-                Ok((chart, self.trace(part, &chart)?))
+                let outline = self.trace(part, &chart)?;
+                Ok((chart, outline))
             }
         }
     }
@@ -542,7 +610,7 @@ impl SurfaceMesh {
                         outline.charts[v][1] += shift;
                     }
                 }
-                loops.push(self.cut_open(&mut outline, &chart, &paths, options.size, limit));
+                loops.push(self.cut_open(&mut outline, &chart, &paths, options, limit.clone()));
             }
             _ => return Err("its boundary does not enclose a finite area"),
         }
@@ -588,9 +656,9 @@ impl SurfaceMesh {
         );
         // The triangulation starts with its enclosing corners.
         let offset = 3;
-        for &chart in &outline.charts {
+        for &chart_point in &outline.charts {
             triangulation
-                .insert(chart)
+                .insert(chart_point, shape(&chart, chart_point))
                 .ok_or("its boundary touches itself")?;
         }
         let mut vertices = vec![usize::MAX; offset];
@@ -615,7 +683,7 @@ impl SurfaceMesh {
         outline: &mut Outline,
         chart: &Chart,
         rings: &[Vec<usize>; 2],
-        size: f64,
+        options: &MeshOptions,
         limit: CurvatureLimit,
     ) -> Vec<usize> {
         let period = chart.periods()[0].expect("only closed surfaces have rings");
@@ -637,12 +705,12 @@ impl SurfaceMesh {
         }
 
         let curve = Curve::OnSurface {
-            chart: *chart,
+            chart: chart.clone(),
             start: outline.charts[a],
             end: outline.charts[b],
         };
         let ends = [outline.vertices[a], outline.vertices[b]];
-        self.add_edge(curve, ends, size, vec![limit]);
+        self.add_edge(&curve, ends, options.size, vec![limit], options);
         let edge = self.edges.len() - 1;
         let mut sides = Vec::new();
         for (start, end) in [(a, b), (a_end, b_end)] {
@@ -689,11 +757,11 @@ impl SurfaceMesh {
                 );
                 let [p, q] = [a, b].map(|v| face.triangulation.point(v));
                 let middle = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
-                let chart = face.chart.coordinates_near(point, middle);
+                let position = face.chart.coordinates_near(point, middle);
                 face.triangulation.walls.remove(&sorted2([a, b]));
                 let (chart_vertex, _) = face
                     .triangulation
-                    .insert(chart)
+                    .insert(position, shape(&face.chart, position))
                     .ok_or(MeshError::NoTermination)?;
                 face.vertices.push(vertex);
                 chart_edge.vertices.insert(segment + 1, chart_vertex);
@@ -761,17 +829,19 @@ impl SurfaceMesh {
             {
                 continue;
             }
-            let corners = vertices.map(|v| face.triangulation.point(v));
-            let center = circumcenter(corners);
-            let radius = distance2(center, corners[0]);
-            let shortest = (0..3)
-                .map(|i| distance2(corners[i], corners[(i + 1) % 3]))
-                .fold(f64::INFINITY, f64::min);
-            let middle = std::array::from_fn(|i| corners.iter().map(|c| c[i]).sum::<f64>() / 3.0);
-            let point = face.chart.point(middle);
-            let size = self.sizes.at(point).min(face.limit.at(point)) / face.chart.scale(middle);
+            let Circle {
+                center,
+                radius,
+                shortest,
+            } = face.circle(vertices);
+            let size = |position: Point2| {
+                let point = face.chart.point(position);
+                self.sizes
+                    .at(point)
+                    .min(face.curvature_limit(position, point))
+            };
             // An equilateral triangle has a radius of 0.58 times its edge length.
-            if radius <= 0.72 * size && radius <= 1.3 * shortest {
+            if radius <= 0.72 * size(face.middle(vertices)) && radius <= 1.3 * shortest {
                 continue;
             }
             if face.encroached_segment(center).is_some() {
@@ -795,7 +865,8 @@ impl SurfaceMesh {
         if !face.triangulation.is_inside(container) {
             return None;
         }
-        let (_, created) = face.triangulation.insert(chart)?;
+        let shape = shape(&face.chart, chart);
+        let (_, created) = face.triangulation.insert(chart, shape)?;
         face.vertices.push(self.points.len());
         self.points.push(face.chart.point(chart));
         Some(created)
@@ -821,14 +892,12 @@ impl SurfaceMesh {
                 if !face.triangulation.exists(triangle, vertices) {
                     continue;
                 }
-                let corners = vertices.map(|v| face.triangulation.point(v));
-                let shortest = (0..3)
-                    .map(|i| distance2(corners[i], corners[(i + 1) % 3]))
-                    .fold(f64::INFINITY, f64::min);
-                if shortest * face.chart.scale(corners[0]) < self.minimum_length {
+                let Circle {
+                    center, shortest, ..
+                } = face.circle(vertices);
+                if shortest < self.minimum_length {
                     return Err(MeshError::NoTermination);
                 }
-                let center = circumcenter(corners);
                 if let Some(segment) = face.encroached_segment(center) {
                     segments.insert(segment);
                 } else if self.insert_in_face(index, center).is_none() {
@@ -849,7 +918,51 @@ impl SurfaceMesh {
     }
 }
 
+/// The metric for insertions, without a common factor that does not matter there.
+fn shape(chart: &Chart, position: Point2) -> Metric {
+    match chart {
+        Chart::Patch { .. } | Chart::PatchPole { .. } => chart.metric(position),
+        _ => [1.0, 0.0, 1.0],
+    }
+}
+
 impl FaceMesh {
+    /// The middle of a triangle in the chart.
+    fn middle(&self, vertices: [usize; 3]) -> Point2 {
+        let corners = vertices.map(|v| self.triangulation.point(v));
+        std::array::from_fn(|i| corners.iter().map(|c| c[i]).sum::<f64>() / 3.0)
+    }
+
+    fn circle(&self, vertices: [usize; 3]) -> Circle {
+        let corners = vertices.map(|v| self.triangulation.point(v));
+        let metric = self.chart.metric(self.middle(vertices));
+        // Distances from the first corner lose less precision.
+        let first = corners[0];
+        let stretched = corners.map(|p| stretch([p[0] - first[0], p[1] - first[1]], metric));
+        let center = circumcenter(stretched);
+        let shortest = (0..3)
+            .map(|i| distance2(stretched[i], stretched[(i + 1) % 3]))
+            .fold(f64::INFINITY, f64::min);
+        let [a, b, c] = metric;
+        let v = center[1] / c;
+        Circle {
+            center: [first[0] + (center[0] - b * v) / a, first[1] + v],
+            radius: distance2(center, stretched[0]),
+            shortest,
+        }
+    }
+
+    fn curvature_limit(&self, position: Point2, point: Point) -> f64 {
+        match &self.chart {
+            Chart::Patch { patch, .. } | Chart::PatchPole { patch, .. } => {
+                let position = self.chart.patch_position(position);
+                self.limit
+                    .with_radius(patch.at(position).curvature_radius())
+            }
+            _ => self.limit.at(point),
+        }
+    }
+
     fn inside_triangles(&self) -> impl Iterator<Item = (usize, [usize; 3])> + '_ {
         self.triangulation
             .triangles()
@@ -859,12 +972,14 @@ impl FaceMesh {
 
     /// Edge and segment index of a segment whose diametral circle contains the point.
     fn encroached_segment(&self, point: Point2) -> Option<(usize, usize)> {
+        let metric = shape(&self.chart, point);
         self.edges.iter().find_map(|edge| {
             let segment = edge.vertices.windows(2).position(|pair| {
                 encroaches(
                     self.triangulation.point(pair[0]),
                     self.triangulation.point(pair[1]),
                     point,
+                    metric,
                 )
             })?;
             Some((edge.edge, segment))

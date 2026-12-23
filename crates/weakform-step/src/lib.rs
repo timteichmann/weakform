@@ -1,16 +1,21 @@
 //! Import of solids from STEP files.
 //!
-//! Supported are single solids bounded by planes, cylinders, cones, spheres and
-//! tori, with lines, circles and ellipses as edges. Everything else is reported as an error.
+//! Supported are single solids bounded by planes, cylinders, cones, spheres,
+//! tori, spline surfaces and swept curves, with lines, circles, ellipses and
+//! splines as edges. Everything else is reported as an error.
 
 mod parser;
 
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::{FRAC_PI_2, TAU};
+use std::sync::Arc;
 
 use parser::{Instances, Record, Value};
-use weakform_geometry::vector::{Point, distance, scale};
-use weakform_geometry::{Cone, Curve, Edge, EdgeUse, Face, Frame, Solid, Surface};
+use weakform_geometry::vector::{Point, add, distance, scale, sub, unit};
+use weakform_geometry::{
+    Cone, Curve, Edge, EdgeUse, Face, Frame, Patch, Shape, Solid, SplineCurve, SplineSurface,
+    Surface,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StepError {
@@ -51,6 +56,7 @@ pub fn read_step(text: &[u8]) -> Result<Solid> {
         instances: &instances,
         unit: 1.0,
         angle_unit: 1.0,
+        extent: 1.0,
         solid: Solid::default(),
         vertices: HashMap::new(),
         edges: HashMap::new(),
@@ -60,6 +66,7 @@ pub fn read_step(text: &[u8]) -> Result<Solid> {
         None => return invalid("the unit of length is missing"),
     };
     reader.angle_unit = reader.assigned_unit("PLANE_ANGLE_UNIT")?.unwrap_or(1.0);
+    reader.extent = reader.largest_distance()?;
     reader.read_solid()?;
     reader.solid.validate().map_err(StepError::Invalid)?;
     Ok(reader.solid)
@@ -71,6 +78,8 @@ struct Reader<'a> {
     unit: f64,
     /// Angle of one file unit in radians.
     angle_unit: f64,
+    /// A length beyond the size of the solid, for surfaces without an end.
+    extent: f64,
     solid: Solid,
     /// Indices into the solid by instance number.
     vertices: HashMap<u64, usize>,
@@ -81,6 +90,20 @@ struct Reader<'a> {
 struct Entity<'a> {
     id: u64,
     record: &'a Record,
+}
+
+/// The entries of a list of numbers.
+fn numbers(value: &Value) -> Option<Vec<f64>> {
+    let Value::List(values) = value else {
+        return None;
+    };
+    values
+        .iter()
+        .map(|value| match value {
+            Value::Number(number) => Some(*number),
+            _ => None,
+        })
+        .collect()
 }
 
 impl<'a> Entity<'a> {
@@ -112,6 +135,35 @@ impl<'a> Entity<'a> {
             value if value > 0.0 => Ok(value * unit),
             _ => self.wrong(index, "a positive length"),
         }
+    }
+
+    /// A whole number that is not negative.
+    fn count(&self, index: usize) -> Result<usize> {
+        match self.number(index)? {
+            value if value >= 0.0 && value.fract() == 0.0 && value < 1e6 => Ok(value as usize),
+            _ => self.wrong(index, "a whole number"),
+        }
+    }
+
+    fn numbers(&self, index: usize) -> Result<Vec<f64>> {
+        match numbers(self.value(index)?) {
+            Some(values) => Ok(values),
+            None => self.wrong(index, "a list of numbers"),
+        }
+    }
+
+    /// Knots given by their multiplicities and values.
+    fn knots(&self, multiplicities: usize, values: usize) -> Result<Vec<f64>> {
+        let repeats = self.numbers(multiplicities)?;
+        let knots = self.numbers(values)?;
+        let valid = |&m: &f64| (0.0..100.0).contains(&m) && m.fract() == 0.0;
+        if repeats.len() != knots.len() || !repeats.iter().all(valid) {
+            return self.wrong(multiplicities, "a multiplicity for each knot");
+        }
+        let repeated = knots.iter().zip(&repeats);
+        Ok(repeated
+            .flat_map(|(&knot, &count)| std::iter::repeat_n(knot, count as usize))
+            .collect())
     }
 
     fn flag(&self, index: usize) -> Result<bool> {
@@ -217,6 +269,25 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(found)
+    }
+
+    /// The length of the diagonal of a box around all vertices and curve centers.
+    fn largest_distance(&self) -> Result<f64> {
+        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for id in self.find_all("CARTESIAN_POINT") {
+            // Points in the plane belong to curves in parameter space.
+            let Ok(point) = self.read_point(id) else {
+                continue;
+            };
+            for i in 0..3 {
+                low[i] = low[i].min(point[i]);
+                high[i] = high[i].max(point[i]);
+            }
+        }
+        match distance(low, high) {
+            size if size > 0.0 && size.is_finite() => Ok(size),
+            _ => invalid("the file contains no points"),
+        }
     }
 
     fn unit_size(&self, id: u64, depth: usize) -> Result<f64> {
@@ -364,10 +435,220 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// Reads a surface that arises from the motion of a curve.
+    fn read_swept(&self, entity: &Entity<'_>) -> Result<Surface> {
+        let curve = self.read_whole_curve(entity.reference(1)?)?;
+        let shape = if entity.record.name == "SURFACE_OF_LINEAR_EXTRUSION" {
+            let vector = self.typed_entity(entity.reference(2)?, "VECTOR")?;
+            let direction = self.typed_entity(vector.reference(1)?, "DIRECTION")?;
+            Shape::Extrusion {
+                curve,
+                direction: direction.point(1)?,
+            }
+        } else {
+            let axis = self.typed_entity(entity.reference(2)?, "AXIS1_PLACEMENT")?;
+            let origin = self.read_point(axis.reference(1)?)?;
+            let direction = match axis.value(2)? {
+                Value::Unset => [0.0, 0.0, 1.0],
+                _ => self
+                    .typed_entity(axis.reference(2)?, "DIRECTION")?
+                    .point(1)?,
+            };
+            match Frame::new(origin, direction, None) {
+                Some(frame) => Shape::Revolution { curve, frame },
+                None => return invalid(format!("the axis of #{} has no direction", entity.id)),
+            }
+        };
+        self.patch(shape, entity.id)
+    }
+
+    fn patch(&self, shape: Shape, id: u64) -> Result<Surface> {
+        match Patch::new(shape, self.extent) {
+            Ok(patch) => Ok(Surface::Patch(Arc::new(patch))),
+            Err(message) => invalid(format!("{message} (#{id})")),
+        }
+    }
+
+    /// Reads a curve that is not bounded by vertices.
+    fn read_whole_curve(&self, id: u64) -> Result<Curve> {
+        if let Some(curve) = self.read_spline_curve(id)? {
+            let [start, end] = curve.range();
+            let curve = Arc::new(curve);
+            return Ok(Curve::Spline { curve, start, end });
+        }
+        let entity = self.entity(id)?;
+        match entity.record.name.as_str() {
+            "LINE" => {
+                let point = self.read_point(entity.reference(1)?)?;
+                let vector = self.typed_entity(entity.reference(2)?, "VECTOR")?;
+                let direction = self
+                    .typed_entity(vector.reference(1)?, "DIRECTION")?
+                    .point(1)?;
+                let Some(direction) = unit(direction) else {
+                    return invalid(format!("line #{id} has no direction"));
+                };
+                let reach = scale(direction, self.extent);
+                Ok(Curve::Line {
+                    start: sub(point, reach),
+                    end: add(point, reach),
+                })
+            }
+            "CIRCLE" | "ELLIPSE" => {
+                let frame = self.read_frame(entity.reference(1)?)?;
+                let first = entity.length(2, self.unit)?;
+                let second = match entity.record.name.as_str() {
+                    "CIRCLE" => first,
+                    _ => entity.length(3, self.unit)?,
+                };
+                Ok(Curve::Arc {
+                    center: frame.origin,
+                    x: scale(frame.x, first),
+                    y: scale(frame.y, second),
+                    start_angle: 0.0,
+                    sweep: TAU,
+                })
+            }
+            other => unsupported(format!("curves of type {other} (#{id})")),
+        }
+    }
+
+    /// The records of an instance by their name.
+    fn part(&self, id: u64, name: &str) -> Result<Option<Entity<'a>>> {
+        let mut records = self.records(id)?.iter();
+        let record = records.find(|record| record.name == name);
+        Ok(record.map(|record| Entity { id, record }))
+    }
+
+    /// Reads a spline curve, or returns `None` if the curve is of another type.
+    fn read_spline_curve(&self, id: u64) -> Result<Option<SplineCurve>> {
+        let with_knots = self.part(id, "B_SPLINE_CURVE_WITH_KNOTS")?;
+        // In a complex instance the values are divided among several records,
+        // and otherwise they follow the name.
+        let is_complex = self.records(id)?.len() > 1;
+        let (general, start) = match (self.part(id, "B_SPLINE_CURVE")?, &with_knots) {
+            (Some(general), _) if is_complex => (general, 0),
+            (_, Some(simple)) if !is_complex => (Entity { ..*simple }, 1),
+            _ => return self.read_uniform_curve(id),
+        };
+        let degree = general.count(start)?;
+        let points = self.read_points(&general.references(start + 1)?)?;
+        let Some(with_knots) = with_knots else {
+            return unsupported(format!("spline #{id} without knots"));
+        };
+        let offset = if is_complex { 0 } else { 6 };
+        let knots = with_knots.knots(offset, offset + 1)?;
+        let weights = match self.part(id, "RATIONAL_B_SPLINE_CURVE")? {
+            Some(rational) => Some(rational.numbers(0)?),
+            None => None,
+        };
+        match SplineCurve::new(degree, &points, knots, weights.as_deref()) {
+            Ok(curve) => Ok(Some(curve)),
+            Err(message) => invalid(format!("{message} (#{id})")),
+        }
+    }
+
+    /// Reads a spline curve whose knots follow from its type.
+    fn read_uniform_curve(&self, id: u64) -> Result<Option<SplineCurve>> {
+        let [record] = self.records(id)? else {
+            return Ok(None);
+        };
+        let entity = Entity { id, record };
+        let inner = match record.name.as_str() {
+            "QUASI_UNIFORM_CURVE" => 1,
+            "BEZIER_CURVE" => 0,
+            _ => return Ok(None),
+        };
+        let degree = entity.count(1)?;
+        let points = self.read_points(&entity.references(2)?)?;
+        let count = points.len();
+        if degree == 0 || degree > 25 || count <= degree || (count - 1) % degree * (1 - inner) != 0
+        {
+            return invalid(format!("the points of #{id} do not fit to its degree"));
+        }
+        // Inner knots are single, or repeated so that the pieces are independent.
+        let repeat = if inner == 1 { 1 } else { degree };
+        let pieces = (count - 1 - degree) / repeat + 1;
+        let mut knots = vec![0.0; degree + 1];
+        for piece in 1..pieces {
+            knots.extend(std::iter::repeat_n(piece as f64, repeat));
+        }
+        knots.extend(std::iter::repeat_n(pieces as f64, degree + 1));
+        match SplineCurve::new(degree, &points, knots, None) {
+            Ok(curve) => Ok(Some(curve)),
+            Err(message) => invalid(format!("{message} (#{id})")),
+        }
+    }
+
+    fn read_points(&self, ids: &[u64]) -> Result<Vec<Point>> {
+        ids.iter().map(|&id| self.read_point(id)).collect()
+    }
+
+    fn read_spline_surface(&self, id: u64) -> Result<Surface> {
+        let is_complex = self.records(id)?.len() > 1;
+        let Some(with_knots) = self.part(id, "B_SPLINE_SURFACE_WITH_KNOTS")? else {
+            return unsupported(format!("spline surface #{id} without knots"));
+        };
+        let (general, start) = if is_complex {
+            match self.part(id, "B_SPLINE_SURFACE")? {
+                Some(general) => (general, 0),
+                None => return invalid(format!("spline surface #{id} has no points")),
+            }
+        } else {
+            (Entity { ..with_knots }, 1)
+        };
+        let degrees = [general.count(start)?, general.count(start + 1)?];
+        let Value::List(rows) = general.value(start + 2)? else {
+            return general.wrong(start + 2, "a list");
+        };
+        let mut points = Vec::new();
+        for row in rows {
+            let Value::List(row) = row else {
+                return general.wrong(start + 2, "a list of lists");
+            };
+            for point in row {
+                let Value::Reference(point) = point else {
+                    return general.wrong(start + 2, "a grid of references");
+                };
+                points.push(self.read_point(*point)?);
+            }
+        }
+        let counts = [rows.len(), points.len() / rows.len().max(1)];
+        let offset = if is_complex { 0 } else { 8 };
+        let knots = [
+            with_knots.knots(offset, offset + 2)?,
+            with_knots.knots(offset + 1, offset + 3)?,
+        ];
+        let weights = match self.part(id, "RATIONAL_B_SPLINE_SURFACE")? {
+            Some(rational) => {
+                let Value::List(rows) = rational.value(0)? else {
+                    return rational.wrong(0, "a list");
+                };
+                let mut weights = Vec::new();
+                for row in rows {
+                    match numbers(row) {
+                        Some(row) => weights.extend(row),
+                        None => return rational.wrong(0, "a grid of numbers"),
+                    }
+                }
+                Some(weights)
+            }
+            None => None,
+        };
+        match SplineSurface::new(degrees, &points, counts, knots, weights.as_deref()) {
+            Ok(surface) => self.patch(Shape::Spline(surface), id),
+            Err(message) => invalid(format!("{message} (#{id})")),
+        }
+    }
+
     fn read_surface(&self, id: u64) -> Result<Surface> {
+        if self.part(id, "B_SPLINE_SURFACE")?.is_some() {
+            return self.read_spline_surface(id);
+        }
         let entity = self.entity(id)?;
         match entity.record.name.as_str() {
             "PLANE" => Ok(Surface::Plane(self.read_frame(entity.reference(1)?)?)),
+            "B_SPLINE_SURFACE_WITH_KNOTS" => self.read_spline_surface(id),
+            "SURFACE_OF_LINEAR_EXTRUSION" | "SURFACE_OF_REVOLUTION" => self.read_swept(&entity),
             "CYLINDRICAL_SURFACE" => Ok(Surface::Cylinder {
                 frame: self.read_frame(entity.reference(1)?)?,
                 radius: entity.length(2, self.unit)?,
@@ -476,16 +757,40 @@ impl<'a> Reader<'a> {
         closed: bool,
         same_direction: bool,
     ) -> Result<Curve> {
+        if let Some(curve) = self.read_spline_curve(id)? {
+            let [mut from, mut to] = [start, end].map(|point| curve.project(point));
+            if curve.is_closed() {
+                let [low, high] = curve.range();
+                // The part between two points of a closed curve depends on the
+                // direction, and may include the place where it closes.
+                let (first, last) = if same_direction {
+                    (from, &mut to)
+                } else {
+                    (to, &mut from)
+                };
+                let least = if closed { 1e-9 * (high - low) } else { 0.0 };
+                if *last <= first + least {
+                    *last += high - low;
+                }
+            } else if closed {
+                return invalid(format!("spline #{id} is not closed, unlike its edge"));
+            }
+            return Ok(Curve::Spline {
+                curve: Arc::new(curve),
+                start: from,
+                end: to,
+            });
+        }
         let entity = self.entity(id)?;
         let radii = match entity.record.name.as_str() {
             "LINE" if closed => return invalid(format!("line #{id} starts where it ends")),
             "LINE" => return Ok(Curve::Line { start, end }),
             // These wrap a curve in space together with its images on the surfaces.
-            "SURFACE_CURVE" | "SEAM_CURVE" => {
+            "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" => {
                 let curve = entity.reference(1)?;
                 if matches!(
                     self.entity(curve)?.record.name.as_str(),
-                    "SURFACE_CURVE" | "SEAM_CURVE"
+                    "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE"
                 ) {
                     return invalid(format!("#{id} is based on another surface curve"));
                 }

@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 use crate::predicates::{in_circle, orient2};
 
 pub(crate) type Point2 = [f64; 2];
+/// Converts distances in a chart to lengths on its surface.
+pub(crate) type Metric = [f64; 3];
 
 const NONE: usize = usize::MAX;
 
@@ -103,13 +105,20 @@ impl Delaunay2 {
 
     /// Inserts a point and returns its index and the new triangles.
     ///
+    /// Circles are those of the given metric, which converts distances as
+    /// described for [`Chart::metric`](weakform_geometry::Chart::metric).
+    ///
     /// Nothing changes and `None` is returned if the point exists already, is
     /// outside, or cannot be connected without removing a wall.
-    pub fn insert(&mut self, point: Point2) -> Option<(usize, Vec<usize>)> {
+    pub fn insert(&mut self, point: Point2, metric: Metric) -> Option<(usize, Vec<usize>)> {
         let start = self.locate(point)?;
         let inside = self.triangles[start].inside;
         let mut cavity = vec![start];
-        let mut rim: Vec<([usize; 2], usize)> = Vec::new();
+        let stretched = |[u, v]: Point2| {
+            let [a, b, c] = metric;
+            [a * u + b * v, c * v]
+        };
+        let center = stretched(point);
         let mut next = 0;
         while next < cavity.len() {
             let triangle = self.triangles[cavity[next]];
@@ -117,27 +126,34 @@ impl Delaunay2 {
             for i in 0..3 {
                 let edge = [1, 2].map(|k| triangle.vertices[(i + k) % 3]);
                 let neighbor = triangle.neighbors[i];
-                if neighbor != NONE && cavity.contains(&neighbor) {
-                    continue;
-                }
                 let conflict = neighbor != NONE && !self.walls.contains(&sorted2(edge)) && {
-                    let [a, b, c] = self.corners(neighbor);
-                    in_circle(a, b, c, point) > 0.0
+                    let [a, b, c] = self.corners(neighbor).map(stretched);
+                    !cavity.contains(&neighbor) && in_circle(a, b, c, center) > 0.0
                 };
                 if conflict {
                     cavity.push(neighbor);
-                } else {
-                    rim.push((edge, neighbor));
                 }
             }
         }
-        // Neighbors may have joined the cavity after their edge was added.
-        rim.retain(|(_, neighbor)| *neighbor == NONE || !cavity.contains(neighbor));
-        if rim
+        let is_uniform = metric[1] == 0.0 && metric[0] == metric[2];
+        let mut rim = self.rim(&cavity);
+        while let Some(&(_, _, hidden)) = rim
             .iter()
-            .any(|&([a, b], _)| orient2(self.points[a], self.points[b], point) <= 0.0)
-            || self.loses_wall(&cavity, &rim)
+            .find(|&&([a, b], ..)| orient2(self.points[a], self.points[b], point) <= 0.0)
         {
+            // The point must see all of the rim. This can only fail because of
+            // walls, or because the triangles followed a different metric.
+            if is_uniform || hidden == start {
+                return None;
+            }
+            cavity = self.connected(&cavity, start, hidden);
+            rim = self.rim(&cavity);
+        }
+        let rim: Vec<([usize; 2], usize)> = rim
+            .into_iter()
+            .map(|(edge, neighbor, _)| (edge, neighbor))
+            .collect();
+        if self.loses_wall(&cavity, &rim) {
             return None;
         }
 
@@ -185,6 +201,39 @@ impl Delaunay2 {
         }
         self.recent = created[0];
         Some((vertex, created))
+    }
+
+    /// Edges around a set of triangles, with the triangles outside and inside.
+    fn rim(&self, cavity: &[usize]) -> Vec<([usize; 2], usize, usize)> {
+        let mut rim = Vec::new();
+        for &index in cavity {
+            let triangle = self.triangles[index];
+            for i in 0..3 {
+                let neighbor = triangle.neighbors[i];
+                if neighbor == NONE || !cavity.contains(&neighbor) {
+                    let edge = [1, 2].map(|k| triangle.vertices[(i + k) % 3]);
+                    rim.push((edge, neighbor, index));
+                }
+            }
+        }
+        rim
+    }
+
+    /// The part of a set of triangles that is still connected to `start`
+    /// without the triangle `removed`.
+    fn connected(&self, cavity: &[usize], start: usize, removed: usize) -> Vec<usize> {
+        let mut result = vec![start];
+        let mut next = 0;
+        while next < result.len() {
+            for neighbor in self.triangles[result[next]].neighbors {
+                if neighbor != removed && cavity.contains(&neighbor) && !result.contains(&neighbor)
+                {
+                    result.push(neighbor);
+                }
+            }
+            next += 1;
+        }
+        result
     }
 
     /// Whether removing the cavity would remove a wall that lies inside it.

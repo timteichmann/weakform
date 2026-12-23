@@ -1,11 +1,17 @@
 //! Solids described by their bounding faces, edges and vertices.
 
 mod chart;
+mod patch;
 mod sketch;
+mod spline;
 pub mod vector;
 
 pub use chart::{Chart, Cone};
+pub use patch::{Patch, Shape};
 pub use sketch::Sketch;
+pub use spline::{SplineCurve, SplineSurface, SurfacePoint};
+
+use std::sync::Arc;
 
 use vector::{Point, add, cross, dot, norm, scale, sub, unit};
 
@@ -65,7 +71,7 @@ impl Frame {
 ///
 /// Surfaces of revolution are given by a frame whose z axis is their axis. Their
 /// normal points away from it, and that of a torus away from the inside of the tube.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Surface {
     /// The xy plane of the frame, with the z axis as its normal.
     Plane(Frame),
@@ -85,6 +91,8 @@ pub enum Surface {
         /// Radius of the tube, which must be smaller.
         minor: f64,
     },
+    /// A surface of general shape.
+    Patch(Arc<Patch>),
 }
 
 impl Surface {
@@ -95,6 +103,11 @@ impl Surface {
             Surface::Cone(_) => "cone",
             Surface::Sphere { .. } => "sphere",
             Surface::Torus { .. } => "torus",
+            Surface::Patch(patch) => match patch.shape() {
+                Shape::Spline(_) => "spline",
+                Shape::Extrusion { .. } => "extrusion",
+                Shape::Revolution { .. } => "revolution",
+            },
         }
     }
 
@@ -126,12 +139,13 @@ impl Surface {
                 let around = distance * minor / (distance - major).abs();
                 Some(around.min(*minor))
             }
+            Surface::Patch(patch) => Some(patch.at(patch.project(point, None)).curvature_radius()),
         }
     }
 }
 
 /// A curve segment with a parameter from 0 at its start to 1 at its end.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Curve {
     Line {
         start: Point,
@@ -151,6 +165,12 @@ pub enum Curve {
         start: [f64; 2],
         end: [f64; 2],
     },
+    /// A part of a spline between two parameters.
+    Spline {
+        curve: Arc<SplineCurve>,
+        start: f64,
+        end: f64,
+    },
 }
 
 impl Curve {
@@ -167,6 +187,7 @@ impl Curve {
                 let (sin, cos) = (start_angle + t * sweep).sin_cos();
                 add(*center, add(scale(*x, cos), scale(*y, sin)))
             }
+            Curve::Spline { curve, start, end } => curve.point(start * (1.0 - t) + end * t),
             Curve::OnSurface { chart, start, end } => {
                 chart.point([0, 1].map(|i| start[i] * (1.0 - t) + end[i] * t))
             }
@@ -178,7 +199,7 @@ impl Curve {
         const STEPS: usize = 64;
         match self {
             Curve::Line { start, end } => norm(sub(*end, *start)),
-            Curve::Arc { .. } | Curve::OnSurface { .. } => (0..STEPS)
+            _ => (0..STEPS)
                 .map(|i| {
                     let [a, b] = [i, i + 1].map(|i| self.point(i as f64 / STEPS as f64));
                     norm(sub(b, a))
@@ -187,16 +208,50 @@ impl Curve {
         }
     }
 
-    /// The smallest radius of curvature, if the curve is curved more than the
-    /// surface it lies on.
-    pub fn curvature_radius(&self) -> Option<f64> {
+    /// The point with its first two derivatives.
+    ///
+    /// Derivatives of curves on surfaces are approximate.
+    pub fn evaluate(&self, t: f64) -> [Point; 3] {
         match self {
-            Curve::Line { .. } | Curve::OnSurface { .. } => None,
-            Curve::Arc { x, y, .. } => {
-                let (a, b) = (norm(*x), norm(*y));
-                Some(a.min(b).powi(2) / a.max(b))
+            Curve::Line { start, end } => [self.point(t), sub(*end, *start), [0.0; 3]],
+            Curve::Arc {
+                center,
+                x,
+                y,
+                start_angle,
+                sweep,
+            } => {
+                let (sin, cos) = (start_angle + t * sweep).sin_cos();
+                let offset = add(scale(*x, cos), scale(*y, sin));
+                let turned = add(scale(*x, -sin), scale(*y, cos));
+                [
+                    add(*center, offset),
+                    scale(turned, *sweep),
+                    scale(offset, -sweep * sweep),
+                ]
+            }
+            Curve::Spline { curve, start, end } => {
+                let factor = end - start;
+                let [point, first, second] = curve.evaluate(start * (1.0 - t) + end * t);
+                [point, scale(first, factor), scale(second, factor * factor)]
+            }
+            Curve::OnSurface { .. } => {
+                const STEP: f64 = 1e-4;
+                let [a, b, c] = [t - STEP, t, t + STEP].map(|t| self.point(t));
+                let bend = add(sub(a, b), sub(c, b));
+                [
+                    b,
+                    scale(sub(c, a), 0.5 / STEP),
+                    scale(bend, 1.0 / (STEP * STEP)),
+                ]
             }
         }
+    }
+
+    /// The radius of curvature, which is infinite where the curve is straight.
+    pub fn curvature_radius(&self, t: f64) -> f64 {
+        let [_, first, second] = self.evaluate(t);
+        norm(first).powi(3) / norm(cross(first, second))
     }
 }
 
@@ -246,13 +301,13 @@ impl Solid {
             .flat_map(|edge| (0..=8).map(|i| edge.curve.point(f64::from(i) / 8.0)))
             .chain(self.faces.iter().flat_map(|face| {
                 // Closed surfaces have no edges.
-                let (frame, x, z) = match face.surface {
-                    Surface::Sphere { frame, radius } => (frame, radius, radius),
+                let (frame, x, z) = match &face.surface {
+                    Surface::Sphere { frame, radius } => (frame, *radius, *radius),
                     Surface::Torus {
                         frame,
                         major,
                         minor,
-                    } => (frame, major + minor, minor),
+                    } => (frame, major + minor, *minor),
                     _ => return Vec::new(),
                 };
                 if !face.loops.is_empty() {

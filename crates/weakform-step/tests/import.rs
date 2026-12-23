@@ -9,6 +9,13 @@ const BRACKET: &str = include_str!("data/bracket.step");
 const SHAFT: &str = include_str!("data/shaft.step");
 /// A drilled hole whose cone is given in degrees and has a loop at its tip.
 const DRILLED: &str = include_str!("data/drilled.step");
+/// Parts with splines, some of them rational, and swept curves.
+const SPLINES: [&str; 4] = [
+    include_str!("data/spline_shaft.step"),
+    include_str!("data/wave.step"),
+    include_str!("data/vase.step"),
+    include_str!("data/cam.step"),
+];
 const ELBOW: &str = include_str!("data/elbow_seam.step");
 
 fn read(text: &str) -> Solid {
@@ -50,7 +57,8 @@ fn curved_surfaces_are_read() {
 
 #[test]
 fn edges_lie_on_their_faces() {
-    for solid in [PLATE, PIPE, BRACKET, SHAFT, DRILLED, ELBOW].map(read) {
+    let parts = [PLATE, PIPE, BRACKET, SHAFT, DRILLED, ELBOW];
+    for solid in parts.into_iter().chain(SPLINES).map(read) {
         for face in &solid.faces {
             for edge in face.loops.iter().flatten() {
                 for t in [0.0, 0.3, 0.8, 1.0] {
@@ -65,7 +73,7 @@ fn edges_lie_on_their_faces() {
 
 #[test]
 fn damaged_and_unsupported_files_are_reported() {
-    let other = PIPE.replace("CYLINDRICAL_SURFACE", "SURFACE_OF_REVOLUTION");
+    let other = PIPE.replace("CYLINDRICAL_SURFACE", "OFFSET_SURFACE");
     assert!(matches!(
         read_step(other.as_bytes()),
         Err(StepError::Unsupported(_))
@@ -79,9 +87,25 @@ fn damaged_and_unsupported_files_are_reported() {
     for length in (0..PLATE.len() - 20).step_by(97) {
         assert!(read_step(&PLATE.as_bytes()[..length]).is_err());
     }
-    let lines: Vec<&str> = PLATE.lines().collect();
-    for removed in 0..lines.len() {
-        let text: Vec<&str> = [&lines[..removed], &lines[removed + 1..]].concat();
-        let _ = read_step(text.join("\n").as_bytes());
+    for part in [PLATE, SPLINES[1], SPLINES[3]] {
+        let lines: Vec<&str> = part.lines().collect();
+        for removed in 0..lines.len() {
+            let text: Vec<&str> = [&lines[..removed], &lines[removed + 1..]].concat();
+            let _ = read_step(text.join("\n").as_bytes());
+        }
+    }
+    // Wrong degrees and knots.
+    for (old, new) in [
+        ("KNOTS('',3,3,", "KNOTS('',4,3,"),
+        ("KNOTS('',3,3,", "KNOTS('',0,3,"),
+        ("KNOTS('',3,(", "KNOTS('',2,("),
+        ("(4,1,1,1,4)", "(4,1,1,4)"),
+        ("(4,1,1,1,4)", "(4,-1,3,1,4)"),
+        ("(0.0,0.25,", "(0.3,0.25,"),
+    ] {
+        assert!(SPLINES[1].contains(old), "{old}");
+        let text = SPLINES[1].replace(old, new);
+        let result = read_step(text.as_bytes());
+        assert!(matches!(result, Err(StepError::Invalid(_))), "{new}");
     }
 }

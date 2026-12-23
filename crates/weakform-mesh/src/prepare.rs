@@ -54,11 +54,11 @@ pub(crate) fn prepare(solid: &Solid) -> Prepared {
     for (index, face) in solid.faces.iter().enumerate() {
         let loops: Vec<_> = face.loops.iter().cloned().flat_map(remove_seams).collect();
         if loops.is_empty() {
-            result.add_closed(index, face.surface);
+            result.add_closed(index, face.surface.clone());
         } else {
             result.parts.push(Part {
                 face: index,
-                surface: face.surface,
+                surface: face.surface.clone(),
                 loops,
             });
         }
@@ -122,7 +122,7 @@ impl Prepared {
         };
         self.parts.extend(loops.into_iter().map(|loops| Part {
             face,
-            surface,
+            surface: surface.clone(),
             loops,
         }));
     }
