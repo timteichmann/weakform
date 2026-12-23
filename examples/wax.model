@@ -1,0 +1,53 @@
+# A chip runs at high power for ten minutes. The wax between the fins of an aluminium
+# box takes up its heat by melting. Without `latent_heat` the chip gets much hotter.
+
+[parameters]
+power = 2e2                   # W for each meter of depth, on one half of the box
+
+[geometry]
+rectangle = 0, 0, 0.04, 0.03
+
+[domains]
+base = 0, 0, 0.04, 0.004
+fin_1 = 0.012, 0.004, 0.013, 0.026
+fin_2 = 0.025, 0.004, 0.026, 0.026
+
+[mesh]
+divisions = 40, 30
+
+[material.aluminium]
+domains = base, fin_1, fin_2
+conductivity = 200
+density = 2700
+heat_capacity = 900
+
+[material.wax]
+domains = rest
+conductivity = 0.2
+density = 800
+heat_capacity = 2200
+latent_heat = 200e3
+melting_range = 42, 46
+
+[heat]
+initial = 25
+
+[heat.y_min]
+flux = power/0.01*step(0.01 - x, 1e-3)
+
+[study]
+end = 600
+
+[results]
+chip = at(0, 0): T
+melted_part = average(rest): melted
+
+[output]
+table = wax.csv
+
+[plot.wax]
+color = melted
+domains = rest
+
+[plot.wax_temperature]
+color = T

@@ -36,8 +36,8 @@ pub use compressible::{
 };
 pub use contact::{Contact, add_contact_heating, add_exchange, add_layer_exchange, add_support};
 pub use elasticity::{
-    Elasticity, OutOfPlane, add_elasticity, add_force, add_inertia, add_mass, thermal_strain,
-    von_mises,
+    Elasticity, OutOfPlane, add_damping, add_elasticity, add_force, add_inertia, add_mass,
+    add_springs, thermal_strain, von_mises,
 };
 pub use electric::{
     VACUUM_PERMITTIVITY, add_charge, add_displacement_current, add_electric_currents,
@@ -50,8 +50,8 @@ pub use flow::{
     flow_stress, material_rate,
 };
 pub use heat::{
-    STEFAN_BOLTZMANN, add_convection, add_heat_conduction, add_heat_source, add_heat_storage,
-    add_radiation,
+    Melting, STEFAN_BOLTZMANN, add_convection, add_heat_conduction, add_heat_source,
+    add_heat_storage, add_radiation,
 };
 pub use large_strain::Deformation;
 pub use magnetic::{

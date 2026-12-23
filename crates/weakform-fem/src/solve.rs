@@ -255,6 +255,7 @@ impl Problem {
                     || self.fields.iter().any(|f| f.element.is_edge())
             }
         };
+        let typical = self.typical_values();
         for iteration in 0.. {
             let (field, size) = self.worst_field(&residual, &cancelling, &mut peaks);
             let is_constrained = gap.iter().all(|&gap| gap == 0.0);
@@ -290,7 +291,8 @@ impl Problem {
                     .zip(values)
                     .map(|(&column, value)| {
                         let column = column as usize;
-                        let size = state.values[column].abs() + gap[column].abs();
+                        let size = state.values[column].abs().max(typical[column]);
+                        let size = size + gap[column].abs();
                         value.abs() * size
                     })
                     .sum();
@@ -559,8 +561,14 @@ impl Problem {
             *peak = magnitude.max(*peak);
             // Rounding errors are compared with the peak rather than ignored: in a
             // problem without solution the state grows until everything is rounding.
-            let reference = if value <= ROUNDING * norm(&cancelling[range]) {
-                *peak
+            let cancelling = norm(&cancelling[range]);
+            let reference = if value <= ROUNDING * cancelling {
+                // While a field is almost zero, all of it may be rounding errors.
+                if field.typical_size > 0.0 {
+                    peak.max(cancelling)
+                } else {
+                    *peak
+                }
             } else {
                 magnitude
             };

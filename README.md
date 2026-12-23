@@ -12,8 +12,9 @@ Early development. Implemented so far:
 - Models in one, two and three dimensions and with axial symmetry
 - Physics that can be coupled freely, stationary, changing in time or oscillating
   with a given frequency:
-  - Heat conduction, convection and radiation, also between surfaces that see each other
-  - Linear elasticity, thermal expansion and vibrations
+  - Heat conduction, convection and radiation, also between surfaces that see each other;
+    melting and solidification
+  - Linear elasticity, thermal expansion and vibrations with damping, on springs
   - Large deformations of rubber-like solids, natural frequencies and buckling
   - Bending and vibration of plates and beams
   - Composites, wood and other materials that depend on the direction

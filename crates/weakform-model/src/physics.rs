@@ -15,6 +15,7 @@ use crate::contact::{Interface, Stiff, add_barrier, read_contact};
 use crate::document::{Entry, Section};
 use crate::equation::{add_equations, create_equations};
 use crate::film::{Fields, add_films};
+use crate::formula::{constant, split_list};
 use crate::gas::{GasFlow, add_gas, create_gas};
 use crate::global::{add_globals, create_globals};
 use crate::inelastic::create_inelastic;
@@ -192,6 +193,7 @@ pub(crate) fn add_physics(
     let heat = create(setup, "heat", "temperature", Element::Quadratic, |_| 1)?;
     if let Some(heat) = &heat {
         setup.define_unknown("T", heat.field, 0)?;
+        create_melting(setup, heat)?;
     }
     let solid = create(
         setup,
@@ -814,6 +816,81 @@ pub(crate) fn stabilize(
     Ok(())
 }
 
+/// Creates the melted fraction for materials with a `latent_heat`.
+fn create_melting(setup: &mut Setup<'_>, heat: &Active<'_>) -> Result<(), ModelError> {
+    let element = setup.problem.element(heat.field);
+    for &domain in &heat.domains {
+        if !setup.has_property(domain, "latent_heat")? {
+            continue;
+        }
+        // Each material melts at other temperatures, so the fraction may jump.
+        let name = &setup.problem.mesh().domain_names()[domain.0];
+        let name = format!("melted_{name}");
+        let field = setup.problem.add_field(&name, 1, element);
+        setup.problem.restrict(field, &[domain]);
+        setup.problem.set_typical_size(field, 1.0);
+        setup.melting.push((domain, field));
+    }
+    if !setup.melting.is_empty() {
+        let parts: Vec<(DomainId, Expr)> = setup
+            .melting
+            .iter()
+            .map(|(domain, field)| {
+                // At a front, the field may leave this range a little.
+                let value = field.value(0).max(&0.0.into()).min(&1.0.into());
+                (*domain, value)
+            })
+            .collect();
+        let melted = setup.piecewise(&parts);
+        setup.define("melted", melted.clone())?;
+        setup.output("melted", vec![melted]);
+    }
+    Ok(())
+}
+
+fn add_melting(
+    setup: &mut Setup<'_>,
+    heat: &Active<'_>,
+    fluids: &Fluids,
+    initial: &mut Vec<Initial>,
+) -> Result<(), ModelError> {
+    let start = match heat.section.get("initial") {
+        Some(entry) => entry.formula(&setup.given)?,
+        None => 0.0.into(),
+    };
+    for (domain, fraction) in setup.melting.clone() {
+        if !setup.has_property(domain, "melting_range")? {
+            return Err(setup.missing_property(domain, "melting_range"));
+        }
+        let range = setup.list_property(domain, "melting_range", 2)?;
+        let range = [range[0].clone(), range[1].clone()];
+        let values = [&range[0], &range[1]].map(constant);
+        if let [Some(low), Some(high)] = values
+            && low >= high
+        {
+            let message = "melting_range needs the lower temperature first";
+            return Err(ModelError::new(heat.section.line, message));
+        }
+        let stream = fluids.stream(domain);
+        if stream.is_some_and(|stream| stream.is_seeping) {
+            let message = "a \"latent_heat\" cannot be combined with [porous] so far";
+            return Err(ModelError::new(heat.section.line, message));
+        }
+        let heat_per_volume =
+            setup.property(domain, "density")? * setup.property(domain, "latent_heat")?;
+        let melting = Melting {
+            fraction,
+            range,
+            heat: heat_per_volume,
+        };
+        initial.push((fraction, 0, melting.fraction_at(&start)));
+        let velocity = stream.map(|stream| stream.velocity.as_slice());
+        let region = Region::Domain(domain);
+        melting.add(&mut setup.problem, region, heat.field, velocity);
+    }
+    Ok(())
+}
+
 fn add_heat(
     setup: &mut Setup<'_>,
     heat: &Active<'_>,
@@ -825,6 +902,7 @@ fn add_heat(
 ) -> Result<(), ModelError> {
     let temperature = heat.field;
     let mut fluxes = Vec::new();
+    add_melting(setup, heat, fluids, initial)?;
     for &domain in &heat.domains {
         let region = Region::Domain(domain);
         let gradient: Vec<Expr> = (0..setup.problem.dimension())
@@ -1146,6 +1224,7 @@ fn add_solid(
             let directional = add_directional(setup, solid, domain, heat, electric, out_of_plane)?;
             let stress = directional.stress;
             add_elasticity(&mut setup.problem, region, displacement, &stress);
+            damp(setup, solid, domain, &stress, study)?;
             charges.extend(directional.charge.map(|charge| (domain, charge)));
             materials.push((domain, stress.clone(), directional.stiffness));
             if let Some(motion) = motion {
@@ -1192,6 +1271,13 @@ fn add_solid(
             }
         };
         add_elasticity(&mut setup.problem, region, displacement, &stress);
+        let is_damped = damp(setup, solid, domain, &stress, study)?;
+        let is_inelastic = inelastic.as_ref().is_some_and(|i| i.contains(domain));
+        if is_damped && (deformation.is_some() || is_inelastic) {
+            let message = "damping cannot be combined with large deformation, plasticity, creep \
+                           and relaxation so far";
+            return Err(ModelError::new(solid.section.line, message));
+        }
         materials.push((domain, stress.clone(), stiffness));
         if let Some(deformation) = &deformation {
             stress = deformation.true_stress(&stress);
@@ -1231,6 +1317,88 @@ fn add_solid(
         materials,
         deformation,
     })
+}
+
+/// Adds the damping that belongs to a material, if there is any.
+fn damp(
+    setup: &mut Setup<'_>,
+    solid: &Active<'_>,
+    domain: DomainId,
+    stress: &Tensor,
+    study: StudyKind,
+) -> Result<bool, ModelError> {
+    let loss = setup.optional_property(domain, "loss_factor")?;
+    let drag = setup.optional_property(domain, "mass_damping")?;
+    let time = setup.optional_property(domain, "stiffness_damping")?;
+    let loss = match study {
+        // Natural frequencies are those without damping, and nothing moves in a
+        // stationary state.
+        StudyKind::Modes | StudyKind::Stationary => return Ok(false),
+        StudyKind::Harmonic(frequency) => loss.map(|loss| loss / frequency),
+        StudyKind::Transient if loss.is_some() => {
+            let message = "a \"loss_factor\" belongs to a single frequency; describe damping in \
+                           time by \"mass_damping\" and \"stiffness_damping\"";
+            return Err(ModelError::new(solid.section.line, message));
+        }
+        StudyKind::Transient => None,
+    };
+    if loss.is_none() && drag.is_none() && time.is_none() {
+        return Ok(false);
+    }
+    let zero = || Expr::constant(0.0);
+    let drag = match drag {
+        Some(drag) => drag * setup.property(domain, "density")?,
+        None => zero(),
+    };
+    let time = time.unwrap_or_else(zero) + loss.unwrap_or_else(zero);
+    let region = Region::Domain(domain);
+    add_damping(
+        &mut setup.problem,
+        region,
+        solid.field,
+        stress,
+        &time,
+        &drag,
+    );
+    Ok(true)
+}
+
+/// Reads springs and dampers that hold a boundary.
+fn read_springs(
+    setup: &mut Setup<'_>,
+    solid: &Active<'_>,
+    section: &Section,
+    target: &Target,
+    study: StudyKind,
+) -> Result<bool, ModelError> {
+    let dimension = setup.problem.dimension();
+    let mut values = [Vec::new(), Vec::new()];
+    for (key, values) in ["spring", "damper"].into_iter().zip(&mut values) {
+        let Some(entry) = section.get(key) else {
+            continue;
+        };
+        boundaries(entry, target)?;
+        let is_useless = matches!(study, StudyKind::Modes | StudyKind::Stationary);
+        if key == "damper" && is_useless {
+            let message = "needs a study with an \"end\" or a \"frequency\"";
+            return Err(entry.error(message));
+        }
+        let (_, names) = setup.load_regions(section, target, &solid.domains)?;
+        *values = if split_list(&entry.value).len() == 1 {
+            vec![entry.formula(&names)?; dimension]
+        } else {
+            entry.formulas(&names, dimension)?
+        };
+    }
+    let [stiffness, drag] = values;
+    if stiffness.is_empty() && drag.is_empty() {
+        return Ok(false);
+    }
+    let (regions, _) = setup.load_regions(section, target, &solid.domains)?;
+    for region in regions {
+        add_springs(&mut setup.problem, region, solid.field, &stiffness, &drag);
+    }
+    Ok(true)
 }
 
 /// Lets electric and magnetic fields pull at a solid.
@@ -1396,12 +1564,13 @@ fn load_solid(
             prescribe(setup, solid, section, boundaries(entry, &target)?, &values)?;
         }
         any |= read_forces(setup, solid, section, &target, body.deformation.as_ref())?;
+        any |= read_springs(setup, solid, section, &target, study)?;
         if read_contact(setup, solid, section, &target, &body.materials, study)? {
             any = true;
             has_contact = true;
         }
         if !any {
-            let known = "fixed, displacement, force, pressure and contact";
+            let known = "fixed, displacement, force, pressure, spring, damper and contact";
             return Err(no_condition(section, known));
         }
     }

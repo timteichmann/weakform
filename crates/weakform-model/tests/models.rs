@@ -2516,6 +2516,131 @@ fn refinement_resolves_a_sharp_corner() {
 }
 
 #[test]
+fn ice_melts_from_a_warm_wall() {
+    let model = |study: &str| {
+        format!(
+            "
+            [geometry]
+            interval = 0, 0.02
+            [mesh]
+            divisions = 50
+            [material.ice]
+            conductivity = 0.6
+            density = 1000
+            heat_capacity = 4200
+            latent_heat = 334e3
+            melting_range = 0, 0.4
+            [heat]
+            initial = 0
+            [heat.x_min]
+            temperature = 20
+            [study]
+            end = 600
+            {study}
+            [results]
+            front = integral: melted
+            taken = integral: 1000*(4200*T + 334e3*melted)
+            "
+        )
+    };
+    // Neumann's solution for a sharp melting point.
+    let results = solve(&model("tolerance = 3e-3"));
+    check(&results, "front", 6.31455e-3, 5e-3);
+    check(&results, "taken", 2.36917e6, 5e-3);
+    // Steps that skip the range of temperatures miss no heat.
+    let results = solve(&model("step = 60"));
+    check(&results, "taken", 2.36917e6, 0.05);
+    // Far below the melting point, nothing but rounding errors melts.
+    let cold = "
+        [geometry]
+        rectangle = 0, 0, 0.04, 0.03
+        [mesh]
+        divisions = 40, 30
+        [material.wax]
+        conductivity = 0.2
+        density = 800
+        heat_capacity = 2200
+        latent_heat = 200e3
+        melting_range = 42, 46
+        [heat]
+        initial = 25
+        [heat.y_min]
+        flux = 1e3
+        [study]
+        end = 1
+        [results]
+        mean = average: T
+        melted = max: melted
+        ";
+    let results = solve(cold);
+    let rise = 1e3 / (0.03 * 800.0 * 2200.0);
+    check(&results, "mean", 25.0 + rise, 1e-6);
+    assert!(results[1].1.abs() < 1e-9);
+}
+
+#[test]
+fn damped_oscillators_follow_the_theory() {
+    let model = |material: &str, conditions: &str, study: &str| {
+        format!(
+            "
+            [geometry]
+            interval = 0, 1
+            [mesh]
+            divisions = 12
+            [material.steel]
+            youngs_modulus = 2e11
+            poisson_ratio = 0
+            density = 8000
+            {material}
+            [solid]
+            inertia
+            {conditions}
+            [study]
+            {study}
+            [results]
+            u = at(1): ux
+            "
+        )
+    };
+    let amplitude = |text: &str| {
+        let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+        let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+        let oscillation = solutions[0].oscillation.as_ref().unwrap();
+        match simulation.oscillating_results(oscillation).unwrap()[0].1 {
+            OscillatingResult::Wave { amplitude, .. } => amplitude,
+            _ => panic!("not a wave"),
+        }
+    };
+    // A bar at its resonance, where only the losses limit the amplitude.
+    let force = "[solid.x_min]\nfixed\n[solid.x_max]\nforce = 1e5";
+    let value = amplitude(&model("loss_factor = 0.02", force, "frequency = 1250"));
+    assert!((value / 2.02667e-5 - 1.0).abs() < 1e-4, "{value}");
+    let time = 0.02 / (2.0 * PI * 1250.0);
+    let material = format!("stiffness_damping = {time}");
+    let same = amplitude(&model(&material, force, "frequency = 1250"));
+    assert!((same / value - 1.0).abs() < 1e-9);
+
+    // A rigid body on a spring and a damper.
+    let mount = "[solid.x_min]\nspring = 1e7\ndamper = 2e4\n[solid.x_max]\nforce = 100";
+    let value = amplitude(&model("", mount, "frequency = 5"));
+    let omega = 2.0 * PI * 5.0;
+    let expected = 100.0 / (1e7 - 8000.0 * omega * omega).hypot(2e4 * omega);
+    assert!((value / expected - 1.0).abs() < 1e-3, "{value} {expected}");
+
+    // It swings and comes to rest.
+    let start = "initial = 1e-3\n[solid.x_min]\nspring = 1e7";
+    let study = "end = 0.5\ntolerance = 1e-5";
+    let results = solve(&model("mass_damping = 4", start, study));
+    let omega = (1e7_f64 / 8000.0 - 4.0).sqrt();
+    let phase = 0.5 * omega;
+    let expected = 1e-3 * (-1.0_f64).exp() * (phase.cos() + 2.0 / omega * phase.sin());
+    assert!(
+        (results[0].1 - expected).abs() < 5e-6,
+        "{results:?} {expected}"
+    );
+}
+
+#[test]
 fn glass_reflects_a_part_of_a_pulse() {
     // The pulse passes 1 m of air and 1 m of glass at half the speed.
     let model = |end: f64| {

@@ -15,10 +15,15 @@ use crate::geometry::build_mesh;
 use crate::physics::TurbulenceStart;
 
 /// Properties that materials may have.
-pub(crate) const PROPERTIES: [&str; 29] = [
+pub(crate) const PROPERTIES: [&str; 34] = [
     "conductivity",
     "density",
     "heat_capacity",
+    "latent_heat",
+    "melting_range",
+    "loss_factor",
+    "mass_damping",
+    "stiffness_damping",
     "youngs_modulus",
     "poisson_ratio",
     "shear_modulus",
@@ -112,6 +117,8 @@ pub(crate) struct Setup<'a> {
     pub shapes: MovingDomains,
     /// The fraction of the first one of two fluids.
     pub phase: Option<Field>,
+    /// The melted fraction in domains that can melt.
+    pub melting: Vec<(DomainId, Field)>,
 }
 
 /// Names of the coordinates.
@@ -239,6 +246,7 @@ impl<'a> Setup<'a> {
             final_terms: Vec::new(),
             shapes: MovingDomains::default(),
             phase: None,
+            melting: Vec::new(),
         };
         setup.check_materials()?;
         Ok(setup)

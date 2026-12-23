@@ -350,17 +350,9 @@ impl Problem {
     /// The sizes to which errors are relative at the start.
     fn largest_sizes(&self, state: &State) -> Vec<f64> {
         let sizes = self.field_sizes(&state.values).into_iter();
-        sizes
-            .zip(&self.fields)
-            .map(|(size, field)| {
-                // The values of edges are integrals along them.
-                let length = if field.element.is_edge() {
-                    self.mean_cell_length()
-                } else {
-                    1.0
-                };
-                size.max(field.typical_size * length)
-            })
+        let fields = sizes.zip(&self.fields);
+        fields
+            .map(|(size, field)| size.max(self.typical_value(field)))
             .collect()
     }
 

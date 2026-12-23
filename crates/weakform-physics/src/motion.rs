@@ -1,7 +1,7 @@
 //! Second derivatives in time.
 
 use weakform_fem::{Field, Problem, Region, imaginary_unit};
-use weakform_symbolic::Expr;
+use weakform_symbolic::{Expr, Part, Slot, Symbol, sum};
 
 /// How quantities with inertia change in time.
 #[derive(Clone, Copy, Debug)]
@@ -15,6 +15,29 @@ pub enum Motion {
     /// Any change in time. The field stands for the first derivative. It must
     /// have the same components and element as the quantity itself.
     Transient(Field),
+}
+
+/// The time derivative of a formula of a field and its gradient.
+///
+/// Changes of all other quantities are left out.
+pub fn rate_of(value: &Expr, field: Field, dimension: usize) -> Expr {
+    let slots = (0..field.components()).flat_map(|i| {
+        let slopes = (0..dimension).map(move |axis| {
+            let rate = Slot {
+                part: Part::DerivativeRate(axis),
+                ..field.derivative_slot(i, axis)
+            };
+            (field.derivative_slot(i, axis), rate)
+        });
+        let rate = Slot {
+            part: Part::Rate,
+            ..field.value_slot(i)
+        };
+        slopes.chain([(field.value_slot(i), rate)])
+    });
+    sum(slots.map(|(slot, rate)| {
+        value.derivative(Symbol::Field(slot)) * Expr::symbol(Symbol::Field(rate))
+    }))
 }
 
 impl Motion {

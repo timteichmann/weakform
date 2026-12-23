@@ -1,7 +1,7 @@
 use weakform_fem::{Coordinates, Field, Problem, Region};
 use weakform_symbolic::{Expr, sum};
 
-use crate::motion::Motion;
+use crate::motion::{Motion, rate_of};
 use crate::operators::{Tensor, add_tensor_flux, gradient};
 
 /// What happens in directions that a one- or two-dimensional model leaves out.
@@ -109,6 +109,54 @@ pub fn add_force(problem: &mut Problem, region: Region, displacement: Field, for
     assert_eq!(force.len(), displacement.components());
     for (i, component) in force.iter().enumerate() {
         problem.add_term(region, displacement.value_slot(i), -component);
+    }
+}
+
+/// Adds a viscous resistance: a stress proportional to the rate of `stress`, and a
+/// force per volume or area proportional to the velocity.
+///
+/// The factors are a time and a force per velocity. For oscillations with an angular
+/// frequency, the time is the fraction of the energy lost in a radian divided by it.
+pub fn add_damping(
+    problem: &mut Problem,
+    region: Region,
+    displacement: Field,
+    stress: &Tensor,
+    time: &Expr,
+    drag: &Expr,
+) {
+    let dimension = problem.dimension();
+    let rates = std::array::from_fn(|i| {
+        std::array::from_fn(|j| time * rate_of(&stress[i][j], displacement, dimension))
+    });
+    add_tensor_flux(problem, region, displacement, &rates);
+    for i in 0..displacement.components() {
+        problem.add_term(
+            region,
+            displacement.value_slot(i),
+            drag * displacement.rate(i),
+        );
+    }
+}
+
+/// Adds springs and dampers on a boundary, for each component and per area.
+pub fn add_springs(
+    problem: &mut Problem,
+    region: Region,
+    displacement: Field,
+    stiffness: &[Expr],
+    drag: &[Expr],
+) {
+    for (i, stiffness) in stiffness.iter().enumerate() {
+        let force = stiffness * displacement.value(i);
+        problem.add_term(region, displacement.value_slot(i), force);
+    }
+    for (i, drag) in drag.iter().enumerate() {
+        problem.add_term(
+            region,
+            displacement.value_slot(i),
+            drag * displacement.rate(i),
+        );
     }
 }
 

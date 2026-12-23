@@ -692,6 +692,25 @@ impl Problem {
         self.fields[field.id.0].typical_size = size;
     }
 
+    /// The value of a degree of freedom that belongs to the typical size of a field.
+    pub(crate) fn typical_value(&self, field: &FieldData) -> f64 {
+        if field.typical_size > 0.0 && field.element.is_edge() {
+            // The values of edges are integrals along them.
+            field.typical_size * self.mean_cell_length()
+        } else {
+            field.typical_size
+        }
+    }
+
+    /// The typical value of each degree of freedom.
+    pub(crate) fn typical_values(&self) -> Vec<f64> {
+        let mut values = vec![0.0; self.dof_count()];
+        for field in &self.fields {
+            values[self.dof_range(field)].fill(self.typical_value(field));
+        }
+        values
+    }
+
     /// A length that is typical of the whole mesh.
     pub(crate) fn mesh_length(&self) -> f64 {
         self.mesh_volume().powf(1.0 / self.dimension() as f64)
