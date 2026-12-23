@@ -2,13 +2,24 @@
 
 use crate::Image;
 use crate::canvas::{Align, Canvas, Corner};
-use crate::color::{GRID, INK, LINE, SECONDARY_INK, SURFACE, Scale, labels, mix, ticks};
+use crate::color::{Color, GRID, INK, LINE, SECONDARY_INK, SURFACE, Scale, labels, mix, ticks};
 use crate::font::text_width;
 
 /// Height of capital letters in pixels.
 const TEXT: f64 = 11.0;
 const TITLE: f64 = 14.0;
 const MARGIN: f64 = 24.0;
+/// Colors of parts, in an order in which neighbors differ clearly.
+const PARTS: [Color; 8] = [
+    [0x25, 0x7d, 0xe0],
+    [0xf4, 0x72, 0x30],
+    [0x00, 0xb8, 0x94],
+    [0xf2, 0xa6, 0x00],
+    [0xee, 0x7f, 0xac],
+    [0x00, 0x8a, 0x17],
+    [0x6a, 0x4c, 0xe2],
+    [0xec, 0x46, 0x47],
+];
 /// Pixels to the right of the drawing for the scale.
 const SCALE_WIDTH: f64 = 130.0;
 
@@ -74,6 +85,11 @@ pub struct Scene {
     pub arrow_length: f64,
     pub axes: [String; 3],
     pub view: View,
+    /// Names of parts. If there are any, the values are the indices of parts, which
+    /// decide on the colors.
+    pub parts: Vec<String>,
+    /// Texts at positions on the surface.
+    pub labels: Vec<([f64; 3], String)>,
     /// Limits of the colors, or those of the values.
     pub range: Option<[f64; 2]>,
     /// Width and height in pixels.
@@ -154,6 +170,13 @@ impl Scene {
             depth: factor * dot(triangle.corners[i], front),
             value: triangle.values[i],
         };
+        let color = |value: f64| {
+            if self.parts.is_empty() {
+                scale.color(value)
+            } else {
+                part_color(value.round() as usize)
+            }
+        };
         for triangle in &self.triangles {
             let shade = if is_plane {
                 1.0
@@ -161,7 +184,7 @@ impl Scene {
                 self.brightness(triangle, front)
             };
             let corners = [0, 1, 2].map(|i| corner(triangle, i));
-            canvas.triangle(corners, shade, &scale);
+            canvas.triangle(corners, shade, color);
         }
         let styles = [
             (Side::Mesh, 0.7, mix(INK, SURFACE, 0.35)),
@@ -193,7 +216,19 @@ impl Scene {
             );
         }
         let from = [width - MARGIN - SCALE_WIDTH + 30.0, frame_low[1]];
-        draw_scale(&mut canvas, &scale, from, frame_high[1], range);
+        if self.parts.is_empty() {
+            draw_scale(&mut canvas, &scale, from, frame_high[1], range);
+        } else {
+            draw_parts(&mut canvas, &self.parts, from);
+        }
+        for (position, text) in &self.labels {
+            let at = Corner {
+                position: project(*position),
+                depth: factor * dot(*position, front),
+                value: 0.0,
+            };
+            canvas.label(text, at, 9.0, 4.0);
+        }
         let title = [MARGIN, MARGIN + TITLE / 2.0];
         canvas.text(&self.title, title, TITLE, Align::Left, INK);
         canvas.finish()
@@ -352,6 +387,32 @@ fn draw_scale(canvas: &mut Canvas, scale: &Scale, from: [f64; 2], bottom: f64, r
     }
 }
 
+/// Names the parts next to their colors.
+fn draw_parts(canvas: &mut Canvas, parts: &[String], [left, top]: [f64; 2]) {
+    // A single part needs no name, and more parts than colors cannot be told apart.
+    if parts.len() == 1 {
+        return;
+    }
+    let others = parts.len().saturating_sub(PARTS.len());
+    let mut names: Vec<String> = parts.iter().take(PARTS.len()).cloned().collect();
+    if others > 0 {
+        names.push(format!("{others} others"));
+    }
+    for (index, name) in names.iter().enumerate() {
+        let y = top + 24.0 * index as f64;
+        canvas.rectangle([left, y - 7.0], [left + 14.0, y + 7.0], part_color(index));
+        let shown: String = name.chars().take(14).collect();
+        canvas.text(&shown, [left + 22.0, y], TEXT, Align::Left, INK);
+    }
+}
+
+/// A light color for each of the first parts, and gray for all others.
+fn part_color(index: usize) -> Color {
+    PARTS
+        .get(index)
+        .map_or([0xd8; 3], |&color| mix(color, SURFACE, 0.45))
+}
+
 /// A number with four digits.
 fn short(value: f64) -> String {
     let size = value.abs();
@@ -469,6 +530,8 @@ mod tests {
             arrow_length: 0.0,
             axes: ["x", "y", "z"].map(str::to_owned),
             view: View::Plane,
+            parts: Vec::new(),
+            labels: Vec::new(),
             range: None,
             size: [400, 300],
         };

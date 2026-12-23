@@ -13,10 +13,11 @@ use weakform_fem::{
 };
 use weakform_geometry::Solid;
 use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_solid, quality};
-use weakform_model::{OscillatingResult, Simulation, read_sweep};
+use weakform_model::{OscillatingResult, Simulation, draw_mesh, read_sweep};
 use weakform_physics::{
     Elasticity, add_elasticity, add_heat_conduction, thermal_strain, von_mises,
 };
+use weakform_render::write_png;
 use weakform_step::read_step;
 use weakform_symbolic::Expr;
 
@@ -36,7 +37,10 @@ weakform mesh FILE [OPTIONS]
 Meshes the solid in a STEP file and lists its faces.
 
   --mesh-size VALUE       Length of mesh edges [default: based on the part]
-  --output PATH           Mesh file in VTK format [default: none]
+  --output PATH           Mesh file in VTK format (.vtu), or an image with the names
+                          of the faces (.png) [default: none]
+  --view AROUND,ABOVE     Direction of the image: angles in degrees around the z axis
+                          and above the horizon [default: -35,25]
 
 weakform thermal-stress [OPTIONS]
 
@@ -82,6 +86,7 @@ struct MeshCommand {
     file: String,
     size: Option<f64>,
     output: Option<String>,
+    view: Option<[f64; 2]>,
 }
 
 impl MeshCommand {
@@ -100,6 +105,14 @@ impl MeshCommand {
             match name.as_str() {
                 "--mesh-size" => options.size = Some(parse_number(&name, &value()?)?),
                 "--output" => options.output = Some(value()?),
+                "--view" => {
+                    let value = value()?;
+                    let (around, above) = value
+                        .split_once(',')
+                        .ok_or_else(|| format!("{name}: expected AROUND,ABOVE"))?;
+                    let angles = [parse_number(&name, around)?, parse_number(&name, above)?];
+                    options.view = Some(angles);
+                }
                 _ => return Err(format!("unknown option \"{name}\"")),
             }
         }
@@ -144,7 +157,12 @@ impl MeshCommand {
         if let Some(path) = &self.output {
             let in_file = |error| format!("{path}: {error}");
             let mut writer = BufWriter::new(File::create(path).map_err(in_file)?);
-            write_mesh_vtu(&mut writer, &mesh).map_err(in_file)?;
+            if path.ends_with(".png") {
+                let image = draw_mesh(&mesh, &self.file, self.view.unwrap_or([-35.0, 25.0]));
+                write_png(&mut writer, &image).map_err(in_file)?;
+            } else {
+                write_mesh_vtu(&mut writer, &mesh).map_err(in_file)?;
+            }
             writer.flush().map_err(in_file)?;
             println!("Wrote {path}");
         }

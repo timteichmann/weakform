@@ -17,6 +17,12 @@ const ARROW_COUNT: f64 = 30.0;
 /// The largest displacement compared to the size of the model, if chosen automatically.
 const VISIBLE_DEFORMATION: f64 = 0.08;
 
+/// How bodies are seen unless a `view` is given.
+const DEFAULT_VIEW: View = View::Angles {
+    around: -35.0,
+    above: 25.0,
+};
+
 /// A plane that hides everything on one side of it.
 #[derive(Clone, Copy)]
 struct Cut {
@@ -115,10 +121,7 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
                 above: angles[1],
             }
         }
-        None if dimension == 3 => View::Angles {
-            around: -35.0,
-            above: 25.0,
-        },
+        None if dimension == 3 => DEFAULT_VIEW,
         None => View::Plane,
     };
     let range = match section.get("range") {
@@ -454,6 +457,8 @@ impl Plot {
             arrow_length: 0.9 * spacing,
             axes: self.axes.clone(),
             view: self.view,
+            parts: Vec::new(),
+            labels: Vec::new(),
             range: self.range,
             size: self.size,
         }
@@ -584,6 +589,83 @@ impl Plot {
             }
         }
     }
+}
+
+/// Draws the surface of a mesh with the names of its faces.
+///
+/// The angles in degrees are those around the third axis and above the horizon.
+pub fn draw_mesh(mesh: &Mesh, title: &str, [around, above]: [f64; 2]) -> Image {
+    /// With more faces, their names would cover the picture.
+    const MOST_LABELS: usize = 60;
+    let plot = Plot {
+        file: String::new(),
+        title: title.to_owned(),
+        color: 0.0.into(),
+        arrows: None,
+        deformation: None,
+        domains: (0..mesh.domain_names().len()).map(DomainId).collect(),
+        show_mesh: true,
+        cut: None,
+        view: View::Angles { around, above },
+        range: None,
+        size: [1600, 1100],
+        axes: ["x", "y", "z"].map(str::to_owned),
+    };
+    let mut triangles = Vec::new();
+    for &domain in &plot.domains {
+        let count = mesh.vertices().len() + mesh.edges().len();
+        let nodes = Nodes {
+            mesh,
+            color: vec![domain.0 as f64; count],
+            displacement: Vec::new(),
+            factor: 0.0,
+        };
+        plot.add_surface(&nodes, domain, &mut triangles);
+    }
+    let mut labels = Vec::new();
+    if mesh.boundary_names().len() <= MOST_LABELS {
+        for (index, name) in mesh.boundary_names().iter().enumerate() {
+            if let Some(position) = middle(mesh, BoundaryId(index)) {
+                labels.push((position, name.clone()));
+            }
+        }
+    }
+    Scene {
+        title: plot.title,
+        triangles,
+        arrows: Vec::new(),
+        arrow_length: 0.0,
+        axes: plot.axes,
+        view: plot.view,
+        parts: mesh.domain_names().to_vec(),
+        labels,
+        range: None,
+        size: plot.size,
+    }
+    .draw()
+}
+
+/// A point on a boundary close to its middle.
+fn middle(mesh: &Mesh, boundary: BoundaryId) -> Option<Point> {
+    let facets = mesh.boundary_facets().iter();
+    let centers: Vec<Point> = facets
+        .filter(|facet| facet.boundary == boundary)
+        .map(|facet| {
+            let vertices = mesh.cell_vertices(facet.cell);
+            let corners = facet_vertices(mesh.dimension(), facet.facet);
+            std::array::from_fn(|axis| {
+                let values = corners.iter().map(|&i| mesh.vertices()[vertices[i]][axis]);
+                values.sum::<f64>() / corners.len() as f64
+            })
+        })
+        .collect();
+    let mean: Point = std::array::from_fn(|axis| {
+        centers.iter().map(|center| center[axis]).sum::<f64>() / centers.len() as f64
+    });
+    let distance = |p: &Point| (0..3).map(|i| (p[i] - mean[i]).powi(2)).sum::<f64>();
+    centers
+        .into_iter()
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
 }
 
 fn cells_of(mesh: &Mesh, domain: DomainId) -> impl Iterator<Item = usize> {

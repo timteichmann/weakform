@@ -62,7 +62,7 @@ impl Canvas {
     }
 
     /// Fills a triangle where nothing else is closer. `shade` darkens the color.
-    pub fn triangle(&mut self, corners: [Corner; 3], shade: f64, scale: &color::Scale) {
+    pub fn triangle(&mut self, corners: [Corner; 3], shade: f64, color: impl Fn(f64) -> Color) {
         let [a, b, c] = corners.map(|corner| corner.position);
         let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
         if area == 0.0 || !area.is_finite() {
@@ -88,7 +88,7 @@ impl Canvas {
             let depth = sum(|corner| corner.depth);
             if depth > self.depths[index] {
                 self.depths[index] = depth;
-                let color = scale.color(sum(|corner| corner.value));
+                let color = color(sum(|corner| corner.value));
                 self.samples[index] = color::mix([0; 3], color, shade);
             }
         }
@@ -162,6 +162,26 @@ impl Canvas {
         };
         for stroke in text_strokes(text, [left, position[1]], height) {
             self.line(stroke, height / 6.0, color);
+        }
+    }
+
+    /// Writes text with a light edge, centered at a point, unless something hides it.
+    pub fn label(&mut self, text: &str, at: Corner, height: f64, tolerance: f64) {
+        let [column, row] = at.position.map(|x| (x * SAMPLES as f64) as usize);
+        let index = row * self.width * SAMPLES + column;
+        let is_hidden = self
+            .depths
+            .get(index)
+            .is_none_or(|&d| d > at.depth + tolerance);
+        if is_hidden {
+            return;
+        }
+        let left = at.position[0] - text_width(text, height) / 2.0;
+        let strokes = text_strokes(text, [left, at.position[1]], height);
+        for (width, color) in [(0.6 * height, color::SURFACE), (height / 6.0, color::INK)] {
+            for &stroke in &strokes {
+                self.line(stroke, width, color);
+            }
         }
     }
 

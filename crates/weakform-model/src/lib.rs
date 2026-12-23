@@ -25,6 +25,7 @@ pub use document::ModelError;
 use document::{Document, Section};
 use formula::Names;
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
+pub use plot::draw_mesh;
 use plot::{Plot, read_plots};
 pub use results::OscillatingResult;
 use results::{Quantity, read_results};

@@ -11,6 +11,7 @@ dependencies = [
  "weakform-mesh",
  "weakform-model",
  "weakform-physics",
+ "weakform-render",
  "weakform-step",
  "weakform-symbolic",
 ]

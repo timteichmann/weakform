@@ -39,7 +39,7 @@ Simulations are described in text files, see
 ```
 cargo run --release -- run examples/fuse.model
 cargo run --release -- run examples/electromagnet.model --set current_density=4e7
-cargo run --release -- mesh part.step --output mesh.vtu
+cargo run --release -- mesh part.step --output part.png
 cargo run --release -- --help
 ```
 
