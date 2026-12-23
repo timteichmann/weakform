@@ -32,6 +32,7 @@ struct Source {
 enum CellInput {
     Coordinate(usize),
     CellSize,
+    CellMetric(usize, usize),
     Domain(usize),
     Constant(f64),
     /// A source, and its value (0) or its derivative along an axis (1, 2, 3).
@@ -141,6 +142,7 @@ impl CellPlan {
             Input::Coordinate(axis) => CellInput::Coordinate(axis),
             Input::Normal(_) => unreachable!("cells have no normal"),
             Input::CellSize => CellInput::CellSize,
+            Input::CellMetric(row, column) => CellInput::CellMetric(row, column),
             Input::Domain(index) => CellInput::Domain(index),
             Input::Constant(value) => CellInput::Constant(value),
             Input::Field {
@@ -306,6 +308,7 @@ impl Worker {
             let shape = Shape::new(mesh, piece.cell);
             let domain = mesh.cell_domain(piece.cell).0;
             let size = shape.size();
+            let metric = shape.metric();
             let tabulated = cells.tabulated(shape.is_curved());
             let start = buffers.weights.len();
             let end_point = start + tabulated.points.len();
@@ -332,6 +335,7 @@ impl Worker {
                         lanes[lane] = match *input {
                             CellInput::Coordinate(axis) => position[axis],
                             CellInput::CellSize => size,
+                            CellInput::CellMetric(row, column) => metric[row][column],
                             CellInput::Domain(index) => f64::from(u8::from(domain == index)),
                             CellInput::Constant(value) => value,
                             CellInput::Source(index, part) => {

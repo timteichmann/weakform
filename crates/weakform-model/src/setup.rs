@@ -4,7 +4,7 @@ use std::path::Path;
 
 use weakform_fem::{Field, Measure, Problem, Region, imaginary_unit, time};
 use weakform_mesh::{BoundaryId, DomainId, Mesh};
-use weakform_physics::{MovingDomains, Tensor, diagonal, turned};
+use weakform_physics::{LinearFlow, MovingDomains, Tensor, diagonal, turned};
 use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
@@ -145,6 +145,10 @@ pub(crate) struct Setup<'a> {
     pub checks: Vec<Check>,
     /// Fields that oscillate in a study of natural frequencies.
     pub vibrating: Vec<Field>,
+    /// Flows with linear elements, which treat forces differently.
+    pub linear_flows: Vec<(DomainId, LinearFlow)>,
+    /// Whether this is a study in time.
+    pub is_transient: bool,
     /// Whether the equations allow to approach a stationary solution step by step,
     /// see [`Problem::solve_gradually`].
     pub can_approach: bool,
@@ -283,6 +287,8 @@ impl<'a> Setup<'a> {
             axis,
             checks: Vec::new(),
             vibrating: Vec::new(),
+            linear_flows: Vec::new(),
+            is_transient: false,
             can_approach: false,
             turbulence: None,
             supplies: Vec::new(),

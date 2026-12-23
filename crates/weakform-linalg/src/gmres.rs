@@ -88,10 +88,16 @@ pub fn gmres(
         let mut triangular: Vec<Vec<f64>> = Vec::new();
         let mut rotations: Vec<(f64, f64)> = Vec::new();
         let mut rhs = vec![residual_norm];
+        let is_variable = preconditioner.is_variable();
+        // Directions of the steps, which otherwise follow from the basis.
+        let mut directions: Vec<Vec<f64>> = Vec::new();
         while triangular.len() < restart && iterations < options.max_iterations {
             iterations += 1;
             scratch.copy_from_slice(&basis[triangular.len()]);
             preconditioner.apply(&mut scratch);
+            if is_variable {
+                directions.push(scratch.clone());
+            }
             let mut next = vec![0.0; size];
             matrix.multiply(&scratch, &mut next);
             let mut column = remove_projections(&mut next, &basis);
@@ -128,10 +134,13 @@ pub fn gmres(
             coefficients[row] /= triangular[row][row];
         }
         scratch.fill(0.0);
-        for (coefficient, vector) in coefficients.iter().zip(&basis) {
+        let vectors = if is_variable { &directions } else { &basis };
+        for (coefficient, vector) in coefficients.iter().zip(vectors) {
             add_scaled(&mut scratch, *coefficient, vector);
         }
-        preconditioner.apply(&mut scratch);
+        if !is_variable {
+            preconditioner.apply(&mut scratch);
+        }
         for (x, s) in x.iter_mut().zip(&scratch) {
             *x += s;
         }

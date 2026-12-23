@@ -57,6 +57,15 @@ fn gauss_jacobi(n: usize, a: f64) -> Vec<(f64, f64)> {
 /// The domain is the reference simplex of the given dimension, whose corners
 /// are the origin and the ends of the unit vectors. Dimension 0 is a point.
 pub(crate) fn simplex(dimension: usize, degree: usize) -> Vec<([f64; 3], f64)> {
+    if (dimension, degree) == (3, 2) {
+        // Half as many points as with the general rule.
+        let [near, far] = [1.0 - 0.2_f64.sqrt(), 1.0 + 3.0 * 0.2_f64.sqrt()].map(|x| x / 4.0);
+        let corners = (0..4).map(|corner| {
+            let place = |axis: usize| if axis + 1 == corner { far } else { near };
+            (std::array::from_fn(place), 1.0 / 24.0)
+        });
+        return corners.collect();
+    }
     let mut points = vec![([0.0; 3], 1.0)];
     for axis in 0..dimension {
         // Later axes shrink towards the corners of the earlier ones.

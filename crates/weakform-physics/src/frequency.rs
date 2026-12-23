@@ -7,6 +7,7 @@ use weakform_symbolic::{Expr, Outside, Table, sum};
 
 use crate::flow::material_rate;
 use crate::operators::{add_flux, gradient};
+use crate::turbulence::Transported;
 
 /// Decay of the energy by the frequency.
 const DECAY: f64 = 0.09;
@@ -135,7 +136,7 @@ pub(crate) fn add_frequency_transport(
     (strength, field, distance_field): (Field, Field, Field),
     (density, viscosity): (&Expr, &Expr),
     limits_stress: bool,
-) {
+) -> Vec<Transported> {
     let distance = distance_field.value(0);
     let energy = strength.value(0).max(&Expr::constant(0.0));
     let omega = frequency(field, &distance);
@@ -176,11 +177,9 @@ pub(crate) fn add_frequency_transport(
     let generating = delayed(strength, 0).max(&Expr::constant(0.0));
     let source = generating * &square / &limited - DECAY * &omega * strength.value(0);
     let transport = material_rate(problem, velocity, strength, 0);
-    problem.add_term(
-        region,
-        strength.value_slot(0),
-        density * (transport - source),
-    );
+    let excess = density * (transport - source);
+    problem.add_term(region, strength.value_slot(0), excess.clone());
+    let energy_excess = excess + density * strength.rate(0);
     let diffusivity = density * (viscosity + mixed(energy_spreading(limits_stress)) * &eddies);
     let flux: Vec<Expr> = energy_slopes
         .iter()
@@ -197,12 +196,23 @@ pub(crate) fn add_frequency_transport(
         .iter()
         .enumerate()
         .map(|(axis, slope)| velocity.value(axis) * slope));
-    problem.add_term(region, field.value_slot(0), density * (transport - source));
-    let flux: Vec<Expr> = slopes
-        .iter()
-        .map(|slope| density * &spreading * slope)
-        .collect();
+    let excess = density * (transport - source);
+    problem.add_term(region, field.value_slot(0), excess.clone());
+    let spreading = density * spreading;
+    let flux: Vec<Expr> = slopes.iter().map(|slope| &spreading * slope).collect();
     add_flux(problem, region, field, 0, &flux);
+    vec![
+        Transported {
+            field: strength,
+            excess: energy_excess,
+            diffusivity,
+        },
+        Transported {
+            field,
+            excess: excess + density * field.rate(0),
+            diffusivity: spreading,
+        },
+    ]
 }
 
 // The solution of the equations next to a wall, where the shear stress is constant. All

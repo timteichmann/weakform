@@ -56,6 +56,8 @@ pub enum Symbol {
     Neighbor(Slot),
     /// A length that characterizes the size of the current cell.
     CellSize,
+    /// An entry of the metric of the current cell, which is large along its short sides.
+    CellMetric(usize, usize),
     Time,
     /// The time since the previous step.
     TimeStep,

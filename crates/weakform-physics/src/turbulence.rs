@@ -31,6 +31,16 @@ pub enum TurbulenceModel {
     ShearStress,
 }
 
+/// A quantity that a flow carries along, with what [`add_streamline_stabilization`] needs.
+///
+/// [`add_streamline_stabilization`]: crate::add_streamline_stabilization
+pub struct Transported {
+    pub field: Field,
+    /// Its balance without the diffusion.
+    pub excess: Expr,
+    pub diffusivity: Expr,
+}
+
 /// Turbulence that makes a fluid more viscous on average.
 ///
 /// Walls are treated as if they were a little outside of the mesh, by a fraction of
@@ -124,6 +134,8 @@ impl Turbulence {
     ///
     /// `viscosity` is the kinematic viscosity of the fluid. The equation is multiplied
     /// by `density`, which only changes its size.
+    ///
+    /// Returns what is needed to stabilize it.
     pub fn add_transport(
         &self,
         problem: &mut Problem,
@@ -131,7 +143,7 @@ impl Turbulence {
         velocity: Field,
         density: &Expr,
         viscosity: &Expr,
-    ) {
+    ) -> Vec<Transported> {
         if let Some(frequency) = self.frequency {
             let fields = (self.strength, frequency, self.distance);
             return add_frequency_transport(
@@ -183,12 +195,18 @@ impl Turbulence {
             - RECOVERY * PRODUCTION * &vorticity * &negative;
         let source = source + recovery;
         let transport = material_rate(problem, velocity, self.strength, 0);
-        problem.add_term(region, slot, density * (transport - source));
+        let excess = density * (transport - source);
+        problem.add_term(region, slot, excess.clone());
         let cube = (&negative / viscosity).pow(3.0);
         let spreading = nu + negative * (16.0 + &cube) / (16.0 - cube);
         let diffusivity = density * (viscosity + spreading) / DIFFUSION;
         let flux: Vec<Expr> = slopes.iter().map(|slope| &diffusivity * slope).collect();
         add_flux(problem, region, self.strength, 0, &flux);
+        vec![Transported {
+            field: self.strength,
+            excess: excess + density * self.strength.rate(0),
+            diffusivity,
+        }]
     }
 
     /// Adds the change of the turbulence with time.

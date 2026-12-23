@@ -49,6 +49,7 @@ pub(crate) enum Input {
     Coordinate(usize),
     Normal(usize),
     CellSize,
+    CellMetric(usize, usize),
     Domain(usize),
     /// The same everywhere.
     Constant(f64),
@@ -172,6 +173,7 @@ impl Problem {
             Symbol::Coordinate(axis) => Input::Coordinate(axis),
             Symbol::Normal(axis) => Input::Normal(axis),
             Symbol::CellSize => Input::CellSize,
+            Symbol::CellMetric(row, column) => Input::CellMetric(row, column),
             Symbol::Time => Input::Constant(state.time),
             Symbol::TimeStep => Input::Constant(state.time_step),
             Symbol::Approach => Input::Constant(f64::from(u8::from(state.is_approaching))),
@@ -392,6 +394,7 @@ impl Worker {
                         Input::Coordinate(axis) => location.position[axis],
                         Input::Normal(axis) => location.normal[axis],
                         Input::CellSize => location.cell_size,
+                        Input::CellMetric(row, column) => shapes.0.metric()[row][column],
                         Input::Domain(index) => f64::from(u8::from(is_in(index))),
                         Input::Constant(value) => value,
                         Input::Field {

@@ -209,7 +209,7 @@ pub struct Problem {
     pub(crate) terms: Vec<Term>,
     constraints: Vec<Constraint>,
     pub(crate) distant: Vec<PreparedSource>,
-    pub(crate) extra_degree: usize,
+    pub(crate) extra_degree: Option<usize>,
 }
 
 impl Problem {
@@ -242,7 +242,7 @@ impl Problem {
             terms: Vec::new(),
             constraints: Vec::new(),
             distant: Vec::new(),
-            extra_degree: 1,
+            extra_degree: None,
         }
     }
 
@@ -260,9 +260,9 @@ impl Problem {
 
     /// Sets the polynomial degree allowed for coefficients in the integration.
     ///
-    /// The default of 1 suffices for coefficients that vary little within a cell.
+    /// The default is 1, and 0 for linear elements in a volume. It suffices for coefficients that vary little within a cell.
     pub fn set_coefficient_degree(&mut self, degree: usize) {
-        self.extra_degree = degree;
+        self.extra_degree = Some(degree);
     }
 
     /// Adds an unknown function with the given number of components.
@@ -943,6 +943,14 @@ impl Problem {
 /// A length that characterizes the size of the current cell.
 pub fn cell_size() -> Expr {
     Expr::symbol(Symbol::CellSize)
+}
+
+/// A symmetric matrix that describes the size of the current cell in every direction.
+///
+/// For a direction `n` of length one, `n · M n` is about `(2 / h)²`, where `h` is the size
+/// of the cell along `n`.
+pub fn cell_metric(row: usize, column: usize) -> Expr {
+    Expr::symbol(Symbol::CellMetric(row.min(column), row.max(column)))
 }
 
 /// A compiled function of position and time only.

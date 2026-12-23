@@ -1,11 +1,13 @@
 //! Sparse matrices and linear solvers.
 
 mod block_ilu;
+mod blocks;
 mod csr;
 mod dense;
 mod direct;
 mod gmres;
 mod ilu;
+mod multigrid;
 mod ordering;
 mod schwarz;
 mod symmetric;
@@ -17,6 +19,7 @@ pub use csr::{CsrMatrix, RowBlock};
 pub use direct::{Analysis, SparseLu};
 pub use gmres::{GmresOptions, GmresOutcome, gmres};
 pub use ilu::{Ilu0, ZeroPivot};
+pub use multigrid::{Multigrid, MultigridOptions, Nodes};
 pub use schwarz::Schwarz;
 pub use symmetric::symmetric_eigen;
 pub use timing::{Phase, phase_times, timed};
@@ -27,6 +30,11 @@ pub use weakform_kernels::{dot, thread_count};
 pub trait Preconditioner: Send + Sync {
     /// Replaces `x` by the approximate solution of `A y = x`.
     fn apply(&self, x: &mut [f64]);
+
+    /// Whether the result is not a linear function of `x`.
+    fn is_variable(&self) -> bool {
+        false
+    }
 }
 
 pub fn norm(a: &[f64]) -> f64 {

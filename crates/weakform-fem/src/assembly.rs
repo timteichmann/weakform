@@ -158,6 +158,17 @@ impl Shape {
         self.straight.determinant.powf(1.0 / self.dimension as f64)
     }
 
+    /// Describes the size along all axes, as [`crate::cell_metric`] explains.
+    pub(crate) fn metric(&self) -> [Point; 3] {
+        let slopes = &self.straight.inverse[..self.dimension];
+        // The coordinates that are one at a corner and zero on the opposite side.
+        let first: Point = std::array::from_fn(|i| -slopes.iter().map(|s| s[i]).sum::<f64>());
+        let all = || slopes.iter().chain(std::iter::once(&first));
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| 2.0 * all().map(|s| s[i] * s[j]).sum::<f64>())
+        })
+    }
+
     pub(crate) fn is_curved(&self) -> bool {
         self.bends.is_some()
     }
@@ -382,6 +393,7 @@ impl Problem {
             Symbol::Coordinate(axis) => location.position[axis],
             Symbol::Normal(axis) => location.normal[axis],
             Symbol::CellSize => location.cell_size,
+            Symbol::CellMetric(row, column) => side.shape.metric()[row][column],
             Symbol::Time => state.time,
             Symbol::TimeStep => state.time_step,
             Symbol::Approach => f64::from(u8::from(state.is_approaching)),
@@ -594,7 +606,10 @@ impl Problem {
     /// Polynomial degree integrated exactly in the assembly.
     pub(crate) fn quadrature_degree(&self) -> usize {
         let largest = self.fields.iter().map(|f| f.element.degree()).max();
-        2 * largest.unwrap_or(1) + self.extra_degree
+        let largest = largest.unwrap_or(1);
+        // Linear elements in a volume need many cells, and are less accurate than this.
+        let usual = usize::from(largest > 1 || self.dimension() < 3);
+        2 * largest + self.extra_degree.unwrap_or(usual)
     }
 
     /// Cells or facets of a region, optionally with the cells beyond a boundary.

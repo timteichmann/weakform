@@ -909,6 +909,8 @@ fn turbulent_flow_through_a_pipe() {
     std::thread::scope(|scope| {
         for (model, layers, tolerance) in [
             ("", "", 0.08),
+            ("\norder = 1", "", 0.08),
+            ("= sst\norder = 1", layers, 0.08),
             ("= spalart_allmaras", layers, 0.08),
             ("= k_epsilon", "", 0.15),
             ("= k_epsilon", layers, 0.08),
@@ -953,6 +955,84 @@ fn turbulent_flow_through_a_pipe() {
             });
         }
     });
+}
+
+/// Water in a square duct, whose flow rate is known.
+#[test]
+fn linear_elements_describe_flow_in_a_volume() {
+    let results = solve(
+        "
+        [geometry]
+        box = 0, 0, 0, 2, 1, 1
+        [mesh]
+        divisions = 8, 20, 20
+        [material.water]
+        density = 1
+        viscosity = 0.02
+        conductivity = 0.01
+        heat_capacity = 1
+        [flow]
+        order = 1
+        [flow.walls]
+        boundaries = y_min, y_max, z_min, z_max
+        wall
+        [flow.x_min]
+        velocity = free, 0, 0
+        pressure = 2
+        [flow.x_max]
+        velocity = free, 0, 0
+        pressure = 0
+        [heat]
+        [heat.x_min]
+        temperature = 300
+        [heat.walls]
+        boundaries = y_min, y_max, z_min, z_max
+        flux = 1
+        [results]
+        rate = integral(x_max): vx
+        heat = integral(x_max): vx*(T - 300) + qx
+        inflow = integral(x_min): qx
+        ",
+    );
+    check(&results, "rate", 0.0351443 / 0.02, 0.02);
+    // All heat from the walls leaves, except for what spreads against the flow.
+    let get = |name: &str| results.iter().find(|(other, _)| other == name).unwrap().1;
+    let balance = [("heat".to_owned(), get("heat") - get("inflow"))];
+    check(&balance, "heat", 8.0, 0.05);
+}
+
+/// Vortices between walls without friction, which slow down at a known rate.
+#[test]
+fn linear_elements_describe_flow_in_time() {
+    let results = solve(
+        "
+        [parameters]
+        k = 3.141592653589793
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 40, 40
+        [material.fluid]
+        density = 2
+        viscosity = 0.02
+        [flow]
+        order = 1
+        initial = sin(k*x)*cos(k*y), -cos(k*x)*sin(k*y)
+        zero_pressure_at = 0, 0
+        [flow.sides]
+        boundaries = x_min, x_max
+        velocity = 0, free
+        [flow.ends]
+        boundaries = y_min, y_max
+        velocity = free, 0
+        [study]
+        end = 1
+        [results]
+        energy = integral: vx^2 + vy^2
+        ",
+    );
+    let decay = 4.0 * 0.01 * std::f64::consts::PI.powi(2);
+    check(&results, "energy", 0.5 * (-decay).exp(), 0.01);
 }
 
 #[test]

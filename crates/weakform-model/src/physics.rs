@@ -180,6 +180,7 @@ pub(crate) fn add_physics(
     study: StudyKind,
 ) -> Result<Vec<Initial>, ModelError> {
     let has_rates = study.has_rates();
+    setup.is_transient = matches!(study, StudyKind::Transient);
     if let StudyKind::Harmonic(_) = study {
         for section in ["flow", "gas"] {
             if let Some(section) = setup.document.section(section) {
@@ -198,7 +199,12 @@ pub(crate) fn add_physics(
         }
     }
     // All unknowns come first, because any formula may refer to any of them.
-    let heat = create(setup, "heat", "temperature", Element::Quadratic, |_| 1)?;
+    // What a flow with linear elements carries along would not be more accurate.
+    let flow_element = match setup.document.section("flow") {
+        Some(section) => read_element(section, Element::Quadratic)?,
+        None => Element::Quadratic,
+    };
+    let heat = create(setup, "heat", "temperature", flow_element, |_| 1)?;
     if let Some(heat) = &heat {
         setup.define_unknown("T", heat.field, 0)?;
         create_melting(setup, heat)?;
@@ -757,7 +763,13 @@ fn add_force_everywhere(
     force: &[Expr],
 ) {
     for &region in regions {
-        add_force(&mut setup.problem, region, active.field, force);
+        let flow = setup.linear_flows.iter().find(|(domain, flow)| {
+            region == Region::Domain(*domain) && flow.velocity() == active.field
+        });
+        match flow {
+            Some((_, flow)) => flow.add_force(&mut setup.problem, region, force),
+            None => add_force(&mut setup.problem, region, active.field, force),
+        }
     }
 }
 
@@ -808,7 +820,8 @@ pub(crate) fn no_condition(section: &Section, known: &str) -> ModelError {
 
 /// Stabilizes the transport of an unknown if the section asks for it.
 ///
-/// Otherwise the ratio of transport to diffusion within a cell is checked later.
+/// Quadratic elements need this only on coarse meshes, linear ones always. Without it, the
+/// ratio of transport to diffusion within a cell is checked later.
 pub(crate) fn stabilize(
     setup: &mut Setup<'_>,
     active: &Active<'_>,
@@ -817,7 +830,22 @@ pub(crate) fn stabilize(
     capacity: &Expr,
     diffusivity: &Expr,
 ) -> Result<(), ModelError> {
-    if let Some(entry) = active.section.get("stabilized") {
+    if setup.problem.element(active.field) == Element::Linear {
+        if let Some(entry) = active.section.get("stabilized") {
+            entry.switch()?;
+        }
+        let along = velocity.iter().enumerate();
+        let along = sum(along.map(|(axis, v)| v * active.field.derivative(0, axis)));
+        add_streamline_stabilization(
+            &mut setup.problem,
+            Region::Domain(domain),
+            velocity,
+            active.field,
+            (capacity, diffusivity),
+            &(capacity * (active.field.rate(0) + along)),
+            setup.is_transient,
+        );
+    } else if let Some(entry) = active.section.get("stabilized") {
         entry.switch()?;
         let problem = &mut setup.problem;
         add_transport_stabilization(problem, domain, velocity, active.field, capacity);
@@ -2377,13 +2405,18 @@ fn create_flow<'a>(
         let message = "[flow] needs a model in two or three dimensions";
         return Err(ModelError::new(section.line, message));
     }
-    let velocity = create_field(
-        setup,
-        section,
-        "flow_velocity",
-        dimension,
-        Element::Quadratic,
-    )?;
+    let element = read_element(section, Element::Quadratic)?;
+    if element == Element::Linear {
+        let entries = ["swirl", "deforms"].map(|key| section.get(key));
+        if let Some(entry) = entries.into_iter().flatten().next() {
+            return Err(entry.error("cannot be combined with \"order = 1\" so far"));
+        }
+        if let Some(phases) = setup.document.section("phases") {
+            let message = "[phases] needs \"order = 2\" in [flow]";
+            return Err(ModelError::new(phases.line, message));
+        }
+    }
+    let velocity = create_field(setup, section, "flow_velocity", dimension, element)?;
     let pressure = create_field(setup, section, "pressure", 1, Element::Linear)?.field;
     for (i, axis) in setup.axes().iter().enumerate() {
         setup.define_unknown(&format!("v{axis}"), velocity.field, i)?;
@@ -2517,6 +2550,7 @@ fn add_flow(
     let dimension = setup.problem.dimension();
     constrain_axis(setup, active);
     let transport = velocity_of(active.field);
+    let is_linear = setup.problem.element(active.field) == Element::Linear;
     let (mut eddies, mut viscosities) = (Vec::new(), Vec::new());
     let mut stresses = Vec::new();
     let (mut frictions, mut distances) = (vec![Vec::new(); dimension], Vec::new());
@@ -2532,9 +2566,22 @@ fn add_flow(
             eddies.push((domain, eddy));
             viscosities.push((domain, kinematic.clone()));
             let problem = &mut setup.problem;
-            turbulence.add_transport(problem, region, active.field, &density, &kinematic);
+            let parts =
+                turbulence.add_transport(problem, region, active.field, &density, &kinematic);
             turbulence.add_storage(problem, region, &density);
-            if active.section.get("stabilized").is_some() {
+            if is_linear {
+                for part in parts {
+                    add_streamline_stabilization(
+                        problem,
+                        region,
+                        &transport,
+                        part.field,
+                        (&density, &part.diffusivity),
+                        &part.excess,
+                        setup.is_transient,
+                    );
+                }
+            } else if active.section.get("stabilized").is_some() {
                 for field in turbulence.unknowns() {
                     add_transport_stabilization(problem, domain, &transport, field, &density);
                 }
@@ -2561,15 +2608,26 @@ fn add_flow(
         for (values, friction) in frictions.iter_mut().zip(friction) {
             values.push((domain, friction));
         }
-        add_incompressible_flow(
-            &mut setup.problem,
-            region,
-            active.field,
-            flow.pressure,
-            &density,
-            &total,
-        );
-        stabilize(setup, active, domain, &transport, &density, &total)?;
+        let (problem, fields) = (&mut setup.problem, (active.field, flow.pressure));
+        if is_linear {
+            // Has no further effect.
+            if let Some(entry) = active.section.get("stabilized") {
+                entry.switch()?;
+            }
+            let flow = LinearFlow::add(
+                problem,
+                region,
+                fields.0,
+                fields.1,
+                &density,
+                &total,
+                setup.is_transient,
+            );
+            setup.linear_flows.push((domain, flow));
+        } else {
+            add_incompressible_flow(problem, region, fields.0, fields.1, &density, &total);
+            stabilize(setup, active, domain, &transport, &density, &total)?;
+        }
         if let Some(swirl) = &flow.swirl {
             let problem = &mut setup.problem;
             swirl.add(problem, region, active.field, &density, &total);
@@ -2651,7 +2709,7 @@ fn add_flow(
             let density = setup.property(domain, "density")?;
             let force: Vec<Expr> = gravity.iter().map(|g| g * &density).collect();
             let region = Region::Domain(domain);
-            add_force(&mut setup.problem, region, active.field, &force);
+            add_force_everywhere(setup, active, &[region], &force);
         }
     }
     if let Some(entry) = active.section.get("zero_pressure_at") {

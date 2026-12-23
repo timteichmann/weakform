@@ -1,6 +1,6 @@
 //! Coarse space for the linear solver.
 
-use weakform_linalg::Aggregate;
+use weakform_linalg::{Aggregate, Nodes};
 use weakform_mesh::Point;
 
 use crate::Problem;
@@ -103,6 +103,77 @@ impl Problem {
             }
         }
         aggregates
+    }
+
+    /// The unknowns at each point of the mesh with the shapes of smooth errors, for
+    /// fields that only have values at points.
+    ///
+    /// `with_rotations` adds rigid rotations of vector fields.
+    pub(crate) fn nodes(&self, fixed: &[bool], scale: &[f64], with_rotations: bool) -> Nodes {
+        let axes: &[usize] = match self.dimension() {
+            _ if !with_rotations => &[],
+            1 => &[],
+            2 => &[2],
+            _ => &[0, 1, 2],
+        };
+        let own_count = |field: &FieldData| field.element.node_count(&self.mesh);
+        let shared = self.fields.iter().map(own_count).max().unwrap_or(0);
+        let copies: usize = self.fields.iter().map(|field| field.copies.len()).sum();
+        let size = self.fields.iter().map(|field| field.stride).sum();
+        let is_vector = |field: &FieldData| field.components == self.dimension();
+        let mode_count = self
+            .fields
+            .iter()
+            .map(|field| field.components + if is_vector(field) { axes.len() } else { 0 })
+            .sum();
+        let vertices = self.mesh.vertices();
+        let center: Point = std::array::from_fn(|axis| {
+            vertices.iter().map(|vertex| vertex[axis]).sum::<f64>() / vertices.len() as f64
+        });
+        let mut unknowns = vec![u32::MAX; (shared + copies) * size];
+        let mut modes = vec![0.0; unknowns.len() * mode_count];
+        let (mut slot, mut mode, mut next_copy) = (0, 0, shared);
+        for field in &self.fields {
+            let own = own_count(field);
+            for node in 0..self.node_count(field) {
+                let place = if node < own {
+                    node
+                } else {
+                    next_copy + node - own
+                };
+                let position = self.node_position(field, node);
+                let arm: Point = std::array::from_fn(|axis| position[axis] - center[axis]);
+                for component in 0..field.components {
+                    let dof = field.offset + node * field.stride + component;
+                    let index = place * size + slot + component;
+                    unknowns[index] = dof as u32;
+                    if fixed[dof] {
+                        continue;
+                    }
+                    let modes = &mut modes[index * mode_count + mode..];
+                    modes[component] = scale[dof].recip();
+                    if is_vector(field) {
+                        for (&axis, value) in axes.iter().zip(&mut modes[field.components..]) {
+                            // The cross product with the arm.
+                            *value = match (component + 3 - axis) % 3 {
+                                1 => -arm[(axis + 2) % 3] / scale[dof],
+                                2 => arm[(axis + 1) % 3] / scale[dof],
+                                _ => 0.0,
+                            };
+                        }
+                    }
+                }
+            }
+            next_copy += field.copies.len();
+            slot += field.stride;
+            mode += field.components + if is_vector(field) { axes.len() } else { 0 };
+        }
+        Nodes {
+            size,
+            unknowns,
+            mode_count,
+            modes,
+        }
     }
 
     /// Divides all unknowns into compact parts with roughly `size` ones each.

@@ -257,7 +257,7 @@ fn add_product(a: &[f64], b: &[f64], width: usize, target: &mut [f64], factor: f
 
 /// Inverts a dense matrix in place, or returns a column without a pivot.
 #[inline(always)]
-fn invert(matrix: &mut [f64], size: usize) -> Result<(), usize> {
+pub(crate) fn invert(matrix: &mut [f64], size: usize) -> Result<(), usize> {
     let mut exchanges = Vec::with_capacity(size);
     let mut pivot_row = vec![0.0; size];
     for k in 0..size {

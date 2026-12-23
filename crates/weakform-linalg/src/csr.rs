@@ -150,6 +150,18 @@ impl CsrMatrix {
         blocks
     }
 
+    /// Whether opposite entries of some rows and columns differ by at most `tolerance`.
+    ///
+    /// This suits matrices that are scaled to a diagonal of one.
+    pub fn is_symmetric(&self, range: Range<usize>, tolerance: f64) -> bool {
+        range.clone().all(|row| {
+            let (columns, values) = self.row(row);
+            let own = columns.iter().map(|&column| column as usize).zip(values);
+            own.filter(|(column, _)| range.contains(column))
+                .all(|(column, value)| (value - self.get(column, row)).abs() <= tolerance)
+        })
+    }
+
     /// Replaces the matrix `A` by `D A D` with the diagonal matrix `D`.
     pub fn scale_symmetrically(&mut self, diagonal: &[f64]) {
         assert_eq!(diagonal.len(), self.size());

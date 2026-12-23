@@ -508,7 +508,11 @@ impl Simulation {
         let attempt = if is_far {
             self.problem.solve_gradually(&mut state, &self.solver)
         } else {
-            self.problem.solve(&mut state, &self.solver)
+            let options = SolveOptions {
+                is_hasty: self.can_approach,
+                ..self.solver
+            };
+            self.problem.solve(&mut state, &options)
         };
         let report = match attempt {
             Err(Error::NotConverged { .. } | Error::Singular) if self.can_approach && !is_far => {

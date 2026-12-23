@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use weakform_linalg::{
-    Analysis, BlockIlu0, CsrMatrix, GmresOptions, Phase, Preconditioner, Schwarz, SparseLu,
-    TwoLevel, gmres, norm, timed,
+    Analysis, BlockIlu0, CsrMatrix, GmresOptions, Multigrid, MultigridOptions, Phase,
+    Preconditioner, Schwarz, SparseLu, TwoLevel, gmres, norm, timed,
 };
 
 use crate::assembly::{Kernel, Residual};
 use crate::basis::Element;
+use crate::problem::FieldData;
 use crate::{Error, Problem, State};
 
 /// Residuals below this fraction of the terms that cancel in them are rounding errors.
@@ -15,6 +16,10 @@ const ROUNDING: f64 = 1e-13;
 const NEGLIGIBLE_STEP: f64 = 1e-12;
 /// Three-dimensional problems above this size are solved iteratively.
 const DIRECT_LIMIT: usize = 60_000;
+/// The same for linear elements, for which iterations are fastest.
+const LINEAR_DIRECT_LIMIT: usize = 15_000;
+/// Differences between opposite entries of a scaled matrix that are rounding errors.
+const ROUNDED_ASYMMETRY: f64 = 1e-9;
 /// Iterations are slow for problems with a pressure, so that factors with up to this many
 /// values, which take about 3 GB, are used for them.
 const DIRECT_VALUES: usize = 400_000_000;
@@ -47,6 +52,10 @@ const LARGEST_REUSE: usize = 12;
 const SIMILAR_RATES: f64 = 0.4;
 /// Smallest fraction of a Newton step that is taken.
 const SMALLEST_DAMPING: f64 = 1.0 / 64.0;
+/// Fraction below which a step shows that the solution is far away.
+const LARGE_DAMPING: f64 = 0.2;
+/// Number of such steps in a row after which hasty attempts end.
+const LARGEST_PATIENCE: usize = 3;
 
 /// Method for the linear systems.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +80,9 @@ pub struct SolveOptions {
     /// Takes further steps with the same Jacobian as long as they converge quickly,
     /// which needs much less time than a new one.
     pub reuse: bool,
+    /// Whether to give up soon if the solution seems to be too far away, because there is
+    /// another way to find it.
+    pub is_hasty: bool,
 }
 
 impl Default for SolveOptions {
@@ -81,6 +93,7 @@ impl Default for SolveOptions {
             linear_solver: LinearSolver::Automatic,
             linear: GmresOptions::default(),
             reuse: true,
+            is_hasty: false,
         }
     }
 }
@@ -311,9 +324,12 @@ impl Problem {
             LinearSolver::Automatic => {
                 // Without rates, changes spread over all cells, which takes many
                 // iterations for discontinuous fields.
-                let direct_limit = match self.is_discontinuous() {
-                    true => 2 * DIRECT_LIMIT,
-                    false => DIRECT_LIMIT,
+                let direct_limit = if self.is_discontinuous() {
+                    2 * DIRECT_LIMIT
+                } else if self.is_linear() {
+                    LINEAR_DIRECT_LIMIT
+                } else {
+                    DIRECT_LIMIT
                 };
                 // Fields on edges lead to sparse factors but slow iterations. Distant
                 // sources couple too much for incomplete factors.
@@ -325,6 +341,8 @@ impl Problem {
         };
         let mut is_open = is_automatic && !is_direct && !self.is_discontinuous();
         let typical = self.typical_values();
+        // Number of short steps in a row.
+        let mut shortened = 0;
         for iteration in 0.. {
             let (field, size) = self.worst_field(&residual, &cancelling, &mut peaks);
             let is_constrained = gap.iter().all(|&gap| gap == 0.0);
@@ -335,7 +353,8 @@ impl Problem {
                     residual: size.min(last_step),
                 });
             }
-            if iteration >= options.max_iterations || !size.is_finite() {
+            let is_far = options.is_hasty && shortened >= LARGEST_PATIENCE;
+            if iteration >= options.max_iterations || !size.is_finite() || is_far {
                 return Err(Error::NotConverged {
                     iterations: iteration,
                     field,
@@ -494,6 +513,11 @@ impl Problem {
                     }
                 }
             }
+            shortened = if damping < LARGE_DAMPING {
+                shortened + 1
+            } else {
+                0
+            };
             gap = gap_to_target(state, &fixed);
             if options.reuse && gap.iter().all(|&gap| gap == 0.0) {
                 let last = match solver {
@@ -594,7 +618,12 @@ impl Problem {
         })
     }
 
-    /// Combines exact solutions on small parts with one for smooth changes.
+    /// Whether all fields are linear in each cell and continuous.
+    fn is_linear(&self) -> bool {
+        self.fields.iter().all(|f| f.element == Element::Linear)
+    }
+
+    /// Combines solutions on small parts, exact or not, with those for smooth changes.
     fn divided_solver(
         &self,
         matrix: &Arc<CsrMatrix>,
@@ -605,6 +634,15 @@ impl Problem {
             let parts = self.compact_cells(CELLS_PER_PART);
             if let Ok(factors) = BlockIlu0::new(matrix, &parts) {
                 return Box::new(factors);
+            }
+        }
+        if self.is_linear() {
+            let is_symmetric =
+                |field: &FieldData| matrix.is_symmetric(self.dof_range(field), ROUNDED_ASYMMETRY);
+            let turns = self.fields.iter().all(is_symmetric);
+            let nodes = self.nodes(fixed, scale, turns);
+            if let Ok(grids) = Multigrid::new(matrix, &nodes, &MultigridOptions::default()) {
+                return Box::new(grids);
             }
         }
         // Often sufficient, and it needs the least memory.

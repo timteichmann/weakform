@@ -338,8 +338,9 @@ yield_stress = 355e6
 
 A section such as `[heat]` switches a physics on, everywhere or in the domains
 listed in `domains`. `initial` sets its initial values, and `order = 1` selects
-linear instead of quadratic elements for heat, solids, electric and planar
-magnetic fields.
+linear instead of quadratic elements for heat, solids, flow, electric and planar
+magnetic fields. In three dimensions, models in which all elements are linear are solved
+fastest.
 
 Accuracy in time and that of `[refinement]` are relative to the size of a field. While it
 is still almost zero, as in a fluid at rest or before a pulse arrives, this would demand
@@ -712,6 +713,12 @@ everywhere, `zero_pressure_at = x, y` in `[flow]` fixes the pressure.
 A flow that carries heat or momentum quickly may cause oscillations on a coarse
 mesh, which `weakform run` warns of. The switch `stabilized` in `[flow]` and
 `[heat]` suppresses them and hardly affects smooth solutions.
+
+`order = 1` in `[flow]` selects linear elements for the velocity, which are always
+stabilized. They suit large volumes: with the same number of cells, they need a fraction
+of the time and memory, but about half the size of the cells for the same accuracy. The
+temperature then also uses linear elements unless `[heat]` has an `order` of its own.
+Linear flow cannot be combined with `swirl`, `deforms` and `[phases]` so far.
 
 The switch `turbulent` in `[flow]` computes the mean flow at high Reynolds numbers.
 It can name a model:
