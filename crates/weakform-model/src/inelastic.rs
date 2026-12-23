@@ -3,7 +3,8 @@
 use weakform_fem::{Field, Region};
 use weakform_mesh::DomainId;
 use weakform_physics::{
-    Elasticity, Plasticity, Relaxation, Tensor, add_heat_source, stress_without,
+    Deformation, LinearLaw, Plasticity, Relaxation, Tensor, add_heat_source, small_strain,
+    stress_without,
 };
 use weakform_symbolic::Expr;
 
@@ -40,9 +41,6 @@ pub(crate) fn create_inelastic(
         };
         any = true;
         entry.switch()?;
-        if is_large {
-            return Err(entry.error("cannot be combined with \"large_deformation\" so far"));
-        }
         let is_possible = match study {
             StudyKind::Transient => true,
             StudyKind::Harmonic(_) => key == "relaxation",
@@ -105,6 +103,14 @@ pub(crate) fn create_inelastic(
         restrict(setup, part.strain, &domains);
         parts.push(part);
     }
+    if is_large {
+        // The strain follows from lengths compared to one.
+        let fields = plasticity.map(|plasticity| [plasticity.strain, plasticity.accumulated]);
+        let fields = fields.into_iter().flatten();
+        for field in fields.chain(parts.iter().map(|part| part.strain)) {
+            setup.problem.set_reference(field, 1.0);
+        }
+    }
     Ok(Some(Inelastic {
         plasticity,
         yielding,
@@ -150,12 +156,14 @@ impl Inelastic {
     }
 
     /// Adds the equations of the material in a domain and returns its stress.
+    ///
+    /// For large deformations, the material relates the logarithmic strain to the stress
+    /// per initial volume that belongs to it, and the result is the stress per initial area.
     pub fn add(
         &self,
         setup: &mut Setup<'_>,
-        domain: DomainId,
-        material: &Elasticity,
-        displacement: Field,
+        (domain, displacement, deformation): (DomainId, Field, Option<&Deformation>),
+        material: &dyn LinearLaw,
         heat: Option<&Active<'_>>,
     ) -> Result<Tensor, ModelError> {
         let region = Region::Domain(domain);
@@ -172,13 +180,27 @@ impl Inelastic {
         for (part, (fraction, _)) in self.parts.iter().zip(&parts) {
             strains.push(part.strain_tensor(&setup.problem, fraction));
         }
-        let stress = stress_without(&setup.problem, material, displacement, &strains);
+        let strain = match deformation {
+            Some(deformation) => deformation.logarithmic_strain(),
+            None => small_strain(&setup.problem, displacement),
+        };
+        let stress = stress_without(&setup.problem, material, &strain, &strains);
         for (part, (_, time)) in self.parts.iter().zip(&parts) {
             let problem = &mut setup.problem;
             part.add_equation(problem, region, material, &strains, &stress, time);
         }
+        let result = match deformation {
+            Some(deformation) => deformation.logarithmic_stress(&stress),
+            None => stress.clone(),
+        };
         let Some(plasticity) = plasticity else {
-            return Ok(stress);
+            return Ok(result);
+        };
+        // What the material can bear is meant for the current area.
+        let growth = deformation.map(|deformation| &deformation.volume);
+        let stress = match growth {
+            Some(growth) => stress.map(|row| row.map(|value| value / growth)),
+            None => stress,
         };
         let equivalent = Plasticity::equivalent_stress(material, &stress);
         let limit = if yields {
@@ -214,9 +236,12 @@ impl Inelastic {
         {
             // Without creep, the material only flows at the yield stress.
             let stress = limit.filter(|_| !creeps).unwrap_or(equivalent);
-            let power = fraction * plasticity.power(&stress);
+            let mut power = fraction * plasticity.power(&stress);
+            if let Some(growth) = growth {
+                power = power * growth;
+            }
             add_heat_source(problem, region, heat.field, &power);
         }
-        Ok(stress)
+        Ok(result)
     }
 }

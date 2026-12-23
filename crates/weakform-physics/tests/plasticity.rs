@@ -17,7 +17,12 @@ fn body(mut problem: Problem, material: Elasticity, limit: impl Fn(Expr) -> Expr
     let displacement = problem.add_field("displacement", count, Element::Quadratic);
     let plasticity = Plasticity::add_fields(&mut problem, displacement, true);
     let plastic = plasticity.strain_tensor(&problem);
-    let stress = stress_without(&problem, &material, displacement, &[plastic]);
+    let stress = stress_without(
+        &problem,
+        &material,
+        &small_strain(&problem, displacement),
+        &[plastic],
+    );
     add_elasticity(&mut problem, Region::Volume, displacement, &stress);
     let limit = limit(plasticity.accumulated.value(0));
     plasticity.add_flow_rule(

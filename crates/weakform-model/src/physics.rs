@@ -19,7 +19,7 @@ use crate::film::{Fields, add_films};
 use crate::formula::{constant, split_list};
 use crate::gas::{GasFlow, add_gas, create_gas};
 use crate::global::{add_globals, create_globals};
-use crate::inelastic::create_inelastic;
+use crate::inelastic::{Inelastic, create_inelastic};
 use crate::mixture::add_mixture;
 use crate::moving_mesh::{add_moving_mesh, check_moving_mesh, convert_names, create_moving_mesh};
 use crate::periodic::{add_periodic_boundaries, total_area};
@@ -353,9 +353,9 @@ pub(crate) fn add_physics(
     finished.retain(|name| !known_names.contains(name));
     let finished_outputs = first_output..setup.outputs.len();
     if let (Some(solid), Some(body)) = (&solid, &body)
-        && body.deformation.is_some()
+        && let Some(deformation) = &body.deformation
     {
-        let mesh = MovingMesh::new(&setup.problem, solid.field);
+        let mesh = MovingMesh::of_solid(solid.field, deformation.clone());
         for &domain in &solid.domains {
             setup.shapes.add_solid(domain, mesh.clone());
         }
@@ -1333,12 +1333,17 @@ fn add_solid(
     };
     let deformation = match solid.section.get("large_deformation") {
         None => None,
-        Some(entry) if out_of_plane == OutOfPlane::Stress => {
-            return Err(entry.error("cannot be combined with \"out_of_plane = stress\" so far"));
-        }
         Some(entry) => {
             entry.switch()?;
-            Some(Deformation::new(&setup.problem, displacement))
+            Some(if out_of_plane == OutOfPlane::Stress {
+                let deformation = Deformation::of_sheet(&mut setup.problem, displacement);
+                if let Some(thickening) = deformation.thickening {
+                    setup.problem.restrict(thickening, &solid.domains);
+                }
+                deformation
+            } else {
+                Deformation::new(&mut setup.problem, displacement)
+            })
         }
     };
     if let Some(entry) = solid
@@ -1378,19 +1383,16 @@ fn add_solid(
     for &domain in &solid.domains {
         let region = Region::Domain(domain);
         if is_directional(setup, domain)? {
-            if inelastic.as_ref().is_some_and(|i| i.contains(domain)) {
-                let message = "materials that depend on the direction cannot be combined with \
-                               plasticity, creep and relaxation so far";
-                return Err(ModelError::new(solid.section.line, message));
-            }
+            let inelastic = inelastic.as_ref().filter(|i| i.contains(domain));
             let place = (domain, out_of_plane, deformation.as_ref());
-            let directional = add_directional(setup, solid, place, (heat, porous), electric)?;
+            let directional =
+                add_directional(setup, solid, place, (heat, porous), electric, inelastic)?;
             let mut stress = directional.stress;
             damp(setup, solid, domain, &stress, deformation.as_ref(), study)?;
             if let Some(deformation) = &deformation {
                 add_pore_pressure(setup, solid, porous, domain, deformation, &mut stress)?;
             }
-            add_elasticity(&mut setup.problem, region, displacement, &stress);
+            balance(setup, region, displacement, deformation.as_ref(), &stress);
             charges.extend(directional.charge.map(|charge| (domain, charge)));
             materials.push((domain, stress.clone(), directional.stiffness));
             if let Some(deformation) = &deformation {
@@ -1433,7 +1435,23 @@ fn add_solid(
             let pressure = biot_coefficient(setup, domain)? * porous.field.value(0);
             free_strain = free_strain + pressure / (3.0 * bulk);
         }
-        let mut stress = if let Some(deformation) = &deformation {
+        let inelastic = inelastic.as_ref().filter(|i| i.contains(domain));
+        if rubber.is_some() && inelastic.is_some() {
+            let message = "rubber cannot be combined with plasticity, creep and relaxation so far";
+            return Err(ModelError::new(solid.section.line, message));
+        }
+        let mut stress = if let Some(inelastic) = inelastic {
+            let place = (domain, displacement, deformation.as_ref());
+            let material = Elasticity::new(youngs_modulus, poisson_ratio);
+            let material = if deformation.is_some() {
+                material.with_free_strain((1.0 + free_strain).ln())
+            } else {
+                material
+                    .with_free_strain(free_strain)
+                    .with_out_of_plane(out_of_plane)
+            };
+            inelastic.add(setup, place, &material, heat)?
+        } else if let Some(deformation) = &deformation {
             let free_stretch = 1.0 + free_strain;
             if let Some(rubber) = &rubber {
                 rubber.add(setup, domain, deformation, &free_stretch)
@@ -1445,21 +1463,13 @@ fn add_solid(
                 .with_free_strain(free_strain)
                 .with_added_strain(added_strain.clone())
                 .with_out_of_plane(out_of_plane);
-            match inelastic.as_ref().filter(|i| i.contains(domain)) {
-                Some(inelastic) => inelastic.add(setup, domain, &material, displacement, heat)?,
-                None => material.stress(&setup.problem, displacement),
-            }
+            material.stress(&setup.problem, displacement)
         };
-        let is_damped = damp(setup, solid, domain, &stress, deformation.as_ref(), study)?;
+        damp(setup, solid, domain, &stress, deformation.as_ref(), study)?;
         if let Some(deformation) = &deformation {
             add_pore_pressure(setup, solid, porous, domain, deformation, &mut stress)?;
         }
-        add_elasticity(&mut setup.problem, region, displacement, &stress);
-        let is_inelastic = inelastic.as_ref().is_some_and(|i| i.contains(domain));
-        if is_damped && is_inelastic {
-            let message = "damping cannot be combined with plasticity, creep and relaxation so far";
-            return Err(ModelError::new(solid.section.line, message));
-        }
+        balance(setup, region, displacement, deformation.as_ref(), &stress);
         materials.push((domain, stress.clone(), stiffness));
         if let Some(deformation) = &deformation {
             stress = deformation.true_stress(&stress);
@@ -1499,6 +1509,21 @@ fn add_solid(
         materials,
         deformation,
     })
+}
+
+/// Adds the forces of a stress, which is that per initial area for large deformations.
+fn balance(
+    setup: &mut Setup<'_>,
+    region: Region,
+    displacement: Field,
+    deformation: Option<&Deformation>,
+    stress: &Tensor,
+) {
+    let problem = &mut setup.problem;
+    match deformation {
+        Some(deformation) => deformation.add_stress(problem, region, displacement, stress),
+        None => add_elasticity(problem, region, displacement, stress),
+    }
 }
 
 /// A material that may stretch several times its length.
@@ -1615,14 +1640,14 @@ fn damp(
     stress: &Tensor,
     deformation: Option<&Deformation>,
     study: StudyKind,
-) -> Result<bool, ModelError> {
+) -> Result<(), ModelError> {
     let loss = setup.optional_property(domain, "loss_factor")?;
     let drag = setup.optional_property(domain, "mass_damping")?;
     let time = setup.optional_property(domain, "stiffness_damping")?;
     let loss = match study {
         // Natural frequencies are those without damping, and nothing moves in a
         // stationary state.
-        StudyKind::Modes | StudyKind::Stationary => return Ok(false),
+        StudyKind::Modes | StudyKind::Stationary => return Ok(()),
         StudyKind::Harmonic(frequency) => loss.map(|loss| loss / frequency),
         StudyKind::Transient if loss.is_some() => {
             let message = "a \"loss_factor\" belongs to a single frequency; describe damping in \
@@ -1632,7 +1657,7 @@ fn damp(
         StudyKind::Transient => None,
     };
     if loss.is_none() && drag.is_none() && time.is_none() {
-        return Ok(false);
+        return Ok(());
     }
     let zero = || Expr::constant(0.0);
     let drag = match drag {
@@ -1644,11 +1669,15 @@ fn damp(
     match deformation {
         Some(deformation) => {
             let rates = deformation.viscous_stress(problem, solid.field, stress, &time);
-            add_viscous_stress(problem, region, solid.field, &rates, &drag);
+            deformation.add_stress(problem, region, solid.field, &rates);
+            for i in 0..solid.field.components() {
+                let term = &drag * solid.field.rate(i);
+                problem.add_term(region, solid.field.value_slot(i), term);
+            }
         }
         None => add_damping(problem, region, solid.field, stress, &time, &drag),
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Reads springs and dampers that hold a boundary.
@@ -1742,11 +1771,12 @@ fn is_directional(setup: &Setup<'_>, domain: DomainId) -> Result<bool, ModelErro
 }
 
 fn add_directional(
-    setup: &Setup<'_>,
+    setup: &mut Setup<'_>,
     solid: &Active<'_>,
     (domain, out_of_plane, deformation): (DomainId, OutOfPlane, Option<&Deformation>),
     (heat, porous): (Option<&Active<'_>>, Option<&Active<'_>>),
     electric: Option<&Electric<'_>>,
+    inelastic: Option<&Inelastic>,
 ) -> Result<Directional, ModelError> {
     let triple = |name: &str| -> Result<[Expr; 3], ModelError> {
         let values = setup.list_property(domain, name, 3)?;
@@ -1785,11 +1815,6 @@ fn add_directional(
             let message = "a piezoelectric material needs \"kind = static\"";
             return Err(ModelError::new(electric.potential.section.line, message));
         }
-        if deformation.is_some() {
-            let message = "a piezoelectric material cannot be combined with large deformation \
-                           so far";
-            return Err(ModelError::new(solid.section.line, message));
-        }
         let direction = setup.direction(domain, "polarization")?;
         let length = magnitude(&direction);
         let material = Piezoelectric {
@@ -1813,9 +1838,16 @@ fn add_directional(
         shear_moduli,
         free_strain,
         angle,
-        out_of_plane,
+        out_of_plane: if deformation.is_some() {
+            OutOfPlane::Strain
+        } else {
+            out_of_plane
+        },
     };
     let stress = match deformation {
+        Some(_) if let Some(inelastic) = inelastic => {
+            inelastic.add(setup, (domain, solid.field, deformation), &material, heat)?
+        }
         Some(deformation) => {
             let stress = material.stress_for(&setup.problem, &deformation.strain());
             deformation.nominal_stress(&stress)
@@ -1830,10 +1862,25 @@ fn add_directional(
                     *free = &*free + swelling;
                 }
             }
-            material.stress(&setup.problem, solid.field)
+            match inelastic {
+                Some(inelastic) => {
+                    inelastic.add(setup, (domain, solid.field, None), &material, heat)?
+                }
+                None => material.stress(&setup.problem, solid.field),
+            }
         }
     };
-    let charge = piezoelectric.map(|material| material.displacement(&stress));
+    let charge = piezoelectric.zip(electric).map(|(material, electric)| {
+        let Some(deformation) = deformation else {
+            return material.displacement(&stress);
+        };
+        // The equations of the field are converted to the current shape later.
+        let flux = material.displacement(&deformation.material_stress(&stress));
+        let potential = electric.potential.field;
+        let dimension = setup.problem.dimension();
+        let flux = deformation.current_flux(&flux);
+        flux.map(|flux| deformation.by_current_position(&flux, potential, dimension))
+    });
     Ok(Directional {
         stress,
         stiffness,

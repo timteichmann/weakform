@@ -3,20 +3,19 @@
 use weakform_fem::{Element, Field, Problem, Region, time_step};
 use weakform_symbolic::{Expr, sum};
 
-use crate::elasticity::{Elasticity, OutOfPlane, von_mises_squared};
-use crate::operators::{Tensor, gradient, trace};
+use crate::elasticity::{LinearLaw, von_mises_squared};
+use crate::operators::{Tensor, trace};
 
 /// Positions of the independent components of a symmetric tensor without trace.
 const COMPONENTS: [&[[usize; 2]]; 3] = [
-    &[[0, 0]],
+    &[[0, 0], [1, 1]],
     &[[0, 0], [1, 1], [0, 1]],
     &[[0, 0], [1, 1], [0, 1], [1, 2], [2, 0]],
 ];
 
 /// A tensor without trace from its independent components.
 fn traceless(problem: &Problem, component: impl Fn(usize) -> Expr) -> Tensor {
-    let dimension = problem.dimension();
-    let positions = COMPONENTS[dimension - 1];
+    let positions = COMPONENTS[problem.dimension() - 1];
     let find = |i: usize, j: usize| {
         let position = positions
             .iter()
@@ -27,8 +26,7 @@ fn traceless(problem: &Problem, component: impl Fn(usize) -> Expr) -> Tensor {
         std::array::from_fn(|j| match find(i, j) {
             Some(value) => value,
             None if i != j => Expr::constant(0.0),
-            // The remaining diagonal entries share what keeps the volume.
-            None if dimension == 1 => -0.5 * component(0),
+            // The remaining diagonal entry keeps the volume.
             None => -(component(0) + component(1)),
         })
     })
@@ -62,22 +60,21 @@ fn deviators(problem: &Problem, stress: &Tensor) -> Vec<Expr> {
     positions.map(value).collect()
 }
 
-/// The stress for a displacement, of which part is not elastic.
+/// The stress for a strain, of which part is not elastic.
 ///
-/// The strains that are not elastic must not have a trace.
+/// The parts that are not elastic must not have a trace.
 pub fn stress_without(
     problem: &Problem,
-    material: &Elasticity,
-    displacement: Field,
+    material: &dyn LinearLaw,
+    strain: &Tensor,
     inelastic: &[Tensor],
 ) -> Tensor {
-    let gradient = gradient(problem, displacement);
     let dimension = problem.dimension();
     let elastic = std::array::from_fn(|i| {
         std::array::from_fn(|j| {
-            let total = 0.5 * (&gradient[i][j] + &gradient[j][i]);
+            let total = strain[i][j].clone();
             // Directions without stress adapt to any such strain.
-            let is_free = material.out_of_plane == OutOfPlane::Stress && i.max(j) >= dimension;
+            let is_free = material.is_free_out_of_plane(problem) && i.max(j) >= dimension;
             if is_free {
                 total
             } else {
@@ -85,11 +82,13 @@ pub fn stress_without(
             }
         })
     });
-    material.stress_of(problem, elastic)
+    material.stress_for(problem, &elastic)
 }
 
-/// Plastic deformation and creep at small strains, which depend on the
-/// equivalent stress of von Mises.
+/// Plastic deformation and creep, which depend on the equivalent stress of von Mises.
+///
+/// For strains of any size, use the logarithmic strain, see
+/// [`Deformation::logarithmic_strain`](crate::Deformation::logarithmic_strain).
 ///
 /// The fields must take part in a problem that changes in time, because what
 /// happens depends on the order of the loads. For creep it also matters how long they last.
@@ -107,6 +106,10 @@ impl Plasticity {
         let strain = add_strain(problem, displacement, "plastic_strain");
         let element = strain_element(problem, displacement);
         let accumulated = problem.add_field("accumulated_plastic_strain", 1, element);
+        // Before there is any, only rounding errors of strains remain. Metals yield at
+        // strains of about this size.
+        problem.set_reference(strain, 1e-3);
+        problem.set_reference(accumulated, 1e-3);
         if is_sudden {
             problem.expect_sudden_changes(strain);
             problem.expect_sudden_changes(accumulated);
@@ -123,7 +126,7 @@ impl Plasticity {
     }
 
     /// The equivalent stress, which has a derivative and a direction without any stress.
-    pub fn equivalent_stress(material: &Elasticity, stress: &Tensor) -> Expr {
+    pub fn equivalent_stress(material: &dyn LinearLaw, stress: &Tensor) -> Expr {
         let small = 1e-12 * material.shear_modulus();
         (von_mises_squared(stress) + small.pow(2.0)).sqrt()
     }
@@ -137,7 +140,7 @@ impl Plasticity {
         &self,
         problem: &mut Problem,
         region: Region,
-        material: &Elasticity,
+        material: &dyn LinearLaw,
         stress: &Tensor,
         yield_stress: Option<&Expr>,
         creep_rate: Option<&Expr>,
@@ -207,18 +210,18 @@ impl Relaxation {
         &self,
         problem: &mut Problem,
         region: Region,
-        material: &Elasticity,
+        material: &dyn LinearLaw,
         inelastic: &[Tensor],
         stress: &Tensor,
         time: &Expr,
     ) {
         let shear = material.shear_modulus();
-        let deviators = deviators(problem, stress);
+        let deviators = deviators(problem, &material.strain_for(stress));
         let positions = COMPONENTS[problem.dimension() - 1];
         for (component, &[i, j]) in positions.iter().enumerate() {
-            // The deviator of the whole strain.
-            let elastic = &deviators[component] / (2.0 * &shear);
-            let strain = elastic + sum(inelastic.iter().map(|part| part[i][j].clone()));
+            // The deviator of the whole strain that causes stress.
+            let strain =
+                &deviators[component] + sum(inelastic.iter().map(|part| part[i][j].clone()));
             let missing = strain - self.strain.value(component);
             let term = &shear * (time * self.strain.rate(component) - missing);
             problem.add_term(region, self.strain.value_slot(component), term);

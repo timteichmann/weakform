@@ -55,7 +55,7 @@ pub(crate) fn create_moving_mesh<'a>(
     let size = shortest_edge(setup.problem.mesh());
     setup.problem.set_typical_size(active.field, size);
     setup.mesh_displacement = Some(active.field);
-    let mesh = MovingMesh::new(&setup.problem, active.field);
+    let mesh = MovingMesh::new(&mut setup.problem, active.field);
     for &domain in &active.domains {
         setup.shapes.add_space(domain, mesh.clone());
     }

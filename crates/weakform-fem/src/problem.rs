@@ -211,6 +211,8 @@ pub(crate) struct FieldData {
     pub is_sudden: bool,
     /// Smaller values count as almost zero.
     pub typical_size: f64,
+    /// Size of what equations add to the values, which rounding errors depend on.
+    pub reference: f64,
     /// Limits changes in an iteration of the solver.
     pub largest_change: f64,
     /// Boundaries across which the field may jump.
@@ -356,6 +358,7 @@ impl Problem {
             domains: None,
             is_sudden: false,
             typical_size: 0.0,
+            reference: 0.0,
             largest_change: f64::INFINITY,
             gaps: Vec::new(),
             copies: Vec::new(),
@@ -787,6 +790,14 @@ impl Problem {
         self.fields[field.id.0].typical_size = size;
     }
 
+    /// Tells that equations add something of a certain size to the values of a field.
+    ///
+    /// This is so for displacements, which are changes of positions. They cannot be known
+    /// better than rounding errors of the whole. The accuracy in time does not depend on it.
+    pub fn set_reference(&mut self, field: Field, size: f64) {
+        self.fields[field.id.0].reference = size;
+    }
+
     /// Limits how much a field changes at once while the solution is searched.
     ///
     /// Large changes of logarithms may lead to solutions that only exist on the mesh.
@@ -804,11 +815,12 @@ impl Problem {
         }
     }
 
-    /// The typical value of each degree of freedom.
-    pub(crate) fn typical_values(&self) -> Vec<f64> {
+    /// For each degree of freedom the size of values that rounding errors depend on, besides
+    /// its own.
+    pub(crate) fn reference_values(&self) -> Vec<f64> {
         let mut values = vec![0.0; self.dof_count()];
         for field in &self.fields {
-            values[self.dof_range(field)].fill(self.typical_value(field));
+            values[self.dof_range(field)].fill(self.typical_value(field).max(field.reference));
         }
         values
     }
@@ -819,7 +831,7 @@ impl Problem {
     }
 
     /// A length that is typical of the cells.
-    pub(crate) fn mean_cell_length(&self) -> f64 {
+    pub fn mean_cell_length(&self) -> f64 {
         let count = self.mesh.cell_count() as f64;
         (self.mesh_volume() / count).powf(1.0 / self.dimension() as f64)
     }

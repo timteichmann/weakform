@@ -66,7 +66,7 @@ fn rotation_causes_no_stress() {
     // All of the boundary is turned by 60 degrees.
     let mut problem = Problem::new(rectangle_mesh([0.0; 2], [1.0; 2], [4, 4]));
     let u = problem.add_field("displacement", 2, Element::Quadratic);
-    let deformation = Deformation::new(&problem, u);
+    let deformation = Deformation::new(&mut problem, u);
     let stress = deformation.neo_hookean_stress(&2.0.into(), &0.3.into(), &1.0.into());
     add_elasticity(&mut problem, Region::Volume, u, &stress);
     let mut state = problem.zero_state();
@@ -91,7 +91,7 @@ fn rotation_causes_no_stress() {
 fn warm_body_expands_without_stress() {
     let mut problem = Problem::new(rectangle_mesh([1.0, 0.0], [2.0, 1.0], [3, 3]));
     let u = problem.add_field("displacement", 2, Element::Quadratic);
-    let deformation = Deformation::new(&problem, u);
+    let deformation = Deformation::new(&mut problem, u);
     let stress = deformation.neo_hookean_stress(&2.0.into(), &0.3.into(), &1.2.into());
     // The third direction is kept from expanding, so pressure builds up there only.
     add_elasticity(&mut problem, Region::Volume, u, &stress);

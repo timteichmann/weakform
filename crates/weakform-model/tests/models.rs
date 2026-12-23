@@ -5822,3 +5822,307 @@ fn imported_shapes_are_placed() {
         assert!(error.message.contains(message), "{new}: {error}");
     }
 }
+
+/// A bar along `x` with a law for its material, which is pulled at one end.
+fn pulled_bar(geometry: &str, switches: &str, material: &str, pull: &str) -> String {
+    let dimension = geometry.split(',').count() / 2;
+    let hold = |axis: usize| {
+        let values = (0..dimension).map(|i| if i == axis { "0" } else { "free" });
+        values.collect::<Vec<_>>().join(", ")
+    };
+    let mut text = format!(
+        "
+        [geometry]
+        {geometry}
+        [mesh]
+        divisions = {}
+        [material.bar]
+        {material}
+        [solid]
+        {switches}
+        [solid.x_max]
+        {pull}
+        ",
+        ["2", "2, 1", "2, 1, 1"][dimension - 1],
+    );
+    for (axis, name) in ["x", "y", "z"].iter().enumerate().take(dimension) {
+        text += &format!("[solid.{name}_min]\ndisplacement = {}\n", hold(axis));
+    }
+    text
+}
+
+const BARS: [(&str, &str, &str); 3] = [
+    ("interval = 0, 1", "out_of_plane = stress", ""),
+    ("rectangle = 0, 0, 1, 1", "out_of_plane = stress", ", free"),
+    ("box = 0, 0, 0, 1, 1, 1", "", ", free, free"),
+];
+
+#[test]
+fn metal_yields_far() {
+    // Twice as long: the true stress is what the material can bear, and the plastic part of
+    // the stretch keeps the volume.
+    let (mut stress, mut plastic) = (0.0, 0.0);
+    for _ in 0..100 {
+        // The elastic change of volume also depends on the stress.
+        let mut nominal = stress;
+        for _ in 0..100 {
+            nominal = stress * f64::exp(0.4 * nominal / 1000.0);
+        }
+        plastic = f64::ln(2.0) - nominal / 1000.0;
+        stress = 50.0 + 100.0 * plastic;
+    }
+    for (geometry, switch, free) in BARS {
+        let text = pulled_bar(
+            geometry,
+            &format!("{switch}\nlarge_deformation\nplasticity"),
+            "youngs_modulus = 1000\npoisson_ratio = 0.3\nyield_stress = 50 + 100*ep",
+            &format!("displacement = t{free}"),
+        );
+        let results = solve(&format!(
+            "{text}
+            [study]
+            end = 1
+            [results]
+            strain = average: ep
+            stress = average: sxx
+            "
+        ));
+        check(&results, "strain", plastic, 1e-4);
+        check(&results, "stress", stress, 1e-4);
+    }
+}
+
+#[test]
+fn yielding_does_not_depend_on_turning() {
+    // The same stretch with and without a turn by more than a right angle.
+    let run = |angle: &str| {
+        solve(&format!(
+            "
+            [parameters]
+            a = 1 + 0.5*t
+            b = 1 - 0.3*t
+            turn = {angle}
+            [geometry]
+            rectangle = 0, 0, 1, 1
+            [mesh]
+            divisions = 2, 2
+            [material.metal]
+            youngs_modulus = 1000
+            poisson_ratio = 0.3
+            yield_stress = 50 + 100*ep
+            [solid]
+            out_of_plane = stress
+            large_deformation
+            plasticity
+            [solid.all]
+            boundaries = x_min, x_max, y_min, y_max
+            displacement = cos(turn)*a*x - sin(turn)*b*y - x, sin(turn)*a*x + cos(turn)*b*y - y
+            [study]
+            end = 1
+            step = 0.05
+            [results]
+            strain = average: ep
+            stress = average: von_mises
+            "
+        ))
+    };
+    let (straight, turned) = (run("0"), run("2*t"));
+    assert!(find(&straight, "strain") > 0.3);
+    for name in ["strain", "stress"] {
+        check(&turned, name, find(&straight, name), 1e-6);
+    }
+}
+
+#[test]
+fn rubber_sheets_become_thinner() {
+    let text = pulled_bar(
+        BARS[1].0,
+        "out_of_plane = stress\nlarge_deformation",
+        "mooney_rivlin = 1, 0.5",
+        "displacement = 1, free",
+    );
+    let results = solve(&format!(
+        "{text}
+        [global.volume]
+        source = -volume
+        [global.volume.domain_1]
+        integral = 1
+        [results]
+        stress = average: sxx
+        width = at(1, 1): uy
+        volume = average: volume
+        "
+    ));
+    check(
+        &results,
+        "stress",
+        2.0 * (4.0 - 0.5) * (1.0 + 0.5 / 2.0),
+        1e-6,
+    );
+    check(&results, "width", 0.5_f64.sqrt() - 1.0, 1e-6);
+    check(&results, "volume", 1.0, 1e-6);
+}
+
+#[test]
+fn stretched_plastic_relaxes() {
+    // After a long time only a part of the shear modulus remains.
+    let (e, nu, remaining) = (1000.0, 0.3, 0.4);
+    let bulk = e / (3.0 * (1.0 - 2.0 * nu));
+    let shear = remaining * e / (2.0 * (1.0 + nu));
+    let modulus = 9.0 * bulk * shear / (3.0 * bulk + shear);
+    let nominal = modulus * 1.5_f64.ln();
+    let stress = nominal / f64::exp(nominal / (3.0 * bulk));
+    for (geometry, switch, free) in BARS {
+        let text = pulled_bar(
+            geometry,
+            &format!("{switch}\nlarge_deformation\nrelaxation"),
+            "youngs_modulus = 1000\npoisson_ratio = 0.3
+             relaxation_fractions = 0.4, 0.2\nrelaxation_times = 0.1, 1",
+            &format!("displacement = 0.5*min(t, 1){free}"),
+        );
+        let results = solve(&format!(
+            "{text}
+            [study]
+            end = 40
+            tolerance = 1e-5
+            [results]
+            stress = average: sxx
+            "
+        ));
+        check(&results, "stress", stress, 1e-3);
+    }
+}
+
+#[test]
+fn directional_solids_yield_and_relax() {
+    let elastic = "youngs_modulus = 1000, 500, 250\npoisson_ratio = 0.3, 0.2, 0.1
+                   shear_modulus = 300, 300, 300";
+    for (geometry, switch, free) in BARS {
+        for large in ["", "large_deformation"] {
+            let strain = if large.is_empty() { 0.1 } else { 1.1_f64.ln() };
+            let run = |material: &str, law: &str, end: f64| {
+                let text = pulled_bar(
+                    geometry,
+                    &format!("{switch}\n{large}\n{law}"),
+                    &format!("{elastic}\n{material}"),
+                    &format!("displacement = 0.1*min(t, 1){free}"),
+                );
+                solve(&format!(
+                    "{text}
+                    [study]
+                    end = {end}
+                    tolerance = 1e-5
+                    [results]
+                    stress = average: sxx
+                    "
+                ))
+            };
+            // The change of volume between the stresses for initial and current areas.
+            let growth = |stress: f64| {
+                if large.is_empty() {
+                    1.0
+                } else {
+                    f64::exp(stress * (1.0 - 0.3 - 0.2) / 1000.0)
+                }
+            };
+            let results = run("yield_stress = 20 + 100*ep", "plasticity", 1.0);
+            let mut stress = 0.0;
+            for _ in 0..200 {
+                let nominal = stress * growth(stress);
+                stress = 20.0 + 100.0 * (strain - nominal / 1000.0);
+            }
+            check(&results, "stress", stress, 1e-3);
+
+            // What relaxes is the part of the strain that keeps the volume.
+            let fraction = 0.6;
+            let law = "relaxation_fractions = 0.6\nrelaxation_times = 0.5";
+            let results = run(law, "relaxation", 20.0);
+            let mean = (1.0 - 0.3 - 0.2) / 1000.0 / 3.0;
+            let nominal = strain * (1.0 - fraction) / (1.0 / 1000.0 - fraction * mean);
+            check(&results, "stress", nominal / growth(nominal), 1e-3);
+        }
+    }
+}
+
+#[test]
+fn damping_slows_creep() {
+    // A spring with a damper and creep: the damper resists the whole strain.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 4
+        [material.metal]
+        youngs_modulus = 1000
+        poisson_ratio = 0.3
+        creep_rate = 0.0005*von_mises
+        stiffness_damping = 1
+        [solid]
+        out_of_plane = stress
+        creep
+        [solid.x_min]
+        fixed
+        [solid.x_max]
+        force = 10
+        [study]
+        end = 2
+        tolerance = 1e-6
+        [results]
+        stress = average: sxx
+        creep = average: ep
+        ",
+    );
+    // The stress of the spring approaches a limit with this rate.
+    let rate = 0.0005 * 1000.0 + 1.0;
+    let fading = f64::exp(-rate * 2.0);
+    check(&results, "stress", 10.0 / rate * (1.0 - fading), 1e-3);
+    let creep = 0.0005 * 10.0 / rate * (2.0 - (1.0 - fading) / rate);
+    check(&results, "creep", creep, 1e-3);
+}
+
+#[test]
+fn turned_ceramics_separate_the_same_charges() {
+    // The voltage due to a stretch and the stress due to a voltage do not change if the
+    // ceramic turns, by more than a right angle here.
+    let run = |switch: &str, angle: &str, potential: &str| {
+        solve(&format!(
+            "
+            [parameters]
+            turn = {angle}
+            stretch = 1.0001
+            [geometry]
+            rectangle = 0, 0, 0.02, 0.01
+            [mesh]
+            divisions = 4, 2
+            [material.ceramic]
+            {CERAMIC}
+            polarization = 0, 1, 0
+            [electric]
+            kind = static
+            [electric.y_min]
+            potential = 0
+            [electric.y_max]
+            {potential}
+            [solid]
+            {switch}
+            [solid.all]
+            boundaries = x_min, x_max, y_min, y_max
+            displacement = cos(turn)*x - sin(turn)*stretch*y - x, sin(turn)*x + cos(turn)*stretch*y - y
+            [results]
+            voltage = average(y_max): V
+            stress = average: von_mises
+            "
+        ))
+    };
+    let open = "floating";
+    for potential in [open, "potential = 1000"] {
+        let small = run("", "0", potential);
+        let straight = run("large_deformation", "0", potential);
+        let turned = run("large_deformation", "2", potential);
+        for name in ["voltage", "stress"] {
+            check(&straight, name, find(&small, name), 1e-3);
+            check(&turned, name, find(&straight, name), 1e-6);
+        }
+    }
+}

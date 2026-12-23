@@ -27,6 +27,46 @@ pub struct Elasticity {
     pub out_of_plane: OutOfPlane,
 }
 
+/// A linear relation between strain and stress.
+pub trait LinearLaw {
+    /// The stress for a strain. In directions without stress, the strain is ignored.
+    fn stress_for(&self, problem: &Problem, strain: &Tensor) -> Tensor;
+
+    /// The strain that a stress causes, without that which causes no stress.
+    fn strain_for(&self, stress: &Tensor) -> Tensor;
+
+    /// A typical shear modulus.
+    fn shear_modulus(&self) -> Expr;
+
+    /// Whether there is no stress in the directions that the model leaves out.
+    fn is_free_out_of_plane(&self, problem: &Problem) -> bool;
+}
+
+impl LinearLaw for Elasticity {
+    fn stress_for(&self, problem: &Problem, strain: &Tensor) -> Tensor {
+        self.stress_of(problem, strain.clone())
+    }
+
+    fn strain_for(&self, stress: &Tensor) -> Tensor {
+        let (e, nu) = (&self.youngs_modulus, &self.poisson_ratio);
+        let common = nu / e * sum((0..3).map(|i| stress[i][i].clone()));
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let own = (1.0 + nu) / e * &stress[i][j];
+                if i == j { own - &common } else { own }
+            })
+        })
+    }
+
+    fn shear_modulus(&self) -> Expr {
+        &self.youngs_modulus / (2.0 * (1.0 + &self.poisson_ratio))
+    }
+
+    fn is_free_out_of_plane(&self, problem: &Problem) -> bool {
+        self.out_of_plane == OutOfPlane::Stress && problem.coordinates() == Coordinates::Cartesian
+    }
+}
+
 /// The free strain of a material heated from `reference` to `temperature`.
 pub fn thermal_strain(expansion: &Expr, temperature: &Expr, reference: &Expr) -> Expr {
     expansion * (temperature - reference)
@@ -59,10 +99,6 @@ impl Elasticity {
         self
     }
 
-    pub(crate) fn shear_modulus(&self) -> Expr {
-        &self.youngs_modulus / (2.0 * (1.0 + &self.poisson_ratio))
-    }
-
     /// The stress tensor caused by a displacement field.
     pub fn stress(&self, problem: &Problem, displacement: Field) -> Tensor {
         let gradient = gradient(problem, displacement);
@@ -88,9 +124,10 @@ impl Elasticity {
         // Stress that would suppress the free strain in all directions.
         let suppressing = e / (1.0 - 2.0 * nu) * &self.free_strain;
         let dimension = problem.dimension();
-        let missing = match (self.out_of_plane, problem.coordinates()) {
-            (OutOfPlane::Stress, Coordinates::Cartesian) => 3 - dimension,
-            _ => 0,
+        let missing = if self.is_free_out_of_plane(problem) {
+            3 - dimension
+        } else {
+            0
         };
         if missing > 0 {
             // The strain for which the stress in the missing directions vanishes.

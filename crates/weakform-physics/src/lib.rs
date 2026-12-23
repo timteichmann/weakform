@@ -40,8 +40,8 @@ pub use compressible::{
 };
 pub use contact::{Contact, add_contact_heating, add_exchange, add_layer_exchange, add_support};
 pub use elasticity::{
-    Elasticity, OutOfPlane, add_damping, add_elasticity, add_force, add_inertia, add_mass,
-    add_springs, add_viscous_stress, thermal_strain, von_mises,
+    Elasticity, LinearLaw, OutOfPlane, add_damping, add_elasticity, add_force, add_inertia,
+    add_mass, add_springs, add_viscous_stress, thermal_strain, von_mises,
 };
 pub use electric::{
     VACUUM_PERMITTIVITY, add_charge, add_displacement_current, add_electric_currents,
@@ -66,7 +66,8 @@ pub use mixture::{Substance, add_gas_heating};
 pub use motion::Motion;
 pub use moving::{MovingDomains, MovingMesh, add_flow_contact};
 pub use operators::{
-    Tensor, add_flux, add_source, add_storage, add_tensor_flux, divergence, gradient, trace,
+    Tensor, add_flux, add_source, add_storage, add_tensor_flux, divergence, gradient, small_strain,
+    trace,
 };
 pub use phase_field::PhaseField;
 pub use plasticity::{Plasticity, Relaxation, stress_without};

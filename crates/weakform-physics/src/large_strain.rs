@@ -1,8 +1,8 @@
-use weakform_fem::{Field, Problem, Region};
-use weakform_symbolic::{Expr, sum};
+use weakform_fem::{Element, Field, Problem, Region};
+use weakform_symbolic::{Expr, Part, Symbol, sum};
 
 use crate::motion::rate_of;
-use crate::operators::{Tensor, gradient};
+use crate::operators::{Tensor, add_tensor_flux, gradient};
 
 /// A deformation of any size, relative to the initial shape.
 #[derive(Clone, Debug)]
@@ -14,31 +14,114 @@ pub struct Deformation {
     /// The gradient's inverse transposed times the change of volume, which turns
     /// initial surface vectors into current ones.
     pub cofactor: Tensor,
+    /// How much the directions without extent stretch, if there is no stress in them.
+    pub thickening: Option<Field>,
+}
+
+/// Points and weights to integrate from 0 to 1.
+const POINTS: [(f64, f64); 6] = [
+    (0.033_765_242_898_423_975, 0.085_662_246_189_585_25),
+    (0.169_395_306_766_867_7, 0.180_380_786_524_069_3),
+    (0.380_690_406_958_401_5, 0.233_956_967_286_345_63),
+    (0.619_309_593_041_598_5, 0.233_956_967_286_345_63),
+    (0.830_604_693_233_132_4, 0.180_380_786_524_069_3),
+    (0.966_234_757_101_576, 0.085_662_246_189_585_25),
+];
+
+fn cofactor(f: &Tensor) -> Tensor {
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            let (a, b) = ((i + 1) % 3, (i + 2) % 3);
+            let (c, d) = ((j + 1) % 3, (j + 2) % 3);
+            &f[a][c] * &f[b][d] - &f[a][d] * &f[b][c]
+        })
+    })
+}
+
+/// A symmetric tensor from what is above its diagonal.
+fn symmetric(value: impl Fn(usize, usize) -> Expr) -> Tensor {
+    let upper = [0, 1, 2].map(|i| [0, 1, 2].map(|j| (j >= i).then(|| value(i, j))));
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| upper[i.min(j)][i.max(j)].clone().expect("is above"))
+    })
 }
 
 impl Deformation {
     /// The deformation described by a displacement field.
     ///
     /// Without a third dimension the body is kept from stretching in it.
-    pub fn new(problem: &Problem, displacement: Field) -> Self {
+    pub fn new(problem: &mut Problem, displacement: Field) -> Self {
+        Self::with_thickening(problem, displacement, None)
+    }
+
+    /// The deformation of a thin sheet or bar, which has no stress in the directions
+    /// that the model leaves out.
+    ///
+    /// Adds a field for how much it stretches in them. [`Deformation::add_stress`]
+    /// contains its equation.
+    pub fn of_sheet(problem: &mut Problem, displacement: Field) -> Self {
+        let count = 3 - problem.dimension();
+        let element = match problem.element(displacement) {
+            Element::Quadratic => Element::DiscontinuousLinear,
+            _ => Element::Constant,
+        };
+        let thickening = problem.add_field("thickening", count, element);
+        problem.set_reference(thickening, 1.0);
+        Self::with_thickening(problem, displacement, Some(thickening))
+    }
+
+    fn with_thickening(
+        problem: &mut Problem,
+        displacement: Field,
+        thickening: Option<Field>,
+    ) -> Self {
+        // Derivatives are added to one.
+        problem.set_reference(displacement, problem.mean_cell_length());
         let mut gradient = gradient(problem, displacement);
         for (i, row) in gradient.iter_mut().enumerate() {
             row[i] = &row[i] + 1.0;
         }
-        let f = &gradient;
-        let cofactor: Tensor = std::array::from_fn(|i| {
-            std::array::from_fn(|j| {
-                let (a, b) = ((i + 1) % 3, (i + 2) % 3);
-                let (c, d) = ((j + 1) % 3, (j + 2) % 3);
-                &f[a][c] * &f[b][d] - &f[a][d] * &f[b][c]
-            })
-        });
-        let volume = sum((0..3).map(|j| &f[0][j] * &cofactor[0][j]));
+        if let Some(thickening) = thickening {
+            for component in 0..thickening.components() {
+                let axis = problem.dimension() + component;
+                gradient[axis][axis] = 1.0 + thickening.value(component);
+            }
+        }
+        let cofactor = cofactor(&gradient);
+        let volume = sum((0..3).map(|j| &gradient[0][j] * &cofactor[0][j]));
         Deformation {
             gradient,
             volume,
             cofactor,
+            thickening,
         }
+    }
+
+    /// Adds the forces of a stress per initial area.
+    ///
+    /// Sheets stretch so that there is none in the directions that the model leaves out.
+    pub fn add_stress(
+        &self,
+        problem: &mut Problem,
+        region: Region,
+        displacement: Field,
+        stress: &Tensor,
+    ) {
+        add_tensor_flux(problem, region, displacement, stress);
+        if let Some(thickening) = self.thickening {
+            for component in 0..thickening.components() {
+                let axis = problem.dimension() + component;
+                let term = stress[axis][axis].clone();
+                problem.add_term(region, thickening.value_slot(component), term);
+            }
+        }
+    }
+
+    /// The change in time of a formula of this deformation.
+    fn rate_of(&self, value: &Expr, problem: &Problem, displacement: Field) -> Expr {
+        let fields = [Some(displacement), self.thickening];
+        let rates = fields.into_iter().flatten();
+        sum(rates.map(|field| rate_of(value, field, problem.dimension())))
     }
 
     /// Stress in a rubber-like (neo-Hookean) material, per initial area.
@@ -168,6 +251,35 @@ impl Deformation {
         })
     }
 
+    /// The opposite of [`nominal_stress`](Self::nominal_stress).
+    pub fn material_stress(&self, nominal: &Tensor) -> Tensor {
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                sum((0..3).map(|k| &self.cofactor[k][i] * &nominal[k][j])) / &self.volume
+            })
+        })
+    }
+
+    /// A flux per current area along the axes of the model from one per initial area that
+    /// turns with the material.
+    pub fn current_flux(&self, flux: &[Expr; 3]) -> [Expr; 3] {
+        std::array::from_fn(|i| sum((0..3).map(|j| &self.gradient[i][j] * &flux[j])) / &self.volume)
+    }
+
+    /// Replaces the derivatives of a scalar field by the initial position with those by the
+    /// current one, as formulas of the latter.
+    pub fn by_current_position(&self, value: &Expr, field: Field, dimension: usize) -> Expr {
+        value.substitute(&|symbol| match symbol {
+            Symbol::Field(slot) if slot.field == field.id() => match slot.part {
+                Part::Derivative(axis) => Some(sum(
+                    (0..dimension).map(|i| &self.gradient[i][axis] * field.derivative(0, i))
+                )),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
     /// The strain of Green, which vanishes if the material only turns.
     pub fn strain(&self) -> Tensor {
         let f = &self.gradient;
@@ -177,6 +289,37 @@ impl Deformation {
                 0.5 * (product - f64::from(u8::from(i == j)))
             })
         })
+    }
+
+    /// The logarithmic strain, which vanishes if the material only turns.
+    ///
+    /// Successive strains add up, and its trace is the logarithm of the change of volume.
+    /// Laws for small strains hold up to large ones with it. The logarithm is an integral
+    /// that is replaced by a sum. Stresses change by 0.003 % because of this if
+    /// lengths double, and by 0.3 % if they triple.
+    pub fn logarithmic_strain(&self) -> Tensor {
+        let strain = self.strain();
+        let parts = POINTS.map(|(point, weight)| (weight, softened(&strain, point)));
+        symmetric(|i, j| {
+            sum(parts.iter().map(|(weight, softened)| {
+                *weight * sum((0..3).map(|k| &strain[i][k] * &softened[k][j]))
+            }))
+        })
+    }
+
+    /// The stress per initial area that does the same work as `stress` does with
+    /// the [`logarithmic_strain`](Self::logarithmic_strain).
+    pub fn logarithmic_stress(&self, stress: &Tensor) -> Tensor {
+        let strain = self.strain();
+        let parts = POINTS.map(|(point, weight)| {
+            let softened = softened(&strain, point);
+            let half: Tensor = std::array::from_fn(|i| {
+                std::array::from_fn(|j| sum((0..3).map(|k| &softened[i][k] * &stress[k][j])))
+            });
+            symmetric(|i, j| weight * sum((0..3).map(|k| &half[i][k] * &softened[k][j])))
+        });
+        let along = symmetric(|i, j| sum(parts.iter().map(|part| part[i][j].clone())));
+        self.nominal_stress(&along)
     }
 
     /// The viscous resistance per initial area, where `stress` is the elastic one.
@@ -189,18 +332,15 @@ impl Deformation {
         stress: &Tensor,
         time: &Expr,
     ) -> Tensor {
-        let rates = std::array::from_fn(|i| {
-            std::array::from_fn(|j| {
-                let along = sum((0..3).map(|k| &self.cofactor[k][i] * &stress[k][j]));
-                time * rate_of(&(along / &self.volume), displacement, problem.dimension())
-            })
-        });
+        let along = self.material_stress(stress);
+        let rates =
+            along.map(|row| row.map(|value| time * self.rate_of(&value, problem, displacement)));
         self.nominal_stress(&rates)
     }
 
     /// The change of volume per time and initial volume.
     pub fn volume_rate(&self, problem: &Problem, displacement: Field) -> Expr {
-        rate_of(&self.volume, displacement, problem.dimension())
+        self.rate_of(&self.volume, problem, displacement)
     }
 
     /// Adds a pressure that stays perpendicular to a boundary as it moves.
@@ -218,4 +358,14 @@ impl Deformation {
             problem.add_term(region, displacement.value_slot(i), pressure * area);
         }
     }
+}
+
+/// The inverse of the unit tensor plus twice a symmetric one times a factor.
+fn softened(strain: &Tensor, factor: f64) -> Tensor {
+    let sum_of: Tensor = std::array::from_fn(|i| {
+        std::array::from_fn(|j| 2.0 * factor * &strain[i][j] + f64::from(u8::from(i == j)))
+    });
+    let cofactor = cofactor(&sum_of);
+    let determinant = sum((0..3).map(|j| &sum_of[0][j] * &cofactor[0][j]));
+    symmetric(|i, j| &cofactor[i][j] / &determinant)
 }

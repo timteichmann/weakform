@@ -430,7 +430,8 @@ two dimensions; `reference_temperature`, required for materials with an
 forces are in balance at all times; `large_deformation` for a rubber-like
 material that may stretch and turn by any amount. In that case stresses are
 those in the deformed shape, a `force` refers to the initial area, and a
-`pressure` follows the surface.
+`pressure` follows the surface. With `out_of_plane = stress`, sheets become thinner when
+they are stretched.
 
 Rubber under large strains is described by one of these laws instead of `youngs_modulus`
 and `poisson_ratio`, with `large_deformation`:
@@ -447,8 +448,8 @@ Materials that vibrate may lose energy. `loss_factor`, the fraction of the elast
 lost in a radian, is for studies with a `frequency`. `mass_damping` (in 1/s) and
 `stiffness_damping` (in s) also work in time: they resist with a force of
 `mass_damping*density` per velocity and with a stress of `stiffness_damping` times the rate
-of the elastic one. Natural frequencies are those without damping. It is not available
-together with the inelastic materials below.
+of the elastic one. Natural frequencies are those without damping. Solids that yield,
+creep or relax (see below) resist with the stiffness for sudden loads.
 
 Two solids that share a boundary are joined there unless it has a `contact`. Then
 they may separate and slide on each other by distances that are small compared to
@@ -491,8 +492,10 @@ relaxation_times = 1, 20
 Relaxation is possible in studies in time and with a `frequency`, creep only in time.
 A smaller `tolerance` in `[study]` helps to follow stresses that become small.
 
-Materials that depend on the direction cannot be used with `plasticity`, `creep` and
-`relaxation` so far.
+All three also work with materials that depend on the direction, and with
+`large_deformation`. The strain is the logarithmic one then, so `ep` is 0.69 if a metal bar
+has become twice as long, and `yield_stress` refers to the current area. Only the laws for
+rubber cannot be combined with them so far.
 
 ### Plates and beams
 

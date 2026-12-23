@@ -16,8 +16,16 @@ pub struct MovingMesh {
 }
 
 impl MovingMesh {
+    /// Moves with a solid.
+    pub fn of_solid(displacement: Field, deformation: Deformation) -> Self {
+        MovingMesh {
+            displacement,
+            deformation,
+        }
+    }
+
     /// Uses a vector field for the displacement of the mesh.
-    pub fn new(problem: &Problem, displacement: Field) -> Self {
+    pub fn new(problem: &mut Problem, displacement: Field) -> Self {
         MovingMesh {
             displacement,
             deformation: Deformation::new(problem, displacement),

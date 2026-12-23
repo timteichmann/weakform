@@ -3,7 +3,7 @@
 use weakform_fem::{Coordinates, Field, Problem};
 use weakform_symbolic::{Expr, sum};
 
-use crate::elasticity::OutOfPlane;
+use crate::elasticity::{LinearLaw, OutOfPlane};
 use crate::operators::{Tensor, gradient};
 
 /// Linear elasticity with different properties along three perpendicular axes.
@@ -79,38 +79,6 @@ impl Orthotropic {
         self.stress_for(problem, &strain)
     }
 
-    /// The stress tensor for a strain along the axes of the model.
-    ///
-    /// With the strain of Green, it is the stress of Piola and Kirchhoff.
-    pub fn stress_for(&self, problem: &Problem, strain: &Tensor) -> Tensor {
-        let strain: Tensor = std::array::from_fn(|i| {
-            std::array::from_fn(|j| &strain[i][j] - &self.free_strain[i][j])
-        });
-        let strain = match &self.angle {
-            Some(angle) => turned(&strain, angle),
-            None => strain,
-        };
-        let is_free = self.out_of_plane == OutOfPlane::Stress
-            && problem.coordinates() == Coordinates::Cartesian;
-        let present = if is_free { problem.dimension() } else { 3 };
-
-        let stiffness = self.stiffness(present);
-        let pairs = [(0, 1), (0, 2), (1, 2)];
-        let mut stress = diagonal(std::array::from_fn(|i| {
-            sum((0..3).map(|j| &stiffness[i][j] * &strain[j][j]))
-        }));
-        for ((i, j), modulus) in pairs.into_iter().zip(&self.shear_moduli) {
-            if j < present {
-                stress[i][j] = 2.0 * modulus * &strain[i][j];
-                stress[j][i] = stress[i][j].clone();
-            }
-        }
-        match &self.angle {
-            Some(angle) => turned(&stress, &-angle),
-            None => stress,
-        }
-    }
-
     /// The strains along the axes for stresses along them.
     fn compliance(&self) -> Tensor {
         let e = &self.youngs_moduli;
@@ -156,6 +124,69 @@ impl Orthotropic {
             }
         }
         inverse
+    }
+}
+
+impl LinearLaw for Orthotropic {
+    /// The stress for a strain along the axes of the model.
+    ///
+    /// With the strain of Green, it is the stress of Piola and Kirchhoff.
+    fn stress_for(&self, problem: &Problem, strain: &Tensor) -> Tensor {
+        let strain: Tensor = std::array::from_fn(|i| {
+            std::array::from_fn(|j| &strain[i][j] - &self.free_strain[i][j])
+        });
+        let strain = match &self.angle {
+            Some(angle) => turned(&strain, angle),
+            None => strain,
+        };
+        let present = if self.is_free_out_of_plane(problem) {
+            problem.dimension()
+        } else {
+            3
+        };
+
+        let stiffness = self.stiffness(present);
+        let pairs = [(0, 1), (0, 2), (1, 2)];
+        let mut stress = diagonal(std::array::from_fn(|i| {
+            sum((0..3).map(|j| &stiffness[i][j] * &strain[j][j]))
+        }));
+        for ((i, j), modulus) in pairs.into_iter().zip(&self.shear_moduli) {
+            if j < present {
+                stress[i][j] = 2.0 * modulus * &strain[i][j];
+                stress[j][i] = stress[i][j].clone();
+            }
+        }
+        match &self.angle {
+            Some(angle) => turned(&stress, &-angle),
+            None => stress,
+        }
+    }
+
+    fn strain_for(&self, stress: &Tensor) -> Tensor {
+        let stress = match &self.angle {
+            Some(angle) => &turned(stress, angle),
+            None => stress,
+        };
+        let compliance = self.compliance();
+        let mut strain = diagonal(std::array::from_fn(|i| {
+            sum((0..3).map(|j| &compliance[i][j] * &stress[j][j]))
+        }));
+        for ((i, j), modulus) in [(0, 1), (0, 2), (1, 2)].into_iter().zip(&self.shear_moduli) {
+            strain[i][j] = &stress[i][j] / (2.0 * modulus);
+            strain[j][i] = strain[i][j].clone();
+        }
+        match &self.angle {
+            Some(angle) => turned(&strain, &-angle),
+            None => strain,
+        }
+    }
+
+    fn shear_modulus(&self) -> Expr {
+        sum(self.shear_moduli.iter().cloned()) / 3.0
+    }
+
+    fn is_free_out_of_plane(&self, problem: &Problem) -> bool {
+        self.out_of_plane == OutOfPlane::Stress && problem.coordinates() == Coordinates::Cartesian
     }
 }
 

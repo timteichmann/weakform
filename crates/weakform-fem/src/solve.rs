@@ -400,7 +400,7 @@ impl Problem {
             }
         };
         let mut is_open = is_automatic && !is_direct && !self.is_discontinuous();
-        let typical = self.typical_values();
+        let reference = self.reference_values();
         // Number of short steps in a row.
         let mut shortened = 0;
         let mut first_step = None;
@@ -446,7 +446,7 @@ impl Problem {
                     .zip(values)
                     .map(|(&column, value)| {
                         let column = column as usize;
-                        let size = state.values[column].abs().max(typical[column]);
+                        let size = state.values[column].abs().max(reference[column]);
                         let size = size + gap[column].abs();
                         value.abs() * size
                     })
@@ -872,7 +872,7 @@ impl Problem {
             let cancelling = norm(&cancelling[range]);
             let reference = if value <= ROUNDING * cancelling {
                 // While a field is almost zero, all of it may be rounding errors.
-                if field.typical_size > 0.0 {
+                if field.typical_size.max(field.reference) > 0.0 {
                     peak.max(cancelling)
                 } else {
                     *peak

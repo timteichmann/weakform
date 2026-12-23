@@ -29,6 +29,12 @@ pub fn gradient(problem: &Problem, field: Field) -> Tensor {
     })
 }
 
+/// The strain of a displacement field, for small deformations.
+pub fn small_strain(problem: &Problem, displacement: Field) -> Tensor {
+    let gradient = gradient(problem, displacement);
+    std::array::from_fn(|i| std::array::from_fn(|j| 0.5 * (&gradient[i][j] + &gradient[j][i])))
+}
+
 /// The sum of the diagonal of a tensor.
 pub fn trace(tensor: &Tensor) -> Expr {
     sum((0..3).map(|i| tensor[i][i].clone()))

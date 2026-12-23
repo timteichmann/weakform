@@ -33,7 +33,7 @@ fn couple(
     let displacement = problem.add_field("displacement", 2, quadratic);
     problem.restrict(displacement, &domains[1..]);
 
-    let moving = MovingMesh::new(&problem, movement);
+    let moving = MovingMesh::new(&mut problem, movement);
     let viscosity = Expr::constant(viscosity);
     let density = Expr::constant(density);
     moving.add_smoothing(&mut problem, fluid);
@@ -54,7 +54,7 @@ fn couple(
     shapes.add_space(domains[0], moving.clone());
     shapes.convert_terms(&mut problem, first);
     moving.follow(&mut problem, side, displacement);
-    let deformation = Deformation::new(&problem, displacement);
+    let deformation = Deformation::new(&mut problem, displacement);
     let stress =
         deformation.neo_hookean_stress(&youngs_modulus.into(), &poisson_ratio.into(), &1.0.into());
     add_elasticity(&mut problem, solid, displacement, &stress);
