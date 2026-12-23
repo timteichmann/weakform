@@ -454,6 +454,52 @@ fn fluid_compresses_a_spring() {
     check(&results, "pressure", 1000.0, 1e-6);
 }
 
+#[test]
+fn fast_transport_is_stabilized_or_warned_of() {
+    let text = "
+        [geometry]
+        rectangle = 0, 0, 1, 0.2
+        [mesh]
+        divisions = 15, 3
+        [material.water]
+        density = 1000
+        viscosity = 1
+        heat_capacity = 4000
+        conductivity = 0.6
+        [flow]
+        initial = 0.1, 0
+        [flow.sides]
+        boundaries = y_min, y_max
+        velocity = 0.1, 0
+        [flow.x_min]
+        velocity = 0.1, 0
+        [heat]
+        stabilized
+        [heat.x_min]
+        temperature = 300
+        [heat.x_max]
+        temperature = 400
+        [results]
+        middle = at(0.5, 0.1): T
+        ";
+    for is_stabilized in [true, false] {
+        let text = if is_stabilized {
+            text.to_owned()
+        } else {
+            text.replace("stabilized", "")
+        };
+        let simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+        let results = simulation.results(&solutions[0].state).unwrap();
+        let largest = results.iter().map(|(_, value)| (value - 300.0).abs());
+        let largest = largest.fold(0.0, f64::max);
+        let warnings = simulation.warnings(&solutions[0].state).unwrap();
+        // The flow itself has a small ratio of inertia to friction.
+        assert_eq!(warnings.len(), usize::from(!is_stabilized));
+        assert_eq!(largest < 0.05, is_stabilized, "{largest}");
+    }
+}
+
 /// Checks that a mistake is reported in the right line.
 #[test]
 fn mistakes_are_located() {

@@ -208,6 +208,11 @@ and `viscosity`.
 Boundaries without a condition are open. If the velocity is prescribed
 everywhere, `zero_pressure_at = x, y` in `[flow]` fixes the pressure.
 
+A flow that carries heat or momentum quickly may cause oscillations on a coarse
+mesh, which `weakform run` warns of. The switch `stabilized` in `[flow]` and
+`[heat]` suppresses them and hardly affects smooth solutions. If a fast flow is
+not found at all, a `[sweep]` can approach it in steps.
+
 Where the fluid touches a domain with `[solid]`, it sticks to the solid and both
 act on each other, without any condition. With the switch `deforms` in `[flow]`,
 the region of the fluid also follows the solid. Its other boundaries keep their

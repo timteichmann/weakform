@@ -13,9 +13,11 @@ mod setup;
 use std::path::Path;
 
 use weakform_fem::{
-    EigenOptions, Field, LinearSolver, Output, Problem, SolveOptions, State, TransientOptions,
-    write_vtu,
+    DomainId, EigenOptions, Field, LinearSolver, Output, Problem, Region, SolveOptions, State,
+    TransientOptions, write_vtu,
 };
+
+use weakform_symbolic::Expr;
 
 pub use document::ModelError;
 use document::{Document, Section};
@@ -30,6 +32,7 @@ pub struct Simulation {
     initial: Vec<Initial>,
     solver: SolveOptions,
     kind: Kind,
+    transport_ratios: Vec<(String, DomainId, Expr)>,
     outputs: Vec<Output>,
     results: Vec<Quantity>,
     output_file: Option<String>,
@@ -45,6 +48,10 @@ enum Kind {
     /// angular frequencies, for the given displacement.
     Modes(EigenOptions),
 }
+
+/// Transport through a cell compared to diffusion above which a solution with
+/// sharp changes may oscillate visibly.
+const LARGEST_TRANSPORT_RATIO: f64 = 50.0;
 
 /// A solution of a model.
 pub struct Solution {
@@ -113,6 +120,7 @@ impl Simulation {
             initial,
             solver,
             kind,
+            transport_ratios: std::mem::take(&mut setup.transport_ratios),
             results,
             output_file: None,
             output_interval: None,
@@ -159,6 +167,26 @@ impl Simulation {
     /// The equations of the model.
     pub fn problem(&self) -> &Problem {
         &self.problem
+    }
+
+    /// Reasons why a solution may be inaccurate.
+    pub fn warnings(&self, state: &State) -> Result<Vec<String>, ModelError> {
+        let mut warnings = Vec::new();
+        for (section, domain, ratio) in &self.transport_ratios {
+            let values = self
+                .problem
+                .nodal_average(state, Region::Domain(*domain), ratio)
+                .map_err(|error| ModelError::general(error.to_string()))?;
+            let largest = values.into_iter().fold(0.0, f64::max);
+            if largest > LARGEST_TRANSPORT_RATIO {
+                let name = &self.problem.mesh().domain_names()[domain.0];
+                warnings.push(format!(
+                    "the mesh in \"{name}\" is coarse for this flow; if the results \
+                     oscillate, use a smaller size or the entry \"stabilized\" in [{section}]"
+                ));
+            }
+        }
+        Ok(warnings)
     }
 
     fn is_transient(&self) -> bool {

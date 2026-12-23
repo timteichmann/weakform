@@ -1,6 +1,6 @@
 //! The physics that sections of a model file add to a problem.
 
-use weakform_fem::{Coordinates, Element, Field, Region};
+use weakform_fem::{Coordinates, Element, Field, Region, cell_size};
 use weakform_mesh::{BoundaryId, DomainId};
 use weakform_physics::*;
 use weakform_symbolic::Expr;
@@ -398,6 +398,32 @@ fn no_condition(section: &Section, known: &str) -> ModelError {
     ModelError::new(section.line, message)
 }
 
+/// Stabilizes the transport of an unknown if the section asks for it.
+///
+/// Otherwise the ratio of transport to diffusion within a cell is checked later.
+fn stabilize(
+    setup: &mut Setup<'_>,
+    active: &Active<'_>,
+    domain: DomainId,
+    velocity: Field,
+    capacity: &Expr,
+    diffusivity: &Expr,
+) -> Result<(), ModelError> {
+    if let Some(entry) = active.section.get("stabilized") {
+        entry.switch()?;
+        let problem = &mut setup.problem;
+        add_transport_stabilization(problem, domain, velocity, active.field, capacity);
+    } else {
+        let components: Vec<Expr> = (0..velocity.components())
+            .map(|i| velocity.value(i))
+            .collect();
+        let ratio = capacity * magnitude(&components) * cell_size() / diffusivity;
+        let section = active.section.name();
+        setup.transport_ratios.push((section, domain, ratio));
+    }
+    Ok(())
+}
+
 fn add_heat(
     setup: &mut Setup<'_>,
     heat: &Active<'_>,
@@ -426,6 +452,7 @@ fn add_heat(
             if let Some(flow) = flow {
                 let velocity = flow.velocity.field;
                 add_advection(&mut setup.problem, region, velocity, temperature, &capacity);
+                stabilize(setup, heat, domain, velocity, &capacity, &conductivity)?;
             }
         }
         if let Some(electric) = electric
@@ -919,6 +946,7 @@ fn add_flow(
             let problem = &mut setup.problem;
             mesh.add_smoothing(problem, region);
             mesh.add_flow(problem, region, velocity, pressure, &density, &viscosity);
+            stabilize(setup, active, domain, velocity, &density, &viscosity)?;
             continue;
         }
         add_incompressible_flow(
@@ -929,6 +957,7 @@ fn add_flow(
             &density,
             &viscosity,
         );
+        stabilize(setup, active, domain, active.field, &density, &viscosity)?;
         if is_transient {
             add_momentum_storage(&mut setup.problem, region, active.field, &density);
         }

@@ -46,6 +46,9 @@ pub(crate) struct Setup<'a> {
     pub outputs: Vec<weakform_fem::Output>,
     /// Boundaries on the axis of an axisymmetric model.
     pub axis: Vec<BoundaryId>,
+    /// How much faster a flow transports something through a cell than diffusion
+    /// spreads it, with the section and domain, where nothing stabilizes it.
+    pub transport_ratios: Vec<(String, DomainId, Expr)>,
 }
 
 /// Names of the coordinates.
@@ -139,6 +142,7 @@ impl<'a> Setup<'a> {
             unknowns: Vec::new(),
             outputs: Vec::new(),
             axis,
+            transport_ratios: Vec::new(),
         };
         setup.check_materials()?;
         Ok(setup)

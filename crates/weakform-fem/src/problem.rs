@@ -22,6 +22,15 @@ pub enum Region {
     /// Test functions and fields belong to the current side, and
     /// [`Field::neighbor`] gives access to the other one.
     InnerFacets,
+    /// All facets between two cells of the same domain, like [`Region::InnerFacets`].
+    InnerFacetsOf(DomainId),
+}
+
+impl Region {
+    /// Whether the region consists of facets with a cell on both sides.
+    pub(crate) fn has_neighbors(self) -> bool {
+        matches!(self, Region::InnerFacets | Region::InnerFacetsOf(_))
+    }
 }
 
 /// Meaning of the coordinates.

@@ -3,7 +3,7 @@ use weakform_linalg::{
 };
 
 use crate::assembly::{Kernel, Residual};
-use crate::{Error, Problem, Region, State};
+use crate::{Error, Problem, State};
 
 /// Residuals below this fraction of the terms that cancel in them are rounding errors.
 const ROUNDING: f64 = 1e-13;
@@ -233,7 +233,9 @@ impl Problem {
                 if outcome.relative_residual.is_nan() || outcome.relative_residual > 1e-2 {
                     return Err(Error::Singular);
                 }
-                last_step = relative_step(&step, position, outcome.converged);
+                // Of a step that is mostly rounding errors, only the size matters.
+                let is_reliable = outcome.relative_residual <= 1e-4;
+                last_step = relative_step(&step, position, is_reliable);
                 loop {
                     advance(state, &old, &step, &scale, damping);
                     rates.update(state);
@@ -287,7 +289,7 @@ impl Problem {
             LinearSolver::Iterative => false,
             LinearSolver::Automatic => {
                 let is_simple = self.fields.iter().all(|f| f.element.is_nodal())
-                    && self.terms.iter().all(|t| t.region != Region::InnerFacets)
+                    && self.terms.iter().all(|t| !t.region.has_neighbors())
                     && (0..matrix.size()).all(|row| matrix.get(row, row) != 0.0);
                 self.dimension() < 3 || matrix.size() < DIRECT_LIMIT || !is_simple
             }
@@ -324,8 +326,8 @@ impl Problem {
 }
 
 /// Size of a step relative to the solution, or infinity if it is not reliable.
-fn relative_step(step: &[f64], position: f64, converged: bool) -> f64 {
-    if converged && position > 0.0 {
+fn relative_step(step: &[f64], position: f64, is_reliable: bool) -> f64 {
+    if is_reliable && position > 0.0 {
         norm(step) / position
     } else {
         f64::INFINITY

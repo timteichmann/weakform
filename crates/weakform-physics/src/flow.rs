@@ -1,4 +1,5 @@
-use weakform_fem::{Field, Problem, Region};
+use weakform_fem::{DomainId, Field, Problem, Region, cell_size};
+
 use weakform_symbolic::{Expr, sum};
 
 use crate::operators::{Tensor, add_tensor_flux, divergence, gradient};
@@ -80,4 +81,37 @@ pub fn add_advection(
 ) {
     let transport = capacity * material_rate(problem, velocity, scalar, 0);
     problem.add_term(region, scalar.value_slot(0), transport);
+}
+
+/// Keeps a field that a flow carries along from oscillating.
+///
+/// This is needed where a cell is too large for diffusion to smooth the field
+/// within it. The added term penalizes kinks between cells. It vanishes for smooth
+/// solutions, so the results are as accurate as without it.
+///
+/// `capacity` is the factor in front of the transport: the density for the
+/// velocity itself, and the density times the heat capacity for a temperature.
+pub fn add_transport_stabilization(
+    problem: &mut Problem,
+    domain: DomainId,
+    velocity: Field,
+    field: Field,
+    capacity: &Expr,
+) {
+    // Found by experiments; five times more or less has little effect.
+    const STRENGTH: f64 = 0.02;
+    let dimension = problem.dimension();
+    let through = sum((0..dimension).map(|axis| velocity.value(axis) * Expr::normal(axis)));
+    let factor = STRENGTH * cell_size().pow(2.0) * capacity * through.abs();
+    for component in 0..field.components() {
+        let kink = sum((0..dimension).map(|axis| {
+            let inside = field.derivative(component, axis);
+            (inside - field.neighbor_derivative(component, axis)) * Expr::normal(axis)
+        }));
+        for axis in 0..dimension {
+            let term = &factor * &kink * Expr::normal(axis);
+            let slot = field.derivative_slot(component, axis);
+            problem.add_term(Region::InnerFacetsOf(domain), slot, term);
+        }
+    }
 }

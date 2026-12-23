@@ -28,7 +28,8 @@ pub use electric::{
     add_electrostatics, electric_field, joule_heating,
 };
 pub use flow::{
-    add_advection, add_incompressible_flow, add_momentum_storage, flow_stress, material_rate,
+    add_advection, add_incompressible_flow, add_momentum_storage, add_transport_stabilization,
+    flow_stress, material_rate,
 };
 pub use heat::{
     STEFAN_BOLTZMANN, add_convection, add_heat_conduction, add_heat_source, add_heat_storage,

@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use weakform_fem::{Element, Field, Problem, Region, SolveOptions, State, TransientOptions, time};
 use weakform_geometry::Sketch;
-use weakform_mesh::{BoundaryId, MeshOptions, mesh_sketch, rectangle_mesh};
+use weakform_mesh::{BoundaryId, Mesh, MeshOptions, mesh_sketch, rectangle_mesh};
 use weakform_physics::*;
 use weakform_symbolic::{Expr, Symbol, sum};
 
@@ -218,4 +218,112 @@ fn decaying_vortices_match_exact_solution() {
     let error = difference(&problem, &state, u, &exact);
     println!("vortex error {error:e}");
     assert!(error < 2e-4, "{error}");
+}
+
+/// Largest error of a temperature in front of a thin layer at the outlet.
+fn error_before_layer(n: usize, is_stabilized: bool) -> f64 {
+    let mut problem = Problem::new(rectangle_mesh([0.0; 2], [1.0, 1.0], [n, n]));
+    let u = problem.add_field("velocity", 2, Element::Quadratic);
+    let t = problem.add_field("temperature", 1, Element::Quadratic);
+    let volume = Region::Volume;
+    let direction = [1.0, 0.5];
+    for (i, value) in direction.into_iter().enumerate() {
+        problem.add_term(volume, u.value_slot(i), u.value(i) - value);
+    }
+    let [x, y] = [0, 1].map(Expr::coordinate);
+    let exact = (3.0 * &x).sin() * (2.0 * &y).cos();
+    let slope = |axis| exact.derivative(Symbol::Coordinate(axis));
+    let source = direction[0] * slope(0) + direction[1] * slope(1);
+    add_heat_conduction(&mut problem, volume, t, &1e-6.into());
+    add_advection(&mut problem, volume, u, t, &1.0.into());
+    add_heat_source(&mut problem, volume, t, &source);
+    if is_stabilized {
+        let domain = problem.mesh().cell_domain(0);
+        add_transport_stabilization(&mut problem, domain, u, t, &1.0.into());
+    }
+    for name in ["x_min", "y_min"] {
+        prescribe(&mut problem, t, name, std::slice::from_ref(&exact));
+    }
+    prescribe(&mut problem, t, "x_max", &[0.0.into()]);
+    let mut state = problem.zero_state();
+    for (i, value) in direction.into_iter().enumerate() {
+        problem
+            .interpolate(&mut state, u, i, &value.into())
+            .unwrap();
+    }
+    problem.solve(&mut state, &SolveOptions::default()).unwrap();
+    let positions =
+        (0..7).flat_map(|i| (0..9).map(move |j| (0.1 * f64::from(i), 0.11 * f64::from(j))));
+    positions
+        .map(|(a, b)| {
+            let position = [a + 0.013, b + 0.017, 0.0];
+            let found = problem.evaluate(&state, &(t.value(0) - &exact), position);
+            found.unwrap().unwrap().abs()
+        })
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn stabilization_confines_thin_layers() {
+    let without = error_before_layer(16, false);
+    let [coarse, fine] = [16, 32].map(|n| error_before_layer(n, true));
+    println!("{without:e} without, {coarse:e} and {fine:e} with");
+    assert!(without > 0.1);
+    assert!(coarse < 2e-3 && fine < coarse / 6.0);
+}
+
+/// Flow in a cavity with a moving lid at a Reynolds number of 5000, a common benchmark, on a mesh
+/// that is too coarse without stabilization.
+#[test]
+fn fast_flow_in_cavity_matches_benchmark() {
+    // Finer towards the walls.
+    let n = 24;
+    let square = rectangle_mesh([0.0; 2], [1.0; 2], [n, n]);
+    let closer = |x: f64| 0.5 - 0.5 * (PI * x).cos();
+    let vertices = square.vertices().iter();
+    let points = vertices.map(|p| [closer(p[0]), closer(p[1]), 0.0]);
+    let cells: Vec<[usize; 3]> = (0..square.cell_count())
+        .map(|cell| square.cell_vertices(cell).try_into().unwrap())
+        .collect();
+    let names = square.boundary_names().to_vec();
+    let mesh = Mesh::new(points.collect(), cells, names, |facet| {
+        let is_at = |axis: usize, value: f64| {
+            let mut ends = facet.iter().map(|&v| square.vertices()[v][axis]);
+            ends.all(|x| x == value)
+        };
+        [(0, 0.0), (0, 1.0), (1, 0.0), (1, 1.0)]
+            .iter()
+            .position(|&(axis, value)| is_at(axis, value))
+    });
+    let mut problem = Problem::new(mesh);
+    let (u, p) = add_fields(&mut problem);
+    let speed = Expr::symbol(Symbol::Time);
+    let volume = Region::Volume;
+    let density = Expr::constant(1.0);
+    // The Reynolds number grows with the time, which only serves as a parameter.
+    add_incompressible_flow(&mut problem, volume, u, p, &density, &(1.0 / speed));
+    let domain = problem.mesh().cell_domain(0);
+    add_transport_stabilization(&mut problem, domain, u, u, &density);
+    for name in ["x_min", "x_max", "y_min", "y_max"] {
+        let lid = if name == "y_max" { 1.0 } else { 0.0 };
+        prescribe(&mut problem, u, name, &[lid.into(), 0.0.into()]);
+    }
+    problem.constrain_point(p, 0, [0.0; 3], 0.0);
+    let mut state = problem.zero_state();
+    for reynolds in [100.0, 400.0, 1000.0, 2000.0, 3500.0, 5000.0] {
+        state.time = reynolds;
+        problem.solve(&mut state, &SolveOptions::default()).unwrap();
+    }
+    for (y, expected) in [
+        (0.0547, -0.41165),
+        (0.2813, -0.22855),
+        (0.5, -0.03039),
+        (0.7344, 0.20087),
+        (0.9531, 0.46036),
+    ] {
+        let found = problem.evaluate(&state, &u.value(0), [0.5, y, 0.0]);
+        let found = found.unwrap().unwrap();
+        println!("y {y}: {found:.5} {expected}");
+        assert!((found - expected).abs() < 0.025);
+    }
 }

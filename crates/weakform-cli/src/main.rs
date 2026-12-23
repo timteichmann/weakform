@@ -244,6 +244,10 @@ impl RunCommand {
             if let Some(frequency) = solution.frequency {
                 println!("mode {}: {frequency:.6e} Hz", index + 1);
             }
+            let warnings = simulation.warnings(&solution.state);
+            for warning in warnings.map_err(|e| in_file(&e))? {
+                println!("Warning: {warning}");
+            }
             let results = simulation.results(&solution.state);
             for (name, value) in results.map_err(|e| in_file(&e))? {
                 println!("{name} = {value:.6e}");

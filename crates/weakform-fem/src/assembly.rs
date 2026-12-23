@@ -191,7 +191,7 @@ fn reference_points(mesh: &Mesh, region: Region, degree: usize) -> Vec<Vec<Refer
                 .map(|(position, weight)| point(position, weight))
                 .collect(),
         ],
-        Region::Boundary(_) | Region::Side(..) | Region::InnerFacets => {
+        Region::Boundary(_) | Region::Side(..) | Region::InnerFacets | Region::InnerFacetsOf(_) => {
             let corners = reference_nodes(dimension);
             (0..=dimension)
                 .map(|facet| {
@@ -308,14 +308,11 @@ impl Problem {
 
     /// Checks that all symbols of a program are defined in a region.
     fn check_symbols(&self, program: &Program, region: Region) -> Result<(), Error> {
-        let on_facet = matches!(
-            region,
-            Region::Boundary(_) | Region::Side(..) | Region::InnerFacets
-        );
+        let on_facet = !matches!(region, Region::Volume | Region::Domain(_));
         for symbol in program.symbols() {
             let valid = match symbol {
                 Symbol::Normal(_) => on_facet,
-                Symbol::Neighbor(_) if region != Region::InnerFacets => false,
+                Symbol::Neighbor(_) if !region.has_neighbors() => false,
                 Symbol::Field(slot) | Symbol::Neighbor(slot) => self
                     .fields
                     .get(slot.field.0)
@@ -493,18 +490,26 @@ impl Problem {
                     neighbor: None,
                 })
                 .collect(),
-            Region::InnerFacets => cells
-                .flat_map(|cell| {
-                    (0..=self.dimension()).filter_map(move |facet| {
-                        Some(Piece {
-                            cell,
-                            facet: Some(facet),
-                            neighbor: Some(self.mesh.neighbor(cell, facet)?),
-                        })
-                    })
-                })
-                .collect(),
+            Region::InnerFacets => cells.flat_map(|cell| self.inner_facets(cell)).collect(),
+            Region::InnerFacetsOf(domain) => {
+                let is_inside = |cell: usize| self.mesh.cell_domain(cell) == domain;
+                cells
+                    .filter(|&cell| is_inside(cell))
+                    .flat_map(|cell| self.inner_facets(cell))
+                    .filter(|piece| piece.neighbor.is_some_and(is_inside))
+                    .collect()
+            }
         }
+    }
+
+    fn inner_facets(&self, cell: usize) -> impl Iterator<Item = Piece> {
+        (0..=self.dimension()).filter_map(move |facet| {
+            Some(Piece {
+                cell,
+                facet: Some(facet),
+                neighbor: Some(self.mesh.neighbor(cell, facet)?),
+            })
+        })
     }
 
     /// Calls `visit` with the integration weight at each quadrature point of a piece.
