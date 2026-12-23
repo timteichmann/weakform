@@ -1,8 +1,10 @@
 //! Solids described by their bounding faces, edges and vertices.
 
+mod chart;
 mod sketch;
 pub mod vector;
 
+pub use chart::{Chart, Cone};
 pub use sketch::Sketch;
 
 use vector::{Point, add, cross, dot, norm, scale, sub, unit};
@@ -59,13 +61,30 @@ impl Frame {
     }
 }
 
-/// A surface with a chart: plane coordinates that preserve lengths and angles.
+/// An infinite or closed surface that carries faces.
+///
+/// Surfaces of revolution are given by a frame whose z axis is their axis. Their
+/// normal points away from it, and that of a torus away from the inside of the tube.
 #[derive(Clone, Copy, Debug)]
 pub enum Surface {
-    /// The xy plane of the frame.
+    /// The xy plane of the frame, with the z axis as its normal.
     Plane(Frame),
-    /// A cylinder around the z axis of the frame.
-    Cylinder { frame: Frame, radius: f64 },
+    Cylinder {
+        frame: Frame,
+        radius: f64,
+    },
+    Cone(Cone),
+    Sphere {
+        frame: Frame,
+        radius: f64,
+    },
+    Torus {
+        frame: Frame,
+        /// Distance of the center of the tube from the axis.
+        major: f64,
+        /// Radius of the tube, which must be smaller.
+        minor: f64,
+    },
 }
 
 impl Surface {
@@ -73,56 +92,40 @@ impl Surface {
         match self {
             Surface::Plane(_) => "plane",
             Surface::Cylinder { .. } => "cylinder",
+            Surface::Cone(_) => "cone",
+            Surface::Sphere { .. } => "sphere",
+            Surface::Torus { .. } => "torus",
         }
     }
 
-    /// The point with the given chart coordinates.
-    pub fn point(&self, [u, v]: [f64; 2]) -> Point {
-        match self {
-            Surface::Plane(frame) => frame.global([u, v, 0.0]),
-            Surface::Cylinder { frame, radius } => {
-                let (sin, cos) = (u / radius).sin_cos();
-                frame.global([radius * cos, radius * sin, v])
-            }
+    /// The closest point of the surface.
+    pub fn project(&self, point: Point) -> Point {
+        if let Surface::Sphere { frame, radius } = self {
+            // No chart covers the whole sphere.
+            let direction = unit(sub(point, frame.origin)).unwrap_or(frame.z);
+            return add(frame.origin, scale(direction, *radius));
         }
+        let chart = Chart::new(self);
+        chart.point(chart.coordinates(point))
     }
 
-    /// Chart coordinates of the closest point of the surface.
-    pub fn chart(&self, point: Point) -> [f64; 2] {
+    /// The smallest radius of curvature at a point, if the surface is curved.
+    pub fn curvature_radius(&self, point: Point) -> Option<f64> {
         match self {
-            Surface::Plane(frame) => {
+            Surface::Plane(_) => None,
+            Surface::Cylinder { radius, .. } | Surface::Sphere { radius, .. } => Some(*radius),
+            Surface::Cone(cone) => Some(cone.radius_at(point).max(0.0) / cone.half_angle.cos()),
+            Surface::Torus {
+                frame,
+                major,
+                minor,
+            } => {
                 let [x, y, _] = frame.local(point);
-                [x, y]
+                let distance = x.hypot(y);
+                // The radius of curvature in the direction around the axis.
+                let around = distance * minor / (distance - major).abs();
+                Some(around.min(*minor))
             }
-            Surface::Cylinder { frame, radius } => {
-                let [x, y, z] = frame.local(point);
-                [radius * y.atan2(x), z]
-            }
-        }
-    }
-
-    /// Like [`Surface::chart`], choosing the periodic image closest to `near`.
-    pub fn chart_near(&self, point: Point, near: [f64; 2]) -> [f64; 2] {
-        let [u, v] = self.chart(point);
-        match self.period() {
-            Some(period) => [u + ((near[0] - u) / period).round() * period, v],
-            None => [u, v],
-        }
-    }
-
-    /// Distance after which the first chart coordinate repeats.
-    pub fn period(&self) -> Option<f64> {
-        match self {
-            Surface::Plane(_) => None,
-            Surface::Cylinder { radius, .. } => Some(std::f64::consts::TAU * radius),
-        }
-    }
-
-    /// The smallest radius of curvature, if the surface is curved.
-    pub fn curvature_radius(&self) -> Option<f64> {
-        match self {
-            Surface::Plane(_) => None,
-            Surface::Cylinder { radius, .. } => Some(*radius),
         }
     }
 }
@@ -144,7 +147,7 @@ pub enum Curve {
     },
     /// A straight line in the chart of a surface.
     OnSurface {
-        surface: Surface,
+        chart: Chart,
         start: [f64; 2],
         end: [f64; 2],
     },
@@ -164,21 +167,18 @@ impl Curve {
                 let (sin, cos) = (start_angle + t * sweep).sin_cos();
                 add(*center, add(scale(*x, cos), scale(*y, sin)))
             }
-            Curve::OnSurface {
-                surface,
-                start,
-                end,
-            } => surface.point([0, 1].map(|i| start[i] * (1.0 - t) + end[i] * t)),
+            Curve::OnSurface { chart, start, end } => {
+                chart.point([0, 1].map(|i| start[i] * (1.0 - t) + end[i] * t))
+            }
         }
     }
 
-    /// Arc length, accurate to a small fraction for strongly curved ellipses.
+    /// Arc length, accurate to a small fraction for curved lines.
     pub fn length(&self) -> f64 {
         const STEPS: usize = 64;
         match self {
             Curve::Line { start, end } => norm(sub(*end, *start)),
-            Curve::OnSurface { start, end, .. } => (end[0] - start[0]).hypot(end[1] - start[1]),
-            Curve::Arc { .. } => (0..STEPS)
+            Curve::Arc { .. } | Curve::OnSurface { .. } => (0..STEPS)
                 .map(|i| {
                     let [a, b] = [i, i + 1].map(|i| self.point(i as f64 / STEPS as f64));
                     norm(sub(b, a))
@@ -187,15 +187,15 @@ impl Curve {
         }
     }
 
-    /// The smallest radius of curvature, if the curve is curved.
+    /// The smallest radius of curvature, if the curve is curved more than the
+    /// surface it lies on.
     pub fn curvature_radius(&self) -> Option<f64> {
         match self {
-            Curve::Line { .. } => None,
+            Curve::Line { .. } | Curve::OnSurface { .. } => None,
             Curve::Arc { x, y, .. } => {
                 let (a, b) = (norm(*x), norm(*y));
                 Some(a.min(b).powi(2) / a.max(b))
             }
-            Curve::OnSurface { surface, .. } => surface.curvature_radius(),
         }
     }
 }
@@ -220,7 +220,11 @@ pub struct EdgeUse {
 pub struct Face {
     pub name: String,
     pub surface: Surface,
-    /// Closed boundary loops. Their orientation carries no meaning.
+    /// Closed boundary loops, or none if the face is a closed surface.
+    ///
+    /// On spheres and tori they must run counterclockwise around the face as
+    /// seen from the tip of the normal of the surface, because a loop alone does
+    /// not tell its two sides apart. Elsewhere their direction does not matter.
     pub loops: Vec<Vec<EdgeUse>>,
 }
 
@@ -240,6 +244,26 @@ impl Solid {
             .edges
             .iter()
             .flat_map(|edge| (0..=8).map(|i| edge.curve.point(f64::from(i) / 8.0)))
+            .chain(self.faces.iter().flat_map(|face| {
+                // Closed surfaces have no edges.
+                let (frame, x, z) = match face.surface {
+                    Surface::Sphere { frame, radius } => (frame, radius, radius),
+                    Surface::Torus {
+                        frame,
+                        major,
+                        minor,
+                    } => (frame, major + minor, minor),
+                    _ => return Vec::new(),
+                };
+                if !face.loops.is_empty() {
+                    return Vec::new();
+                }
+                let corners = [-1.0, 1.0].map(|s| {
+                    [[s * x, 0.0, 0.0], [0.0, s * x, 0.0], [0.0, 0.0, s * z]]
+                        .map(|p| frame.global(p))
+                });
+                corners.concat()
+            }))
             .collect();
         norm(std::array::from_fn(|axis| {
             let values = points.iter().map(|p| p[axis]);
@@ -284,24 +308,6 @@ impl Solid {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn charts_are_inverted_and_preserve_length() {
-        let frame = Frame::new([1.0, 2.0, 3.0], [1.0, 1.0, 0.2], Some([0.0, 1.0, 0.0])).unwrap();
-        for surface in [
-            Surface::Plane(frame),
-            Surface::Cylinder { frame, radius: 2.0 },
-        ] {
-            let chart = [1.3, -0.4];
-            let back = surface.chart(surface.point(chart));
-            assert!((0..2).all(|i| (back[i] - chart[i]).abs() < 1e-12));
-            for step in [[1e-5, 0.0], [0.0, 1e-5]] {
-                let moved = surface.point([chart[0] + step[0], chart[1] + step[1]]);
-                let distance = norm(sub(moved, surface.point(chart)));
-                assert!((distance - 1e-5).abs() < 1e-10);
-            }
-        }
-    }
 
     #[test]
     fn diagonal_includes_curved_edges() {

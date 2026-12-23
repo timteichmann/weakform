@@ -87,3 +87,114 @@ fn thin_and_sharp_parts() {
     let errors = check(WEDGE, exact, &[0.03, 0.004], 0.45);
     assert!(errors.iter().all(|&error| error < 1e-9));
 }
+
+/// Volume and area of a body that a profile sweeps around an axis.
+///
+/// The profile is given by points `(r, z)` with the material to the left.
+/// `bulges` adds the area between an arc and its chord with the distance of its
+/// centroid from the axis.
+fn swept_volume(points: &[[f64; 2]], bulges: &[[f64; 2]]) -> f64 {
+    let mut moment = 0.0;
+    for (i, a) in points.iter().enumerate() {
+        let b = points[(i + 1) % points.len()];
+        let cross = a[0] * b[1] - b[0] * a[1];
+        moment += cross * (a[0] + b[0]) / 6.0;
+    }
+    moment += bulges.iter().map(|[area, r]| area * r).sum::<f64>();
+    2.0 * PI * moment * 1e-9
+}
+
+/// Meshes a part from a file with two limits for the angle that an element spans.
+///
+/// The volume must converge to the exact one, and no element may be flat.
+fn check_curved(name: &str, exact: f64, lowest_quality: f64) {
+    let path = format!(
+        "{}/../weakform-step/tests/data/{name}.step",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let solid = read_step(&std::fs::read(path).unwrap()).unwrap();
+    let errors = [0.4, 0.2].map(|max_angle| {
+        let options = MeshOptions {
+            max_angle,
+            ..MeshOptions::with_size(solid.diagonal() / 3.0)
+        };
+        let mesh = mesh_solid(&solid, &options).unwrap();
+        let worst = (0..mesh.cell_count())
+            .map(|c| quality(mesh.cell_points(c)))
+            .fold(f64::INFINITY, f64::min);
+        let error = volume(&mesh) / exact - 1.0;
+        println!(
+            "{name}: {} cells, quality {worst:.3}, volume error {error:.2e}",
+            mesh.cell_count()
+        );
+        assert!(worst > lowest_quality, "{name}: quality {worst}");
+        error.abs()
+    });
+    assert!(errors[0] < 0.06, "{name}: {errors:?}");
+    // The order is 2, but errors of hollow and bulging faces partly cancel.
+    assert!(errors[1] < errors[0] / 2.2, "{name}: {errors:?}");
+}
+
+#[test]
+fn spheres() {
+    check_curved("ball", 4.0 / 3.0 * PI * 1e-6, 0.05);
+    let cap = PI * 4.0 * (3.0 * 10.0 - 2.0) / 3.0;
+    check_curved("capsule", 4.0 / 3.0 * PI * 1e-6 - cap * 1e-9, 0.05);
+    check_curved("dome", 2.0 / 3.0 * PI * 1.728e-6, 0.05);
+}
+
+#[test]
+fn tori() {
+    let ring = 2.0 * PI * PI * 20.0 * 36.0 * 1e-9;
+    check_curved("ring", ring, 0.05);
+    check_curved("elbow", ring / 4.0, 0.05);
+    check_curved("elbow_seam", ring / 4.0, 0.05);
+    let block = PI * (400.0 - 25.0) * 30.0;
+    // Half of a disc with its centroid at 4 r / (3 π) from the center.
+    let groove = 2.0 * PI * (PI * 25.0 / 2.0) * (20.0 - 4.0 * 5.0 / (3.0 * PI));
+    check_curved("grooved", (block - groove) * 1e-9, 0.05);
+}
+
+#[test]
+fn cones() {
+    check_curved("needle", PI * 16.0 * 30.0 / 3.0 * 1e-9, 0.02);
+    let drilled = PI * (225.0 * 30.0 - 25.0 * 20.0 - 25.0 * 3.0 / 3.0) * 1e-9;
+    check_curved("drilled", drilled, 0.05);
+}
+
+#[test]
+fn parts_with_several_surfaces() {
+    // The segment between a quarter arc of radius 1 and its chord, with the
+    // distance of its centroid from both straight sides of the quarter.
+    let segment: f64 = PI / 4.0 - 0.5;
+    let centroid = (1.0 / 3.0 - 1.0 / 6.0) / segment;
+    let button = swept_volume(
+        &[
+            [0.0, 0.0],
+            [12.0, 4.0],
+            [12.0, 6.0],
+            [8.0, 10.0],
+            [0.0, 10.0],
+        ],
+        &[[16.0 * segment, 8.0 + 4.0 * centroid]],
+    );
+    check_curved("button", button, 0.05);
+    let shaft = swept_volume(
+        &[
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [22.0, 2.0],
+            [22.0, 8.0],
+            [12.0, 8.0],
+            [8.0, 12.0],
+            [8.0, 40.0],
+            [0.0, 48.0],
+        ],
+        &[
+            // The fillet is hollow, the ball end is not.
+            [-16.0 * segment, 12.0 - 4.0 * centroid],
+            [64.0 * segment, 8.0 * centroid],
+        ],
+    );
+    check_curved("shaft", shaft, 0.05);
+}

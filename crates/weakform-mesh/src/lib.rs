@@ -9,6 +9,7 @@ mod delaunay3;
 mod generate;
 mod optimize;
 mod predicates;
+mod prepare;
 mod size;
 mod sketch;
 mod surface;

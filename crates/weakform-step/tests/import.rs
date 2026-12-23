@@ -5,6 +5,11 @@ use weakform_step::{StepError, read_step};
 const PLATE: &str = include_str!("data/plate_with_hole.step");
 const PIPE: &str = include_str!("data/pipe.step");
 const BRACKET: &str = include_str!("data/bracket.step");
+/// A shaft with a cone, a torus and a sphere.
+const SHAFT: &str = include_str!("data/shaft.step");
+/// A drilled hole whose cone is given in degrees and has a loop at its tip.
+const DRILLED: &str = include_str!("data/drilled.step");
+const ELBOW: &str = include_str!("data/elbow_seam.step");
 
 fn read(text: &str) -> Solid {
     read_step(text.as_bytes()).unwrap()
@@ -28,13 +33,29 @@ fn topology_and_units_are_read() {
 }
 
 #[test]
+fn curved_surfaces_are_read() {
+    let kinds: Vec<&str> = read(SHAFT).faces.iter().map(|f| f.surface.kind()).collect();
+    let expected = [
+        "plane", "cone", "cylinder", "plane", "torus", "cylinder", "sphere",
+    ];
+    assert_eq!(kinds, expected);
+    let drilled = read(DRILLED);
+    let Surface::Cone(cone) = drilled.faces[4].surface else {
+        panic!("the tip is a cone");
+    };
+    assert!((cone.half_angle.tan() - 5.0 / 3.0).abs() < 1e-9);
+    assert!(distance(cone.tip(), [0.0, 0.0, 0.007]) < 1e-12);
+    assert_eq!(drilled.faces[4].loops.len(), 1);
+}
+
+#[test]
 fn edges_lie_on_their_faces() {
-    for solid in [PLATE, PIPE, BRACKET].map(read) {
+    for solid in [PLATE, PIPE, BRACKET, SHAFT, DRILLED, ELBOW].map(read) {
         for face in &solid.faces {
             for edge in face.loops.iter().flatten() {
                 for t in [0.0, 0.3, 0.8, 1.0] {
                     let point = solid.edges[edge.edge].curve.point(t);
-                    let projected = face.surface.point(face.surface.chart(point));
+                    let projected = face.surface.project(point);
                     assert!(distance(point, projected) < 1e-12);
                 }
             }
@@ -44,9 +65,9 @@ fn edges_lie_on_their_faces() {
 
 #[test]
 fn damaged_and_unsupported_files_are_reported() {
-    let torus = PIPE.replace("CYLINDRICAL_SURFACE", "TOROIDAL_SURFACE");
+    let other = PIPE.replace("CYLINDRICAL_SURFACE", "SURFACE_OF_REVOLUTION");
     assert!(matches!(
-        read_step(torus.as_bytes()),
+        read_step(other.as_bytes()),
         Err(StepError::Unsupported(_))
     ));
     let no_unit = PLATE.replace("LENGTH_UNIT", "MASS_UNIT");

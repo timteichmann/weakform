@@ -2,18 +2,37 @@
 
 use std::collections::HashSet;
 
-use weakform_geometry::vector::{Point, distance};
-use weakform_geometry::{Curve, Solid, Surface};
+use weakform_geometry::vector::{Point, add, cross, distance, scale, sub, unit};
+use weakform_geometry::{Chart, Curve, Frame, Solid, Surface};
 
 use crate::delaunay2::{Delaunay2, Point2, sorted2};
+use crate::prepare::{Part, prepare};
 use crate::size::{SizeField, noise};
 use crate::volume::{MeshError, MeshOptions};
 
 /// A subdivided edge of the solid, shared by the adjacent faces.
 struct EdgeMesh {
     curve: Curve,
+    limits: Vec<CurvatureLimit>,
     parameters: Vec<f64>,
     vertices: Vec<usize>,
+}
+
+/// Limits the size of elements on a curved surface.
+#[derive(Clone, Copy)]
+struct CurvatureLimit {
+    surface: Surface,
+    max_angle: f64,
+    /// Lowest limit, which keeps elements at the tip of a cone from vanishing.
+    floor: f64,
+}
+
+impl CurvatureLimit {
+    fn at(&self, point: Point) -> f64 {
+        self.surface
+            .curvature_radius(point)
+            .map_or(f64::INFINITY, |r| (r * self.max_angle).max(self.floor))
+    }
 }
 
 /// An edge as seen in the chart of a face.
@@ -24,19 +43,23 @@ struct ChartEdge {
 }
 
 struct FaceMesh {
-    surface: Surface,
+    /// Index of the face in the solid.
+    face: usize,
+    chart: Chart,
     triangulation: Delaunay2,
     /// Mesh vertex of each chart vertex. A closed surface is cut open in its
     /// chart, so the vertices along the cut appear twice there.
     vertices: Vec<usize>,
     edges: Vec<ChartEdge>,
-    size_limit: f64,
+    limit: CurvatureLimit,
 }
 
 /// Triangulations of all faces that agree along their common edges.
 pub(crate) struct SurfaceMesh {
     pub points: Vec<Point>,
     pub sizes: SizeField,
+    /// Index of each edge in the solid; cuts through closed surfaces follow.
+    origins: Vec<Option<usize>>,
     edges: Vec<EdgeMesh>,
     faces: Vec<FaceMesh>,
     /// Segments shorter than this indicate that refinement does not terminate.
@@ -49,11 +72,11 @@ struct Outline {
     charts: Vec<Point2>,
     vertices: Vec<usize>,
     edges: Vec<ChartEdge>,
-}
-
-/// Curvature limit for the size of elements.
-fn curvature_size(radius: Option<f64>, options: &MeshOptions) -> f64 {
-    radius.map_or(f64::INFINITY, |r| r * options.max_angle)
+    /// Chart vertices of closed loops.
+    loops: Vec<Vec<usize>>,
+    /// Chart vertices of loops around a closed surface, which end one period
+    /// away from their start, with their direction along each coordinate.
+    rings: Vec<(Vec<usize>, [f64; 2])>,
 }
 
 fn encroaches(a: Point2, b: Point2, point: Point2) -> bool {
@@ -96,8 +119,61 @@ fn polygon_area(polygon: &[Point2]) -> f64 {
         .sum()
 }
 
+/// A projection of a sphere from a point far away from the face within the loops.
+///
+/// The loops run counterclockwise around the face as seen from outside.
+fn sphere_chart(center: Point, radius: f64, loops: &[Vec<Point>]) -> Option<Chart> {
+    const SAMPLES: u32 = 300;
+    let chart = |pole: Point| {
+        let frame = Frame::new(center, pole, None)?;
+        Some(Chart::Sphere { frame, radius })
+    };
+    // Points to the right of the boundary are outside of the face.
+    let mut candidates: Vec<Point> = Vec::new();
+    for path in loops {
+        for (i, &a) in path.iter().enumerate() {
+            let b = path[(i + 1) % path.len()];
+            let middle = sub(scale(add(a, b), 0.5), center);
+            let right = scale(cross(sub(b, a), middle), 1.0 / radius);
+            candidates.extend([0.3, 1.0, 3.0].map(|step| add(middle, scale(right, step))));
+        }
+    }
+    let first = chart(*candidates.first()?)?;
+    let golden = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
+    candidates.extend((0..SAMPLES).map(|i| {
+        let z = 1.0 - (2.0 * f64::from(i) + 1.0) / f64::from(SAMPLES);
+        let (sin, cos) = (golden * f64::from(i)).sin_cos();
+        let distance = (1.0 - z * z).sqrt();
+        [distance * cos, distance * sin, z]
+    }));
+    let polygons: Vec<Vec<Point2>> = loops
+        .iter()
+        .map(|path| path.iter().map(|&p| first.coordinates(p)).collect())
+        .collect();
+    let mut best: Option<(f64, Point)> = None;
+    for candidate in candidates.into_iter().filter_map(unit) {
+        let point = add(center, scale(candidate, radius));
+        let position = first.coordinates(point);
+        let crossings = polygons.iter().filter(|p| polygon_contains(p, position));
+        if crossings.count() % 2 == 1 {
+            continue;
+        }
+        let nearest = loops
+            .iter()
+            .flatten()
+            .map(|&p| distance(p, point))
+            .fold(f64::INFINITY, f64::min);
+        if best.is_none_or(|(distance, _)| nearest > distance) {
+            best = Some((nearest, candidate));
+        }
+    }
+    chart(best?.1)
+}
+
 impl SurfaceMesh {
     pub fn new(solid: &Solid, options: &MeshOptions) -> Result<Self, MeshError> {
+        let solid_faces = &solid.faces;
+        let solid = prepare(solid);
         let mut mesh = SurfaceMesh {
             points: solid.vertices.clone(),
             sizes: SizeField {
@@ -105,24 +181,42 @@ impl SurfaceMesh {
                 growth: options.growth,
                 sources: Vec::new(),
             },
+            origins: solid.origins,
             edges: Vec::new(),
             faces: Vec::new(),
             minimum_length: 0.0,
         };
-        let mut limits: Vec<f64> = solid
-            .edges
+        let limits: Vec<CurvatureLimit> = solid
+            .parts
             .iter()
-            .map(|edge| curvature_size(edge.curve.curvature_radius(), options))
+            .map(|part| {
+                let boundary = part.loops.iter().flatten().flat_map(|edge| {
+                    let curve = solid.edges[edge.edge].curve;
+                    (0..=4).map(move |i| curve.point(f64::from(i) / 4.0))
+                });
+                let limit = CurvatureLimit {
+                    surface: part.surface,
+                    max_angle: options.max_angle,
+                    floor: 0.0,
+                };
+                let floor = match part.surface {
+                    Surface::Cone(_) => boundary.map(|p| 0.15 * limit.at(p)).fold(0.0, f64::max),
+                    _ => 0.0,
+                };
+                CurvatureLimit { floor, ..limit }
+            })
             .collect();
-        for face in &solid.faces {
-            let limit = curvature_size(face.surface.curvature_radius(), options);
-            for edge in face.loops.iter().flatten() {
-                limits[edge.edge] = limits[edge.edge].min(limit);
+        let mut edge_limits: Vec<Vec<CurvatureLimit>> = vec![Vec::new(); solid.edges.len()];
+        for (part, limit) in solid.parts.iter().zip(&limits) {
+            for edge in part.loops.iter().flatten() {
+                edge_limits[edge.edge].push(*limit);
             }
         }
-        for (edge, &limit) in solid.edges.iter().zip(&limits) {
+        for (edge, limits) in solid.edges.iter().zip(edge_limits) {
             let size = edge.mesh_size.unwrap_or(f64::INFINITY).min(options.size);
-            mesh.add_edge(edge.curve, edge.vertices, size.min(limit));
+            let radius = edge.curve.curvature_radius().unwrap_or(f64::INFINITY);
+            let size = size.min(radius * options.max_angle);
+            mesh.add_edge(edge.curve, edge.vertices, size, limits);
         }
         mesh.grade_edges();
         mesh.minimum_length = 1e-3
@@ -130,8 +224,13 @@ impl SurfaceMesh {
                 .segments()
                 .map(|(a, b)| distance(mesh.points[a], mesh.points[b]))
                 .fold(options.size, f64::min);
-        for index in 0..solid.faces.len() {
-            mesh.add_face(solid, index, options)?;
+        for (part, limit) in solid.parts.iter().zip(limits) {
+            let name = &solid_faces[part.face].name;
+            mesh.add_face(part, limit, options)
+                .map_err(|reason| MeshError::Face {
+                    face: name.clone(),
+                    reason: reason.to_owned(),
+                })?;
         }
         mesh.recover_segments()?;
         for face in 0..mesh.faces.len() {
@@ -147,12 +246,12 @@ impl SurfaceMesh {
             .flat_map(|edge| edge.vertices.windows(2).map(|pair| (pair[0], pair[1])))
     }
 
-    /// Pairs of consecutive vertices along all edges together with the edge.
+    /// Pairs of consecutive vertices along all edges of the solid with the edge.
     pub fn edge_segments(&self) -> impl Iterator<Item = (usize, [usize; 2])> + '_ {
-        self.edges.iter().enumerate().flat_map(|(index, edge)| {
-            edge.vertices
-                .windows(2)
-                .map(move |pair| (index, [pair[0], pair[1]]))
+        let edges = self.edges.iter().zip(&self.origins);
+        edges.flat_map(|(edge, origin)| {
+            let pairs = edge.vertices.windows(2);
+            pairs.filter_map(move |pair| Some(((*origin)?, [pair[0], pair[1]])))
         })
     }
 
@@ -193,7 +292,19 @@ impl SurfaceMesh {
         Ok(())
     }
 
-    fn add_edge(&mut self, curve: Curve, [start, end]: [usize; 2], size: f64) {
+    fn add_edge(
+        &mut self,
+        curve: Curve,
+        [start, end]: [usize; 2],
+        size: f64,
+        limits: Vec<CurvatureLimit>,
+    ) {
+        // Places with lower limits than the average are divided later.
+        let average = |limit: &CurvatureLimit| {
+            let inverse = (0..8).map(|i| limit.at(curve.point((f64::from(i) + 0.5) / 8.0)).recip());
+            8.0 / inverse.sum::<f64>()
+        };
+        let size = limits.iter().map(average).fold(size, f64::min);
         let count = (curve.length() / size).ceil().max(1.0) as usize;
         let count = if start == end { count.max(4) } else { count };
         let mut parameters = vec![0.0];
@@ -211,6 +322,7 @@ impl SurfaceMesh {
         vertices.push(end);
         self.edges.push(EdgeMesh {
             curve,
+            limits,
             parameters,
             vertices,
         });
@@ -234,7 +346,9 @@ impl SurfaceMesh {
                     let [a, b] =
                         [0, 1].map(|i| self.points[self.edges[edge].vertices[segment + i]]);
                     let middle = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
-                    if distance(a, b) > 1.5 * self.sizes.at(middle) {
+                    let limits = self.edges[edge].limits.iter().map(|limit| limit.at(middle));
+                    let size = limits.fold(self.sizes.at(middle), f64::min);
+                    if distance(a, b) > 1.5 * size {
                         self.divide(edge, segment);
                         changed = true;
                     }
@@ -258,23 +372,10 @@ impl SurfaceMesh {
         vertex
     }
 
-    fn add_face(
-        &mut self,
-        solid: &Solid,
-        index: usize,
-        options: &MeshOptions,
-    ) -> Result<(), MeshError> {
-        let face = &solid.faces[index];
-        let surface = face.surface;
-        let unsupported = |reason: &str| MeshError::Face {
-            face: face.name.clone(),
-            reason: reason.to_owned(),
-        };
+    /// Finds chart coordinates for the boundary of a face.
+    fn trace(&self, part: &Part, chart: &Chart) -> Result<Outline, &'static str> {
         let mut outline = Outline::default();
-        let mut loops: Vec<Vec<usize>> = Vec::new();
-        // Loops around a closed surface, which do not close in the chart.
-        let mut rings: Vec<Vec<usize>> = Vec::new();
-        for boundary in &face.loops {
+        for boundary in &part.loops {
             let mut path: Vec<usize> = Vec::new();
             for (position, edge_use) in boundary.iter().enumerate() {
                 let mut vertices = self.edges[edge_use.edge].vertices.clone();
@@ -285,28 +386,38 @@ impl SurfaceMesh {
                 for (i, &vertex) in vertices.iter().enumerate() {
                     let is_last = position + 1 == boundary.len() && i + 1 == vertices.len();
                     let point = self.points[vertex];
-                    let chart = match path.last() {
-                        None => surface.chart(point),
+                    let coordinates = match path.last() {
+                        None => chart.coordinates(point),
                         Some(&last) if i == 0 => {
                             charts.push(last);
                             continue;
                         }
-                        Some(&last) => surface.chart_near(point, outline.charts[last]),
+                        Some(&last) => chart.coordinates_near(point, outline.charts[last]),
                     };
-                    let closes = is_last
-                        && surface.period().is_none_or(|period| {
-                            distance2(chart, outline.charts[path[0]]) < period / 2.0
-                        });
-                    if closes {
-                        charts.push(path[0]);
+                    let turns = if is_last {
+                        let start = outline.charts[path[0]];
+                        let periods = chart.periods();
+                        [0, 1].map(|axis| {
+                            periods[axis].map_or(0.0, |period| {
+                                ((coordinates[axis] - start[axis]) / period).round()
+                            })
+                        })
                     } else {
-                        outline.charts.push(chart);
-                        outline.vertices.push(vertex);
-                        path.push(outline.charts.len() - 1);
-                        charts.push(outline.charts.len() - 1);
+                        [0.0; 2]
+                    };
+                    if is_last && turns == [0.0; 2] {
+                        charts.push(path[0]);
+                        continue;
                     }
-                    if is_last && !closes {
-                        rings.push(std::mem::take(&mut path));
+                    outline.charts.push(coordinates);
+                    outline.vertices.push(vertex);
+                    path.push(outline.charts.len() - 1);
+                    charts.push(outline.charts.len() - 1);
+                    if is_last {
+                        if turns[0].abs() + turns[1].abs() != 1.0 {
+                            return Err("its boundary winds around it several times");
+                        }
+                        outline.rings.push((std::mem::take(&mut path), turns));
                     }
                 }
                 if edge_use.reversed {
@@ -318,18 +429,122 @@ impl SurfaceMesh {
                 });
             }
             if !path.is_empty() {
-                loops.push(path);
+                outline.loops.push(path);
             }
         }
-        match rings.len() {
-            0 => {}
-            2 => {
-                let size = options
-                    .size
-                    .min(curvature_size(surface.curvature_radius(), options));
-                loops.push(self.cut_open(&mut outline, &surface, &rings, size));
+        Ok(outline)
+    }
+
+    /// The vertices of each loop of a face in order.
+    fn loop_points(&self, part: &Part) -> Vec<Vec<Point>> {
+        let points = |edge_use: &weakform_geometry::EdgeUse| {
+            let mut vertices = self.edges[edge_use.edge].vertices.clone();
+            if edge_use.reversed {
+                vertices.reverse();
             }
-            _ => return Err(unsupported("its boundary does not enclose a finite area")),
+            vertices.pop();
+            vertices.into_iter().map(|v| self.points[v])
+        };
+        let loops = part.loops.iter();
+        loops
+            .map(|edges| edges.iter().flat_map(points).collect())
+            .collect()
+    }
+
+    /// Chooses a chart in which the face is finite and finds its boundary there.
+    fn outline(&mut self, part: &Part) -> Result<(Chart, Outline), &'static str> {
+        let loops = self.loop_points(part);
+        match part.surface {
+            Surface::Sphere { frame, radius } => {
+                let chart = sphere_chart(frame.origin, radius, &loops)
+                    .ok_or("its boundary does not enclose an area")?;
+                Ok((chart, self.trace(part, &chart)?))
+            }
+            Surface::Cone(cone) => {
+                let radii = || loops.iter().flatten().map(|&p| cone.radius_at(p));
+                let reference = radii().fold(0.0, f64::max);
+                if radii().any(|r| r < -1e-6 * reference) {
+                    return Err("it extends to both sides of the tip of its cone");
+                }
+                let has_tip = radii().any(|r| r < 1e-6 * reference);
+                if !has_tip {
+                    let chart = Chart::Cone(cone);
+                    let outline = self.trace(part, &chart)?;
+                    if outline.rings.len() != 1 {
+                        return Ok((chart, outline));
+                    }
+                }
+                let chart = Chart::ConeTip { cone, reference };
+                let mut outline = self.trace(part, &chart)?;
+                if !has_tip {
+                    outline.charts.push([0.0; 2]);
+                    outline.vertices.push(self.points.len());
+                    self.points.push(cone.tip());
+                }
+                Ok((chart, outline))
+            }
+            Surface::Torus {
+                frame,
+                major,
+                minor,
+            } => {
+                let chart = |around_tube| Chart::Torus {
+                    frame,
+                    major,
+                    minor,
+                    around_tube,
+                };
+                let outline = self.trace(part, &chart(false))?;
+                if outline.rings.iter().all(|(_, turns)| turns[1] == 0.0) {
+                    return Ok((chart(false), outline));
+                }
+                Ok((chart(true), self.trace(part, &chart(true))?))
+            }
+            _ => {
+                let chart = Chart::new(&part.surface);
+                Ok((chart, self.trace(part, &chart)?))
+            }
+        }
+    }
+
+    fn add_face(
+        &mut self,
+        part: &Part,
+        limit: CurvatureLimit,
+        options: &MeshOptions,
+    ) -> Result<(), &'static str> {
+        let (chart, mut outline) = self.outline(part)?;
+        let mut loops = std::mem::take(&mut outline.loops);
+        let rings = std::mem::take(&mut outline.rings);
+        match &rings[..] {
+            [] => {}
+            [(first, first_turns), (second, second_turns)] => {
+                if first_turns[0] == 0.0 || second_turns[0] == 0.0 {
+                    return Err("its boundary winds around it in two directions");
+                }
+                let mut paths = [first.clone(), second.clone()];
+                if let Some(period) = chart.periods()[1] {
+                    // The face lies to the left of its boundary, so it extends
+                    // upwards from the ring that runs in positive direction.
+                    if first_turns[0] == second_turns[0] {
+                        return Err("the directions of its boundary contradict each other");
+                    }
+                    if first_turns[0] < 0.0 {
+                        paths.reverse();
+                    }
+                    let [low, high] = [0, 1].map(|i| {
+                        let path = &paths[i];
+                        let sum: f64 = path.iter().map(|&v| outline.charts[v][1]).sum();
+                        sum / path.len() as f64
+                    });
+                    let shift = ((low - high) / period + 1e-9).ceil() * period;
+                    for &v in &paths[1] {
+                        outline.charts[v][1] += shift;
+                    }
+                }
+                loops.push(self.cut_open(&mut outline, &chart, &paths, options.size, limit));
+            }
+            _ => return Err("its boundary does not enclose a finite area"),
         }
 
         let polygon = |outline: &Outline, path: &[usize]| -> Vec<Point2> {
@@ -338,8 +553,9 @@ impl SurfaceMesh {
         let area = |path: &Vec<usize>| polygon_area(&polygon(&outline, path)).abs();
         let outer = (0..loops.len())
             .max_by(|&a, &b| area(&loops[a]).total_cmp(&area(&loops[b])))
-            .ok_or_else(|| unsupported("it has no boundary"))?;
-        if let Some(period) = surface.period() {
+            .ok_or("it has no boundary")?;
+        let periods = chart.periods();
+        if periods[0].is_some() {
             // Openings may have been placed in another period than the outer loop.
             let outer_polygon = polygon(&outline, &loops[outer]);
             for (index, path) in loops.iter().enumerate() {
@@ -347,16 +563,18 @@ impl SurfaceMesh {
                     continue;
                 }
                 let shift = (-3..=3)
-                    .map(|k| f64::from(k) * period)
+                    .flat_map(|k| (-3..=3).map(move |l| [f64::from(k), f64::from(l)]))
+                    .map(|turns| [0, 1].map(|i| periods[i].map_or(0.0, |p| turns[i] * p)))
                     .find(|shift| {
                         path.iter().all(|&v| {
                             let [x, y] = outline.charts[v];
-                            polygon_contains(&outer_polygon, [x + shift, y])
+                            polygon_contains(&outer_polygon, [x + shift[0], y + shift[1]])
                         })
                     })
-                    .ok_or_else(|| unsupported("an opening crosses its seam"))?;
+                    .ok_or("an opening crosses its seam")?;
                 for &v in path {
-                    outline.charts[v][0] += shift;
+                    outline.charts[v][0] += shift[0];
+                    outline.charts[v][1] += shift[1];
                 }
             }
         }
@@ -373,7 +591,7 @@ impl SurfaceMesh {
         for &chart in &outline.charts {
             triangulation
                 .insert(chart)
-                .ok_or_else(|| unsupported("its boundary touches itself"))?;
+                .ok_or("its boundary touches itself")?;
         }
         let mut vertices = vec![usize::MAX; offset];
         vertices.extend(&outline.vertices);
@@ -381,11 +599,12 @@ impl SurfaceMesh {
             edge.vertices.iter_mut().for_each(|v| *v += offset);
         }
         self.faces.push(FaceMesh {
-            surface,
+            face: part.face,
+            chart,
             triangulation,
             vertices,
             edges: outline.edges,
-            size_limit: curvature_size(surface.curvature_radius(), options),
+            limit,
         });
         Ok(())
     }
@@ -394,11 +613,12 @@ impl SurfaceMesh {
     fn cut_open(
         &mut self,
         outline: &mut Outline,
-        surface: &Surface,
-        rings: &[Vec<usize>],
+        chart: &Chart,
+        rings: &[Vec<usize>; 2],
         size: f64,
+        limit: CurvatureLimit,
     ) -> Vec<usize> {
-        let period = surface.period().expect("only periodic surfaces have rings");
+        let period = chart.periods()[0].expect("only closed surfaces have rings");
         let first = rings[0].clone();
         let mut second = rings[1].clone();
         let ends = |ring: &[usize]| (ring[0], ring[ring.len() - 1]);
@@ -417,11 +637,12 @@ impl SurfaceMesh {
         }
 
         let curve = Curve::OnSurface {
-            surface: *surface,
+            chart: *chart,
             start: outline.charts[a],
             end: outline.charts[b],
         };
-        self.add_edge(curve, [outline.vertices[a], outline.vertices[b]], size);
+        let ends = [outline.vertices[a], outline.vertices[b]];
+        self.add_edge(curve, ends, size, vec![limit]);
         let edge = self.edges.len() - 1;
         let mut sides = Vec::new();
         for (start, end) in [(a, b), (a_end, b_end)] {
@@ -468,7 +689,7 @@ impl SurfaceMesh {
                 );
                 let [p, q] = [a, b].map(|v| face.triangulation.point(v));
                 let middle = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
-                let chart = face.surface.chart_near(point, middle);
+                let chart = face.chart.coordinates_near(point, middle);
                 face.triangulation.walls.remove(&sorted2([a, b]));
                 let (chart_vertex, _) = face
                     .triangulation
@@ -547,10 +768,8 @@ impl SurfaceMesh {
                 .map(|i| distance2(corners[i], corners[(i + 1) % 3]))
                 .fold(f64::INFINITY, f64::min);
             let middle = std::array::from_fn(|i| corners.iter().map(|c| c[i]).sum::<f64>() / 3.0);
-            let size = self
-                .sizes
-                .at(face.surface.point(middle))
-                .min(face.size_limit);
+            let point = face.chart.point(middle);
+            let size = self.sizes.at(point).min(face.limit.at(point)) / face.chart.scale(middle);
             // An equilateral triangle has a radius of 0.58 times its edge length.
             if radius <= 0.72 * size && radius <= 1.3 * shortest {
                 continue;
@@ -578,7 +797,7 @@ impl SurfaceMesh {
         }
         let (_, created) = face.triangulation.insert(chart)?;
         face.vertices.push(self.points.len());
-        self.points.push(face.surface.point(chart));
+        self.points.push(face.chart.point(chart));
         Some(created)
     }
 
@@ -606,7 +825,7 @@ impl SurfaceMesh {
                 let shortest = (0..3)
                     .map(|i| distance2(corners[i], corners[(i + 1) % 3]))
                     .fold(f64::INFINITY, f64::min);
-                if shortest < self.minimum_length {
+                if shortest * face.chart.scale(corners[0]) < self.minimum_length {
                     return Err(MeshError::NoTermination);
                 }
                 let center = circumcenter(corners);
@@ -623,9 +842,9 @@ impl SurfaceMesh {
 
     /// Mesh vertices of all triangles together with the index of their face.
     pub fn triangles(&self) -> impl Iterator<Item = ([usize; 3], usize)> + '_ {
-        self.faces.iter().enumerate().flat_map(|(index, face)| {
+        self.faces.iter().flat_map(|face| {
             face.inside_triangles()
-                .map(move |(_, vertices)| (vertices.map(|v| face.vertices[v]), index))
+                .map(move |(_, vertices)| (vertices.map(|v| face.vertices[v]), face.face))
         })
     }
 }

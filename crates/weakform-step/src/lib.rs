@@ -1,16 +1,16 @@
 //! Import of solids from STEP files.
 //!
-//! Supported are single solids bounded by planes and cylinders, with lines,
-//! circles and ellipses as edges. Everything else is reported as an error.
+//! Supported are single solids bounded by planes, cylinders, cones, spheres and
+//! tori, with lines, circles and ellipses as edges. Everything else is reported as an error.
 
 mod parser;
 
 use std::collections::{HashMap, HashSet};
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 use parser::{Instances, Record, Value};
 use weakform_geometry::vector::{Point, distance, scale};
-use weakform_geometry::{Curve, Edge, EdgeUse, Face, Frame, Solid, Surface};
+use weakform_geometry::{Cone, Curve, Edge, EdgeUse, Face, Frame, Solid, Surface};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StepError {
@@ -50,11 +50,16 @@ pub fn read_step(text: &[u8]) -> Result<Solid> {
     let mut reader = Reader {
         instances: &instances,
         unit: 1.0,
+        angle_unit: 1.0,
         solid: Solid::default(),
         vertices: HashMap::new(),
         edges: HashMap::new(),
     };
-    reader.unit = reader.length_unit()?;
+    reader.unit = match reader.assigned_unit("LENGTH_UNIT")? {
+        Some(size) => size,
+        None => return invalid("the unit of length is missing"),
+    };
+    reader.angle_unit = reader.assigned_unit("PLANE_ANGLE_UNIT")?.unwrap_or(1.0);
     reader.read_solid()?;
     reader.solid.validate().map_err(StepError::Invalid)?;
     Ok(reader.solid)
@@ -64,6 +69,8 @@ struct Reader<'a> {
     instances: &'a Instances,
     /// Length of one file unit in meters.
     unit: f64,
+    /// Angle of one file unit in radians.
+    angle_unit: f64,
     solid: Solid,
     /// Indices into the solid by instance number.
     vertices: HashMap<u64, usize>,
@@ -185,8 +192,8 @@ impl<'a> Reader<'a> {
         ids
     }
 
-    /// The unit of length assigned to the geometry, in meters.
-    fn length_unit(&self) -> Result<f64> {
+    /// The size in SI units of the unit of some kind that the geometry uses.
+    fn assigned_unit(&self, kind: &str) -> Result<Option<f64>> {
         let mut found: Option<f64> = None;
         for context in self.find_all("GLOBAL_UNIT_ASSIGNED_CONTEXT") {
             for record in self.records(context)? {
@@ -198,21 +205,18 @@ impl<'a> Reader<'a> {
                     record,
                 };
                 for unit in entity.references(0)? {
-                    if !self.records(unit)?.iter().any(|r| r.name == "LENGTH_UNIT") {
+                    if !self.records(unit)?.iter().any(|r| r.name == kind) {
                         continue;
                     }
                     let size = self.unit_size(unit, 0)?;
                     if found.is_some_and(|other| (other / size - 1.0).abs() > 1e-9) {
-                        return unsupported("files with several units of length");
+                        return unsupported(format!("files with several units of type {kind}"));
                     }
                     found = Some(size);
                 }
             }
         }
-        match found {
-            Some(size) => Ok(size),
-            None => invalid("the unit of length is missing"),
-        }
+        Ok(found)
     }
 
     fn unit_size(&self, id: u64, depth: usize) -> Result<f64> {
@@ -314,6 +318,9 @@ impl<'a> Reader<'a> {
             _ => default_name.to_owned(),
         };
         let surface = self.read_surface(entity.reference(2)?)?;
+        // Loops run around the normal of the face, which may be opposite to that
+        // of its surface.
+        let same_sense = entity.flag(3)?;
         let mut loops = Vec::new();
         for bound in entity.references(1)? {
             let bound = self.entity(bound)?;
@@ -324,25 +331,31 @@ impl<'a> Reader<'a> {
                 return invalid(format!("#{} is not the boundary of a face", bound.id));
             }
             let boundary = self.entity(bound.reference(1)?)?;
+            if boundary.record.name == "VERTEX_LOOP" {
+                // Marks the tip of a cone or a point of a closed surface.
+                continue;
+            }
             if boundary.record.name != "EDGE_LOOP" {
                 return unsupported(format!("boundaries of type {}", boundary.record.name));
             }
-            loops.push(
-                boundary
-                    .references(1)?
-                    .into_iter()
-                    .map(|edge| {
-                        let oriented = self.typed_entity(edge, "ORIENTED_EDGE")?;
-                        Ok(EdgeUse {
-                            edge: self.read_edge(oriented.reference(3)?)?,
-                            reversed: !oriented.flag(4)?,
-                        })
+            let mut edges: Vec<EdgeUse> = boundary
+                .references(1)?
+                .into_iter()
+                .map(|edge| {
+                    let oriented = self.typed_entity(edge, "ORIENTED_EDGE")?;
+                    Ok(EdgeUse {
+                        edge: self.read_edge(oriented.reference(3)?)?,
+                        reversed: !oriented.flag(4)?,
                     })
-                    .collect::<Result<_>>()?,
-            );
-        }
-        if loops.is_empty() {
-            return unsupported(format!("face {name} without a boundary"));
+                })
+                .collect::<Result<_>>()?;
+            if bound.flag(2)? != same_sense {
+                edges.reverse();
+                for edge in &mut edges {
+                    edge.reversed = !edge.reversed;
+                }
+            }
+            loops.push(edges);
         }
         Ok(Face {
             name,
@@ -359,6 +372,37 @@ impl<'a> Reader<'a> {
                 frame: self.read_frame(entity.reference(1)?)?,
                 radius: entity.length(2, self.unit)?,
             }),
+            "SPHERICAL_SURFACE" => Ok(Surface::Sphere {
+                frame: self.read_frame(entity.reference(1)?)?,
+                radius: entity.length(2, self.unit)?,
+            }),
+            "CONICAL_SURFACE" => {
+                let half_angle = entity.number(3)? * self.angle_unit;
+                if !(half_angle > 0.0 && half_angle < FRAC_PI_2) {
+                    return entity.wrong(3, "an angle between 0 and 90 degrees");
+                }
+                // The radius may be zero if the frame is at the tip.
+                let radius = entity.number(2)? * self.unit;
+                if radius < 0.0 {
+                    return entity.wrong(2, "a radius");
+                }
+                Ok(Surface::Cone(Cone {
+                    frame: self.read_frame(entity.reference(1)?)?,
+                    radius,
+                    half_angle,
+                }))
+            }
+            "TOROIDAL_SURFACE" => {
+                let (major, minor) = (entity.length(2, self.unit)?, entity.length(3, self.unit)?);
+                if major <= minor {
+                    return unsupported(format!("tori without a hole (#{id})"));
+                }
+                Ok(Surface::Torus {
+                    frame: self.read_frame(entity.reference(1)?)?,
+                    major,
+                    minor,
+                })
+            }
             other => unsupported(format!("surfaces of type {other} (#{id})")),
         }
     }
