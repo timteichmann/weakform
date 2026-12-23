@@ -418,6 +418,7 @@ impl<'a> Reader<'a> {
         self.solid.edges.push(Edge {
             curve,
             vertices: [start, end],
+            mesh_size: None,
         });
         let index = self.solid.edges.len() - 1;
         self.edges.insert(id, index);

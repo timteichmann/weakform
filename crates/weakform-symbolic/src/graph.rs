@@ -189,6 +189,8 @@ impl Graph {
                         }
                         Unary::Exp => NodeId(index),
                         Unary::Ln => self.power(x, -1.0),
+                        Unary::Abs => self.unary(Unary::Sign, x),
+                        Unary::Sign => zero,
                     };
                     self.mul(outer, inner)
                 }
@@ -350,7 +352,8 @@ mod tests {
     fn derivatives_match_finite_differences() {
         let [x, y, z] = [0, 1, 2].map(Expr::coordinate);
         let expr = (&x * &y).sin() * (&z / &x).exp() + (1.0 + &x * &x).ln() * y.cos()
-            - (&x + &z).sqrt() / (2.0 + z.pow(3.0));
+            - (&x + &z).sqrt() / (2.0 + z.pow(3.0))
+            + (&x - &y).abs() * x.max(&z).min(&y);
         let point = [0.7, 1.3, 0.4];
         for axis in 0..3 {
             let exact = evaluate(&expr.derivative(Symbol::Coordinate(axis)), point);

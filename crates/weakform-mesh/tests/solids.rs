@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use weakform_mesh::{Mesh, MeshOptions, mesh_solid, quality, signed_volume};
+use weakform_mesh::{Mesh, MeshOptions, mesh_solid, quality};
 use weakform_step::read_step;
 
 const PLATE: &str = include_str!("../../weakform-step/tests/data/plate_with_hole.step");
@@ -17,13 +17,11 @@ fn mesh(text: &str, size: f64) -> Mesh {
 }
 
 fn volume(mesh: &Mesh) -> f64 {
-    (0..mesh.cells().len())
-        .map(|c| signed_volume(mesh.cell_points(c)))
-        .sum()
+    (0..mesh.cell_count()).map(|c| mesh.cell_measure(c)).sum()
 }
 
 fn area(mesh: &Mesh, name: &str) -> f64 {
-    mesh.boundary_area(mesh.boundary(name).unwrap())
+    mesh.boundary_measure(mesh.boundary(name).unwrap())
 }
 
 /// Checks the element quality for several sizes and returns the relative volume errors.
@@ -32,7 +30,7 @@ fn check(text: &str, exact: f64, sizes: &[f64], lowest_mean: f64) -> Vec<f64> {
         .iter()
         .map(|&size| {
             let mesh = mesh(text, size);
-            let qualities: Vec<f64> = (0..mesh.cells().len())
+            let qualities: Vec<f64> = (0..mesh.cell_count())
                 .map(|c| quality(mesh.cell_points(c)))
                 .collect();
             let worst = qualities.iter().copied().fold(f64::INFINITY, f64::min);

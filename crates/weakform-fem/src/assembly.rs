@@ -1,0 +1,813 @@
+//! Evaluation and assembly of integrals over the mesh.
+
+use std::collections::HashSet;
+use std::thread;
+
+use weakform_linalg::{CsrMatrix, thread_count};
+use weakform_mesh::{Mesh, Point, facet_vertices};
+use weakform_symbolic::{Expr, Graph, NodeId, Part, Program, Slot, Symbol};
+
+use crate::basis::{Element, MAX_NODES, Table, Tables, reference_nodes};
+use crate::problem::Coordinates;
+use crate::{Error, Problem, Region, State, quadrature};
+
+/// Where the trial function of a Jacobian coefficient lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Trial {
+    slot: Slot,
+    neighbor: bool,
+}
+
+/// Terms over one region, compiled for assembly.
+pub(crate) struct Kernel {
+    region: Region,
+    /// Evaluates the residual coefficients followed by the Jacobian coefficients.
+    program: Program,
+    tests: Vec<Slot>,
+    /// Index into `tests` and trial function of each Jacobian coefficient.
+    jacobian: Vec<(usize, Trial)>,
+}
+
+/// Affine map from the reference tetrahedron to a cell.
+struct Geometry {
+    origin: Point,
+    /// Column `d` is the image of reference axis `d`.
+    columns: [Point; 3],
+    /// Row `d` is the physical gradient of reference coordinate `d`.
+    inverse: [Point; 3],
+    determinant: f64,
+}
+
+fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn dot(a: Point, b: Point) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+impl Geometry {
+    fn new([a, b, c, d]: [Point; 4]) -> Self {
+        let columns = [b, c, d].map(|p| [p[0] - a[0], p[1] - a[1], p[2] - a[2]]);
+        let normal = cross(columns[1], columns[2]);
+        let determinant = dot(columns[0], normal);
+        let inverse = [
+            normal,
+            cross(columns[2], columns[0]),
+            cross(columns[0], columns[1]),
+        ]
+        .map(|row| row.map(|value| value / determinant));
+        Geometry {
+            origin: a,
+            columns,
+            inverse,
+            determinant,
+        }
+    }
+
+    fn map(&self, reference: Point) -> Point {
+        std::array::from_fn(|i| {
+            let offset: f64 = (0..3).map(|d| self.columns[d][i] * reference[d]).sum();
+            self.origin[i] + offset
+        })
+    }
+
+    fn unmap(&self, position: Point) -> Point {
+        let offset = std::array::from_fn(|i| position[i] - self.origin[i]);
+        self.inverse.map(|row| dot(row, offset))
+    }
+
+    /// Transforms derivatives along reference axes to physical ones.
+    fn physical(&self, reference: &Table) -> Table {
+        let mut table = *reference;
+        for i in 0..3 {
+            for (n, value) in table[i + 1].iter_mut().enumerate() {
+                *value = self.inverse[0][i] * reference[1][n]
+                    + self.inverse[1][i] * reference[2][n]
+                    + self.inverse[2][i] * reference[3][n];
+            }
+        }
+        table
+    }
+
+    fn physical_tables(&self, reference: &Tables) -> Tables {
+        Tables {
+            linear: self.physical(&reference.linear),
+            quadratic: self.physical(&reference.quadratic),
+        }
+    }
+}
+
+/// A cell with everything needed to evaluate fields in it.
+struct Side {
+    cell: usize,
+    geometry: Geometry,
+    /// Degrees of freedom of all fields.
+    dofs: Vec<usize>,
+    tables: Tables,
+}
+
+/// A point of the reference cell with precomputed basis functions.
+struct ReferencePoint {
+    position: Point,
+    weight: f64,
+    tables: Tables,
+}
+
+/// A cell, or one of its facets, that is integrated over.
+#[derive(Clone, Copy)]
+struct Piece {
+    cell: usize,
+    facet: Option<usize>,
+    neighbor: Option<usize>,
+}
+
+/// Quantities at the current evaluation point besides the fields.
+struct Location {
+    position: Point,
+    normal: Point,
+    cell_size: f64,
+}
+
+/// Position of the degrees of freedom of each field within those of a cell.
+struct Layout {
+    offsets: Vec<usize>,
+    size: usize,
+}
+
+/// A kernel with everything that is the same for all pieces.
+struct Job<'a> {
+    kernel: &'a Kernel,
+    points: Vec<Vec<ReferencePoint>>,
+    layout: &'a Layout,
+    state: &'a State,
+    rate_factor: f64,
+    with_matrix: bool,
+}
+
+/// Buffers that are reused between pieces.
+#[derive(Default)]
+struct Scratch {
+    inputs: Vec<f64>,
+    registers: Vec<f64>,
+    outputs: Vec<f64>,
+}
+
+/// Contributions of one piece to the global system.
+struct Contribution {
+    rows: Vec<usize>,
+    columns: Vec<usize>,
+    residual: Vec<f64>,
+    magnitudes: Vec<f64>,
+    /// One row for each entry of `rows`.
+    matrix: Vec<f64>,
+}
+
+/// Residual vector and scale information produced by assembly.
+pub(crate) struct Residual {
+    pub values: Vec<f64>,
+    /// Sum of the magnitudes of all contributions to each entry.
+    pub magnitudes: Vec<f64>,
+}
+
+/// Number of pieces that one thread processes before results are collected.
+const BATCH: usize = 512;
+
+fn reference_points(mesh: &Mesh, region: Region, degree: usize) -> Vec<Vec<ReferencePoint>> {
+    let dimension = mesh.dimension();
+    let point = |position: Point, weight: f64| ReferencePoint {
+        position,
+        weight,
+        tables: Tables::reference(dimension, position),
+    };
+    match region {
+        Region::Volume | Region::Domain(_) => vec![
+            quadrature::simplex(dimension, degree)
+                .into_iter()
+                .map(|(position, weight)| point(position, weight))
+                .collect(),
+        ],
+        Region::Boundary(_) | Region::InnerFacets => {
+            let corners = reference_nodes(dimension);
+            (0..=dimension)
+                .map(|facet| {
+                    let vertices = facet_vertices(dimension, facet);
+                    quadrature::simplex(dimension - 1, degree)
+                        .into_iter()
+                        .map(|(local, weight)| {
+                            let origin = corners[vertices[0]];
+                            let position = std::array::from_fn(|i| {
+                                let along = vertices[1..].iter().zip(local);
+                                let offset: f64 =
+                                    along.map(|(&v, t)| t * (corners[v][i] - origin[i])).sum();
+                                origin[i] + offset
+                            });
+                            point(position, weight)
+                        })
+                        .collect()
+                })
+                .collect()
+        }
+    }
+}
+
+impl Problem {
+    fn layout(&self) -> Layout {
+        let mut offsets = Vec::with_capacity(self.fields.len());
+        let mut size = 0;
+        for field in &self.fields {
+            offsets.push(size);
+            size += field.element.local_count(self.dimension()) * field.stride;
+        }
+        Layout { offsets, size }
+    }
+
+    fn side(&self, cell: usize) -> Side {
+        let mut dofs = Vec::new();
+        for field in &self.fields {
+            self.cell_dofs(field, cell, &mut dofs);
+        }
+        Side {
+            cell,
+            geometry: Geometry::new(self.mesh.cell_points(cell)),
+            dofs,
+            tables: Tables {
+                linear: [[0.0; MAX_NODES]; 4],
+                quadratic: [[0.0; MAX_NODES]; 4],
+            },
+        }
+    }
+
+    /// Basis values for a slot with the local position and stride of its unknowns.
+    fn basis(
+        &self,
+        layout: &Layout,
+        side: &Side,
+        slot: Slot,
+    ) -> ([f64; MAX_NODES], usize, usize, usize) {
+        let field = &self.fields[slot.field.0];
+        let vertices = self.mesh.cell_vertices(side.cell);
+        let values = side
+            .tables
+            .functions(field.element, slot.component, slot.part, vertices);
+        let component = if field.element == Element::Edge {
+            0
+        } else {
+            slot.component
+        };
+        (
+            values,
+            layout.offsets[slot.field.0] + component,
+            field.stride,
+            field.element.local_count(self.dimension()),
+        )
+    }
+
+    fn evaluate_slot(&self, layout: &Layout, side: &Side, slot: Slot, state: &State) -> f64 {
+        let (values, first, stride, count) = self.basis(layout, side, slot);
+        let source = if slot.part == Part::Rate {
+            &state.rates
+        } else {
+            &state.values
+        };
+        (0..count)
+            .map(|i| values[i] * source[side.dofs[first + i * stride]])
+            .sum()
+    }
+
+    /// Gathers the values of the program's symbols at a point.
+    fn gather_inputs(
+        &self,
+        program: &Program,
+        layout: &Layout,
+        location: &Location,
+        (side, neighbor): (&Side, Option<&Side>),
+        state: &State,
+        inputs: &mut Vec<f64>,
+    ) {
+        inputs.clear();
+        inputs.extend(program.symbols().iter().map(|symbol| match *symbol {
+            Symbol::Coordinate(axis) => location.position[axis],
+            Symbol::Normal(axis) => location.normal[axis],
+            Symbol::CellSize => location.cell_size,
+            Symbol::Time => state.time,
+            Symbol::Field(slot) => self.evaluate_slot(layout, side, slot, state),
+            Symbol::Neighbor(slot) => {
+                let neighbor = neighbor.expect("checked when the program was compiled");
+                self.evaluate_slot(layout, neighbor, slot, state)
+            }
+        }));
+    }
+
+    /// Checks that all symbols of a program are defined in a region.
+    fn check_symbols(&self, program: &Program, region: Region) -> Result<(), Error> {
+        let on_facet = matches!(region, Region::Boundary(_) | Region::InnerFacets);
+        for symbol in program.symbols() {
+            let valid = match symbol {
+                Symbol::Normal(_) => on_facet,
+                Symbol::Neighbor(_) if region != Region::InnerFacets => false,
+                Symbol::Field(slot) | Symbol::Neighbor(slot) => self
+                    .fields
+                    .get(slot.field.0)
+                    .is_some_and(|field| slot.component < field.components),
+                _ => true,
+            };
+            if !valid {
+                return Err(Error::InvalidSymbol(format!(
+                    "{symbol:?} is not defined in {region:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Compiles all terms, with their derivatives if `with_jacobian` is set.
+    pub(crate) fn compile_kernels(&self, with_jacobian: bool) -> Result<Vec<Kernel>, Error> {
+        let mut regions: Vec<Region> = Vec::new();
+        for term in &self.terms {
+            if !regions.contains(&term.region) {
+                regions.push(term.region);
+            }
+        }
+        regions
+            .into_iter()
+            .map(|region| {
+                let mut graph = Graph::default();
+                let mut tests: Vec<Slot> = Vec::new();
+                let mut sums: Vec<Expr> = Vec::new();
+                for term in self.terms.iter().filter(|term| term.region == region) {
+                    match tests.iter().position(|&test| test == term.test) {
+                        Some(index) => sums[index] = &sums[index] + &term.coefficient,
+                        None => {
+                            tests.push(term.test);
+                            sums.push(term.coefficient.clone());
+                        }
+                    }
+                }
+                let residuals: Vec<NodeId> = sums.iter().map(|sum| graph.insert(sum)).collect();
+                let mut outputs = residuals.clone();
+                let mut jacobian = Vec::new();
+                if with_jacobian {
+                    for (index, &residual) in residuals.iter().enumerate() {
+                        for symbol in graph.compile(&[residual]).symbols() {
+                            let trial = match *symbol {
+                                Symbol::Field(slot) => Trial {
+                                    slot,
+                                    neighbor: false,
+                                },
+                                Symbol::Neighbor(slot) => Trial {
+                                    slot,
+                                    neighbor: true,
+                                },
+                                _ => continue,
+                            };
+                            let derivative = graph.derivative(residual, *symbol);
+                            if !graph.is_zero(derivative) {
+                                jacobian.push((index, trial));
+                                outputs.push(derivative);
+                            }
+                        }
+                    }
+                }
+                let program = graph.compile(&outputs);
+                self.check_symbols(&program, region)?;
+                Ok(Kernel {
+                    region,
+                    program,
+                    tests,
+                    jacobian,
+                })
+            })
+            .collect()
+    }
+
+    /// Creates a zero matrix with an entry for every coupling in the kernels.
+    pub(crate) fn create_matrix(&self, kernels: &[Kernel]) -> CsrMatrix {
+        // Row field, column field, and whether the column belongs to a neighbor.
+        let couplings: HashSet<(usize, usize, bool)> = kernels
+            .iter()
+            .flat_map(|kernel| {
+                kernel.jacobian.iter().map(|&(test, trial)| {
+                    let row = kernel.tests[test].field.0;
+                    (row, trial.slot.field.0, trial.neighbor)
+                })
+            })
+            .collect();
+        let size = self.dof_count();
+        let mut row_starts = Vec::with_capacity(size + 1);
+        row_starts.push(0);
+        let mut columns: Vec<u32> = Vec::new();
+        let mut dofs = Vec::new();
+        for (row_field, data) in self.fields.iter().enumerate() {
+            let mut node_cells = vec![Vec::new(); data.element.node_count(&self.mesh)];
+            for cell in 0..self.mesh.cell_count() {
+                for local in 0..data.element.local_count(self.dimension()) {
+                    node_cells[data.element.node(&self.mesh, cell, local)].push(cell);
+                }
+            }
+            for cells in &node_cells {
+                // All unknowns of a node couple to the same columns.
+                dofs.clear();
+                for &cell in cells {
+                    for (column_field, column_data) in self.fields.iter().enumerate() {
+                        // The diagonal block is always present to hold constraint rows.
+                        if row_field == column_field
+                            || couplings.contains(&(row_field, column_field, false))
+                        {
+                            self.cell_dofs(column_data, cell, &mut dofs);
+                        }
+                        if couplings.contains(&(row_field, column_field, true)) {
+                            for facet in 0..=self.dimension() {
+                                if let Some(neighbor) = self.mesh.neighbor(cell, facet) {
+                                    self.cell_dofs(column_data, neighbor, &mut dofs);
+                                }
+                            }
+                        }
+                    }
+                }
+                dofs.sort_unstable();
+                dofs.dedup();
+                for _ in 0..data.stride {
+                    columns.extend(
+                        dofs.iter()
+                            .map(|&dof| u32::try_from(dof).expect("too many degrees of freedom")),
+                    );
+                    row_starts.push(columns.len());
+                }
+            }
+        }
+        CsrMatrix::from_pattern(row_starts, columns)
+    }
+
+    /// Polynomial degree integrated exactly in the assembly.
+    fn quadrature_degree(&self) -> usize {
+        let largest = self.fields.iter().map(|f| f.element.degree()).max();
+        2 * largest.unwrap_or(1) + self.extra_degree
+    }
+
+    /// Cells or facets of a region.
+    fn pieces(&self, region: Region) -> Vec<Piece> {
+        let cells = 0..self.mesh.cell_count();
+        let whole = |cell| Piece {
+            cell,
+            facet: None,
+            neighbor: None,
+        };
+        match region {
+            Region::Volume => cells.map(whole).collect(),
+            Region::Domain(domain) => cells
+                .filter(|&cell| self.mesh.cell_domain(cell) == domain)
+                .map(whole)
+                .collect(),
+            Region::Boundary(boundary) => self
+                .mesh
+                .boundary_facets()
+                .iter()
+                .filter(|facet| facet.boundary == boundary)
+                .map(|facet| Piece {
+                    cell: facet.cell,
+                    facet: Some(facet.facet),
+                    neighbor: None,
+                })
+                .collect(),
+            Region::InnerFacets => cells
+                .flat_map(|cell| {
+                    (0..=self.dimension()).filter_map(move |facet| {
+                        Some(Piece {
+                            cell,
+                            facet: Some(facet),
+                            neighbor: Some(self.mesh.neighbor(cell, facet)?),
+                        })
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    /// Calls `visit` with the integration weight at each quadrature point of a piece.
+    fn visit_points(
+        &self,
+        piece: Piece,
+        points: &[Vec<ReferencePoint>],
+        side: &mut Side,
+        neighbor: &mut Option<Side>,
+        mut visit: impl FnMut(f64, &Location, &Side, Option<&Side>),
+    ) {
+        let dimension = self.dimension();
+        let (normal, measure) = match piece.facet {
+            None => ([f64::NAN; 3], side.geometry.determinant),
+            Some(facet) => {
+                // Weights refer to the reference simplex of the facet.
+                let (normal, area) = self.mesh.facet_normal(piece.cell, facet);
+                (normal, area * if dimension == 3 { 2.0 } else { 1.0 })
+            }
+        };
+        let cell_size = side.geometry.determinant.powf(1.0 / dimension as f64);
+        for point in &points[piece.facet.unwrap_or(0)] {
+            let position = side.geometry.map(point.position);
+            side.tables = side.geometry.physical_tables(&point.tables);
+            if let Some(neighbor) = neighbor {
+                let reference = neighbor.geometry.unmap(position);
+                let tables = Tables::reference(dimension, reference);
+                neighbor.tables = neighbor.geometry.physical_tables(&tables);
+            }
+            let circumference = match self.coordinates {
+                Coordinates::Cartesian => 1.0,
+                Coordinates::Axisymmetric => std::f64::consts::TAU * position[0],
+            };
+            let location = Location {
+                position,
+                normal,
+                cell_size,
+            };
+            let weight = point.weight * measure * circumference;
+            visit(weight, &location, side, neighbor.as_ref());
+        }
+    }
+
+    /// Computes the contribution of one piece to the residual and Jacobian.
+    fn contribution(&self, job: &Job<'_>, piece: Piece, scratch: &mut Scratch) -> Contribution {
+        let (kernel, layout) = (job.kernel, job.layout);
+        let mut side = self.side(piece.cell);
+        let mut neighbor = piece.neighbor.map(|cell| self.side(cell));
+        let rows = side.dofs.clone();
+        let mut columns = Vec::new();
+        if job.with_matrix {
+            columns.clone_from(&rows);
+            columns.extend(neighbor.iter().flat_map(|n| &n.dofs));
+        }
+        let width = columns.len();
+        let mut result = Contribution {
+            residual: vec![0.0; layout.size],
+            magnitudes: vec![0.0; layout.size],
+            matrix: vec![0.0; layout.size * width],
+            rows,
+            columns,
+        };
+        let Scratch {
+            inputs,
+            registers,
+            outputs,
+        } = scratch;
+        outputs.resize(kernel.tests.len() + kernel.jacobian.len(), 0.0);
+        self.visit_points(
+            piece,
+            &job.points,
+            &mut side,
+            &mut neighbor,
+            |weight, location, side, neighbor| {
+                self.gather_inputs(
+                    &kernel.program,
+                    layout,
+                    location,
+                    (side, neighbor),
+                    job.state,
+                    inputs,
+                );
+                kernel.program.evaluate(inputs, registers, outputs);
+                let (coefficients, derivatives) = outputs.split_at(kernel.tests.len());
+                let tests: Vec<_> = kernel
+                    .tests
+                    .iter()
+                    .map(|&test| self.basis(layout, side, test))
+                    .collect();
+                for ((basis, first, stride, count), coefficient) in tests.iter().zip(coefficients) {
+                    for i in 0..*count {
+                        let contribution = weight * coefficient * basis[i];
+                        result.residual[first + i * stride] += contribution;
+                        result.magnitudes[first + i * stride] += contribution.abs();
+                    }
+                }
+                if !job.with_matrix {
+                    return;
+                }
+                for (&(test, trial), derivative) in kernel.jacobian.iter().zip(derivatives) {
+                    if *derivative == 0.0 {
+                        continue;
+                    }
+                    let source = match neighbor {
+                        Some(neighbor) if trial.neighbor => neighbor,
+                        _ => side,
+                    };
+                    let (values, trial_first, trial_stride, trial_count) =
+                        self.basis(layout, source, trial.slot);
+                    let offset = if trial.neighbor { layout.size } else { 0 };
+                    let chain = if trial.slot.part == Part::Rate {
+                        job.rate_factor
+                    } else {
+                        1.0
+                    };
+                    let (basis, first, stride, count) = &tests[test];
+                    for (i, test_value) in basis[..*count].iter().enumerate() {
+                        let factor = weight * derivative * chain * test_value;
+                        let start = (first + i * stride) * width + offset + trial_first;
+                        for (j, value) in values[..trial_count].iter().enumerate() {
+                            result.matrix[start + j * trial_stride] += factor * value;
+                        }
+                    }
+                }
+            },
+        );
+        result
+    }
+
+    /// Assembles the residual and, if a matrix is given, adds the Jacobian to it.
+    ///
+    /// `rate_factor` is the derivative of the time derivatives of the unknowns
+    /// with respect to their values, which depends on the time step.
+    pub(crate) fn assemble(
+        &self,
+        kernels: &[Kernel],
+        state: &State,
+        rate_factor: f64,
+        mut matrix: Option<&mut CsrMatrix>,
+    ) -> Residual {
+        let mut residual = Residual {
+            values: vec![0.0; self.dof_count()],
+            magnitudes: vec![0.0; self.dof_count()],
+        };
+        let layout = self.layout();
+        let threads = thread_count();
+        for kernel in kernels {
+            let with_matrix = matrix.is_some() && !kernel.jacobian.is_empty();
+            let job = Job {
+                kernel,
+                points: reference_points(&self.mesh, kernel.region, self.quadrature_degree()),
+                layout: &layout,
+                state,
+                rate_factor,
+                with_matrix,
+            };
+            let process = |pieces: &[Piece]| -> Vec<Contribution> {
+                let mut scratch = Scratch::default();
+                pieces
+                    .iter()
+                    .map(|&piece| self.contribution(&job, piece, &mut scratch))
+                    .collect()
+            };
+            let pieces = self.pieces(kernel.region);
+            for batch in pieces.chunks(BATCH * threads) {
+                let results: Vec<Vec<Contribution>> = if batch.len() < BATCH / 4 {
+                    vec![process(batch)]
+                } else {
+                    thread::scope(|scope| {
+                        let handles: Vec<_> = batch
+                            .chunks(batch.len().div_ceil(threads))
+                            .map(|chunk| scope.spawn(|| process(chunk)))
+                            .collect();
+                        handles
+                            .into_iter()
+                            .map(|handle| handle.join().expect("evaluation does not panic"))
+                            .collect()
+                    })
+                };
+                for contribution in results.iter().flatten() {
+                    for (i, &row) in contribution.rows.iter().enumerate() {
+                        residual.values[row] += contribution.residual[i];
+                        residual.magnitudes[row] += contribution.magnitudes[i];
+                    }
+                }
+                if !with_matrix {
+                    continue;
+                }
+                if let Some(matrix) = matrix.as_deref_mut() {
+                    scatter(
+                        matrix,
+                        &results,
+                        if batch.len() < BATCH / 4 { 1 } else { threads },
+                    );
+                }
+            }
+        }
+        residual
+    }
+
+    fn compile_single(&self, expr: &Expr, region: Region) -> Result<Program, Error> {
+        let mut graph = Graph::default();
+        let root = graph.insert(expr);
+        let program = graph.compile(&[root]);
+        self.check_symbols(&program, region)?;
+        Ok(program)
+    }
+
+    /// Integrates an expression over a region for a given state.
+    ///
+    /// Polynomials up to `degree` in the coordinates are integrated exactly.
+    pub fn integrate(
+        &self,
+        state: &State,
+        region: Region,
+        integrand: &Expr,
+        degree: usize,
+    ) -> Result<f64, Error> {
+        let program = self.compile_single(integrand, region)?;
+        let layout = self.layout();
+        let points = reference_points(&self.mesh, region, degree);
+        let (mut inputs, mut registers) = (Vec::new(), Vec::new());
+        let mut total = 0.0;
+        for piece in self.pieces(region) {
+            let mut side = self.side(piece.cell);
+            let mut neighbor = piece.neighbor.map(|cell| self.side(cell));
+            self.visit_points(
+                piece,
+                &points,
+                &mut side,
+                &mut neighbor,
+                |weight, location, side, neighbor| {
+                    let sides = (side, neighbor);
+                    self.gather_inputs(&program, &layout, location, sides, state, &mut inputs);
+                    let mut value = [0.0];
+                    program.evaluate(&inputs, &mut registers, &mut value);
+                    total += weight * value[0];
+                },
+            );
+        }
+        Ok(total)
+    }
+
+    /// Evaluates an expression at all vertices and edge midpoints.
+    ///
+    /// Quantities that jump between cells are averaged over the adjacent cells,
+    /// weighted by their size.
+    pub fn nodal_average(&self, state: &State, expr: &Expr) -> Result<Vec<f64>, Error> {
+        let program = self.compile_single(expr, Region::Volume)?;
+        let layout = self.layout();
+        let dimension = self.dimension();
+        // Expressions may contain a division by the distance from the axis, so
+        // points are moved slightly into the cells there.
+        let shift = match self.coordinates {
+            Coordinates::Cartesian => 0.0,
+            Coordinates::Axisymmetric => 1e-7,
+        };
+        let points: Vec<(Point, Tables)> = reference_nodes(dimension)
+            .into_iter()
+            .map(|node| {
+                let mut point = [0.0; 3];
+                for i in 0..dimension {
+                    point[i] = node[i] + shift * (1.0 / (dimension + 1) as f64 - node[i]);
+                }
+                (point, Tables::reference(dimension, point))
+            })
+            .collect();
+        let count = Element::Quadratic.node_count(&self.mesh);
+        let (mut sums, mut weights) = (vec![0.0; count], vec![0.0; count]);
+        let (mut inputs, mut registers) = (Vec::new(), Vec::new());
+        for cell in 0..self.mesh.cell_count() {
+            let mut side = self.side(cell);
+            let size = side.geometry.determinant;
+            for (local, (point, tables)) in points.iter().enumerate() {
+                let location = Location {
+                    position: side.geometry.map(*point),
+                    normal: [f64::NAN; 3],
+                    cell_size: size.powf(1.0 / dimension as f64),
+                };
+                side.tables = side.geometry.physical_tables(tables);
+                self.gather_inputs(
+                    &program,
+                    &layout,
+                    &location,
+                    (&side, None),
+                    state,
+                    &mut inputs,
+                );
+                let mut value = [0.0];
+                program.evaluate(&inputs, &mut registers, &mut value);
+                let node = Element::Quadratic.node(&self.mesh, cell, local);
+                sums[node] += size * value[0];
+                weights[node] += size;
+            }
+        }
+        Ok(sums.iter().zip(&weights).map(|(s, w)| s / w).collect())
+    }
+}
+
+/// Adds local matrices to the global one.
+///
+/// Every thread is responsible for a block of rows, so no locks are needed and
+/// the order of additions does not depend on the number of threads.
+fn scatter(matrix: &mut CsrMatrix, results: &[Vec<Contribution>], threads: usize) {
+    thread::scope(|scope| {
+        let mut blocks = matrix.row_blocks(threads);
+        let last = blocks.pop();
+        let add = |mut block: weakform_linalg::RowBlock<'_>| {
+            let rows = block.rows();
+            for contribution in results.iter().flatten() {
+                let width = contribution.columns.len();
+                for (i, row) in contribution.rows.iter().enumerate() {
+                    if rows.contains(row) {
+                        let values = &contribution.matrix[i * width..(i + 1) * width];
+                        block.add(*row, &contribution.columns, values);
+                    }
+                }
+            }
+        };
+        for block in blocks {
+            scope.spawn(move || add(block));
+        }
+        last.into_iter().for_each(add);
+    });
+}

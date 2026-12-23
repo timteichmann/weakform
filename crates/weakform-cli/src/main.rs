@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Instant;
 
-use weakform_fem::{Order, Output, Problem, SolveOptions, write_mesh_vtu, write_vtu};
+use weakform_fem::{Element, Output, Problem, Region, SolveOptions, write_mesh_vtu, write_vtu};
 use weakform_geometry::Solid;
 use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_solid, quality};
 use weakform_physics::{
@@ -102,18 +102,18 @@ impl MeshCommand {
     fn run(&self) -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
         let (solid, mesh) = mesh_file(&self.file, self.size)?;
-        let worst = (0..mesh.cells().len())
+        let worst = (0..mesh.cell_count())
             .map(|cell| quality(mesh.cell_points(cell)))
             .fold(f64::INFINITY, f64::min);
         println!(
             "Meshed in {:.2} s: {} tetrahedra, {} vertices, lowest quality {worst:.2}",
             start.elapsed().as_secs_f64(),
-            mesh.cells().len(),
+            mesh.cell_count(),
             mesh.vertices().len()
         );
         println!("{:<24}{:<12}Area in m^2", "Face", "Shape");
         for (index, face) in solid.faces.iter().enumerate() {
-            let area = mesh.boundary_area(BoundaryId(index));
+            let area = mesh.boundary_measure(BoundaryId(index));
             println!("{:<24}{:<12}{area:.4e}", face.name, face.surface.kind());
         }
         if let Some(path) = &self.output {
@@ -269,30 +269,33 @@ impl ThermalStress {
         let free = face(&self.free_face, "--free-face", "x_max")?;
         let mut problem = Problem::new(mesh);
 
-        let temperature = problem.add_field("temperature", 1, Order::Quadratic);
-        add_heat_conduction(&mut problem, temperature, &self.conductivity.into());
+        let temperature = problem.add_field("temperature", 1, Element::Quadratic);
+        add_heat_conduction(
+            &mut problem,
+            Region::Volume,
+            temperature,
+            &self.conductivity.into(),
+        );
         problem.constrain(temperature, 0, clamped, self.clamped);
         problem.constrain(temperature, 0, free, self.free);
 
-        let displacement = problem.add_field("displacement", 3, Order::Quadratic);
-        let stress = Elasticity {
-            youngs_modulus: self.youngs_modulus.into(),
-            poisson_ratio: self.poisson_ratio.into(),
-            free_strain: thermal_strain(
-                &self.expansion.into(),
-                &temperature.value(0),
-                &self.reference.into(),
-            ),
-        }
-        .stress(displacement);
-        add_elasticity(&mut problem, displacement, &stress);
+        let displacement = problem.add_field("displacement", 3, Element::Quadratic);
+        let free_strain = thermal_strain(
+            &self.expansion.into(),
+            &temperature.value(0),
+            &self.reference.into(),
+        );
+        let stress = Elasticity::new(self.youngs_modulus, self.poisson_ratio)
+            .with_free_strain(free_strain)
+            .stress(&problem, displacement);
+        add_elasticity(&mut problem, Region::Volume, displacement, &stress);
         for component in 0..3 {
             problem.constrain(displacement, component, clamped, 0.0);
         }
 
         println!(
             "Mesh: {} tetrahedra, {} unknowns",
-            problem.mesh().cells().len(),
+            problem.mesh().cell_count(),
             problem.dof_count()
         );
         let mut state = problem.zero_state();

@@ -2,12 +2,12 @@ use weakform_linalg::ZeroPivot;
 
 #[derive(Debug)]
 pub enum Error {
-    /// The boundary normal was used in a term over the volume.
-    NormalInVolume,
-    /// A Dirichlet value or a source depends on something undefined in its context.
+    /// An expression depends on something undefined where it is evaluated.
     InvalidSymbol(String),
     /// The linear system could not be factorized, often because constraints are missing.
     Factorization(ZeroPivot),
+    /// The linear system has no solution, often because constraints are missing.
+    Singular,
     /// The nonlinear iteration did not reach its tolerance.
     NotConverged {
         iterations: usize,
@@ -15,20 +15,22 @@ pub enum Error {
         field: String,
         residual: f64,
     },
+    /// The time step became too small to continue.
+    StepTooSmall { time: f64 },
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const HINT: &str = "check that every field is sufficiently constrained";
         match self {
-            Error::NormalInVolume => {
-                write!(f, "the boundary normal is not defined inside the volume")
-            }
             Error::InvalidSymbol(message) => write!(f, "{message}"),
-            Error::Factorization(pivot) => write!(
-                f,
-                "the linear system could not be factorized ({pivot}); \
-                 check that every field is sufficiently constrained"
-            ),
+            Error::Factorization(pivot) => {
+                write!(
+                    f,
+                    "the linear system could not be factorized ({pivot}); {HINT}"
+                )
+            }
+            Error::Singular => write!(f, "the linear system has no solution; {HINT}"),
             Error::NotConverged {
                 iterations,
                 field,
@@ -38,6 +40,9 @@ impl std::fmt::Display for Error {
                 "no convergence after {iterations} iterations: \
                  field \"{field}\" has a relative residual of {residual:.2e}"
             ),
+            Error::StepTooSmall { time } => {
+                write!(f, "the time step became too small at time {time}")
+            }
         }
     }
 }

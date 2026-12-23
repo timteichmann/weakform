@@ -1,12 +1,7 @@
-//! Quadrature on the reference triangle and tetrahedron.
+//! Quadrature on reference simplices.
 //!
 //! Gauss-Jacobi rules on collapsed coordinates work for any degree and have
 //! only positive weights and interior points.
-
-pub(crate) struct QuadraturePoint<const D: usize> {
-    pub position: [f64; D],
-    pub weight: f64,
-}
 
 /// Value of the Jacobi polynomial of degree `n` with parameters `a` and `b`.
 fn jacobi(n: usize, a: f64, b: f64, x: f64) -> f64 {
@@ -57,34 +52,26 @@ fn gauss_jacobi(n: usize, a: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Integrates polynomials up to `degree` exactly over the reference tetrahedron.
-pub(crate) fn tetrahedron(degree: usize) -> Vec<QuadraturePoint<3>> {
-    let n = degree / 2 + 1;
-    let mut points = Vec::with_capacity(n * n * n);
-    for &(u, wu) in &gauss_jacobi(n, 2.0) {
-        for &(v, wv) in &gauss_jacobi(n, 1.0) {
-            for &(w, ww) in &gauss_jacobi(n, 0.0) {
-                points.push(QuadraturePoint {
-                    position: [u, v * (1.0 - u), w * (1.0 - u) * (1.0 - v)],
-                    weight: wu * wv * ww,
-                });
-            }
-        }
-    }
-    points
-}
-
-/// Integrates polynomials up to `degree` exactly over the reference triangle.
-pub(crate) fn triangle(degree: usize) -> Vec<QuadraturePoint<2>> {
-    let n = degree / 2 + 1;
-    let mut points = Vec::with_capacity(n * n);
-    for &(u, wu) in &gauss_jacobi(n, 1.0) {
-        for &(v, wv) in &gauss_jacobi(n, 0.0) {
-            points.push(QuadraturePoint {
-                position: [u, v * (1.0 - u)],
-                weight: wu * wv,
-            });
-        }
+/// Points and weights that integrate polynomials up to `degree` exactly.
+///
+/// The domain is the reference simplex of the given dimension, whose corners
+/// are the origin and the ends of the unit vectors. Dimension 0 is a point.
+pub(crate) fn simplex(dimension: usize, degree: usize) -> Vec<([f64; 3], f64)> {
+    let mut points = vec![([0.0; 3], 1.0)];
+    for axis in 0..dimension {
+        // Later axes shrink towards the corners of the earlier ones.
+        let rule = gauss_jacobi(degree / 2 + 1, (dimension - 1 - axis) as f64);
+        points = points
+            .into_iter()
+            .flat_map(|(position, weight)| {
+                rule.iter().map(move |&(t, w)| {
+                    let mut position: [f64; 3] = position;
+                    // The remaining length is the product of 1 - t over earlier axes.
+                    position[axis] = t * (1.0 - position.iter().sum::<f64>());
+                    (position, weight * w)
+                })
+            })
+            .collect();
     }
     points
 }
@@ -99,30 +86,25 @@ mod tests {
 
     #[test]
     fn monomials_are_integrated_exactly() {
-        for degree in 0..=9 {
-            let (tetrahedron, triangle) = (tetrahedron(degree), triangle(degree));
-            for i in 0..=degree {
-                for j in 0..=degree - i {
-                    let sum: f64 = triangle
+        for dimension in 0..=3 {
+            for degree in 0..=9 {
+                let rule = simplex(dimension, degree);
+                for index in 0..(degree + 1).pow(dimension as u32) {
+                    let base = degree + 1;
+                    let powers = [index % base, index / base % base, index / (base * base)];
+                    let total: usize = powers.iter().sum();
+                    if total > degree {
+                        continue;
+                    }
+                    let sum: f64 = rule
                         .iter()
-                        .map(|q| {
-                            q.weight * q.position[0].powi(i as i32) * q.position[1].powi(j as i32)
+                        .map(|(x, w)| {
+                            w * (0..3).map(|i| x[i].powi(powers[i] as i32)).product::<f64>()
                         })
                         .sum();
-                    let exact = factorial(i) * factorial(j) / factorial(i + j + 2);
-                    assert!((sum - exact).abs() < 1e-14, "degree {degree}: {i} {j}");
-                    for k in 0..=degree - i - j {
-                        let sum: f64 = tetrahedron
-                            .iter()
-                            .map(|q| {
-                                let [x, y, z] = q.position;
-                                q.weight * x.powi(i as i32) * y.powi(j as i32) * z.powi(k as i32)
-                            })
-                            .sum();
-                        let exact =
-                            factorial(i) * factorial(j) * factorial(k) / factorial(i + j + k + 3);
-                        assert!((sum - exact).abs() < 1e-14, "degree {degree}: {i} {j} {k}");
-                    }
+                    let exact = powers.map(factorial).iter().product::<f64>()
+                        / factorial(total + dimension);
+                    assert!((sum - exact).abs() < 1e-14, "{dimension}D: {powers:?}");
                 }
             }
         }

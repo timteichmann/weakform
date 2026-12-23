@@ -1,18 +1,22 @@
-//! Tetrahedral meshes and their generation.
+//! Simplex meshes in one, two and three dimensions and their generation.
 
 use std::collections::HashMap;
 
-use weakform_geometry::vector::{cross, norm, sub};
+use weakform_geometry::vector::{add, cross, dot, norm, scale, sub};
 
 mod delaunay2;
 mod delaunay3;
+mod generate;
 mod optimize;
 mod predicates;
 mod size;
+mod sketch;
 mod surface;
 mod volume;
 
+pub use generate::{box_mesh, interval_mesh, rectangle_mesh};
 pub use optimize::quality;
+pub use sketch::mesh_sketch;
 pub use volume::{MeshError, MeshOptions, mesh_solid};
 pub use weakform_geometry::vector::Point;
 
@@ -20,111 +24,202 @@ pub use weakform_geometry::vector::Point;
 /// They are ordered counterclockwise when seen from outside.
 pub const FACE_VERTICES: [[usize; 3]; 4] = [[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]];
 
-/// End points of each edge of a tetrahedron.
+/// End points of each edge of a tetrahedron. The first three belong to the
+/// triangle and the first one to the segment formed by the first vertices.
 pub const EDGE_VERTICES: [[usize; 2]; 6] = [[0, 1], [1, 2], [2, 0], [0, 3], [1, 3], [2, 3]];
 
-/// Identifies a named part of the boundary of a mesh.
+/// Vertices of a facet of a cell, facet `i` being opposite vertex `i`.
+///
+/// Facets are the parts of a cell with one dimension less: faces of
+/// tetrahedra, sides of triangles, end points of segments.
+pub fn facet_vertices(dimension: usize, facet: usize) -> &'static [usize] {
+    const SIDES: [[usize; 2]; 3] = [[1, 2], [2, 0], [0, 1]];
+    const ENDS: [[usize; 1]; 2] = [[1], [0]];
+    match dimension {
+        1 => &ENDS[facet],
+        2 => &SIDES[facet],
+        _ => &FACE_VERTICES[facet],
+    }
+}
+
+/// Identifies a named part of the boundary of a mesh or of an interface inside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BoundaryId(pub usize);
 
-/// A face of a cell that lies on the boundary of the mesh.
+/// Identifies a named part of the interior of a mesh, such as one material.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DomainId(pub usize);
+
+/// A facet of a cell that belongs to a boundary or interface.
 #[derive(Clone, Copy, Debug)]
-pub struct BoundaryFace {
+pub struct BoundaryFacet {
     pub cell: usize,
-    /// Index into [`FACE_VERTICES`].
-    pub local_face: usize,
+    /// Index of the facet within the cell, see [`facet_vertices`].
+    pub facet: usize,
     pub boundary: BoundaryId,
 }
 
-/// A conforming tetrahedral mesh with positively oriented cells.
+const NONE: usize = usize::MAX;
+
+/// A conforming mesh of positively oriented segments, triangles or tetrahedra.
+///
+/// Unused coordinates of points are zero.
 #[derive(Clone, Debug)]
 pub struct Mesh {
+    dimension: usize,
     vertices: Vec<Point>,
+    /// Only the first `dimension + 1` entries of each cell are used.
     cells: Vec<[usize; 4]>,
     edges: Vec<[usize; 2]>,
     cell_edges: Vec<[usize; 6]>,
-    boundary_faces: Vec<BoundaryFace>,
+    neighbors: Vec<[usize; 4]>,
+    domains: Vec<DomainId>,
+    domain_names: Vec<String>,
+    boundary_facets: Vec<BoundaryFacet>,
     boundary_names: Vec<String>,
 }
 
 impl Mesh {
-    /// Builds a mesh from its cells.
+    /// Builds a mesh from its cells, which have one vertex more than dimensions.
     ///
-    /// `classify` assigns each boundary face, given by its vertex indices, to an
-    /// entry of `boundary_names`.
+    /// `classify` assigns facets, given by their sorted vertex indices, to an
+    /// entry of `boundary_names`. It must do so for all outer facets; inner
+    /// ones may be assigned to form interfaces.
     ///
     /// # Panics
-    /// If a cell is degenerate or inverted, or more than two cells share a face.
-    pub fn new(
+    /// If a cell is degenerate or inverted, more than two cells share a facet,
+    /// or an outer facet is not assigned.
+    pub fn new<const N: usize>(
         vertices: Vec<Point>,
-        cells: Vec<[usize; 4]>,
+        cells: Vec<[usize; N]>,
         boundary_names: Vec<String>,
-        classify: impl Fn([usize; 3]) -> usize,
+        classify: impl Fn(&[usize]) -> Option<usize>,
     ) -> Self {
-        let mut edges = Vec::new();
+        let dimension = N - 1;
+        assert!((1..=3).contains(&dimension));
+        let cells: Vec<[usize; 4]> = cells
+            .into_iter()
+            .map(|cell| std::array::from_fn(|i| cell.get(i).copied().unwrap_or(NONE)))
+            .collect();
+        let mut mesh = Mesh {
+            dimension,
+            vertices,
+            neighbors: vec![[NONE; 4]; cells.len()],
+            domains: vec![DomainId(0); cells.len()],
+            domain_names: vec!["domain_1".to_owned()],
+            edges: Vec::new(),
+            cell_edges: Vec::with_capacity(cells.len()),
+            boundary_facets: Vec::new(),
+            boundary_names,
+            cells,
+        };
+        mesh.check_orientation();
         let mut edge_ids = HashMap::new();
-        let mut cell_edges = Vec::with_capacity(cells.len());
-        let mut faces: HashMap<[usize; 3], (usize, usize, usize)> = HashMap::new();
-        for (index, cell) in cells.iter().enumerate() {
-            let volume = signed_volume(cell.map(|v| vertices[v]));
-            assert!(volume > 0.0, "cell {index} has volume {volume}");
-            cell_edges.push(EDGE_VERTICES.map(|[a, b]| {
+        let mut open_facets: HashMap<[usize; 3], (usize, usize)> = HashMap::new();
+        for index in 0..mesh.cells.len() {
+            let cell = mesh.cells[index];
+            let mut edges = [NONE; 6];
+            for (id, [a, b]) in edges
+                .iter_mut()
+                .zip(EDGE_VERTICES)
+                .take(edge_count(dimension))
+            {
                 let edge = [cell[a].min(cell[b]), cell[a].max(cell[b])];
-                *edge_ids.entry(edge).or_insert_with(|| {
-                    edges.push(edge);
-                    edges.len() - 1
-                })
-            }));
-            for (local_face, face) in FACE_VERTICES.iter().enumerate() {
-                let mut key = face.map(|v| cell[v]);
-                key.sort_unstable();
-                faces.entry(key).or_insert((index, local_face, 0)).2 += 1;
-            }
-        }
-        let mut boundary_faces = Vec::new();
-        for (key, (cell, local_face, count)) in faces {
-            assert!(count <= 2, "face {key:?} is shared by {count} cells");
-            if count == 1 {
-                let boundary = classify(key);
-                assert!(boundary < boundary_names.len());
-                boundary_faces.push(BoundaryFace {
-                    cell,
-                    local_face,
-                    boundary: BoundaryId(boundary),
+                *id = *edge_ids.entry(edge).or_insert_with(|| {
+                    mesh.edges.push(edge);
+                    mesh.edges.len() - 1
                 });
             }
+            mesh.cell_edges.push(edges);
+            for facet in 0..=dimension {
+                let mut key = [NONE; 3];
+                for (k, &v) in key.iter_mut().zip(facet_vertices(dimension, facet)) {
+                    *k = cell[v];
+                }
+                key.sort_unstable();
+                let boundary = classify(&key[..dimension]);
+                match open_facets.remove(&key) {
+                    None => {
+                        open_facets.insert(key, (index, facet));
+                        // An interface belongs to the first of its cells.
+                        if let Some(boundary) = boundary {
+                            mesh.boundary_facets.push(BoundaryFacet {
+                                cell: index,
+                                facet,
+                                boundary: BoundaryId(boundary),
+                            });
+                        }
+                    }
+                    Some((other, other_facet)) => {
+                        assert!(
+                            mesh.neighbors[other][other_facet] == NONE,
+                            "facet {key:?} is shared by more than two cells"
+                        );
+                        mesh.neighbors[index][facet] = other;
+                        mesh.neighbors[other][other_facet] = index;
+                    }
+                }
+            }
         }
-        // Hash map iteration order is random; sorting keeps results reproducible.
-        boundary_faces.sort_unstable_by_key(|face| (face.cell, face.local_face));
-        Mesh {
-            vertices,
-            cells,
-            edges,
-            cell_edges,
-            boundary_faces,
-            boundary_names,
+        for key in open_facets.keys() {
+            assert!(
+                classify(&key[..dimension]).is_some(),
+                "outer facet {key:?} belongs to no boundary"
+            );
         }
+        let count = mesh.boundary_names.len();
+        assert!(mesh.boundary_facets.iter().all(|f| f.boundary.0 < count));
+        mesh
+    }
+
+    /// Divides the mesh into named domains, given by an index for each cell.
+    pub fn with_domains(mut self, names: Vec<String>, domains: &[usize]) -> Self {
+        assert_eq!(domains.len(), self.cells.len());
+        assert!(domains.iter().all(|&domain| domain < names.len()));
+        self.domains = domains.iter().map(|&domain| DomainId(domain)).collect();
+        self.domain_names = names;
+        self
+    }
+
+    fn check_orientation(&self) {
+        for cell in 0..self.cells.len() {
+            let measure = self.cell_measure(cell);
+            assert!(measure > 0.0, "cell {cell} has size {measure}");
+        }
+    }
+
+    pub fn dimension(&self) -> usize {
+        self.dimension
     }
 
     pub fn vertices(&self) -> &[Point] {
         &self.vertices
     }
 
-    pub fn cells(&self) -> &[[usize; 4]] {
-        &self.cells
+    pub fn cell_count(&self) -> usize {
+        self.cells.len()
+    }
+
+    pub fn cell_vertices(&self, cell: usize) -> &[usize] {
+        &self.cells[cell][..=self.dimension]
     }
 
     pub fn edges(&self) -> &[[usize; 2]] {
         &self.edges
     }
 
-    /// Edge indices of each cell, ordered like [`EDGE_VERTICES`].
-    pub fn cell_edges(&self) -> &[[usize; 6]] {
-        &self.cell_edges
+    /// Edge indices of a cell, ordered like [`EDGE_VERTICES`].
+    pub fn cell_edges(&self, cell: usize) -> &[usize] {
+        &self.cell_edges[cell][..edge_count(self.dimension)]
     }
 
-    pub fn boundary_faces(&self) -> &[BoundaryFace] {
-        &self.boundary_faces
+    /// The cell on the other side of a facet, or `None` at the outer boundary.
+    pub fn neighbor(&self, cell: usize, facet: usize) -> Option<usize> {
+        Some(self.neighbors[cell][facet]).filter(|&neighbor| neighbor != NONE)
+    }
+
+    pub fn boundary_facets(&self) -> &[BoundaryFacet] {
+        &self.boundary_facets
     }
 
     pub fn boundary_names(&self) -> &[String] {
@@ -138,119 +233,96 @@ impl Mesh {
             .map(BoundaryId)
     }
 
-    pub fn cell_points(&self, cell: usize) -> [Point; 4] {
-        self.cells[cell].map(|v| self.vertices[v])
+    pub fn domain_names(&self) -> &[String] {
+        &self.domain_names
     }
 
-    /// Total area of the faces of a boundary.
-    pub fn boundary_area(&self, boundary: BoundaryId) -> f64 {
-        self.boundary_faces
+    pub fn domain(&self, name: &str) -> Option<DomainId> {
+        self.domain_names
             .iter()
-            .filter(|face| face.boundary == boundary)
-            .map(|face| {
-                let points = self.cell_points(face.cell);
-                let [a, b, c] = FACE_VERTICES[face.local_face].map(|v| points[v]);
-                norm(cross(sub(b, a), sub(c, a))) / 2.0
-            })
+            .position(|other| other == name)
+            .map(DomainId)
+    }
+
+    pub fn cell_domain(&self, cell: usize) -> DomainId {
+        self.domains[cell]
+    }
+
+    /// The corners of a cell, completed to a tetrahedron by unit vectors along
+    /// the unused axes. Its orientation is that of the cell.
+    pub fn cell_points(&self, cell: usize) -> [Point; 4] {
+        let cell = self.cells[cell];
+        std::array::from_fn(|i| {
+            if i <= self.dimension {
+                self.vertices[cell[i]]
+            } else {
+                let mut axis = [0.0; 3];
+                axis[i - 1] = 1.0;
+                add(self.vertices[cell[0]], axis)
+            }
+        })
+    }
+
+    /// Length, area or volume of a cell.
+    pub fn cell_measure(&self, cell: usize) -> f64 {
+        let divisor = [1.0, 1.0, 2.0, 6.0][self.dimension];
+        6.0 * signed_volume(self.cell_points(cell)) / divisor
+    }
+
+    /// Outward unit normal of a facet and its area or length, which is 1 for points.
+    pub fn facet_normal(&self, cell: usize, facet: usize) -> (Point, f64) {
+        let points = self.cell_points(cell);
+        let vertices = facet_vertices(self.dimension, facet);
+        let (vector, factor) = match self.dimension {
+            1 => ([if facet == 0 { 1.0 } else { -1.0 }, 0.0, 0.0], 1.0),
+            2 => {
+                let [x, y, _] = sub(points[vertices[1]], points[vertices[0]]);
+                ([y, -x, 0.0], 1.0)
+            }
+            _ => {
+                let [a, b, c] = [0, 1, 2].map(|i| points[vertices[i]]);
+                (cross(sub(b, a), sub(c, a)), 0.5)
+            }
+        };
+        let length = norm(vector);
+        (scale(vector, 1.0 / length), factor * length)
+    }
+
+    /// Total area or length of a boundary.
+    pub fn boundary_measure(&self, boundary: BoundaryId) -> f64 {
+        self.boundary_facets
+            .iter()
+            .filter(|facet| facet.boundary == boundary)
+            .map(|facet| self.facet_normal(facet.cell, facet.facet).1)
             .sum()
     }
 
-    /// Moves every vertex that is not on the boundary.
+    /// Moves every vertex that is not on a boundary or interface.
     ///
     /// # Panics
     /// If the movement inverts a cell.
     pub fn move_interior_vertices(&mut self, movement: impl Fn(usize, Point) -> Point) {
-        let mut on_boundary = vec![false; self.vertices.len()];
-        for face in &self.boundary_faces {
-            for v in FACE_VERTICES[face.local_face] {
-                on_boundary[self.cells[face.cell][v]] = true;
+        let mut fixed = vec![false; self.vertices.len()];
+        for facet in &self.boundary_facets {
+            for &v in facet_vertices(self.dimension, facet.facet) {
+                fixed[self.cells[facet.cell][v]] = true;
             }
         }
         for (index, vertex) in self.vertices.iter_mut().enumerate() {
-            if !on_boundary[index] {
+            if !fixed[index] {
                 *vertex = movement(index, *vertex);
             }
         }
-        for cell in 0..self.cells.len() {
-            assert!(
-                signed_volume(self.cell_points(cell)) > 0.0,
-                "cell {cell} was inverted"
-            );
-        }
+        self.check_orientation();
     }
+}
+
+fn edge_count(dimension: usize) -> usize {
+    dimension * (dimension + 1) / 2
 }
 
 pub fn signed_volume([a, b, c, d]: [Point; 4]) -> f64 {
-    let [u, v, w] = [b, c, d].map(|p| [p[0] - a[0], p[1] - a[1], p[2] - a[2]]);
-    (u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0])
-        + u[2] * (v[0] * w[1] - v[1] * w[0]))
-        / 6.0
-}
-
-/// Meshes the box from the origin to `size` with `divisions` blocks per axis.
-///
-/// The boundaries are named `x_min`, `x_max`, `y_min`, `y_max`, `z_min` and `z_max`.
-///
-/// # Panics
-/// If a size is not positive and finite or a number of divisions is zero.
-pub fn box_mesh(size: [f64; 3], divisions: [usize; 3]) -> Mesh {
-    assert!(size.iter().all(|&s| s > 0.0 && s.is_finite()));
-    assert!(divisions.iter().all(|&n| n > 0));
-    let [nx, ny, nz] = divisions;
-    let vertex = |[i, j, k]: [usize; 3]| i + (nx + 1) * (j + (ny + 1) * k);
-    let grid_position = |v: usize| {
-        [
-            v % (nx + 1),
-            v / (nx + 1) % (ny + 1),
-            v / ((nx + 1) * (ny + 1)),
-        ]
-    };
-    let vertices = (0..(nx + 1) * (ny + 1) * (nz + 1))
-        .map(|v| {
-            let position = grid_position(v);
-            [0, 1, 2].map(|a| size[a] * position[a] as f64 / divisions[a] as f64)
-        })
-        .collect();
-
-    // Each block is split into six tetrahedra around its diagonal, one per order
-    // of walking along the axes. Neighboring blocks then agree on shared faces.
-    const WALKS: [([usize; 3], bool); 6] = [
-        ([0, 1, 2], true),
-        ([1, 2, 0], true),
-        ([2, 0, 1], true),
-        ([0, 2, 1], false),
-        ([1, 0, 2], false),
-        ([2, 1, 0], false),
-    ];
-    let mut cells = Vec::with_capacity(6 * nx * ny * nz);
-    for k in 0..nz {
-        for j in 0..ny {
-            for i in 0..nx {
-                for (walk, positive) in WALKS {
-                    let mut corner = [i, j, k];
-                    let mut cell = [vertex(corner); 4];
-                    for (step, axis) in walk.into_iter().enumerate() {
-                        corner[axis] += 1;
-                        cell[step + 1] = vertex(corner);
-                    }
-                    if !positive {
-                        cell.swap(1, 2);
-                    }
-                    cells.push(cell);
-                }
-            }
-        }
-    }
-    let names = ["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"];
-    Mesh::new(vertices, cells, names.map(String::from).to_vec(), |face| {
-        let positions = face.map(grid_position);
-        (0..6)
-            .find(|side| {
-                let (axis, end) = (side / 2, (side % 2) * divisions[side / 2]);
-                positions.iter().all(|p| p[axis] == end)
-            })
-            .expect("boundary faces of a box lie on one of its sides")
-    })
+    dot(sub(b, a), cross(sub(c, a), sub(d, a))) / 6.0
 }
 
 #[cfg(test)]
@@ -260,17 +332,15 @@ mod tests {
     #[test]
     fn box_has_expected_volume_and_topology() {
         let mesh = box_mesh([2.0, 3.0, 0.5], [3, 4, 2]);
-        let volume: f64 = (0..mesh.cells().len())
-            .map(|c| signed_volume(mesh.cell_points(c)))
-            .sum();
+        let volume: f64 = (0..mesh.cell_count()).map(|c| mesh.cell_measure(c)).sum();
         assert!((volume - 3.0).abs() < 1e-12);
-        assert_eq!(mesh.cells().len(), 6 * 24);
+        assert_eq!(mesh.cell_count(), 6 * 24);
         // Two triangles per block side on the surface.
-        assert_eq!(mesh.boundary_faces().len(), 2 * 2 * (12 + 6 + 8));
+        assert_eq!(mesh.boundary_facets().len(), 2 * 2 * (12 + 6 + 8));
         // Euler characteristic of a ball: V - E + F - C = 1.
-        let faces = (4 * mesh.cells().len() + mesh.boundary_faces().len()) / 2;
+        let faces = (4 * mesh.cell_count() + mesh.boundary_facets().len()) / 2;
         let euler = (mesh.vertices().len() + faces) as i64
-            - (mesh.edges().len() + mesh.cells().len()) as i64;
+            - (mesh.edges().len() + mesh.cell_count()) as i64;
         assert_eq!(euler, 1);
     }
 
@@ -279,13 +349,13 @@ mod tests {
         let mesh = box_mesh([1.0, 1.0, 1.0], [2, 2, 2]);
         let x_max = mesh.boundary("x_max").unwrap();
         let faces: Vec<_> = mesh
-            .boundary_faces()
+            .boundary_facets()
             .iter()
             .filter(|face| face.boundary == x_max)
             .collect();
         assert_eq!(faces.len(), 8);
         for face in faces {
-            for v in FACE_VERTICES[face.local_face] {
+            for v in FACE_VERTICES[face.facet] {
                 assert_eq!(mesh.cell_points(face.cell)[v][0], 1.0);
             }
         }

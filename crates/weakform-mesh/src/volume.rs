@@ -28,6 +28,15 @@ impl MeshOptions {
             max_angle: 0.4,
         }
     }
+
+    pub(crate) fn validate(&self) -> Result<(), MeshError> {
+        let valid = |x: f64| x > 0.0 && x.is_finite();
+        if valid(self.size) && valid(self.growth) && valid(self.max_angle) {
+            Ok(())
+        } else {
+            Err(MeshError::InvalidOptions)
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,10 +74,7 @@ impl std::error::Error for MeshError {}
 
 /// Meshes a solid with tetrahedra. Boundaries get the names of its faces.
 pub fn mesh_solid(solid: &Solid, options: &MeshOptions) -> Result<Mesh, MeshError> {
-    let valid = |x: f64| x > 0.0 && x.is_finite();
-    if !valid(options.size) || !valid(options.growth) || !valid(options.max_angle) {
-        return Err(MeshError::InvalidOptions);
-    }
+    options.validate()?;
     solid.validate().map_err(MeshError::InvalidSolid)?;
     let mut surface = SurfaceMesh::new(solid, options)?;
     let mut volume = embed(&mut surface)?;
@@ -93,7 +99,9 @@ pub fn mesh_solid(solid: &Solid, options: &MeshOptions) -> Result<Mesh, MeshErro
         return Err(MeshError::Inconsistent);
     }
     let names = solid.faces.iter().map(|face| face.name.clone()).collect();
-    Ok(Mesh::new(points, cells, names, |face| faces[&face]))
+    Ok(Mesh::new(points, cells, names, |face| {
+        faces.get(face).copied()
+    }))
 }
 
 /// Connects the vertices of the surface with tetrahedra, refining it until all

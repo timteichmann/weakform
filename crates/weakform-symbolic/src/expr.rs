@@ -23,6 +23,8 @@ pub(crate) enum Unary {
     Cos,
     Exp,
     Ln,
+    Abs,
+    Sign,
 }
 
 impl Unary {
@@ -32,6 +34,9 @@ impl Unary {
             Unary::Cos => x.cos(),
             Unary::Exp => x.exp(),
             Unary::Ln => x.ln(),
+            Unary::Abs => x.abs(),
+            Unary::Sign if x == 0.0 => 0.0,
+            Unary::Sign => x.signum(),
         }
     }
 }
@@ -75,6 +80,20 @@ impl Expr {
 
     pub fn ln(&self) -> Self {
         Expr::new(Node::Unary(Unary::Ln, self.clone()))
+    }
+
+    pub fn abs(&self) -> Self {
+        Expr::new(Node::Unary(Unary::Abs, self.clone()))
+    }
+
+    /// The larger of two expressions.
+    pub fn max(&self, other: &Expr) -> Self {
+        0.5 * (self + other + (self - other).abs())
+    }
+
+    /// The smaller of two expressions.
+    pub fn min(&self, other: &Expr) -> Self {
+        0.5 * (self + other - (self - other).abs())
     }
 
     pub fn sqrt(&self) -> Self {

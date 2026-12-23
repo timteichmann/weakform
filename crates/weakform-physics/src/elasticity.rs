@@ -1,8 +1,16 @@
-use weakform_fem::{Field, Problem, Region};
+use weakform_fem::{Coordinates, Field, Problem, Region};
 use weakform_symbolic::{Expr, sum};
 
-/// Components of the Cauchy stress tensor.
-pub type Stress = [[Expr; 3]; 3];
+use crate::operators::{Tensor, add_tensor_flux, gradient};
+
+/// What happens in directions that a one- or two-dimensional model leaves out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutOfPlane {
+    /// No strain, as in the middle of a long body.
+    Strain,
+    /// No stress, as in thin plates and bars.
+    Stress,
+}
 
 /// Isotropic linear elasticity at small strains.
 #[derive(Clone, Debug)]
@@ -11,6 +19,8 @@ pub struct Elasticity {
     pub poisson_ratio: Expr,
     /// Isotropic strain that causes no stress, such as [`thermal_strain`].
     pub free_strain: Expr,
+    /// Ignored in three-dimensional and axisymmetric problems.
+    pub out_of_plane: OutOfPlane,
 }
 
 /// The free strain of a material heated from `reference` to `temperature`.
@@ -19,20 +29,56 @@ pub fn thermal_strain(expansion: &Expr, temperature: &Expr, reference: &Expr) ->
 }
 
 impl Elasticity {
-    pub fn stress(&self, displacement: Field) -> Stress {
-        assert_eq!(displacement.components(), 3);
+    /// A material without free strain.
+    pub fn new(youngs_modulus: impl Into<Expr>, poisson_ratio: impl Into<Expr>) -> Self {
+        Elasticity {
+            youngs_modulus: youngs_modulus.into(),
+            poisson_ratio: poisson_ratio.into(),
+            free_strain: Expr::constant(0.0),
+            out_of_plane: OutOfPlane::Strain,
+        }
+    }
+
+    pub fn with_free_strain(mut self, free_strain: Expr) -> Self {
+        self.free_strain = free_strain;
+        self
+    }
+
+    pub fn with_out_of_plane(mut self, out_of_plane: OutOfPlane) -> Self {
+        self.out_of_plane = out_of_plane;
+        self
+    }
+
+    /// The stress tensor caused by a displacement field.
+    pub fn stress(&self, problem: &Problem, displacement: Field) -> Tensor {
         let (e, nu) = (&self.youngs_modulus, &self.poisson_ratio);
         let shear = e / (2.0 * (1.0 + nu));
         let lame = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
-        let bulk = e / (3.0 * (1.0 - 2.0 * nu));
-        let divergence = sum((0..3).map(|i| displacement.derivative(i, i)));
-        let pressure_part = lame * divergence - 3.0 * bulk * &self.free_strain;
+        // Stress that would suppress the free strain in all directions.
+        let suppressing = e / (1.0 - 2.0 * nu) * &self.free_strain;
+        let gradient = gradient(problem, displacement);
+        let mut strain: Tensor = std::array::from_fn(|i| {
+            std::array::from_fn(|j| 0.5 * (&gradient[i][j] + &gradient[j][i]))
+        });
+        let dimension = problem.dimension();
+        let missing = match (self.out_of_plane, problem.coordinates()) {
+            (OutOfPlane::Stress, Coordinates::Cartesian) => 3 - dimension,
+            _ => 0,
+        };
+        if missing > 0 {
+            // The strain for which the stress in the missing directions vanishes.
+            let inner = sum((0..dimension).map(|i| strain[i][i].clone()));
+            let free = (&suppressing - &lame * inner) / (missing as f64 * &lame + 2.0 * &shear);
+            for (i, row) in strain.iter_mut().enumerate().skip(dimension) {
+                row[i] = free.clone();
+            }
+        }
+        let volumetric = &lame * sum((0..3).map(|i| strain[i][i].clone())) - suppressing;
         std::array::from_fn(|i| {
             std::array::from_fn(|j| {
-                let deviation =
-                    &shear * (displacement.derivative(i, j) + displacement.derivative(j, i));
+                let deviation = 2.0 * &shear * &strain[i][j];
                 if i == j {
-                    deviation + &pressure_part
+                    deviation + &volumetric
                 } else {
                     deviation
                 }
@@ -42,37 +88,45 @@ impl Elasticity {
 }
 
 /// Adds the balance of internal forces for the given stress.
-pub fn add_elasticity(problem: &mut Problem, displacement: Field, stress: &Stress) {
-    for (i, row) in stress.iter().enumerate() {
-        for (j, component) in row.iter().enumerate() {
-            problem.add_term(
-                Region::Volume,
-                displacement.derivative_slot(i, j),
-                component.clone(),
-            );
-        }
-    }
+pub fn add_elasticity(problem: &mut Problem, region: Region, displacement: Field, stress: &Tensor) {
+    add_tensor_flux(problem, region, displacement, stress);
 }
 
-/// Adds a force per unit volume.
-pub fn add_body_force(problem: &mut Problem, displacement: Field, force: &[Expr; 3]) {
-    add_traction(problem, displacement, Region::Volume, force);
-}
-
-/// Adds a force per unit area of `region`.
-pub fn add_traction(
-    problem: &mut Problem,
-    displacement: Field,
-    region: Region,
-    traction: &[Expr; 3],
-) {
-    for (i, component) in traction.iter().enumerate() {
+/// Adds a force per unit volume, or per unit area of a boundary.
+pub fn add_force(problem: &mut Problem, region: Region, displacement: Field, force: &[Expr]) {
+    assert_eq!(force.len(), displacement.components());
+    for (i, component) in force.iter().enumerate() {
         problem.add_term(region, displacement.value_slot(i), -component);
     }
 }
 
+/// Adds inertia, which turns the balance of forces into an equation of motion.
+///
+/// `velocity` must be a further vector field with the same element. It becomes
+/// the time derivative of the displacement.
+pub fn add_inertia(
+    problem: &mut Problem,
+    region: Region,
+    displacement: Field,
+    velocity: Field,
+    density: &Expr,
+) {
+    for i in 0..displacement.components() {
+        problem.add_term(
+            region,
+            displacement.value_slot(i),
+            density * velocity.rate(i),
+        );
+        problem.add_term(
+            region,
+            velocity.value_slot(i),
+            density * (velocity.value(i) - displacement.rate(i)),
+        );
+    }
+}
+
 /// The von Mises equivalent stress.
-pub fn von_mises(stress: &Stress) -> Expr {
+pub fn von_mises(stress: &Tensor) -> Expr {
     let normal =
         sum([(0, 1), (1, 2), (2, 0)].map(|(i, j)| (&stress[i][i] - &stress[j][j]).pow(2.0)));
     let shear = sum([(0, 1), (1, 2), (2, 0)].map(|(i, j)| stress[i][j].pow(2.0)));

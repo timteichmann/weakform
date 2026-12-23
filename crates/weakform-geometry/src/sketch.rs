@@ -1,0 +1,141 @@
+use crate::vector::{Point, norm, sub};
+use crate::{Curve, Edge, EdgeUse, Face, Frame, Solid, Surface};
+
+/// A drawing in the xy plane that divides a region into named domains.
+///
+/// Domains that touch must share the edges between them. Edges carry the names
+/// of boundaries and interfaces; several edges may have the same name.
+#[derive(Clone, Debug, Default)]
+pub struct Sketch {
+    geometry: Solid,
+    edge_names: Vec<String>,
+}
+
+impl Sketch {
+    /// Adds a point and returns its index.
+    pub fn point(&mut self, x: f64, y: f64) -> usize {
+        self.geometry.vertices.push([x, y, 0.0]);
+        self.geometry.vertices.len() - 1
+    }
+
+    fn edge(&mut self, name: &str, curve: Curve, vertices: [usize; 2]) -> usize {
+        self.geometry.edges.push(Edge {
+            curve,
+            vertices,
+            mesh_size: None,
+        });
+        self.edge_names.push(name.to_owned());
+        self.edge_names.len() - 1
+    }
+
+    /// Connects two points by a straight line and returns the index of the edge.
+    pub fn line(&mut self, name: &str, start: usize, end: usize) -> usize {
+        let [a, b] = [start, end].map(|v| self.geometry.vertices[v]);
+        self.edge(name, Curve::Line { start: a, end: b }, [start, end])
+    }
+
+    /// Connects two points counterclockwise around a center.
+    ///
+    /// # Panics
+    /// If the points have different distances from the center.
+    pub fn arc(&mut self, name: &str, center: [f64; 2], start: usize, end: usize) -> usize {
+        let center: Point = [center[0], center[1], 0.0];
+        let [a, b] = [start, end].map(|v| sub(self.geometry.vertices[v], center));
+        let radius = norm(a);
+        assert!(
+            (norm(b) - radius).abs() < 1e-9 * radius,
+            "the points are not on a circle around the center"
+        );
+        let [from, to] = [a, b].map(|p| p[1].atan2(p[0]));
+        let sweep = (to - from).rem_euclid(std::f64::consts::TAU);
+        let curve = Curve::Arc {
+            center,
+            x: [radius, 0.0, 0.0],
+            y: [0.0, radius, 0.0],
+            start_angle: from,
+            sweep: if start == end {
+                std::f64::consts::TAU
+            } else {
+                sweep
+            },
+        };
+        self.edge(name, curve, [start, end])
+    }
+
+    /// Adds a full circle and returns the index of its only edge.
+    pub fn circle(&mut self, name: &str, center: [f64; 2], radius: f64) -> usize {
+        let start = self.point(center[0] + radius, center[1]);
+        self.arc(name, center, start, start)
+    }
+
+    /// Adds a closed polygon and returns its edges. Side `i` starts at point `i`.
+    pub fn polygon(&mut self, points: &[[f64; 2]], names: &[&str]) -> Vec<usize> {
+        assert_eq!(points.len(), names.len());
+        let indices: Vec<usize> = points.iter().map(|&[x, y]| self.point(x, y)).collect();
+        (0..points.len())
+            .map(|i| self.line(names[i], indices[i], indices[(i + 1) % points.len()]))
+            .collect()
+    }
+
+    /// Asks for smaller mesh edges along an edge.
+    pub fn refine(&mut self, edge: usize, mesh_size: f64) {
+        self.geometry.edges[edge].mesh_size = Some(mesh_size);
+    }
+
+    /// Adds a domain enclosed by loops of consecutive edges in any direction.
+    ///
+    /// All loops but one describe holes.
+    ///
+    /// # Panics
+    /// If the edges of a loop are not connected.
+    pub fn domain(&mut self, name: &str, loops: &[&[usize]]) {
+        let loops = loops.iter().map(|edges| self.orient(edges)).collect();
+        self.geometry.faces.push(Face {
+            name: name.to_owned(),
+            surface: Surface::Plane(Frame {
+                origin: [0.0; 3],
+                x: [1.0, 0.0, 0.0],
+                y: [0.0, 1.0, 0.0],
+                z: [0.0, 0.0, 1.0],
+            }),
+            loops,
+        });
+    }
+
+    fn orient(&self, edges: &[usize]) -> Vec<EdgeUse> {
+        let ends = |edge: usize| self.geometry.edges[edge].vertices;
+        [false, true]
+            .into_iter()
+            .find_map(|first_reversed| {
+                let start = ends(edges[0])[usize::from(first_reversed)];
+                let mut position = start;
+                let mut path = Vec::with_capacity(edges.len());
+                for (index, &edge) in edges.iter().enumerate() {
+                    let [a, b] = ends(edge);
+                    let reversed = if index == 0 {
+                        first_reversed
+                    } else {
+                        a != position
+                    };
+                    let (from, to) = if reversed { (b, a) } else { (a, b) };
+                    if from != position {
+                        return None;
+                    }
+                    position = to;
+                    path.push(EdgeUse { edge, reversed });
+                }
+                (position == start).then_some(path)
+            })
+            .expect("the edges of a loop must be connected in the given order")
+    }
+
+    /// The domains as faces, with their edges and vertices.
+    pub fn geometry(&self) -> &Solid {
+        &self.geometry
+    }
+
+    /// The name of each edge.
+    pub fn edge_names(&self) -> &[String] {
+        &self.edge_names
+    }
+}

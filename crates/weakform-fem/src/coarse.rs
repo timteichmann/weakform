@@ -3,7 +3,8 @@
 use weakform_linalg::Aggregate;
 use weakform_mesh::Point;
 
-use crate::{Order, Problem};
+use crate::Problem;
+use crate::basis::Element;
 
 const NODES_PER_PART: usize = 50;
 /// Bounds the size of the coarse system, which is solved densely.
@@ -15,10 +16,19 @@ impl Problem {
     /// These are constants and, for vector fields, also rigid rotations, which
     /// cost no elastic energy. `scale` is the scaling applied to the unknowns.
     pub(crate) fn aggregates(&self, fixed: &[bool], scale: &[f64]) -> Vec<Aggregate> {
-        let mode_count = |components| if components == 3 { 6 } else { components };
-        let modes_per_part: usize = self.fields().iter().map(|f| mode_count(f.components)).sum();
-        let positions: Vec<Point> = (0..self.node_count(Order::Quadratic))
-            .map(|node| self.node_position(node))
+        // Vectors with one component per dimension also get rotations.
+        let axes: &[usize] = match self.dimension() {
+            1 => &[],
+            2 => &[2],
+            _ => &[0, 1, 2],
+        };
+        let mode_count = |components: usize| {
+            let is_vector = components == self.dimension();
+            components + if is_vector { axes.len() } else { 0 }
+        };
+        let modes_per_part: usize = self.fields.iter().map(|f| mode_count(f.components)).sum();
+        let positions: Vec<Point> = (0..Element::Quadratic.node_count(&self.mesh))
+            .map(|node| Element::Quadratic.node_position(&self.mesh, node))
             .collect();
         let count = (positions.len() / NODES_PER_PART)
             .min(MAX_COARSE_SIZE / modes_per_part)
@@ -32,12 +42,16 @@ impl Problem {
             let center: Point = std::array::from_fn(|axis| {
                 part.iter().map(|&n| positions[n][axis]).sum::<f64>() / part.len() as f64
             });
-            for field in self.fields() {
+            for field in &self.fields {
+                assert!(field.element.is_nodal());
                 let mut aggregate = Aggregate {
                     dofs: Vec::new(),
                     modes: vec![Vec::new(); mode_count(field.components)],
                 };
-                for &node in part.iter().filter(|&&n| n < self.node_count(field.order)) {
+                for &node in part
+                    .iter()
+                    .filter(|&&n| n < field.element.node_count(&self.mesh))
+                {
                     let arm: Point = std::array::from_fn(|a| positions[node][a] - center[a]);
                     for component in 0..field.components {
                         let dof = field.offset + node * field.components + component;
@@ -50,7 +64,7 @@ impl Problem {
                                 if index == component { 1.0 } else { 0.0 }
                             } else {
                                 // Rotation about an axis: the cross product with the arm.
-                                let axis = index - field.components;
+                                let axis = axes[index - field.components];
                                 match (component + 3 - axis) % 3 {
                                     1 => -arm[(axis + 2) % 3],
                                     2 => arm[(axis + 1) % 3],

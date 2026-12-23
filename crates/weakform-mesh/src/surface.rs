@@ -121,7 +121,8 @@ impl SurfaceMesh {
             }
         }
         for (edge, &limit) in solid.edges.iter().zip(&limits) {
-            mesh.add_edge(edge.curve, edge.vertices, options.size.min(limit));
+            let size = edge.mesh_size.unwrap_or(f64::INFINITY).min(options.size);
+            mesh.add_edge(edge.curve, edge.vertices, size.min(limit));
         }
         mesh.grade_edges();
         mesh.minimum_length = 1e-3
@@ -144,6 +145,52 @@ impl SurfaceMesh {
         self.edges
             .iter()
             .flat_map(|edge| edge.vertices.windows(2).map(|pair| (pair[0], pair[1])))
+    }
+
+    /// Pairs of consecutive vertices along all edges together with the edge.
+    pub fn edge_segments(&self) -> impl Iterator<Item = (usize, [usize; 2])> + '_ {
+        self.edges.iter().enumerate().flat_map(|(index, edge)| {
+            edge.vertices
+                .windows(2)
+                .map(move |pair| (index, [pair[0], pair[1]]))
+        })
+    }
+
+    /// Divides segments that keep badly shaped triangles from being refined.
+    ///
+    /// The number of rounds is limited because sharp corners stay sharp.
+    pub fn improve_boundary_triangles(&mut self) -> Result<(), MeshError> {
+        for _ in 0..8 {
+            let mut segments = HashSet::new();
+            for face in &self.faces {
+                for (_, vertices) in face.inside_triangles() {
+                    let corners = vertices.map(|v| face.triangulation.point(v));
+                    let center = circumcenter(corners);
+                    let shortest = (0..3)
+                        .map(|i| distance2(corners[i], corners[(i + 1) % 3]))
+                        .fold(f64::INFINITY, f64::min);
+                    if distance2(center, corners[0]) > 1.3 * shortest
+                        && let Some((edge, segment)) = face.encroached_segment(center)
+                    {
+                        let ends =
+                            [0, 1].map(|i| self.points[self.edges[edge].vertices[segment + i]]);
+                        // Segments much shorter than the triangle are not the cause.
+                        if distance(ends[0], ends[1]) > shortest {
+                            segments.insert((edge, segment));
+                        }
+                    }
+                }
+            }
+            if segments.is_empty() {
+                break;
+            }
+            self.split_segments(segments.into_iter().collect())?;
+            self.recover_segments()?;
+            for face in 0..self.faces.len() {
+                self.refine_face(face);
+            }
+        }
+        Ok(())
     }
 
     fn add_edge(&mut self, curve: Curve, [start, end]: [usize; 2], size: f64) {

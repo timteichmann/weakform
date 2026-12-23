@@ -1,6 +1,6 @@
 //! Verification on meshes of imported parts.
 
-use weakform_fem::{Order, Problem, Region, SolveOptions};
+use weakform_fem::{Element, Problem, Region, SolveOptions};
 use weakform_mesh::{Mesh, MeshOptions, mesh_solid};
 use weakform_physics::*;
 use weakform_step::read_step;
@@ -18,8 +18,8 @@ fn mesh(text: &str, size: f64) -> Mesh {
 fn pipe_errors(size: f64) -> [f64; 2] {
     let (k, inner, outer) = (15.0, 400.0, 300.0);
     let mut problem = Problem::new(mesh(PIPE, size));
-    let t = problem.add_field("temperature", 1, Order::Quadratic);
-    add_heat_conduction(&mut problem, t, &k.into());
+    let t = problem.add_field("temperature", 1, Element::Quadratic);
+    add_heat_conduction(&mut problem, Region::Volume, t, &k.into());
     let outside = problem.mesh().boundary("face_1").unwrap();
     let inside = problem.mesh().boundary("face_2").unwrap();
     problem.constrain(t, 0, outside, outer);
@@ -62,14 +62,9 @@ fn heat_flow_through_pipe_converges() {
 #[test]
 fn bracket_passes_patch_test() {
     let mut problem = Problem::new(mesh(BRACKET, 0.015));
-    let u = problem.add_field("displacement", 3, Order::Quadratic);
-    let stress = Elasticity {
-        youngs_modulus: 2e11.into(),
-        poisson_ratio: 0.3.into(),
-        free_strain: 0.0.into(),
-    }
-    .stress(u);
-    add_elasticity(&mut problem, u, &stress);
+    let u = problem.add_field("displacement", 3, Element::Quadratic);
+    let stress = Elasticity::new(2e11, 0.3).stress(&problem, u);
+    add_elasticity(&mut problem, Region::Volume, u, &stress);
     let [x, y, z] = [0, 1, 2].map(Expr::coordinate);
     let exact = [
         1e-3 * &x + 2e-4 * &y,

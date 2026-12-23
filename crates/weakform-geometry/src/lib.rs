@@ -1,6 +1,9 @@
 //! Solids described by their bounding faces, edges and vertices.
 
+mod sketch;
 pub mod vector;
+
+pub use sketch::Sketch;
 
 use vector::{Point, add, cross, dot, norm, scale, sub, unit};
 
@@ -202,6 +205,8 @@ pub struct Edge {
     pub curve: Curve,
     /// Indices of the start and end vertex; equal for closed edges.
     pub vertices: [usize; 2],
+    /// Length of mesh edges here if it is smaller than elsewhere.
+    pub mesh_size: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -312,6 +317,7 @@ mod tests {
             edges: vec![Edge {
                 curve: circle,
                 vertices: [0, 0],
+                mesh_size: None,
             }],
             faces: Vec::new(),
         };

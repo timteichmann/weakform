@@ -1,10 +1,30 @@
-use weakform_linalg::{GmresOptions, Ilu0, TwoLevel, gmres, norm};
+use weakform_linalg::{
+    CsrMatrix, GmresOptions, Ilu0, Preconditioner, SparseLu, TwoLevel, gmres, norm,
+};
 
-use crate::problem::Residual;
-use crate::{Error, Problem, State};
+use crate::assembly::{Kernel, Residual};
+use crate::{Error, Problem, Region, State};
 
 /// Residuals below this fraction of the terms that cancel in them are rounding errors.
 const ROUNDING: f64 = 1e-13;
+/// Steps below this fraction of the solution do not change it any more.
+const NEGLIGIBLE_STEP: f64 = 1e-12;
+/// Three-dimensional problems above this size are solved iteratively if possible.
+const DIRECT_LIMIT: usize = 60_000;
+/// Smallest fraction of a Newton step that is taken.
+const SMALLEST_DAMPING: f64 = 1.0 / 64.0;
+
+/// Method for the linear systems.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinearSolver {
+    /// Chooses by the size and structure of the problem.
+    Automatic,
+    /// Sparse LU factorization. Robust, but demanding for large volumes.
+    Direct,
+    /// Preconditioned GMRES. Suited for large volumes, but not for problems
+    /// with zeros on the diagonal such as incompressible flow.
+    Iterative,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct SolveOptions {
@@ -12,6 +32,7 @@ pub struct SolveOptions {
     /// contributions that cancel in it.
     pub tolerance: f64,
     pub max_iterations: usize,
+    pub linear_solver: LinearSolver,
     pub linear: GmresOptions,
 }
 
@@ -20,6 +41,7 @@ impl Default for SolveOptions {
         SolveOptions {
             tolerance: 1e-9,
             max_iterations: 25,
+            linear_solver: LinearSolver::Automatic,
             linear: GmresOptions::default(),
         }
     }
@@ -34,35 +56,90 @@ pub struct SolveReport {
     pub residual: f64,
 }
 
+/// The compiled equations of a problem with storage for their Jacobian.
+pub(crate) struct System {
+    residual_kernels: Vec<Kernel>,
+    kernels: Vec<Kernel>,
+    matrix: CsrMatrix,
+}
+
+/// Expresses the rates of a time step as `factor * values + history`.
+pub(crate) struct RateFormula {
+    pub factor: f64,
+    pub history: Vec<f64>,
+}
+
+impl RateFormula {
+    fn update(&self, state: &mut State) {
+        for ((rate, value), history) in state.rates.iter_mut().zip(&state.values).zip(&self.history)
+        {
+            *rate = self.factor * value + history;
+        }
+    }
+}
+
+impl System {
+    pub fn new(problem: &Problem) -> Result<Self, Error> {
+        let kernels = problem.compile_kernels(true)?;
+        Ok(System {
+            residual_kernels: problem.compile_kernels(false)?,
+            matrix: problem.create_matrix(&kernels),
+            kernels,
+        })
+    }
+}
+
 impl Problem {
     /// Solves the coupled stationary system with Newton's method, starting from `state`.
+    ///
+    /// Time derivatives are taken to be zero.
     pub fn solve(&self, state: &mut State, options: &SolveOptions) -> Result<SolveReport, Error> {
-        assert_eq!(state.0.len(), self.dof_count());
-        let fixed = self.apply_constraints(state)?;
-        let residual_kernels = self.compile_kernels(false)?;
-        let kernels = self.compile_kernels(true)?;
-        let mut matrix = self.create_matrix(&kernels);
+        assert_eq!(state.values.len(), self.dof_count());
+        let mut system = System::new(self)?;
+        let rates = RateFormula {
+            factor: 0.0,
+            history: vec![0.0; self.dof_count()],
+        };
+        self.newton(&mut system, state, &rates, options)
+    }
+
+    fn residual(&self, system: &System, state: &State, factor: f64, fixed: &[bool]) -> Residual {
+        let mut residual = self.assemble(&system.residual_kernels, state, factor, None);
+        for (dof, &fixed) in fixed.iter().enumerate() {
+            if fixed {
+                residual.values[dof] = 0.0;
+                residual.magnitudes[dof] = 0.0;
+            }
+        }
+        residual
+    }
+
+    pub(crate) fn newton(
+        &self,
+        system: &mut System,
+        state: &mut State,
+        rates: &RateFormula,
+        options: &SolveOptions,
+    ) -> Result<SolveReport, Error> {
+        let mut fixed = self.apply_constraints(state)?;
+        rates.update(state);
         let mut linear_iterations = 0;
         // Size of the terms `J x` before they cancel, from the previous iteration.
         // Contributions can cancel almost completely, for example in stress-free
         // thermal expansion, which leaves only rounding errors to compare with.
         let mut cancelling = vec![0.0; self.dof_count()];
         // Largest contributions to each field in any iteration so far.
-        let mut peaks = vec![0.0; self.fields().len()];
+        let mut peaks = vec![0.0; self.fields.len()];
+        let mut residual = self.residual(system, state, rates.factor, &fixed);
+        // Relative size of the last step if its linear system was solved accurately.
+        let mut last_step = f64::INFINITY;
         for iteration in 0.. {
-            let mut residual = self.assemble(&residual_kernels, state, None);
-            for (dof, &fixed) in fixed.iter().enumerate() {
-                if fixed {
-                    residual.values[dof] = 0.0;
-                    residual.magnitudes[dof] = 0.0;
-                }
-            }
             let (field, size) = self.worst_field(&residual, &cancelling, &mut peaks);
-            if size <= options.tolerance {
+            if size <= options.tolerance || last_step <= NEGLIGIBLE_STEP {
                 return Ok(SolveReport {
                     newton_iterations: iteration,
                     linear_iterations,
-                    residual: size,
+                    residual: size.min(last_step),
                 });
             }
             if iteration >= options.max_iterations || !size.is_finite() {
@@ -73,44 +150,102 @@ impl Problem {
                 });
             }
 
+            let matrix = &mut system.matrix;
             matrix.set_zero();
-            self.assemble(&kernels, state, Some(&mut matrix));
+            self.assemble(&system.kernels, state, rates.factor, Some(matrix));
             for (row, size) in cancelling.iter_mut().enumerate() {
                 let (columns, values) = matrix.row(row);
+                if values.iter().all(|&value| value == 0.0) {
+                    // No equation refers to this unknown, for instance because
+                    // its field exists only in another domain.
+                    fixed[row] = true;
+                }
                 *size = columns
                     .iter()
                     .zip(values)
-                    .map(|(&column, value)| (value * state.0[column as usize]).abs())
+                    .map(|(&column, value)| (value * state.values[column as usize]).abs())
                     .sum();
             }
-            eliminate(&mut matrix, &fixed);
+            eliminate(matrix, &fixed);
             // Fields may differ by many orders of magnitude. Scaling the diagonal
             // to one makes their residuals comparable.
-            let scale: Vec<f64> = (0..matrix.size())
-                .map(|row| match matrix.get(row, row).abs() {
-                    0.0 => 1.0,
-                    diagonal => diagonal.sqrt().recip(),
-                })
-                .collect();
+            let scale = scaling(matrix);
             matrix.scale_symmetrically(&scale);
-            let rhs: Vec<f64> = residual
-                .values
-                .iter()
-                .zip(&scale)
-                .map(|(r, s)| -r * s)
-                .collect();
-            let smoother = Ilu0::new(&matrix).map_err(Error::Factorization)?;
-            let preconditioner = TwoLevel::new(&matrix, smoother, self.aggregates(&fixed, &scale));
+            let scaled = |residual: &Residual| -> Vec<f64> {
+                let pairs = residual.values.iter().zip(&scale);
+                pairs.map(|(r, s)| -r * s).collect()
+            };
+            let rhs = scaled(&residual);
             let mut step = vec![0.0; rhs.len()];
-            // An inaccurate step is corrected by the next Newton iteration, so the
-            // linear solver does not have to converge fully.
-            let outcome = gmres(&matrix, &preconditioner, &rhs, &mut step, &options.linear);
-            linear_iterations += outcome.iterations;
-            for ((value, step), scale) in state.0.iter_mut().zip(&step).zip(&scale) {
-                *value += step * scale;
+            let matrix = &system.matrix;
+            let old = state.values.clone();
+            // Size of the solution in the same scaling as the step.
+            let position = old.iter().zip(&scale).map(|(x, s)| (x / s).powi(2));
+            let position = position.sum::<f64>().sqrt();
+            let mut damping = 1.0;
+            if self.is_direct(matrix, options.linear_solver) {
+                let factors = SparseLu::new(matrix);
+                // Iterations correct for rounding errors and replaced pivots.
+                let linear = GmresOptions {
+                    max_iterations: 60,
+                    restart: 30,
+                    ..options.linear
+                };
+                let outcome = gmres(matrix, &factors, &rhs, &mut step, &linear);
+                linear_iterations += outcome.iterations;
+                if outcome.relative_residual.is_nan() || outcome.relative_residual > 1e-2 {
+                    return Err(Error::Singular);
+                }
+                last_step = relative_step(&step, position, outcome.converged);
+                loop {
+                    advance(state, &old, &step, &scale, damping);
+                    rates.update(state);
+                    residual = self.residual(system, state, rates.factor, &fixed);
+                    // The next step with the same Jacobian shows whether this one
+                    // comes closer to the solution, independent of any scaling.
+                    let mut next = scaled(&residual);
+                    factors.apply(&mut next);
+                    let (next, current) = (norm(&next), norm(&step));
+                    let is_negligible = current <= 1e-8 * position;
+                    if is_negligible || next <= (1.0 - damping / 4.0) * current {
+                        break;
+                    }
+                    damping /= 2.0;
+                    if damping < SMALLEST_DAMPING {
+                        break;
+                    }
+                }
+            } else {
+                let smoother = Ilu0::new(matrix).map_err(Error::Factorization)?;
+                let aggregates = self.aggregates(&fixed, &scale);
+                let preconditioner = TwoLevel::new(matrix, smoother, aggregates);
+                // An inaccurate step is corrected by the next Newton iteration, so
+                // the linear solver does not have to converge fully.
+                let outcome = gmres(matrix, &preconditioner, &rhs, &mut step, &options.linear);
+                linear_iterations += outcome.iterations;
+                if outcome.relative_residual.is_nan() || outcome.relative_residual > 0.9 {
+                    return Err(Error::Singular);
+                }
+                last_step = relative_step(&step, position, outcome.converged);
+                advance(state, &old, &step, &scale, 1.0);
+                rates.update(state);
+                residual = self.residual(system, state, rates.factor, &fixed);
             }
         }
         unreachable!("the iteration only ends by returning")
+    }
+
+    fn is_direct(&self, matrix: &CsrMatrix, solver: LinearSolver) -> bool {
+        match solver {
+            LinearSolver::Direct => true,
+            LinearSolver::Iterative => false,
+            LinearSolver::Automatic => {
+                let is_simple = self.fields.iter().all(|f| f.element.is_nodal())
+                    && self.terms.iter().all(|t| t.region != Region::InnerFacets)
+                    && (0..matrix.size()).all(|row| matrix.get(row, row) != 0.0);
+                self.dimension() < 3 || matrix.size() < DIRECT_LIMIT || !is_simple
+            }
+        }
     }
 
     /// Name and relative residual of the field that is furthest from convergence.
@@ -121,7 +256,7 @@ impl Problem {
         peaks: &mut [f64],
     ) -> (String, f64) {
         let mut worst = (String::new(), 0.0);
-        for (field, peak) in self.fields().iter().zip(peaks) {
+        for (field, peak) in self.fields.iter().zip(peaks) {
             let range = self.dof_range(field);
             let value = norm(&residual.values[range.clone()]);
             let magnitude = norm(&residual.magnitudes[range.clone()]);
@@ -142,10 +277,51 @@ impl Problem {
     }
 }
 
+/// Size of a step relative to the solution, or infinity if it is not reliable.
+fn relative_step(step: &[f64], position: f64, converged: bool) -> f64 {
+    if converged && position > 0.0 {
+        norm(step) / position
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// Moves the state from `old` by a fraction of a scaled step.
+fn advance(state: &mut State, old: &[f64], step: &[f64], scale: &[f64], damping: f64) {
+    for (i, value) in state.values.iter_mut().enumerate() {
+        *value = old[i] + damping * step[i] * scale[i];
+    }
+}
+
+/// Factors that bring the diagonal to one.
+///
+/// Rows without a diagonal entry, such as those of a pressure, are scaled by
+/// their largest entry after the scaling of the columns.
+fn scaling(matrix: &CsrMatrix) -> Vec<f64> {
+    let diagonal: Vec<f64> = (0..matrix.size())
+        .map(|row| matrix.get(row, row).abs())
+        .collect();
+    (0..matrix.size())
+        .map(|row| {
+            if diagonal[row] > 0.0 {
+                return diagonal[row].sqrt().recip();
+            }
+            let (columns, values) = matrix.row(row);
+            let largest = columns
+                .iter()
+                .zip(values)
+                .filter(|(column, _)| diagonal[**column as usize] > 0.0)
+                .map(|(&column, value)| value.abs() / diagonal[column as usize].sqrt())
+                .fold(0.0, f64::max);
+            if largest > 0.0 { largest.recip() } else { 1.0 }
+        })
+        .collect()
+}
+
 /// Replaces the rows and columns of fixed unknowns by those of the identity.
 ///
 /// Dropping the columns is valid because fixed unknowns do not change in a step.
-fn eliminate(matrix: &mut weakform_linalg::CsrMatrix, fixed: &[bool]) {
+fn eliminate(matrix: &mut CsrMatrix, fixed: &[bool]) {
     for row in 0..matrix.size() {
         let (columns, values) = matrix.row_mut(row);
         for (&column, value) in columns.iter().zip(values) {

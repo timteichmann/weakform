@@ -8,7 +8,8 @@ mod ilu;
 mod ordering;
 mod two_level;
 
-pub use csr::CsrMatrix;
+pub use csr::{CsrMatrix, RowBlock};
+pub use dense::thread_count;
 pub use direct::SparseLu;
 pub use gmres::{GmresOptions, GmresOutcome, gmres};
 pub use ilu::{Ilu0, ZeroPivot};

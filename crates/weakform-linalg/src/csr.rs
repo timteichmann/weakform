@@ -1,3 +1,7 @@
+use std::ops::Range;
+
+use crate::dense::thread_count;
+
 /// A square sparse matrix in compressed row format with a fixed pattern.
 ///
 /// Column indices are sorted within each row.
@@ -6,6 +10,38 @@ pub struct CsrMatrix {
     row_starts: Vec<usize>,
     columns: Vec<u32>,
     values: Vec<f64>,
+}
+
+/// Products with matrices with fewer entries than this use a single thread.
+const PARALLEL_ENTRIES: usize = 500_000;
+
+/// Mutable access to consecutive rows of a matrix.
+pub struct RowBlock<'a> {
+    rows: Range<usize>,
+    row_starts: &'a [usize],
+    columns: &'a [u32],
+    values: &'a mut [f64],
+}
+
+impl RowBlock<'_> {
+    pub fn rows(&self) -> Range<usize> {
+        self.rows.clone()
+    }
+
+    /// Adds values to entries of a row, which must all be part of the pattern.
+    pub fn add(&mut self, row: usize, columns: &[usize], values: &[f64]) {
+        let start = self.row_starts[row];
+        let row_columns = &self.columns[start..self.row_starts[row + 1]];
+        let offset = start - self.row_starts[self.rows.start];
+        for (&column, value) in columns.iter().zip(values) {
+            if *value != 0.0 {
+                let position = row_columns
+                    .binary_search(&(column as u32))
+                    .expect("entry is not part of the sparsity pattern");
+                self.values[offset + position] += value;
+            }
+        }
+    }
 }
 
 impl CsrMatrix {
@@ -86,14 +122,49 @@ impl CsrMatrix {
     pub fn multiply(&self, x: &[f64], result: &mut [f64]) {
         assert_eq!(x.len(), self.size());
         assert_eq!(result.len(), self.size());
-        for (row, result) in result.iter_mut().enumerate() {
-            let (columns, values) = self.row(row);
-            *result = columns
-                .iter()
-                .zip(values)
-                .map(|(&column, value)| value * x[column as usize])
-                .sum();
+        let compute = |first: usize, result: &mut [f64]| {
+            for (offset, result) in result.iter_mut().enumerate() {
+                let (columns, values) = self.row(first + offset);
+                *result = columns
+                    .iter()
+                    .zip(values)
+                    .map(|(&column, value)| value * x[column as usize])
+                    .sum();
+            }
+        };
+        let threads = thread_count();
+        if threads == 1 || self.entry_count() < PARALLEL_ENTRIES {
+            compute(0, result);
+            return;
         }
+        let rows = self.size().div_ceil(threads);
+        std::thread::scope(|scope| {
+            for (index, chunk) in result.chunks_mut(rows).enumerate() {
+                let compute = &compute;
+                scope.spawn(move || compute(index * rows, chunk));
+            }
+        });
+    }
+
+    /// Splits the matrix into blocks of rows that can be modified independently.
+    pub fn row_blocks(&mut self, count: usize) -> Vec<RowBlock<'_>> {
+        let size = self.size();
+        let rows = size.div_ceil(count.max(1)).max(1);
+        let mut rest = self.values.as_mut_slice();
+        let mut blocks = Vec::new();
+        for first in (0..size).step_by(rows) {
+            let end = (first + rows).min(size);
+            let length = self.row_starts[end] - self.row_starts[first];
+            let (values, others) = rest.split_at_mut(length);
+            rest = others;
+            blocks.push(RowBlock {
+                rows: first..end,
+                row_starts: &self.row_starts,
+                columns: &self.columns,
+                values,
+            });
+        }
+        blocks
     }
 
     /// Replaces the matrix `A` by `D A D` with the diagonal matrix `D`.

@@ -4,6 +4,7 @@
 //! form. All fields are solved together, with a Jacobian derived automatically
 //! from the terms, so couplings are always treated exactly.
 
+mod assembly;
 mod basis;
 mod coarse;
 mod error;
@@ -11,9 +12,11 @@ mod output;
 mod problem;
 mod quadrature;
 mod solve;
+mod transient;
 
-pub use basis::Order;
+pub use basis::Element;
 pub use error::Error;
 pub use output::{Output, write_mesh_vtu, write_vtu};
-pub use problem::{Field, Problem, Region, State};
-pub use solve::{SolveOptions, SolveReport};
+pub use problem::{Coordinates, Field, Problem, Region, State};
+pub use solve::{LinearSolver, SolveOptions, SolveReport};
+pub use transient::{TransientOptions, TransientReport, time};

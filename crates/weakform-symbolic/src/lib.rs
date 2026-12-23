@@ -22,6 +22,8 @@ pub enum Part {
     Value,
     /// Partial derivative along coordinate axis 0, 1 or 2.
     Derivative(usize),
+    /// Time derivative of the value.
+    Rate,
 }
 
 /// The value or a partial derivative of one component of a field.
@@ -40,4 +42,9 @@ pub enum Symbol {
     /// Component of the outward unit normal; only defined on boundaries.
     Normal(usize),
     Field(Slot),
+    /// A field on the other side of a facet between two cells.
+    Neighbor(Slot),
+    /// A length that characterizes the size of the current cell.
+    CellSize,
+    Time,
 }

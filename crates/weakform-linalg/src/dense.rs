@@ -8,7 +8,8 @@ const BLOCK: usize = 48;
 /// Updates with fewer multiplications than this run on the calling thread.
 const PARALLEL_WORK: usize = 4_000_000;
 
-pub(crate) fn thread_count() -> usize {
+/// Number of threads used for parallel work.
+pub fn thread_count() -> usize {
     thread::available_parallelism().map_or(1, NonZero::get)
 }
 
