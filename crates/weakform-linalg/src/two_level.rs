@@ -1,4 +1,7 @@
-use crate::schwarz::in_parallel;
+use std::collections::HashMap;
+
+use weakform_kernels::map;
+
 use crate::{CsrMatrix, Preconditioner, SparseLu, dot, norm};
 
 /// A group of unknowns and the smooth error shapes to be removed on it.
@@ -121,47 +124,41 @@ fn coarse_matrix(
 ) -> CsrMatrix {
     // For each aggregate, the others it is connected to, with dense blocks.
     type Blocks = Vec<(usize, Vec<f64>)>;
-    let blocks: Vec<Blocks> = in_parallel(
-        aggregates.len(),
-        || vec![usize::MAX; aggregates.len()],
-        |places, index| {
-            let aggregate = &aggregates[index];
-            let height = aggregate.modes.len();
-            let mut blocks: Blocks = Vec::new();
-            for (i, &row) in aggregate.dofs.iter().enumerate() {
-                let (columns, values) = matrix.row(row);
-                for (&column, value) in columns.iter().zip(values) {
-                    let Some((other, j)) = locations[column as usize] else {
-                        continue;
-                    };
-                    let modes = &aggregates[other].modes;
-                    if places[other] == usize::MAX {
-                        places[other] = blocks.len();
-                        blocks.push((other, vec![0.0; height * modes.len()]));
-                    }
-                    let block = &mut blocks[places[other]].1;
-                    if *value == 0.0 || modes.is_empty() {
-                        continue;
-                    }
-                    for (row_mode, entries) in aggregate
-                        .modes
-                        .iter()
-                        .zip(block.chunks_exact_mut(modes.len()))
-                    {
-                        let factor = row_mode[i] * value;
-                        for (entry, mode) in entries.iter_mut().zip(modes) {
-                            *entry += factor * mode[j];
-                        }
+    let blocks: Vec<Blocks> = map(aggregates.len(), |index| {
+        let mut places: HashMap<usize, usize> = HashMap::new();
+        let aggregate = &aggregates[index];
+        let height = aggregate.modes.len();
+        let mut blocks: Blocks = Vec::new();
+        for (i, &row) in aggregate.dofs.iter().enumerate() {
+            let (columns, values) = matrix.row(row);
+            for (&column, value) in columns.iter().zip(values) {
+                let Some((other, j)) = locations[column as usize] else {
+                    continue;
+                };
+                let modes = &aggregates[other].modes;
+                let place = *places.entry(other).or_insert_with(|| {
+                    blocks.push((other, vec![0.0; height * modes.len()]));
+                    blocks.len() - 1
+                });
+                let block = &mut blocks[place].1;
+                if *value == 0.0 || modes.is_empty() {
+                    continue;
+                }
+                for (row_mode, entries) in aggregate
+                    .modes
+                    .iter()
+                    .zip(block.chunks_exact_mut(modes.len()))
+                {
+                    let factor = row_mode[i] * value;
+                    for (entry, mode) in entries.iter_mut().zip(modes) {
+                        *entry += factor * mode[j];
                     }
                 }
             }
-            for (other, _) in &blocks {
-                places[*other] = usize::MAX;
-            }
-            blocks.sort_unstable_by_key(|(other, _)| *other);
-            blocks
-        },
-    );
+        }
+        blocks.sort_unstable_by_key(|(other, _)| *other);
+        blocks
+    });
     let mut starts = vec![0];
     let (mut columns, mut values) = (Vec::new(), Vec::new());
     for (aggregate, blocks) in aggregates.iter().zip(&blocks) {

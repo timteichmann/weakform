@@ -1,8 +1,8 @@
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
 
-use crate::{CsrMatrix, Ilu0, Preconditioner, SparseLu, ZeroPivot, thread_count};
+use weakform_kernels::map;
+
+use crate::{CsrMatrix, Ilu0, Preconditioner, SparseLu, ZeroPivot};
 
 /// Approximates the inverse of a matrix by solutions on parts, which may overlap.
 ///
@@ -27,7 +27,7 @@ impl Schwarz {
     /// by `overlap` layers of unknowns that are coupled to them.
     pub fn new(matrix: &CsrMatrix, parts: &[Vec<usize>], overlap: usize) -> Self {
         let factorize = |part: &CsrMatrix| -> Result<Box<dyn Preconditioner + Send + Sync>, _> {
-            Ok::<_, ZeroPivot>(Box::new(SparseLu::with_threads(part, 1)))
+            Ok::<_, ZeroPivot>(Box::new(SparseLu::new(part)))
         };
         Self::with_factors(matrix, parts, overlap, factorize)
             .unwrap_or_else(|_| unreachable!("direct factorizations do not fail"))
@@ -53,42 +53,49 @@ impl Schwarz {
     ) -> Result<Self, ZeroPivot> {
         let count: usize = parts.iter().map(Vec::len).sum();
         assert_eq!(count, matrix.size(), "the parts must cover all unknowns");
-        let parts = in_parallel(
-            parts.len(),
-            || vec![0u32; matrix.size()],
-            |local, index| {
-                // Numbers in the part, starting from 1.
-                let mut unknowns: Vec<u32> = parts[index].iter().map(|&i| i as u32).collect();
-                let owned = unknowns.len();
-                for (number, &unknown) in unknowns.iter().enumerate() {
-                    assert!(local[unknown as usize] == 0, "the parts must not overlap");
-                    local[unknown as usize] = number as u32 + 1;
-                }
-                let mut start = 0;
-                for _ in 0..overlap {
-                    let end = unknowns.len();
-                    for position in start..end {
-                        let (columns, values) = matrix.row(unknowns[position] as usize);
-                        for (&column, &value) in columns.iter().zip(values) {
-                            if value != 0.0 && local[column as usize] == 0 {
-                                unknowns.push(column);
-                                local[column as usize] = unknowns.len() as u32;
-                            }
+        // Buffers are reused, because they are large compared to the parts.
+        let buffers: Mutex<Vec<Vec<u32>>> = Mutex::new(Vec::new());
+        let parts = map(parts.len(), |index| {
+            let known = buffers
+                .lock()
+                .expect("no thread panics with the lock")
+                .pop();
+            let mut local = known.unwrap_or_else(|| vec![0; matrix.size()]);
+            // Numbers in the part, starting from 1.
+            let mut unknowns: Vec<u32> = parts[index].iter().map(|&i| i as u32).collect();
+            let owned = unknowns.len();
+            for (number, &unknown) in unknowns.iter().enumerate() {
+                assert!(local[unknown as usize] == 0, "the parts must not overlap");
+                local[unknown as usize] = number as u32 + 1;
+            }
+            let mut start = 0;
+            for _ in 0..overlap {
+                let end = unknowns.len();
+                for position in start..end {
+                    let (columns, values) = matrix.row(unknowns[position] as usize);
+                    for (&column, &value) in columns.iter().zip(values) {
+                        if value != 0.0 && local[column as usize] == 0 {
+                            unknowns.push(column);
+                            local[column as usize] = unknowns.len() as u32;
                         }
                     }
-                    start = end;
                 }
-                let factors = factorize(&extract(matrix, &unknowns, local));
-                for &unknown in &unknowns {
-                    local[unknown as usize] = 0;
-                }
-                Ok(Part {
-                    unknowns,
-                    owned,
-                    factors: factors?,
-                })
-            },
-        );
+                start = end;
+            }
+            let factors = factorize(&extract(matrix, &unknowns, &local));
+            for &unknown in &unknowns {
+                local[unknown as usize] = 0;
+            }
+            buffers
+                .lock()
+                .expect("no thread panics with the lock")
+                .push(local);
+            Ok(Part {
+                unknowns,
+                owned,
+                factors: factors?,
+            })
+        });
         let parts = parts.into_iter().collect::<Result<_, _>>()?;
         Ok(Schwarz { parts })
     }
@@ -117,55 +124,16 @@ fn extract(matrix: &CsrMatrix, unknowns: &[u32], local: &[u32]) -> CsrMatrix {
     result
 }
 
-/// Computes `count` results with all threads. Every thread has its own workspace.
-pub(crate) fn in_parallel<T: Send, W>(
-    count: usize,
-    workspace: impl Fn() -> W + Sync,
-    compute: impl Fn(&mut W, usize) -> T + Sync,
-) -> Vec<T> {
-    let next = AtomicUsize::new(0);
-    let results: Vec<Mutex<Option<T>>> = (0..count).map(|_| Mutex::new(None)).collect();
-    let work = || {
-        let mut workspace = workspace();
-        loop {
-            let index = next.fetch_add(1, Ordering::Relaxed);
-            let Some(result) = results.get(index) else {
-                return;
-            };
-            let value = compute(&mut workspace, index);
-            *result.lock().expect("no thread panics with the lock") = Some(value);
-        }
-    };
-    thread::scope(|scope| {
-        for _ in 1..thread_count().min(count) {
-            scope.spawn(work);
-        }
-        work();
-    });
-    results
-        .into_iter()
-        .map(|result| {
-            let value = result.into_inner().expect("all threads have finished");
-            value.expect("every index is processed")
-        })
-        .collect()
-}
-
 impl Preconditioner for Schwarz {
     fn apply(&self, x: &mut [f64]) {
         let source: &[f64] = x;
-        let solutions = in_parallel(
-            self.parts.len(),
-            || (),
-            |(), index| {
-                let part = &self.parts[index];
-                let mut values: Vec<f64> =
-                    part.unknowns.iter().map(|&i| source[i as usize]).collect();
-                part.factors.apply(&mut values);
-                values.truncate(part.owned);
-                values
-            },
-        );
+        let solutions = map(self.parts.len(), |index| {
+            let part = &self.parts[index];
+            let mut values: Vec<f64> = part.unknowns.iter().map(|&i| source[i as usize]).collect();
+            part.factors.apply(&mut values);
+            values.truncate(part.owned);
+            values
+        });
         // Only the values of the owner count, which converges faster than a sum.
         for (part, solution) in self.parts.iter().zip(solutions) {
             for (&unknown, value) in part.unknowns.iter().zip(solution) {

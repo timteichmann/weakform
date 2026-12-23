@@ -13,6 +13,7 @@ use weakform_fem::{
     Element, Output, Problem, Region, SolveOptions, State, write_mesh_vtu, write_vtu,
 };
 use weakform_geometry::Solid;
+use weakform_linalg::phase_times;
 use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_sketch, mesh_solid, quality};
 use weakform_model::{
     History, MATERIAL_LIBRARY, Optimization, OscillatingResult, Progress, Simulation, Solution,
@@ -37,6 +38,7 @@ weakform run FILE [OPTIONS]
 Solves the model described in a file, see docs/model-files.md.
 
   --set NAME=VALUE        Changes a parameter of the model; can be repeated
+  --timings               Shows how long the parts of the calculation took
 
 weakform mesh FILE [OPTIONS]
 
@@ -259,12 +261,14 @@ impl MeshCommand {
 struct RunCommand {
     file: String,
     overrides: Vec<(String, f64)>,
+    timings: bool,
 }
 
 impl RunCommand {
     fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut file = None;
         let mut overrides = Vec::new();
+        let mut timings = false;
         while let Some(name) = arguments.next() {
             if name == "--set" {
                 let value = arguments
@@ -274,6 +278,8 @@ impl RunCommand {
                     .split_once('=')
                     .ok_or_else(|| format!("{name}: expected NAME=VALUE"))?;
                 overrides.push((parameter.to_owned(), parse_number(parameter, value)?));
+            } else if name == "--timings" {
+                timings = true;
             } else if !name.starts_with('-') && file.is_none() {
                 file = Some(name);
             } else {
@@ -283,6 +289,7 @@ impl RunCommand {
         Ok(RunCommand {
             file: file.ok_or("the model file is missing")?,
             overrides,
+            timings,
         })
     }
 
@@ -295,7 +302,13 @@ impl RunCommand {
             let best = self.optimize(&text, directory, &optimization)?;
             let overrides = [&self.overrides[..], &best].concat();
             let file = self.file.clone();
-            RunCommand { file, overrides }.solve(&text, directory, &[], None)?;
+            let timings = self.timings;
+            RunCommand {
+                file,
+                overrides,
+                timings,
+            }
+            .solve(&text, directory, &[], None)?;
             return Ok(());
         }
         let sweep = read_sweep(&text).map_err(|e| in_file(&e))?;
@@ -431,6 +444,11 @@ impl RunCommand {
             start.elapsed().as_secs_f64(),
             report.newton_iterations
         );
+        if self.timings {
+            for (phase, time) in phase_times() {
+                println!("  {phase:?}: {:.2} s", time.as_secs_f64());
+            }
+        }
         for (index, solution) in solutions.iter().enumerate() {
             if let Some(frequency) = solution.frequency {
                 println!("mode {}: {frequency:.6e} Hz", index + 1);

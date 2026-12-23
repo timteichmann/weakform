@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::dense::thread_count;
+use weakform_kernels::{for_each_chunk, gather_dot, thread_count};
 
 /// A square sparse matrix in compressed row format with a fixed pattern.
 ///
@@ -13,7 +13,7 @@ pub struct CsrMatrix {
 }
 
 /// Products with matrices with fewer entries than this use a single thread.
-const PARALLEL_ENTRIES: usize = 500_000;
+const PARALLEL_ENTRIES: usize = 50_000;
 
 /// Mutable access to consecutive rows of a matrix.
 pub struct RowBlock<'a> {
@@ -28,19 +28,12 @@ impl RowBlock<'_> {
         self.rows.clone()
     }
 
-    /// Adds values to entries of a row, which must all be part of the pattern.
-    pub fn add(&mut self, row: usize, columns: &[usize], values: &[f64]) {
-        let start = self.row_starts[row];
-        let row_columns = &self.columns[start..self.row_starts[row + 1]];
-        let offset = start - self.row_starts[self.rows.start];
-        for (&column, value) in columns.iter().zip(values) {
-            if *value != 0.0 {
-                let position = row_columns
-                    .binary_search(&(column as u32))
-                    .expect("entry is not part of the sparsity pattern");
-                self.values[offset + position] += value;
-            }
-        }
+    /// The column indices and mutable values stored in `row`.
+    pub fn row_mut(&mut self, row: usize) -> (&[u32], &mut [f64]) {
+        let range = self.row_starts[row]..self.row_starts[row + 1];
+        let first = self.row_starts[self.rows.start];
+        let values = &mut self.values[range.start - first..range.end - first];
+        (&self.columns[range], values)
     }
 }
 
@@ -125,25 +118,15 @@ impl CsrMatrix {
         let compute = |first: usize, result: &mut [f64]| {
             for (offset, result) in result.iter_mut().enumerate() {
                 let (columns, values) = self.row(first + offset);
-                *result = columns
-                    .iter()
-                    .zip(values)
-                    .map(|(&column, value)| value * x[column as usize])
-                    .sum();
+                *result = gather_dot(values, columns, x);
             }
         };
-        let threads = thread_count();
-        if threads == 1 || self.entry_count() < PARALLEL_ENTRIES {
+        if self.entry_count() < PARALLEL_ENTRIES {
             compute(0, result);
             return;
         }
-        let rows = self.size().div_ceil(threads);
-        std::thread::scope(|scope| {
-            for (index, chunk) in result.chunks_mut(rows).enumerate() {
-                let compute = &compute;
-                scope.spawn(move || compute(index * rows, chunk));
-            }
-        });
+        let rows = self.size().div_ceil(4 * thread_count());
+        for_each_chunk(result, rows, |index, part| compute(index * rows, part));
     }
 
     /// Splits the matrix into blocks of rows that can be modified independently.

@@ -9,6 +9,7 @@ dependencies = [
  "weakform-dxf",
  "weakform-fem",
  "weakform-geometry",
+ "weakform-linalg",
  "weakform-mesh",
  "weakform-model",
  "weakform-msh",
@@ -32,6 +33,7 @@ name = "weakform-fem"
 version = "0.1.0"
 dependencies = [
  "weakform-geometry",
+ "weakform-kernels",
  "weakform-linalg",
  "weakform-mesh",
  "weakform-symbolic",
@@ -42,8 +44,15 @@ name = "weakform-geometry"
 version = "0.1.0"
 
 [[package]]
+name = "weakform-kernels"
+version = "0.1.0"
+
+[[package]]
 name = "weakform-linalg"
 version = "0.1.0"
+dependencies = [
+ "weakform-kernels",
+]
 
 [[package]]
 name = "weakform-mesh"
@@ -116,3 +125,6 @@ dependencies = [
 [[package]]
 name = "weakform-symbolic"
 version = "0.1.0"
+dependencies = [
+ "weakform-kernels",
+]

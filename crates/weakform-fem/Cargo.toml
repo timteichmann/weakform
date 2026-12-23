@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+weakform-kernels.workspace = true
 weakform-symbolic.workspace = true
 weakform-geometry.workspace = true
 weakform-linalg.workspace = true

@@ -11,7 +11,7 @@ mod graph;
 mod table;
 
 pub use expr::{Expr, sum};
-pub use graph::{Graph, NodeId, Program};
+pub use graph::{Graph, LANES, Lanes, NodeId, Program};
 pub use table::{Outside, Table};
 
 /// Identifies a field (unknown function) of a problem.

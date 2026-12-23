@@ -77,6 +77,7 @@ cargo run --release -- --help
 | Crate | Purpose |
 |---|---|
 | `weakform-symbolic` | Expressions, differentiation, compiled evaluation |
+| `weakform-kernels` | Threads and vector instructions |
 | `weakform-linalg` | Sparse matrices and linear solvers |
 | `weakform-geometry` | Boundary representation of solids |
 | `weakform-step` | STEP import |

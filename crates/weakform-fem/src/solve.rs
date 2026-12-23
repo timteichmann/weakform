@@ -1,5 +1,6 @@
 use weakform_linalg::{
-    Analysis, CsrMatrix, GmresOptions, Preconditioner, Schwarz, SparseLu, TwoLevel, gmres, norm,
+    Analysis, CsrMatrix, GmresOptions, Phase, Preconditioner, Schwarz, SparseLu, TwoLevel, gmres,
+    norm, timed,
 };
 
 use crate::assembly::{Kernel, Residual};
@@ -119,7 +120,7 @@ impl Factors {
                 }
             })
             .collect();
-        self.lu.apply(&mut step);
+        timed(Phase::Solution, || self.lu.apply(&mut step));
         step
     }
 }
@@ -189,7 +190,9 @@ impl Problem {
         factors: &[f64],
         fixed: &[bool],
     ) -> Residual {
-        let mut residual = self.assemble(&system.residual_kernels, state, factors, None);
+        let mut residual = timed(Phase::Assembly, || {
+            self.assemble(&system.residual_kernels, state, factors, None)
+        });
         for (dof, &fixed) in fixed.iter().enumerate() {
             if fixed {
                 residual.values[dof] = 0.0;
@@ -280,7 +283,9 @@ impl Problem {
             let matrix = &mut system.matrix;
             matrix.set_zero();
             let mut inactive = Vec::new();
-            self.assemble(&system.kernels, state, &rates.factors, Some(matrix));
+            timed(Phase::Assembly, || {
+                self.assemble(&system.kernels, state, &rates.factors, Some(matrix))
+            });
             for (row, size) in cancelling.iter_mut().enumerate() {
                 let (columns, values) = matrix.row(row);
                 if values.iter().all(|&value| value == 0.0) {
@@ -331,14 +336,21 @@ impl Problem {
             let position = position.sum::<f64>().sqrt();
             let mut damping = 1.0;
             let factors = is_direct.then(|| {
-                let analysis = Analysis::new(matrix, system.analysis.as_ref());
-                SparseLu::with_analysis(matrix, system.analysis.insert(analysis))
+                let analysis = timed(Phase::Analysis, || {
+                    Analysis::new(matrix, system.analysis.as_ref())
+                });
+                let analysis = system.analysis.insert(analysis);
+                timed(Phase::Factorization, || {
+                    SparseLu::with_analysis(matrix, analysis)
+                })
             });
             let divided;
             let preconditioner: &dyn Preconditioner = match &factors {
                 Some(factors) => factors,
                 None => {
-                    divided = self.divided_solver(matrix, &fixed, &scale);
+                    divided = timed(Phase::Factorization, || {
+                        self.divided_solver(matrix, &fixed, &scale)
+                    });
                     &*divided
                 }
             };
@@ -352,7 +364,9 @@ impl Problem {
             } else {
                 options.linear
             };
-            let outcome = gmres(matrix, preconditioner, &rhs, &mut step, &linear);
+            let outcome = timed(Phase::Solution, || {
+                gmres(matrix, preconditioner, &rhs, &mut step, &linear)
+            });
             linear_iterations += outcome.iterations;
             if outcome.relative_residual.is_nan() || outcome.relative_residual > 1e-2 {
                 if is_direct || options.linear_solver == LinearSolver::Iterative {
@@ -367,7 +381,7 @@ impl Problem {
             last_step = relative_step(&step, position, is_reliable);
             // Size of the step that the preconditioner alone would take.
             let approximate_step = |mut rhs: Vec<f64>| {
-                preconditioner.apply(&mut rhs);
+                timed(Phase::Solution, || preconditioner.apply(&mut rhs));
                 norm(&rhs)
             };
             let current = approximate_step(rhs);

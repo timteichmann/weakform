@@ -6,6 +6,7 @@
 
 mod assembly;
 mod basis;
+mod batch;
 mod coarse;
 mod distant;
 mod eigen;

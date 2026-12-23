@@ -1,0 +1,610 @@
+//! Fast assembly of residuals and Jacobians for many cells at once.
+
+use weakform_kernels::{for_each_chunk, thread_count, vectorized};
+use weakform_linalg::{CsrMatrix, RowBlock};
+use weakform_symbolic::{LANES, Lanes, Part, Slot, Symbol};
+
+use crate::assembly::{
+    Kernel, Layout, LocalMap, Location, Piece, Residual, Rules, Side, uses_neighbors,
+};
+use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES};
+use crate::{Problem, Region, State};
+
+/// Number of parts of the mesh that are processed at the same time. It does not depend
+/// on the number of threads, and so neither does the result.
+const SEGMENTS: usize = 64;
+/// Fewer pieces than this are processed by a single thread.
+const PARALLEL_PIECES: usize = 64;
+/// Number of pieces whose quadrature points are evaluated together.
+const GROUP: usize = LANES;
+/// Largest number of values that are collected before they are added up.
+const BATCH_VALUES: usize = 1 << 20;
+
+/// Values of all basis functions of an element at a point. The length lets the
+/// compiler use vector instructions without a remainder.
+type Values = [f64; MAX_FUNCTIONS];
+
+/// Values or derivatives of basis functions, which several fields may share.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Basis {
+    neighbor: bool,
+    element: Element,
+    /// The axis of the derivative, if any.
+    axis: Option<usize>,
+    /// Only for elements on edges.
+    component: usize,
+}
+
+/// Unknowns of one component of a field within those of a cell.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Unknowns {
+    first: usize,
+    stride: usize,
+    count: usize,
+}
+
+/// Where the value of a symbol comes from.
+enum Input {
+    Coordinate(usize),
+    Normal(usize),
+    CellSize,
+    Domain(usize),
+    /// The same everywhere.
+    Constant(f64),
+    Field {
+        basis: usize,
+        unknowns: Unknowns,
+        is_rate: bool,
+        neighbor: bool,
+    },
+}
+
+/// A coefficient multiplied with a trial function.
+struct TrialPart {
+    output: usize,
+    basis: usize,
+    factor: f64,
+}
+
+/// Couples one component of a field to another one.
+struct Block {
+    row_component: usize,
+    column_component: usize,
+    /// Position of the values within those of a piece.
+    offset: usize,
+    /// The basis of the test function with everything it is multiplied with.
+    parts: Vec<(usize, Vec<TrialPart>)>,
+}
+
+/// All blocks between two fields.
+struct Coupling {
+    neighbor: bool,
+    rows: Unknowns,
+    columns: Unknowns,
+    blocks: Vec<Block>,
+}
+
+/// A kernel with everything that is the same for all pieces.
+struct Plan<'a> {
+    kernel: &'a Kernel,
+    rules: Rules,
+    layout: Layout,
+    state: &'a State,
+    is_boundary: bool,
+    bases: Vec<Basis>,
+    inputs: Vec<Input>,
+    /// Unknowns and basis of each test function.
+    tests: Vec<(Unknowns, usize)>,
+    couplings: Vec<Coupling>,
+    /// Number of matrix entries of a piece.
+    entries: usize,
+}
+
+/// Buffers and results of one thread, reused between batches.
+#[derive(Default)]
+struct Worker {
+    inputs: Vec<Lanes>,
+    registers: Vec<Lanes>,
+    outputs: Vec<Lanes>,
+    bases: Vec<Values>,
+    weights: Vec<f64>,
+    sides: Vec<(Side, Option<Side>)>,
+    /// Unknowns of each piece and of its neighbor.
+    rows: Vec<u32>,
+    neighbor_rows: Vec<u32>,
+    /// Residual and its magnitude for the unknowns of each piece.
+    residuals: Vec<[f64; 2]>,
+    matrix: Vec<f64>,
+}
+
+impl Problem {
+    fn unknowns(&self, layout: &Layout, field: usize, component: usize) -> Unknowns {
+        let data = &self.fields[field];
+        let component = if data.element.is_edge() { 0 } else { component };
+        Unknowns {
+            first: layout.offsets[field] + component,
+            stride: data.stride,
+            count: data.element.local_count(self.dimension()),
+        }
+    }
+
+    fn plan<'a>(
+        &self,
+        kernel: &'a Kernel,
+        state: &'a State,
+        rate_factors: &[f64],
+        with_matrix: bool,
+    ) -> Plan<'a> {
+        let layout = self.layout();
+        let mut bases: Vec<Basis> = Vec::new();
+        let mut basis_of = |slot: Slot, neighbor: bool| {
+            let element = self.fields[slot.field.0].element;
+            let basis = Basis {
+                neighbor,
+                element,
+                axis: match slot.part {
+                    Part::Value | Part::Rate => None,
+                    Part::Derivative(axis) | Part::DerivativeRate(axis) => Some(axis),
+                },
+                component: if element.is_edge() { slot.component } else { 0 },
+            };
+            let known = bases.iter().position(|&other| other == basis);
+            known.unwrap_or_else(|| {
+                bases.push(basis);
+                bases.len() - 1
+            })
+        };
+        let mut field = |slot: Slot, neighbor: bool| Input::Field {
+            basis: basis_of(slot, neighbor),
+            unknowns: self.unknowns(&layout, slot.field.0, slot.component),
+            is_rate: slot.part.is_rate(),
+            neighbor,
+        };
+        let symbols = kernel.program.symbols().iter();
+        let inputs = symbols.map(|symbol| match *symbol {
+            Symbol::Coordinate(axis) => Input::Coordinate(axis),
+            Symbol::Normal(axis) => Input::Normal(axis),
+            Symbol::CellSize => Input::CellSize,
+            Symbol::Time => Input::Constant(state.time),
+            Symbol::TimeStep => Input::Constant(state.time_step),
+            Symbol::Approach => Input::Constant(f64::from(u8::from(state.is_approaching))),
+            Symbol::Domain(index) => Input::Domain(index),
+            Symbol::Field(slot) => field(slot, false),
+            Symbol::Neighbor(slot) => field(slot, true),
+        });
+        let inputs = inputs.collect();
+        let tests: Vec<(Unknowns, usize)> = kernel
+            .tests
+            .iter()
+            .map(|&test| {
+                let unknowns = self.unknowns(&layout, test.field.0, test.component);
+                (unknowns, basis_of(test, false))
+            })
+            .collect();
+        let mut couplings: Vec<Coupling> = Vec::new();
+        let mut entries = 0;
+        let jacobian = if with_matrix {
+            &kernel.jacobian[..]
+        } else {
+            &[]
+        };
+        for (index, &(test, trial)) in jacobian.iter().enumerate() {
+            let test_slot = kernel.tests[test];
+            let rows = self.unknowns(&layout, test_slot.field.0, 0);
+            let columns = self.unknowns(&layout, trial.slot.field.0, 0);
+            let is_same =
+                |c: &Coupling| (c.neighbor, c.rows, c.columns) == (trial.neighbor, rows, columns);
+            let place = couplings.iter().position(is_same).unwrap_or_else(|| {
+                couplings.push(Coupling {
+                    neighbor: trial.neighbor,
+                    rows,
+                    columns,
+                    blocks: Vec::new(),
+                });
+                couplings.len() - 1
+            });
+            let blocks = &mut couplings[place].blocks;
+            let components = [test_slot, trial.slot].map(|slot| {
+                let is_edge = self.fields[slot.field.0].element.is_edge();
+                if is_edge { 0 } else { slot.component }
+            });
+            let is_same = |b: &Block| [b.row_component, b.column_component] == components;
+            let place = blocks.iter().position(is_same).unwrap_or_else(|| {
+                blocks.push(Block {
+                    row_component: components[0],
+                    column_component: components[1],
+                    offset: entries,
+                    parts: Vec::new(),
+                });
+                entries += rows.count * columns.count;
+                blocks.len() - 1
+            });
+            let parts = &mut blocks[place].parts;
+            let test_basis = tests[test].1;
+            let place = parts
+                .iter()
+                .position(|part| part.0 == test_basis)
+                .unwrap_or_else(|| {
+                    parts.push((test_basis, Vec::new()));
+                    parts.len() - 1
+                });
+            parts[place].1.push(TrialPart {
+                output: kernel.tests.len() + index,
+                basis: basis_of(trial.slot, trial.neighbor),
+                factor: if trial.slot.part.is_rate() {
+                    rate_factors[trial.slot.field.0]
+                } else {
+                    1.0
+                },
+            });
+        }
+        let degree = self.quadrature_degree();
+        Plan {
+            kernel,
+            rules: self.rules(kernel.region, degree, degree + 2),
+            layout,
+            state,
+            is_boundary: matches!(kernel.region, Region::Boundary(_) | Region::Side(..)),
+            bases,
+            inputs,
+            tests,
+            couplings,
+            entries,
+        }
+    }
+
+    /// Assembles the residual and, if a matrix is given, adds the Jacobian to it.
+    ///
+    /// `rate_factors` are the derivatives of the time derivatives of each field
+    /// with respect to its values, which depend on the time step.
+    pub(crate) fn assemble(
+        &self,
+        kernels: &[Kernel],
+        state: &State,
+        rate_factors: &[f64],
+        mut matrix: Option<&mut CsrMatrix>,
+    ) -> Residual {
+        let size = self.dof_count();
+        // The values with their magnitudes.
+        let mut totals = vec![[0.0; 2]; size];
+        let mut workers: Vec<Worker> = Vec::new();
+        for kernel in kernels {
+            let plan = self.plan(kernel, state, rate_factors, matrix.is_some());
+            let pieces = self.pieces(kernel.region, uses_neighbors(&kernel.program));
+            let is_parallel = pieces.len() >= PARALLEL_PIECES;
+            // Threads work on distant parts of the mesh at the same time, so that their
+            // results also belong to distant rows and can be added in parallel.
+            let segments = if is_parallel { SEGMENTS } else { 1 };
+            workers.resize_with(segments.max(workers.len()), Worker::default);
+            let segment = pieces.len().div_ceil(segments).max(1);
+            let part = BATCH_VALUES / SEGMENTS / (plan.entries + 2 * plan.layout.size);
+            let part = part.clamp(1, 32) * GROUP;
+            for start in (0..segment).step_by(part) {
+                for_each_chunk(&mut workers[..segments], 1, |index, worker| {
+                    let first = (index * segment + start).min(pieces.len());
+                    let end = ((index + 1) * segment).min(pieces.len());
+                    let pieces = &pieces[first..end.max(first).min(first + part)];
+                    worker[0].process(self, &plan, pieces);
+                });
+                let workers = &workers[..segments];
+                let blocks = if is_parallel { 4 * thread_count() } else { 1 };
+                let rows = size.div_ceil(blocks).max(1);
+                for_each_chunk(&mut totals, rows, |index, totals| {
+                    for worker in workers {
+                        worker.add_residual(&plan, index * rows, totals);
+                    }
+                });
+                if let Some(matrix) = matrix.as_deref_mut().filter(|_| plan.entries > 0) {
+                    let mut blocks = matrix.row_blocks(blocks);
+                    for_each_chunk(&mut blocks, 1, |_, block| {
+                        for worker in workers {
+                            worker.add_matrix(&plan, &mut block[0]);
+                        }
+                    });
+                }
+            }
+        }
+        let mut residual = Residual {
+            values: totals.iter().map(|total| total[0]).collect(),
+            magnitudes: totals.iter().map(|total| total[1]).collect(),
+        };
+        self.add_distant_sources(state, &mut residual, matrix);
+        residual
+    }
+}
+
+impl Worker {
+    /// Computes the contributions of some pieces and stores them.
+    fn process(&mut self, problem: &Problem, plan: &Plan, pieces: &[Piece]) {
+        self.rows.clear();
+        self.neighbor_rows.clear();
+        self.residuals.clear();
+        self.residuals
+            .resize(pieces.len() * plan.layout.size, [0.0; 2]);
+        self.matrix.clear();
+        self.matrix.resize(pieces.len() * plan.entries, 0.0);
+        for (index, group) in pieces.chunks(GROUP).enumerate() {
+            self.process_group(problem, plan, group, index * GROUP);
+        }
+    }
+
+    fn process_group(&mut self, problem: &Problem, plan: &Plan, group: &[Piece], first: usize) {
+        let symbols = plan.inputs.len();
+        self.weights.clear();
+        self.bases.clear();
+        self.inputs.clear();
+        self.sides.clear();
+        // Number of points up to the end of each piece.
+        let mut ends = [0; GROUP];
+        for (piece, end) in group.iter().zip(&mut ends) {
+            let sides = (
+                problem.side(piece.cell),
+                piece.neighbor.map(|cell| problem.side(cell)),
+            );
+            let gather = |side: &Side, source: &[f64]| -> Vec<f64> {
+                side.dofs.iter().map(|&dof| source[dof]).collect()
+            };
+            let state = plan.state;
+            let own = [&state.values, &state.rates].map(|source| gather(&sides.0, source));
+            let other = sides.1.as_ref();
+            let other =
+                other.map(|side| [&state.values, &state.rates].map(|source| gather(side, source)));
+            self.rows.extend(sides.0.dofs.iter().map(|&dof| dof as u32));
+            if let Some(neighbor) = &sides.1 {
+                let rows = neighbor.dofs.iter().map(|&dof| dof as u32);
+                self.neighbor_rows.extend(rows);
+            }
+            let shapes = (&sides.0.shape, sides.1.as_ref().map(|side| &side.shape));
+            let is_in = |domain| problem.mesh.cell_domain(piece.cell).0 == domain;
+            let visit = |weight: f64,
+                         location: &Location,
+                         own_map: &LocalMap,
+                         other_map: Option<&LocalMap>| {
+                let maps = [Some((own_map, piece.cell)), other_map.zip(piece.neighbor)];
+                let bases = self.bases.len();
+                add_bases(problem, plan, maps, &mut self.bases);
+                let bases = &self.bases[bases..];
+                let point = self.weights.len();
+                self.weights.push(weight);
+                if point.is_multiple_of(LANES) {
+                    self.inputs
+                        .resize(self.inputs.len() + symbols, [0.0; LANES]);
+                }
+                let lanes = &mut self.inputs[point / LANES * symbols..];
+                for (input, lanes) in plan.inputs.iter().zip(lanes) {
+                    lanes[point % LANES] = match *input {
+                        Input::Coordinate(axis) => location.position[axis],
+                        Input::Normal(axis) => location.normal[axis],
+                        Input::CellSize => location.cell_size,
+                        Input::Domain(index) => f64::from(u8::from(is_in(index))),
+                        Input::Constant(value) => value,
+                        Input::Field {
+                            basis,
+                            unknowns,
+                            is_rate,
+                            neighbor,
+                        } => {
+                            let source = if neighbor {
+                                other
+                                    .as_ref()
+                                    .expect("checked when the program was compiled")
+                            } else {
+                                &own
+                            };
+                            let values = source[usize::from(is_rate)][unknowns.first..]
+                                .iter()
+                                .step_by(unknowns.stride);
+                            let basis = bases[basis][..unknowns.count].iter();
+                            basis.zip(values).map(|(b, v)| b * v).sum()
+                        }
+                    };
+                }
+            };
+            problem.visit_geometry(*piece, plan.is_boundary, &plan.rules, shapes, visit);
+            *end = self.weights.len();
+            self.sides.push(sides);
+        }
+        // Unused lanes repeat the last point, because zeros could divide by zero.
+        let rest = self.weights.len() % LANES;
+        if rest > 0 {
+            let start = self.inputs.len() - symbols;
+            for lanes in &mut self.inputs[start..] {
+                let last = lanes[rest - 1];
+                lanes[rest..].fill(last);
+            }
+        }
+        let program = &plan.kernel.program;
+        let outputs = plan.kernel.tests.len() + plan.kernel.jacobian.len();
+        let blocks = self.weights.len().div_ceil(LANES);
+        self.outputs.resize(blocks * outputs, [0.0; LANES]);
+        for block in 0..blocks {
+            program.evaluate_lanes(
+                &self.inputs[block * symbols..][..symbols],
+                &mut self.registers,
+                &mut self.outputs[block * outputs..][..outputs],
+            );
+        }
+        let mut point = 0;
+        for (index, &end) in ends[..group.len()].iter().enumerate() {
+            let size = plan.layout.size;
+            let residual = &mut self.residuals[(first + index) * size..][..size];
+            let matrix = &mut self.matrix[(first + index) * plan.entries..][..plan.entries];
+            for point in point..end {
+                let bases = &self.bases[point * plan.bases.len()..][..plan.bases.len()];
+                let values = Results::new(&self.outputs[point / LANES * outputs..], point % LANES);
+                accumulate(plan, self.weights[point], &values, bases, residual, matrix);
+            }
+            point = end;
+        }
+    }
+
+    /// Adds what belongs to rows beginning with `first`.
+    fn add_residual(&self, plan: &Plan, first: usize, totals: &mut [[f64; 2]]) {
+        let size = plan.layout.size;
+        let pieces = self.rows.chunks_exact(size);
+        for (rows, residual) in pieces.zip(self.residuals.chunks_exact(size)) {
+            for (&row, [value, magnitude]) in rows.iter().zip(residual) {
+                let row = (row as usize).wrapping_sub(first);
+                if let Some(total) = totals.get_mut(row) {
+                    total[0] += value;
+                    total[1] += magnitude;
+                }
+            }
+        }
+    }
+
+    fn add_matrix(&self, plan: &Plan, target: &mut RowBlock) {
+        let size = plan.layout.size;
+        let range = target.rows();
+        let mut places = [0; MAX_FUNCTIONS];
+        for (index, values) in self.matrix.chunks_exact(plan.entries).enumerate() {
+            let own = &self.rows[index * size..][..size];
+            for coupling in &plan.couplings {
+                let others = if coupling.neighbor {
+                    &self.neighbor_rows[index * size..][..size]
+                } else {
+                    own
+                };
+                let (rows, columns) = (coupling.rows, coupling.columns);
+                for i in 0..rows.count {
+                    let node = own[rows.first + i * rows.stride] as usize;
+                    if node >= range.end || node + rows.stride <= range.start {
+                        continue;
+                    }
+                    let mut is_located = false;
+                    for block in &coupling.blocks {
+                        let row = node + block.row_component;
+                        if !range.contains(&row) {
+                            continue;
+                        }
+                        let (pattern, entries) = target.row_mut(row);
+                        // All unknowns of a node are coupled to the same columns, and
+                        // those of another node have consecutive columns.
+                        if !is_located {
+                            for (j, place) in places[..columns.count].iter_mut().enumerate() {
+                                let column = others[columns.first + j * columns.stride];
+                                *place = pattern
+                                    .binary_search(&column)
+                                    .expect("the pattern contains all couplings");
+                            }
+                            is_located = true;
+                        }
+                        let values = &values[block.offset + i * columns.count..][..columns.count];
+                        for (place, value) in places.iter().zip(values) {
+                            entries[place + block.column_component] += value;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The outputs of a program at one of several points.
+struct Results<'a> {
+    outputs: &'a [Lanes],
+    lane: usize,
+}
+
+impl<'a> Results<'a> {
+    fn new(outputs: &'a [Lanes], lane: usize) -> Self {
+        Results { outputs, lane }
+    }
+
+    #[inline(always)]
+    fn get(&self, index: usize) -> f64 {
+        self.outputs[index][self.lane]
+    }
+}
+
+/// Computes all basis functions that a kernel needs at a point.
+fn add_bases(
+    problem: &Problem,
+    plan: &Plan,
+    maps: [Option<(&LocalMap, usize)>; 2],
+    results: &mut Vec<Values>,
+) {
+    // Elements on edges need all derivatives at once.
+    let mut physical = [None, None];
+    for basis in &plan.bases {
+        let side = usize::from(basis.neighbor);
+        let (map, cell) = maps[side].expect("checked when the program was compiled");
+        let mut values = [0.0; MAX_FUNCTIONS];
+        let reference = match basis.element {
+            Element::Linear | Element::DiscontinuousLinear => &map.tables.linear,
+            Element::Quadratic => &map.tables.quadratic,
+            Element::Constant | Element::Uniform => {
+                values[0] = if basis.axis.is_none() { 1.0 } else { 0.0 };
+                results.push(values);
+                continue;
+            }
+            Element::Edge | Element::QuadraticEdge => {
+                let tables =
+                    physical[side].get_or_insert_with(|| map.geometry.physical_tables(map.tables));
+                let part = basis.axis.map_or(Part::Value, Part::Derivative);
+                let vertices = problem.mesh.cell_vertices(cell);
+                results.push(tables.functions(basis.element, basis.component, part, vertices));
+                continue;
+            }
+        };
+        match basis.axis {
+            None => values[..MAX_NODES].copy_from_slice(&reference[0]),
+            Some(axis) => {
+                map.geometry
+                    .derivatives(reference, axis, &mut values[..MAX_NODES]);
+            }
+        }
+        results.push(values);
+    }
+}
+
+/// Adds the contributions of a quadrature point to those of its piece.
+fn accumulate(
+    plan: &Plan,
+    weight: f64,
+    outputs: &Results,
+    bases: &[Values],
+    residual: &mut [[f64; 2]],
+    matrix: &mut [f64],
+) {
+    for (index, &(unknowns, basis)) in plan.tests.iter().enumerate() {
+        let coefficient = weight * outputs.get(index);
+        let targets = residual[unknowns.first..].iter_mut();
+        let targets = targets.step_by(unknowns.stride);
+        for (target, value) in targets.zip(&bases[basis][..unknowns.count]) {
+            let contribution = coefficient * value;
+            target[0] += contribution;
+            target[1] += contribution.abs();
+        }
+    }
+    vectorized(|| {
+        for coupling in &plan.couplings {
+            let (rows, columns) = (coupling.rows.count, coupling.columns.count);
+            for block in &coupling.blocks {
+                let target = &mut matrix[block.offset..][..rows * columns];
+                for (test, trials) in &block.parts {
+                    let mut sum = [0.0; MAX_FUNCTIONS];
+                    let mut is_zero = true;
+                    for trial in trials {
+                        let coefficient = weight * trial.factor * outputs.get(trial.output);
+                        if coefficient != 0.0 {
+                            is_zero = false;
+                            for (sum, value) in sum.iter_mut().zip(&bases[trial.basis]) {
+                                *sum += coefficient * value;
+                            }
+                        }
+                    }
+                    if is_zero {
+                        continue;
+                    }
+                    let tests = &bases[*test][..rows];
+                    for (row, test) in target.chunks_exact_mut(columns).zip(tests) {
+                        for (target, value) in row.iter_mut().zip(&sum) {
+                            *target += test * value;
+                        }
+                    }
+                }
+            }
+        }
+    });
+}

@@ -1,9 +1,9 @@
-use std::thread;
+use weakform_kernels::{add_scaled, for_each_chunk, map};
 
 use crate::{CsrMatrix, Preconditioner, dot, norm, thread_count};
 
 /// Fewer values than this are handled by a single thread.
-const PARALLEL_VALUES: usize = 500_000;
+const PARALLEL_VALUES: usize = 100_000;
 /// Length of vectors that are combined at a time.
 const PIECE: usize = 1024;
 
@@ -129,9 +129,7 @@ pub fn gmres(
         }
         scratch.fill(0.0);
         for (coefficient, vector) in coefficients.iter().zip(&basis) {
-            for (s, v) in scratch.iter_mut().zip(vector) {
-                *s += coefficient * v;
-            }
+            add_scaled(&mut scratch, *coefficient, vector);
         }
         preconditioner.apply(&mut scratch);
         for (x, s) in x.iter_mut().zip(&scratch) {
@@ -143,66 +141,39 @@ pub fn gmres(
 /// Makes a vector orthogonal to an orthonormal basis and returns the projections.
 fn remove_projections(vector: &mut [f64], basis: &[Vec<f64>]) -> Vec<f64> {
     let mut sums = vec![0.0; basis.len()];
-    let threads = match vector.len() * basis.len() {
-        PARALLEL_VALUES.. => thread_count(),
+    // Short pieces stay in the cache for all vectors of the basis.
+    let pieces = vector.len().div_ceil(PIECE);
+    let tasks = match vector.len() * basis.len() {
+        PARALLEL_VALUES.. => (4 * thread_count()).min(pieces),
         _ => 1,
     };
-    let length = vector.len().div_ceil(threads);
+    let length = pieces.div_ceil(tasks.max(1)).max(1) * PIECE;
     // The second pass removes the rounding errors of the first.
     for _ in 0..2 {
-        let project = |first: usize, part: &[f64]| -> Vec<f64> {
+        let parts = map(vector.len().div_ceil(length), |index| {
             let mut sums = vec![0.0; basis.len()];
-            // Short pieces stay in the cache for all vectors of the basis.
-            for (index, piece) in part.chunks(PIECE).enumerate() {
-                let first = first + index * PIECE;
-                for (sum, vector) in sums.iter_mut().zip(basis) {
-                    *sum += dot(&vector[first..first + piece.len()], piece);
+            let end = ((index + 1) * length).min(vector.len());
+            for first in (index * length..end).step_by(PIECE) {
+                let range = first..(first + PIECE).min(end);
+                for (sum, other) in sums.iter_mut().zip(basis) {
+                    *sum += dot(&other[range.clone()], &vector[range.clone()]);
                 }
             }
             sums
-        };
+        });
         let mut projections = vec![0.0; basis.len()];
-        thread::scope(|scope| {
-            let mut parts = vector.chunks(length).enumerate();
-            let own = parts.next();
-            let others: Vec<_> = parts
-                .map(|(index, part)| scope.spawn(move || project(index * length, part)))
-                .collect();
-            let results = own.map(|(_, part)| project(0, part)).into_iter();
-            let others = others
-                .into_iter()
-                .map(|handle| handle.join().expect("projections do not panic"));
-            for result in results.chain(others) {
-                for (sum, value) in projections.iter_mut().zip(result) {
-                    *sum += value;
-                }
-            }
-        });
-        let subtract = |first: usize, part: &mut [f64]| {
-            for (index, piece) in part.chunks_mut(PIECE).enumerate() {
-                let first = first + index * PIECE;
-                for (vector, projection) in basis.iter().zip(&projections) {
-                    let values = &vector[first..first + piece.len()];
-                    for (x, v) in piece.iter_mut().zip(values) {
-                        *x -= projection * v;
-                    }
-                }
-            }
-        };
-        thread::scope(|scope| {
-            let mut parts = vector.chunks_mut(length).enumerate();
-            let own = parts.next();
-            for (index, part) in parts {
-                let subtract = &subtract;
-                scope.spawn(move || subtract(index * length, part));
-            }
-            if let Some((_, part)) = own {
-                subtract(0, part);
-            }
-        });
-        for (sum, projection) in sums.iter_mut().zip(projections) {
-            *sum += projection;
+        for part in parts {
+            add_scaled(&mut projections, 1.0, &part);
         }
+        for_each_chunk(vector, length, |index, part| {
+            for (number, piece) in part.chunks_mut(PIECE).enumerate() {
+                let first = index * length + number * PIECE;
+                for (other, projection) in basis.iter().zip(&projections) {
+                    add_scaled(piece, -projection, &other[first..first + piece.len()]);
+                }
+            }
+        });
+        add_scaled(&mut sums, 1.0, &projections);
     }
     sums
 }

@@ -516,7 +516,11 @@ impl Problem {
     }
 
     pub(crate) fn node(&self, field: &FieldData, cell: usize, local: usize) -> usize {
-        let node = match field.moved.get(&cell) {
+        let moved = match field.moved.is_empty() {
+            true => None,
+            false => field.moved.get(&cell),
+        };
+        let node = match moved {
             Some(nodes) => nodes[local],
             None => field.element.node(&self.mesh, cell, local),
         };

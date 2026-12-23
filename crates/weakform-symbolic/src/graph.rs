@@ -369,6 +369,75 @@ impl Program {
             *output = registers[register];
         }
     }
+
+    /// Evaluates all outputs for several sets of inputs at once, which is much faster.
+    pub fn evaluate_lanes(
+        &self,
+        inputs: &[Lanes],
+        registers: &mut Vec<Lanes>,
+        outputs: &mut [Lanes],
+    ) {
+        assert_eq!(inputs.len(), self.symbols.len());
+        assert_eq!(outputs.len(), self.outputs.len());
+        registers.resize(self.instructions.len(), [0.0; LANES]);
+        weakform_kernels::vectorized(|| {
+            for (index, instruction) in self.instructions.iter().enumerate() {
+                let (known, rest) = registers.split_at_mut(index);
+                let target = &mut rest[0];
+                match *instruction {
+                    Instruction::Constant(value) => *target = [value; LANES],
+                    Instruction::Input(index) => *target = inputs[index],
+                    Instruction::Unary(function, x) => {
+                        *target = known[x].map(|x| function.apply(x))
+                    }
+                    Instruction::Table(table, order, x) => {
+                        *target = known[x].map(|x| self.tables[table].evaluate(x, order));
+                    }
+                    Instruction::Power(x, exponent) => power_lanes(&known[x], exponent, target),
+                    Instruction::Add(a, b) => {
+                        let (a, b) = (&known[a], &known[b]);
+                        for i in 0..LANES {
+                            target[i] = a[i] + b[i];
+                        }
+                    }
+                    Instruction::Mul(a, b) => {
+                        let (a, b) = (&known[a], &known[b]);
+                        for i in 0..LANES {
+                            target[i] = a[i] * b[i];
+                        }
+                    }
+                }
+            }
+        });
+        for (output, &register) in outputs.iter_mut().zip(&self.outputs) {
+            *output = registers[register];
+        }
+    }
+}
+
+/// Number of values that [`Program::evaluate_lanes`] computes at once.
+pub const LANES: usize = 8;
+/// Values of one quantity for several sets of inputs.
+pub type Lanes = [f64; LANES];
+
+/// Computes the most common powers with vector instructions.
+#[inline(always)]
+fn power_lanes(x: &Lanes, exponent: f64, target: &mut Lanes) {
+    if exponent == 2.0 {
+        for i in 0..LANES {
+            target[i] = x[i] * x[i];
+        }
+    } else if exponent == -1.0 {
+        for i in 0..LANES {
+            target[i] = 1.0 / x[i];
+        }
+    } else if exponent == 0.5 {
+        for i in 0..LANES {
+            target[i] = x[i].sqrt();
+        }
+    } else {
+        *target = x.map(|x| power(x, exponent));
+    }
 }
 
 #[cfg(test)]
@@ -389,6 +458,10 @@ mod tests {
             .collect();
         let mut output = [0.0];
         program.evaluate(&inputs, &mut Vec::new(), &mut output);
+        let lanes: Vec<Lanes> = inputs.iter().map(|&input| [input; LANES]).collect();
+        let mut several = [[0.0; LANES]];
+        program.evaluate_lanes(&lanes, &mut Vec::new(), &mut several);
+        assert_eq!(several[0], [output[0]; LANES]);
         output[0]
     }
 

@@ -10,6 +10,7 @@ publish = false
 # Only crates from this repository belong here: the project has no third-party dependencies.
 [workspace.dependencies]
 weakform-symbolic = { path = "crates/weakform-symbolic" }
+weakform-kernels = { path = "crates/weakform-kernels" }
 weakform-linalg = { path = "crates/weakform-linalg" }
 weakform-geometry = { path = "crates/weakform-geometry" }
 weakform-step = { path = "crates/weakform-step" }

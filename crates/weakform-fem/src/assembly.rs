@@ -2,10 +2,10 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::thread;
 
 use weakform_geometry::vector::{cross, dot};
-use weakform_linalg::{CsrMatrix, thread_count};
+use weakform_kernels::map;
+use weakform_linalg::CsrMatrix;
 use weakform_mesh::{BoundaryId, Mesh, Point, facet_vertices};
 use weakform_symbolic::{Expr, Graph, NodeId, Program, Slot, Symbol};
 
@@ -15,23 +15,23 @@ use crate::{Error, Field, Problem, Region, State, quadrature};
 
 /// Where the trial function of a Jacobian coefficient lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Trial {
-    slot: Slot,
-    neighbor: bool,
+pub(crate) struct Trial {
+    pub slot: Slot,
+    pub neighbor: bool,
 }
 
 /// Terms over one region, compiled for assembly.
 pub(crate) struct Kernel {
-    region: Region,
+    pub region: Region,
     /// Evaluates the residual coefficients followed by the Jacobian coefficients.
-    program: Program,
-    tests: Vec<Slot>,
+    pub program: Program,
+    pub tests: Vec<Slot>,
     /// Index into `tests` and trial function of each Jacobian coefficient.
-    jacobian: Vec<(usize, Trial)>,
+    pub jacobian: Vec<(usize, Trial)>,
 }
 
 /// Whether a program uses fields on the other side of facets.
-fn uses_neighbors(program: &Program) -> bool {
+pub(crate) fn uses_neighbors(program: &Program) -> bool {
     let is_neighbor = |symbol: &Symbol| matches!(symbol, Symbol::Neighbor(_));
     program.symbols().iter().any(is_neighbor)
 }
@@ -100,6 +100,21 @@ impl Geometry {
         table
     }
 
+    /// The physical gradient of a function with these derivatives along the reference axes.
+    fn gradient(&self, slopes: Point) -> Point {
+        std::array::from_fn(|i| (0..3).map(|d| self.inverse[d][i] * slopes[d]).sum())
+    }
+
+    /// Values of a basis function table for the derivative along a physical axis.
+    pub(crate) fn derivatives(&self, reference: &Table, axis: usize, values: &mut [f64]) {
+        let factors = self.inverse.map(|row| row[axis]);
+        for (n, value) in values.iter_mut().enumerate() {
+            *value = factors[0] * reference[1][n]
+                + factors[1] * reference[2][n]
+                + factors[2] * reference[3][n];
+        }
+    }
+
     pub(crate) fn physical_tables(&self, reference: &Tables) -> Tables {
         Tables {
             linear: self.physical(&reference.linear),
@@ -108,7 +123,14 @@ impl Geometry {
     }
 }
 
+/// The map from the reference cell at one point with its basis functions there.
+pub(crate) struct LocalMap<'a> {
+    pub geometry: &'a Geometry,
+    pub tables: &'a Tables,
+}
+
 /// The map from the reference simplex to a cell, which may have curved sides.
+#[derive(Clone)]
 pub(crate) struct Shape {
     dimension: usize,
     straight: Geometry,
@@ -180,10 +202,10 @@ impl Shape {
 
 /// A cell with everything needed to evaluate fields in it.
 pub(crate) struct Side {
-    cell: usize,
-    shape: Shape,
+    pub cell: usize,
+    pub shape: Shape,
     /// Degrees of freedom of all fields.
-    dofs: Vec<usize>,
+    pub dofs: Vec<usize>,
     tables: Tables,
 }
 
@@ -204,43 +226,15 @@ pub(crate) struct Piece {
 
 /// Quantities at the current evaluation point besides the fields.
 pub(crate) struct Location {
-    position: Point,
-    normal: Point,
-    cell_size: f64,
+    pub position: Point,
+    pub normal: Point,
+    pub cell_size: f64,
 }
 
 /// Position of the degrees of freedom of each field within those of a cell.
 pub(crate) struct Layout {
-    offsets: Vec<usize>,
-    size: usize,
-}
-
-/// A kernel with everything that is the same for all pieces.
-struct Job<'a> {
-    kernel: &'a Kernel,
-    points: Rules,
-    layout: &'a Layout,
-    state: &'a State,
-    rate_factors: &'a [f64],
-    with_matrix: bool,
-}
-
-/// Buffers that are reused between pieces.
-#[derive(Default)]
-struct Scratch {
-    inputs: Vec<f64>,
-    registers: Vec<f64>,
-    outputs: Vec<f64>,
-}
-
-/// Contributions of one piece to the global system.
-struct Contribution {
-    rows: Vec<usize>,
-    columns: Vec<usize>,
-    residual: Vec<f64>,
-    magnitudes: Vec<f64>,
-    /// One row for each entry of `rows`.
-    matrix: Vec<f64>,
+    pub offsets: Vec<usize>,
+    pub size: usize,
 }
 
 /// Residual vector and scale information produced by assembly.
@@ -249,9 +243,6 @@ pub(crate) struct Residual {
     /// Sum of the magnitudes of all contributions to each entry.
     pub magnitudes: Vec<f64>,
 }
-
-/// Number of pieces that one thread processes before results are collected.
-const BATCH: usize = 512;
 
 /// Quadrature points for each facet, or for the whole cell.
 pub(crate) struct Rules {
@@ -593,7 +584,7 @@ impl Problem {
     }
 
     /// Cells or facets of a region, optionally with the cells beyond a boundary.
-    fn pieces(&self, region: Region, with_neighbors: bool) -> Vec<Piece> {
+    pub(crate) fn pieces(&self, region: Region, with_neighbors: bool) -> Vec<Piece> {
         let beyond = |cell: usize, facet: usize| {
             let neighbor = self.mesh.neighbor(cell, facet);
             neighbor.filter(|_| with_neighbors)
@@ -691,38 +682,60 @@ impl Problem {
         neighbor: &mut Option<Side>,
         mut visit: impl FnMut(f64, &Location, &Side, Option<&Side>),
     ) {
+        let shapes = (
+            side.shape.clone(),
+            neighbor.as_ref().map(|n| n.shape.clone()),
+        );
+        let shapes = (&shapes.0, shapes.1.as_ref());
+        self.visit_geometry(
+            piece,
+            is_boundary,
+            rules,
+            shapes,
+            |weight, location, own, other| {
+                side.tables = own.geometry.physical_tables(own.tables);
+                if let (Some(neighbor), Some(other)) = (neighbor.as_mut(), other) {
+                    neighbor.tables = other.geometry.physical_tables(other.tables);
+                }
+                visit(weight, location, side, neighbor.as_ref());
+            },
+        );
+    }
+
+    /// Like [`Problem::visit_points`], with basis functions of the reference cell.
+    pub(crate) fn visit_geometry(
+        &self,
+        piece: Piece,
+        is_boundary: bool,
+        rules: &Rules,
+        (shape, neighbor): (&Shape, Option<&Shape>),
+        mut visit: impl FnMut(f64, &Location, &LocalMap, Option<&LocalMap>),
+    ) {
         let dimension = self.dimension();
-        let mut cell_size = side.shape.size();
-        if let Some(neighbor) = neighbor.as_ref().filter(|_| is_boundary) {
+        let mut cell_size = shape.size();
+        if let Some(neighbor) = neighbor.filter(|_| is_boundary) {
             // Both sides of an interface have to agree.
-            cell_size = cell_size.min(neighbor.shape.size());
+            cell_size = cell_size.min(neighbor.size());
         }
-        let points = match side.shape.bends {
+        let points = match shape.bends {
             None => &rules.straight,
             Some(_) => &rules.curved,
         };
         for point in &points[piece.facet.unwrap_or(0)] {
-            let (position, geometry) = side.shape.at(point.position, &point.tables);
-            let tables = geometry.physical_tables(&point.tables);
+            let (position, geometry) = shape.at(point.position, &point.tables);
             let (normal, measure) = match piece.facet {
                 None => ([f64::NAN; 3], geometry.determinant),
                 Some(facet) => {
                     // The barycentric coordinate that is zero on the facet grows
                     // against the normal. Weights refer to the reference simplex
                     // of the facet, whose size is that of the cell times the slope.
-                    let gradient = [1, 2, 3].map(|row| tables.linear[row][facet]);
+                    let slopes = [1, 2, 3].map(|row| point.tables.linear[row][facet]);
+                    let gradient = geometry.gradient(slopes);
                     let slope = dot(gradient, gradient).sqrt();
                     let normal = gradient.map(|x| -x / slope);
                     (normal, geometry.determinant * slope)
                 }
             };
-            side.tables = tables;
-            if let Some(neighbor) = neighbor {
-                let reference = self.across(side.cell, &point.tables, neighbor.cell);
-                let tables = Tables::reference(dimension, reference);
-                let (_, geometry) = neighbor.shape.at(reference, &tables);
-                neighbor.tables = geometry.physical_tables(&tables);
-            }
             let circumference = match self.coordinates {
                 Coordinates::Cartesian => 1.0,
                 Coordinates::Axisymmetric => std::f64::consts::TAU * position[0],
@@ -733,169 +746,23 @@ impl Problem {
                 cell_size,
             };
             let weight = point.weight * measure * circumference;
-            visit(weight, &location, side, neighbor.as_ref());
-        }
-    }
-
-    /// Computes the contribution of one piece to the residual and Jacobian.
-    fn contribution(&self, job: &Job<'_>, piece: Piece, scratch: &mut Scratch) -> Contribution {
-        let (kernel, layout) = (job.kernel, job.layout);
-        let mut side = self.side(piece.cell);
-        let mut neighbor = piece.neighbor.map(|cell| self.side(cell));
-        let rows = side.dofs.clone();
-        let mut columns = Vec::new();
-        if job.with_matrix {
-            columns.clone_from(&rows);
-            columns.extend(neighbor.iter().flat_map(|n| &n.dofs));
-        }
-        let width = columns.len();
-        let mut result = Contribution {
-            residual: vec![0.0; layout.size],
-            magnitudes: vec![0.0; layout.size],
-            matrix: vec![0.0; layout.size * width],
-            rows,
-            columns,
-        };
-        let Scratch {
-            inputs,
-            registers,
-            outputs,
-        } = scratch;
-        outputs.resize(kernel.tests.len() + kernel.jacobian.len(), 0.0);
-        let is_boundary = matches!(kernel.region, Region::Boundary(_) | Region::Side(..));
-        self.visit_points(
-            piece,
-            is_boundary,
-            &job.points,
-            &mut side,
-            &mut neighbor,
-            |weight, location, side, neighbor| {
-                self.gather_inputs(
-                    &kernel.program,
-                    layout,
-                    location,
-                    (side, neighbor),
-                    job.state,
-                    inputs,
-                );
-                kernel.program.evaluate(inputs, registers, outputs);
-                let (coefficients, derivatives) = outputs.split_at(kernel.tests.len());
-                let tests: Vec<_> = kernel
-                    .tests
-                    .iter()
-                    .map(|&test| self.basis(layout, side, test))
-                    .collect();
-                for ((basis, first, stride, count), coefficient) in tests.iter().zip(coefficients) {
-                    for i in 0..*count {
-                        let contribution = weight * coefficient * basis[i];
-                        result.residual[first + i * stride] += contribution;
-                        result.magnitudes[first + i * stride] += contribution.abs();
-                    }
-                }
-                if !job.with_matrix {
-                    return;
-                }
-                for (&(test, trial), derivative) in kernel.jacobian.iter().zip(derivatives) {
-                    if *derivative == 0.0 {
-                        continue;
-                    }
-                    let source = match neighbor {
-                        Some(neighbor) if trial.neighbor => neighbor,
-                        _ => side,
-                    };
-                    let (values, trial_first, trial_stride, trial_count) =
-                        self.basis(layout, source, trial.slot);
-                    let offset = if trial.neighbor { layout.size } else { 0 };
-                    let chain = if trial.slot.part.is_rate() {
-                        job.rate_factors[trial.slot.field.0]
-                    } else {
-                        1.0
-                    };
-                    let (basis, first, stride, count) = &tests[test];
-                    for (i, test_value) in basis[..*count].iter().enumerate() {
-                        let factor = weight * derivative * chain * test_value;
-                        let start = (first + i * stride) * width + offset + trial_first;
-                        for (j, value) in values[..trial_count].iter().enumerate() {
-                            result.matrix[start + j * trial_stride] += factor * value;
-                        }
-                    }
-                }
-            },
-        );
-        result
-    }
-
-    /// Assembles the residual and, if a matrix is given, adds the Jacobian to it.
-    ///
-    /// `rate_factors` are the derivatives of the time derivatives of each field
-    /// with respect to its values, which depend on the time step.
-    pub(crate) fn assemble(
-        &self,
-        kernels: &[Kernel],
-        state: &State,
-        rate_factors: &[f64],
-        mut matrix: Option<&mut CsrMatrix>,
-    ) -> Residual {
-        let mut residual = Residual {
-            values: vec![0.0; self.dof_count()],
-            magnitudes: vec![0.0; self.dof_count()],
-        };
-        let layout = self.layout();
-        let degree = self.quadrature_degree();
-        let threads = thread_count();
-        for kernel in kernels {
-            let with_matrix = matrix.is_some() && !kernel.jacobian.is_empty();
-            let job = Job {
-                kernel,
-                points: self.rules(kernel.region, degree, degree + 2),
-                layout: &layout,
-                state,
-                rate_factors,
-                with_matrix,
+            let own = LocalMap {
+                geometry: &geometry,
+                tables: &point.tables,
             };
-            let process = |pieces: &[Piece]| -> Vec<Contribution> {
-                let mut scratch = Scratch::default();
-                pieces
-                    .iter()
-                    .map(|&piece| self.contribution(&job, piece, &mut scratch))
-                    .collect()
+            let Some((neighbor, cell)) = neighbor.zip(piece.neighbor) else {
+                visit(weight, &location, &own, None);
+                continue;
             };
-            let pieces = self.pieces(kernel.region, uses_neighbors(&kernel.program));
-            for batch in pieces.chunks(BATCH * threads) {
-                let results: Vec<Vec<Contribution>> = if batch.len() < BATCH / 4 {
-                    vec![process(batch)]
-                } else {
-                    thread::scope(|scope| {
-                        let handles: Vec<_> = batch
-                            .chunks(batch.len().div_ceil(threads))
-                            .map(|chunk| scope.spawn(|| process(chunk)))
-                            .collect();
-                        handles
-                            .into_iter()
-                            .map(|handle| handle.join().expect("evaluation does not panic"))
-                            .collect()
-                    })
-                };
-                for contribution in results.iter().flatten() {
-                    for (i, &row) in contribution.rows.iter().enumerate() {
-                        residual.values[row] += contribution.residual[i];
-                        residual.magnitudes[row] += contribution.magnitudes[i];
-                    }
-                }
-                if !with_matrix {
-                    continue;
-                }
-                if let Some(matrix) = matrix.as_deref_mut() {
-                    scatter(
-                        matrix,
-                        &results,
-                        if batch.len() < BATCH / 4 { 1 } else { threads },
-                    );
-                }
-            }
+            let reference = self.across(piece.cell, &point.tables, cell);
+            let tables = Tables::reference(dimension, reference);
+            let (_, geometry) = neighbor.at(reference, &tables);
+            let other = LocalMap {
+                geometry: &geometry,
+                tables: &tables,
+            };
+            visit(weight, &location, &own, Some(&other));
         }
-        self.add_distant_sources(state, &mut residual, matrix);
-        residual
     }
 
     /// What the constraints of a field supply through a boundary in total.
@@ -1122,33 +989,24 @@ impl Problem {
         let mut sums = vec![vec![0.0; count]; exprs.len()];
         let mut weights = vec![0.0; count];
         let pieces = self.pieces(region, false);
-        let threads = if pieces.len() < BATCH {
-            1
-        } else {
-            thread_count()
-        };
-        let length = pieces.len().div_ceil(threads).max(1);
-        thread::scope(|scope| {
-            let parts: Vec<_> = pieces
-                .chunks(length)
-                .map(|part| (part, scope.spawn(|| compute(part))))
-                .collect();
-            for (part, handle) in parts {
-                let values = handle.join().expect("evaluations do not panic");
-                let mut values = values.chunks_exact(exprs.len().max(1));
-                for piece in part {
-                    let size = Shape::new(&self.mesh, piece.cell).straight.determinant;
-                    for local in 0..points.len() {
-                        let node = Element::Quadratic.node(&self.mesh, piece.cell, local);
-                        weights[node] += size;
-                        let values = values.next().unwrap_or_default();
-                        for (sum, value) in sums.iter_mut().zip(values) {
-                            sum[node] += size * value;
-                        }
+        const PART: usize = 256;
+        let results = map(pieces.len().div_ceil(PART), |index| {
+            compute(&pieces[index * PART..((index + 1) * PART).min(pieces.len())])
+        });
+        for (part, values) in pieces.chunks(PART).zip(results) {
+            let mut values = values.chunks_exact(exprs.len().max(1));
+            for piece in part {
+                let size = Shape::new(&self.mesh, piece.cell).straight.determinant;
+                for local in 0..points.len() {
+                    let node = Element::Quadratic.node(&self.mesh, piece.cell, local);
+                    weights[node] += size;
+                    let values = values.next().unwrap_or_default();
+                    for (sum, value) in sums.iter_mut().zip(values) {
+                        sum[node] += size * value;
                     }
                 }
             }
-        });
+        }
         for sum in &mut sums {
             for (sum, weight) in sum.iter_mut().zip(&weights) {
                 *sum /= weight;
@@ -1240,31 +1098,4 @@ impl Problem {
         }
         Some(cell)
     }
-}
-
-/// Adds local matrices to the global one.
-///
-/// Every thread is responsible for a block of rows, so no locks are needed and
-/// the order of additions does not depend on the number of threads.
-fn scatter(matrix: &mut CsrMatrix, results: &[Vec<Contribution>], threads: usize) {
-    thread::scope(|scope| {
-        let mut blocks = matrix.row_blocks(threads);
-        let last = blocks.pop();
-        let add = |mut block: weakform_linalg::RowBlock<'_>| {
-            let rows = block.rows();
-            for contribution in results.iter().flatten() {
-                let width = contribution.columns.len();
-                for (i, row) in contribution.rows.iter().enumerate() {
-                    if rows.contains(row) {
-                        let values = &contribution.matrix[i * width..(i + 1) * width];
-                        block.add(*row, &contribution.columns, values);
-                    }
-                }
-            }
-        };
-        for block in blocks {
-            scope.spawn(move || add(block));
-        }
-        last.into_iter().for_each(add);
-    });
 }
