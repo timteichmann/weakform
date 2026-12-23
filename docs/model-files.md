@@ -627,6 +627,13 @@ fast flow. Friction heats the fluid with `source = 0.1 * shear_rate^2` in `[heat
 | `pressure` | boundary | Pressure from outside, for inlets and outlets |
 | `force` | anywhere | Force per volume or area |
 | `gravity = 0, -9.81` | `[flow]` | Weight, which follows from the `density` |
+| `rotation = 10` | boundary | A wall turns around the axis, in rad/s |
+| `swirl` | boundary | Prescribed velocity around the axis, 0 by default where fluid enters |
+
+With the switch `swirl` in `[flow]`, a flow with axial symmetry also turns around the
+axis, as in stirred vessels, bearings and cyclones. Its velocity is `vt`, and the name
+`swirl_stress` on boundaries gives the torque: `integral(lid): r*swirl_stress`. `turbulent`
+is not possible then.
 
 Boundaries without a condition are open. If the velocity is prescribed
 everywhere, `zero_pressure_at = x, y` in `[flow]` fixes the pressure.

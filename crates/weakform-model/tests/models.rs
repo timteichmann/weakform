@@ -2516,6 +2516,72 @@ fn refinement_resolves_a_sharp_corner() {
 }
 
 #[test]
+fn fluid_turns_between_cylinders_and_above_a_disc() {
+    let results = solve(
+        "
+        [geometry]
+        axisymmetric
+        rectangle = 1, 0, 2, 0.1
+        [mesh]
+        divisions = 40, 2
+        [material.oil]
+        density = 10
+        viscosity = 2
+        [flow]
+        swirl
+        zero_pressure_at = 1, 0
+        [flow.inner]
+        boundaries = x_min
+        wall
+        rotation = 3
+        [flow.outer]
+        boundaries = x_max
+        wall
+        [flow.ends]
+        boundaries = y_min, y_max
+        velocity = free, 0
+        [results]
+        speed = at(1.5, 0.05): vt
+        pressure = at(2, 0.05): p
+        torque = integral(x_min): r*swirl_stress
+        heat = integral: 2*shear_rate^2
+        ",
+    );
+    // The velocity is 4/r - r.
+    check(&results, "speed", 7.0 / 6.0, 1e-5);
+    check(&results, "pressure", 10.0 * (7.5 - 8.0 * 2f64.ln()), 3e-3);
+    let torque = 4.0 * PI * 2.0 * 3.0 * (4.0 / 3.0) * 0.1;
+    check(&results, "torque", torque, 1e-3);
+    check(&results, "heat", 3.0 * torque, 1e-3);
+
+    // A disc in still air throws it outwards and sucks it in from above, as von Karman
+    // has calculated.
+    let results = solve(
+        "
+        [geometry]
+        axisymmetric
+        rectangle = 0, 0, 1, 0.4
+        [mesh]
+        divisions = 16, 32
+        [material.air]
+        density = 1
+        viscosity = 1e-3
+        [flow]
+        swirl
+        [flow.disc]
+        boundaries = y_min
+        wall
+        rotation = 1
+        [results]
+        turn = at(0.4, 0.0316228): vt/0.4
+        outwards = at(0.4, 0.0316228): vr/0.4
+        ",
+    );
+    check(&results, "turn", 0.4766, 0.02);
+    check(&results, "outwards", 0.1802, 0.02);
+}
+
+#[test]
 fn ice_melts_from_a_warm_wall() {
     let model = |study: &str| {
         format!(

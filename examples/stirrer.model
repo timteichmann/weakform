@@ -1,0 +1,39 @@
+# The lid of a glass turns and stirs the liquid in it. The liquid flows outwards below
+# the lid, down along the wall and up in the middle.
+
+[parameters]
+radius = 0.05
+turning = 0.4                 # rad/s, a Reynolds number of 1000
+
+[geometry]
+axisymmetric
+rectangle = 0, 0, radius, 1.5*radius
+
+[mesh]
+divisions = 30, 45
+
+[material.water]
+density = 1000
+viscosity = 1e-3
+
+[flow]
+swirl
+zero_pressure_at = 0, 0
+
+[flow.glass]
+boundaries = y_min, x_max
+wall
+
+[flow.lid]
+boundaries = y_max
+wall
+rotation = turning
+
+[results]
+torque = integral(y_max): r*swirl_stress
+upwards = max: vz
+turns_in_the_middle = at(0.1*radius, 0.75*radius): vt/r
+
+[plot.stirrer]
+color = vt
+arrows = vr, vz

@@ -378,6 +378,15 @@ fn draw_scale(canvas: &mut Canvas, scale: &Scale, from: [f64; 2], bottom: f64, r
             SECONDARY_INK,
         );
     }
+    // Values that are zero except for rounding errors.
+    let largest = range[0].abs().max(range[1].abs());
+    let range = range.map(|value| {
+        if value.abs() < 1e-9 * largest {
+            0.0
+        } else {
+            value
+        }
+    });
     for (name, value, y) in [
         ("max", range[1], top - 14.0),
         ("min", range[0], bottom + 14.0),

@@ -46,8 +46,8 @@ pub use electric::{
 pub use field_stress::{add_field_forces, add_outer_field_forces, field_stress};
 pub use film::{Film, add_film_conduction, tangential};
 pub use flow::{
-    add_advection, add_incompressible_flow, add_momentum_storage, add_transport_stabilization,
-    flow_stress, material_rate,
+    Swirl, add_advection, add_incompressible_flow, add_momentum_storage,
+    add_transport_stabilization, flow_stress, material_rate,
 };
 pub use heat::{
     Melting, STEFAN_BOLTZMANN, add_convection, add_heat_conduction, add_heat_source,

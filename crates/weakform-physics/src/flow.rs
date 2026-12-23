@@ -116,3 +116,47 @@ pub fn add_transport_stabilization(
         }
     }
 }
+
+/// A flow around the axis of an axisymmetric problem.
+#[derive(Clone, Copy, Debug)]
+pub struct Swirl {
+    /// The velocity around the axis, a scalar field with the element of the velocity.
+    pub field: Field,
+}
+
+impl Swirl {
+    /// How fast circles around the axis slide on each other, along both axes.
+    pub fn slopes(&self) -> [Expr; 2] {
+        let rigid = self.field.value(0) / Expr::coordinate(0);
+        [
+            self.field.derivative(0, 0) - rigid,
+            self.field.derivative(0, 1),
+        ]
+    }
+
+    /// Adds the balance of momentum around the axis, and the force outwards that acts on
+    /// the rest of the flow.
+    pub fn add(
+        &self,
+        problem: &mut Problem,
+        region: Region,
+        velocity: Field,
+        density: &Expr,
+        viscosity: &Expr,
+    ) {
+        let radius = Expr::coordinate(0);
+        let [across, along] = self.slopes().map(|slope| viscosity * slope);
+        let test = self.field.value_slot(0);
+        problem.add_term(region, test, -&across / &radius);
+        problem.add_term(region, self.field.derivative_slot(0, 0), across);
+        problem.add_term(region, self.field.derivative_slot(0, 1), along);
+        let value = self.field.value(0);
+        // Fluid that moves inwards turns faster.
+        let inertia = self.field.rate(0)
+            + material_rate(problem, velocity, self.field, 0)
+            + velocity.value(0) * &value / &radius;
+        problem.add_term(region, test, density * inertia);
+        let outwards = density * value.pow(2.0) / radius;
+        problem.add_term(region, velocity.value_slot(0), -outwards);
+    }
+}

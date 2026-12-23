@@ -57,6 +57,8 @@ struct Flow<'a> {
     velocity: Active<'a>,
     pressure: Field,
     turbulence: Option<Turbulence>,
+    /// The velocity around the axis.
+    swirl: Option<Swirl>,
 }
 
 struct Electric<'a> {
@@ -2265,8 +2267,15 @@ fn create_flow<'a>(
         setup.define_unknown(&format!("v{axis}"), velocity.field, i)?;
     }
     setup.define_unknown("p", pressure, 0)?;
-    setup.define("speed", magnitude(&velocity_of(velocity.field)))?;
-    let shear_rate = shear_rate(&setup.problem, velocity.field);
+    let mut shear_rate = shear_rate(&setup.problem, velocity.field);
+    let mut components = velocity_of(velocity.field);
+    let swirl = create_swirl(setup, section, &velocity)?;
+    if let Some(swirl) = &swirl {
+        components.push(swirl.field.value(0));
+        let slopes = swirl.slopes().map(|slope| slope.pow(2.0));
+        shear_rate = (shear_rate.pow(2.0) + sum(slopes)).sqrt();
+    }
+    setup.define("speed", magnitude(&components))?;
     setup.define("shear_rate", shear_rate)?;
     let turbulence = match section.get("turbulent") {
         None => None,
@@ -2274,6 +2283,9 @@ fn create_flow<'a>(
             entry.switch()?;
             if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
                 return Err(entry.error("needs a stationary study or one in time"));
+            }
+            if swirl.is_some() {
+                return Err(entry.error("cannot be combined with \"swirl\" so far"));
             }
             let turbulence = Turbulence::add_fields(&mut setup.problem);
             if velocity.domains.len() < setup.all_domains().len() {
@@ -2291,7 +2303,79 @@ fn create_flow<'a>(
         velocity,
         pressure,
         turbulence,
+        swirl,
     }))
+}
+
+/// Creates the velocity around the axis if the section asks for it.
+fn create_swirl(
+    setup: &mut Setup<'_>,
+    section: &Section,
+    velocity: &Active<'_>,
+) -> Result<Option<Swirl>, ModelError> {
+    let Some(entry) = section.get("swirl") else {
+        return Ok(None);
+    };
+    entry.switch()?;
+    if setup.problem.coordinates() != Coordinates::Axisymmetric {
+        return Err(entry.error("needs a model with axial symmetry"));
+    }
+    let field = setup
+        .problem
+        .add_field("swirl_velocity", 1, Element::Quadratic);
+    if velocity.domains.len() < setup.all_domains().len() {
+        setup.problem.restrict(field, &velocity.domains);
+    }
+    setup.define_unknown("vt", field, 0)?;
+    setup.output("swirl_velocity", vec![field.value(0)]);
+    Ok(Some(Swirl { field }))
+}
+
+/// Reads how fast walls and fluid that enters turn around the axis.
+fn read_swirl(
+    setup: &mut Setup<'_>,
+    swirl: Option<&Swirl>,
+    section: &Section,
+    target: &Target,
+) -> Result<bool, ModelError> {
+    let mut given = ["rotation", "swirl"].into_iter();
+    let entry = given.find_map(|key| section.get(key));
+    let Some(swirl) = swirl else {
+        return match entry {
+            Some(entry) => Err(entry.error("needs the switch \"swirl\" in [flow]")),
+            None => Ok(false),
+        };
+    };
+    let (entry, value) = match entry {
+        Some(entry) if entry.key == "rotation" => {
+            if section.get("swirl").is_some() {
+                return Err(entry.error("cannot be combined with \"swirl\""));
+            }
+            (entry, Expr::coordinate(0) * entry.formula(&setup.given)?)
+        }
+        Some(entry) => (entry, entry.formula(&setup.given)?),
+        // Walls are at rest, and so is fluid that enters unless something else is given.
+        None => {
+            let still = match (section.get("wall"), section.get("velocity")) {
+                (Some(entry), _) => Some(entry),
+                (None, Some(entry)) => {
+                    let values = components(entry, &setup.given, 2)?;
+                    values.iter().all(Option::is_some).then_some(entry)
+                }
+                (None, None) => None,
+            };
+            match still {
+                Some(entry) => (entry, 0.0.into()),
+                None => return Ok(false),
+            }
+        }
+    };
+    for &boundary in boundaries(entry, target)? {
+        setup
+            .problem
+            .constrain(swirl.field, 0, boundary, value.clone());
+    }
+    Ok(true)
 }
 
 fn add_flow(
@@ -2305,6 +2389,7 @@ fn add_flow(
     constrain_axis(setup, active);
     let transport = velocity_of(active.field);
     let (mut eddies, mut viscosities) = (Vec::new(), Vec::new());
+    let mut stresses = Vec::new();
     for &domain in &active.domains {
         let region = Region::Domain(domain);
         let density = setup.property(domain, "density")?;
@@ -2333,11 +2418,28 @@ fn add_flow(
             &total,
         );
         stabilize(setup, active, domain, &transport, &density, &total)?;
+        if let Some(swirl) = &flow.swirl {
+            let problem = &mut setup.problem;
+            swirl.add(problem, region, active.field, &density, &total);
+            if active.section.get("stabilized").is_some() {
+                add_transport_stabilization(problem, domain, &transport, swirl.field, &density);
+            }
+            let slopes = swirl.slopes();
+            let slope = sum((0..2).map(|axis| &slopes[axis] * Expr::normal(axis)));
+            stresses.push((domain, &total * slope));
+        }
         // Without a study in time, these help to find the stationary flow.
         add_momentum_storage(&mut setup.problem, region, active.field, &density);
     }
     setup.can_approach = true;
     read_initial(setup, active, initial)?;
+    if let Some(swirl) = &flow.swirl {
+        for boundary in setup.axis.clone() {
+            setup.problem.constrain(swirl.field, 0, boundary, 0.0);
+        }
+        let stress = setup.piecewise(&stresses);
+        setup.define_on_boundaries("swirl_stress", stress);
+    }
     if let Some(turbulence) = &flow.turbulence {
         let eddy = setup.piecewise(&eddies);
         setup.define("nu_t", eddy.clone())?;
@@ -2361,6 +2463,9 @@ fn add_flow(
     }
     if let Some(solid) = solid {
         for &(boundary, domain) in &contacts {
+            if let Some(swirl) = &flow.swirl {
+                setup.problem.constrain(swirl.field, 0, boundary, 0.0);
+            }
             let viscosity = setup.property(domain, "viscosity")?;
             add_flow_contact(
                 &mut setup.problem,
@@ -2433,6 +2538,7 @@ fn add_flow(
             }
         }
         any |= read_forces(setup, active, section, &target, None)?;
+        any |= read_swirl(setup, flow.swirl.as_ref(), section, &target)?;
         if !any {
             let known = "wall, velocity, pressure and force";
             return Err(no_condition(section, known));
