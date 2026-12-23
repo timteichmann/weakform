@@ -49,12 +49,17 @@ dependencies = [
  "weakform-fem",
  "weakform-geometry",
  "weakform-mesh",
+ "weakform-optimize",
  "weakform-physics",
  "weakform-render",
  "weakform-step",
  "weakform-stl",
  "weakform-symbolic",
 ]
+
+[[package]]
+name = "weakform-optimize"
+version = "0.1.0"
 
 [[package]]
 name = "weakform-physics"

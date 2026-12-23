@@ -116,6 +116,46 @@ pub(crate) fn axis_names(is_axisymmetric: bool) -> &'static [&'static str] {
     }
 }
 
+/// The names that may be used where nothing else is known: axes, time and parameters.
+pub(crate) fn read_parameters(
+    document: &Document,
+    overrides: &[(String, f64)],
+    is_axisymmetric: bool,
+) -> Result<Names, ModelError> {
+    let mut given = Names::new();
+    let study = document.section("study");
+    if study.is_some_and(|study| study.get("frequency").is_some()) {
+        // All quantities are complex amplitudes.
+        given.insert("i".to_owned(), imaginary_unit());
+    } else {
+        given.insert("t".to_owned(), time());
+    }
+    for (axis, name) in axis_names(is_axisymmetric).iter().enumerate() {
+        given.insert((*name).to_owned(), Expr::coordinate(axis));
+    }
+    let mut unused: Vec<&str> = overrides.iter().map(|(name, _)| name.as_str()).collect();
+    if let Some(section) = document.section("parameters") {
+        for entry in section.all() {
+            if given.contains_key(&entry.key) || entry.key == "pi" {
+                return Err(entry.error("the name is already in use"));
+            }
+            check_name(entry)?;
+            let replaced = overrides.iter().rfind(|(name, _)| *name == entry.key);
+            unused.retain(|name| *name != entry.key);
+            let value = match replaced {
+                Some((_, value)) => Expr::constant(*value),
+                None => entry.formula(&given)?,
+            };
+            given.insert(entry.key.clone(), value);
+        }
+    }
+    if let Some(name) = unused.first() {
+        let message = format!("there is no parameter \"{name}\" to change");
+        return Err(ModelError::general(message));
+    }
+    Ok(given)
+}
+
 impl<'a> Setup<'a> {
     pub fn new(
         document: &'a Document,
@@ -133,37 +173,7 @@ impl<'a> Setup<'a> {
             }
             None => None,
         };
-        let mut given = Names::new();
-        let study = document.section("study");
-        if study.is_some_and(|study| study.get("frequency").is_some()) {
-            // All quantities are complex amplitudes.
-            given.insert("i".to_owned(), imaginary_unit());
-        } else {
-            given.insert("t".to_owned(), time());
-        }
-        for (axis, name) in axis_names(axisymmetric.is_some()).iter().enumerate() {
-            given.insert((*name).to_owned(), Expr::coordinate(axis));
-        }
-        let mut unused: Vec<&str> = overrides.iter().map(|(name, _)| name.as_str()).collect();
-        if let Some(section) = document.section("parameters") {
-            for entry in section.all() {
-                if given.contains_key(&entry.key) || entry.key == "pi" {
-                    return Err(entry.error("the name is already in use"));
-                }
-                check_name(entry)?;
-                let replaced = overrides.iter().rfind(|(name, _)| *name == entry.key);
-                unused.retain(|name| *name != entry.key);
-                let value = match replaced {
-                    Some((_, value)) => Expr::constant(*value),
-                    None => entry.formula(&given)?,
-                };
-                given.insert(entry.key.clone(), value);
-            }
-        }
-        if let Some(name) = unused.first() {
-            let message = format!("there is no parameter \"{name}\" to change");
-            return Err(ModelError::general(message));
-        }
+        let mut given = read_parameters(document, overrides, axisymmetric.is_some())?;
         let mesh = match refined {
             Some(mesh) => mesh,
             None => build_mesh(document, &given, directory)?,

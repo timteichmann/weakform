@@ -14,7 +14,8 @@ use weakform_fem::{
 use weakform_geometry::Solid;
 use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_solid, quality};
 use weakform_model::{
-    MATERIAL_LIBRARY, OscillatingResult, Progress, Simulation, draw_mesh, read_mesh, read_sweep,
+    MATERIAL_LIBRARY, Optimization, OscillatingResult, Progress, Simulation, draw_mesh,
+    plain_results, read_mesh, read_optimization, read_sweep,
 };
 use weakform_physics::{
     Elasticity, add_elasticity, add_heat_conduction, thermal_strain, von_mises,
@@ -264,6 +265,14 @@ impl RunCommand {
         let in_file = |error: &dyn Error| format!("{}: {error}", self.file);
         let text = std::fs::read_to_string(&self.file).map_err(|e| in_file(&e))?;
         let directory = Path::new(&self.file).parent().unwrap_or(Path::new(""));
+        let optimization = read_optimization(&text, &self.overrides).map_err(|e| in_file(&e))?;
+        if let Some(optimization) = optimization {
+            let best = self.optimize(&text, directory, &optimization)?;
+            let overrides = [&self.overrides[..], &best].concat();
+            let file = self.file.clone();
+            RunCommand { file, overrides }.solve(&text, directory, &[], None)?;
+            return Ok(());
+        }
         let sweep = read_sweep(&text).map_err(|e| in_file(&e))?;
         let Some((parameter, values)) = sweep else {
             self.solve(&text, directory, &[], None)?;
@@ -276,6 +285,55 @@ impl RunCommand {
             previous = self.solve(&text, directory, &varied, previous.as_ref())?;
         }
         Ok(())
+    }
+
+    /// Finds the best parameters and prints them.
+    fn optimize(
+        &self,
+        text: &str,
+        directory: &Path,
+        optimization: &Optimization,
+    ) -> Result<Vec<(String, f64)>, Box<dyn Error>> {
+        let list = |values: &[(String, f64)]| {
+            let texts = values
+                .iter()
+                .map(|(name, value)| format!("{name} = {value:.6e}"));
+            texts.collect::<Vec<_>>().join(", ")
+        };
+        let mut count = 0;
+        let best = optimization.run(|varied| -> Result<_, Box<dyn Error>> {
+            count += 1;
+            print!("{count}: {}", list(varied));
+            std::io::stdout().flush()?;
+            let overrides = [&self.overrides, varied].concat();
+            let results =
+                Simulation::new(text, directory, &overrides).and_then(|mut simulation| {
+                    simulation.write_no_files();
+                    let (solutions, _) = simulation.run(None, |_| ())?;
+                    plain_results(&simulation, &solutions)
+                });
+            match &results {
+                Ok(results) => println!(" -> {}", list(results)),
+                Err(error) => println!(" -> {error}"),
+            }
+            Ok(results?)
+        });
+        let best = best.map_err(|error| format!("{}: {error}", self.file))?;
+        println!("\nBest parameters after {} solutions:", best.evaluations);
+        for (index, (name, value)) in best.parameters.iter().enumerate() {
+            match &best.deviations {
+                Some(deviations) => println!("{name} = {value:.6e} +- {:.1e}", deviations[index]),
+                None => println!("{name} = {value:.6e}"),
+            }
+        }
+        if !best.has_converged {
+            println!("Warning: these are not accurate yet; allow more \"solutions\"");
+        }
+        if !best.meets_limits {
+            println!("Warning: no parameters were found that meet all limits");
+        }
+        println!();
+        Ok(best.parameters)
     }
 
     /// Solves the model once and prints its results. Returns the last state.

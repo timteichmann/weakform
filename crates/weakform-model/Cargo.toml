@@ -16,4 +16,5 @@ weakform-stl.workspace = true
 weakform-mesh.workspace = true
 weakform-fem.workspace = true
 weakform-physics.workspace = true
+weakform-optimize.workspace = true
 weakform-render.workspace = true

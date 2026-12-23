@@ -17,6 +17,7 @@ weakform-stl = { path = "crates/weakform-stl" }
 weakform-mesh = { path = "crates/weakform-mesh" }
 weakform-fem = { path = "crates/weakform-fem" }
 weakform-physics = { path = "crates/weakform-physics" }
+weakform-optimize = { path = "crates/weakform-optimize" }
 weakform-render = { path = "crates/weakform-render" }
 weakform-model = { path = "crates/weakform-model" }
 

@@ -625,6 +625,46 @@ several of them together.
 Each stationary solution starts from the previous one, so a sweep also helps if a
 strongly nonlinear model does not converge at once.
 
+### Best values of parameters
+
+`[optimization]` solves the model again and again to find the best values of
+parameters. Each solution brings it closer, usually with 10 to 100 of them for a few
+parameters:
+
+```
+[optimization]
+minimize = volume*7850
+
+[optimization.variables]
+width = 0.005, 0.1
+
+[optimization.limits]
+sag = 1e-3
+```
+
+| Entry | Meaning |
+|---|---|
+| `minimize`, `maximize` | Formula of names in `[results]` |
+| `tolerance` | Accuracy of the parameters relative to their range, 1e-3 |
+| `first_step` | First change of the parameters relative to their range, 0.1 |
+| `solutions` | Largest number of solutions, 200 |
+
+`[optimization.variables]` lists the lowest and the highest value of each parameter.
+The search starts at the value in `[parameters]`. `[optimization.limits]` lists the
+largest value of results, or the lowest and the largest one.
+
+Instead of `minimize`, `[optimization.targets]` lists measured values of results, such as
+`T1 = 320, 0.5`, and the parameters are found that match them best. The second number
+is the uncertainty of the measurement. The parameters then get an uncertainty as well,
+if there are enough targets. Without uncertainties, differences relative to the targets
+count.
+
+Natural frequencies can be used by the names `frequency_1`, `frequency_2`, .... The mean
+value counts of what oscillates, or its amplitude if the mean value is zero.
+
+Only the surroundings of the start are searched, so another start may lead to a better
+result. Where the model cannot be solved, the search turns back.
+
 ## Results
 
 Entries of `[results]` are printed at the end.

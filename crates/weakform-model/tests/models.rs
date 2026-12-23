@@ -2982,3 +2982,103 @@ fn currents_carry_heat_in_thermoelectric_materials() {
     let expected = 1e-6 * (320.0f64.powi(2) - 280.0f64.powi(2)) / 2.0 - 1e-4 * 40.0;
     check(&results, "voltage", expected + resistance * current, 1e-7);
 }
+
+fn find_best(text: &str) -> weakform_model::BestParameters {
+    let optimization = weakform_model::read_optimization(text, &[]).unwrap();
+    let best = optimization.unwrap().run(|parameters| {
+        let mut simulation = Simulation::new(text, Path::new(""), parameters)?;
+        let (solutions, _) = simulation.run(None, |_| ())?;
+        weakform_model::plain_results(&simulation, &solutions)
+    });
+    best.unwrap_or_else(|e: weakform_model::ModelError| panic!("{e}"))
+}
+
+#[test]
+fn optimization_finds_the_lightest_beam() {
+    let best = find_best(
+        "
+        [parameters]
+        width = 0.02
+        height = 0.05
+        [geometry]
+        rectangle = 0, 0, 1, height
+        [mesh]
+        divisions = 20, 4
+        [material.steel]
+        youngs_modulus = 2e11
+        poisson_ratio = 0
+        [solid]
+        out_of_plane = stress
+        [solid.x_min]
+        fixed
+        [solid.x_max]
+        force = 0, -2000/(width*height)
+        [results]
+        sag = average(x_max): -uy
+        volume = integral: width
+        [optimization]
+        minimize = 7850*volume
+        tolerance = 1e-4
+        [optimization.variables]
+        width = 0.01, 0.1
+        height = 0.02, 0.4
+        [optimization.limits]
+        sag = 1e-3
+        ",
+    );
+    assert!(best.has_converged && best.meets_limits);
+    // High beams are the best, so the width is the smallest possible one. The shear
+    // adds 0.6 (height/length)^2 to the sag.
+    let expected = {
+        let mut height: f64 = 0.15;
+        for _ in 0..20 {
+            let shear = 1.0 + 0.6 * height * height;
+            height = (4.0 * 2000.0 / (2e11 * 0.01 * 1e-3) * shear).cbrt();
+        }
+        height
+    };
+    check(&best.parameters, "width", 0.01, 1e-3);
+    check(&best.parameters, "height", expected, 2e-3);
+}
+
+#[test]
+fn optimization_fits_measured_temperatures() {
+    // The heat flows through a wall and into air.
+    let text = "
+        [parameters]
+        k = 5
+        h = 20
+        [geometry]
+        interval = 0, 0.1
+        [mesh]
+        divisions = 5
+        [material.m]
+        conductivity = k
+        [heat]
+        [heat.x_min]
+        flux = 1000
+        [heat.x_max]
+        convection = h, 300
+        [results]
+        inside = at(0): T
+        outside = at(0.1): T
+        [optimization]
+        tolerance = 1e-4
+        [optimization.variables]
+        k = 1, 50
+        h = 5, 100
+        [optimization.targets]
+        inside = 330, 0.1
+        outside = 320, 0.1
+        ";
+    let best = find_best(text);
+    check(&best.parameters, "k", 10.0, 1e-3);
+    check(&best.parameters, "h", 50.0, 1e-3);
+    // From the derivatives of k = 100/(inside - outside) and h = 1000/(outside - 300).
+    let deviations = best.deviations.unwrap();
+    assert!(
+        (deviations[0] - 0.1 * 2f64.sqrt()).abs() < 3e-3,
+        "{deviations:?}"
+    );
+    assert!((deviations[1] - 0.25).abs() < 5e-3, "{deviations:?}");
+}

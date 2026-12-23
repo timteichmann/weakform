@@ -35,6 +35,7 @@ Early development. Implemented so far:
   - Equations written by the user
   - Compressible flow with shocks and friction, also pushing at solids and heating them
 - Structures that repeat periodically
+- Optimization of parameters and fits to measured values
 - A library of common materials
 - Import of STEP files with solids and assemblies, including spline surfaces
 - Import of STL files
@@ -73,6 +74,7 @@ cargo run --release -- --help
 | `weakform-fem` | Discretization, assembly, nonlinear solution, output |
 | `weakform-physics` | Weak forms of the individual physics |
 | `weakform-render` | Images of results |
+| `weakform-optimize` | Optimization of functions that are expensive to evaluate |
 | `weakform-model` | Simulations described by text files |
 | `weakform-cli` | The `weakform` command |
 

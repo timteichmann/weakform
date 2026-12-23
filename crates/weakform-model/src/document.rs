@@ -88,6 +88,11 @@ impl Section {
     pub fn all(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().inspect(|entry| entry.used.set(true))
     }
+
+    /// The first entry that has not been looked up.
+    pub fn unused(&self) -> Option<&Entry> {
+        self.entries.iter().find(|entry| !entry.used.get())
+    }
 }
 
 pub(crate) struct Document {
@@ -182,7 +187,7 @@ impl Document {
                 );
                 return Err(ModelError::new(section.line, message));
             }
-            if let Some(entry) = section.entries.iter().find(|entry| !entry.used.get()) {
+            if let Some(entry) = section.unused() {
                 let message = format!(
                     "\"{}\" is not known or has no effect in [{}]",
                     entry.key,

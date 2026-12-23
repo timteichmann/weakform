@@ -11,6 +11,7 @@ mod gas;
 mod geometry;
 mod materials;
 mod moving_mesh;
+mod optimization;
 mod periodic;
 mod phases;
 mod physics;
@@ -35,6 +36,7 @@ use document::{Document, Section};
 use formula::Names;
 pub use materials::MATERIAL_LIBRARY;
 use materials::complete_materials;
+pub use optimization::{BestParameters, Optimization, read_optimization};
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
 pub use plot::draw_mesh;
 use plot::{Plot, read_plots};
@@ -224,8 +226,10 @@ impl Simulation {
         if let Some(section) = document.section("output") {
             simulation.read_output(section, &setup.given)?;
         }
-        // The caller varies the parameters, see `read_sweep`.
-        if let Some(section) = document.section("sweep") {
+        // The caller varies the parameters, see `read_sweep` and `read_optimization`.
+        let varying = ["sweep", "optimization"].map(|name| document.section(name));
+        let below = document.subsections("optimization");
+        for section in varying.into_iter().flatten().chain(below) {
             section.all().for_each(drop);
         }
         // The entries for the mesh are not needed again.
@@ -297,6 +301,14 @@ impl Simulation {
 
     fn is_transient(&self) -> bool {
         matches!(self.kind, Kind::Transient(_))
+    }
+
+    /// Solves the model without writing any files.
+    pub fn write_no_files(&mut self) {
+        self.output_file = None;
+        self.output_interval = None;
+        self.table_file = None;
+        self.plots.clear();
     }
 
     /// Adds a text to the names of all files that are written, before the ending.
@@ -681,6 +693,43 @@ pub fn read_mesh(text: &str, directory: &Path) -> Result<Mesh, ModelError> {
     complete_materials(&mut document)?;
     let setup = Setup::new(&document, &[], directory, None)?;
     Ok(setup.problem.mesh().clone())
+}
+
+/// The results as plain numbers, which an optimization needs.
+///
+/// Natural frequencies are called `frequency_1` and so on, and the other results are
+/// those of the first mode. What oscillates counts with its mean value or, if that
+/// vanishes, its amplitude.
+pub fn plain_results(
+    simulation: &Simulation,
+    solutions: &[Solution],
+) -> Result<Vec<(String, f64)>, ModelError> {
+    let Some(last) = solutions.last() else {
+        return Err(ModelError::general("there is no solution"));
+    };
+    if let Some(oscillation) = &last.oscillation {
+        let results = simulation.oscillating_results(oscillation)?;
+        let plain = |result| match result {
+            OscillatingResult::Extreme(value) => value,
+            OscillatingResult::Wave {
+                mean, amplitude, ..
+            } if mean.abs() <= 1e-9 * amplitude => amplitude,
+            OscillatingResult::Wave { mean, .. } => mean,
+        };
+        return Ok(results
+            .into_iter()
+            .map(|(name, result)| (name, plain(result)))
+            .collect());
+    }
+    let is_mode = last.frequency.is_some();
+    let shown = if is_mode { &solutions[0] } else { last };
+    let mut results = simulation.results(&shown.state)?;
+    for (index, solution) in solutions.iter().enumerate() {
+        if let Some(frequency) = solution.frequency {
+            results.push((format!("frequency_{}", index + 1), frequency));
+        }
+    }
+    Ok(results)
 }
 
 /// The parameter that a model varies, with its values.

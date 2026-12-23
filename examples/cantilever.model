@@ -1,0 +1,56 @@
+# The lightest arm of steel that carries 2 kN at its tip. Its height at the wall and at
+# the tip and its width are found such that it neither bends nor stresses too much.
+
+[parameters]
+at_wall = 0.12
+at_tip = 0.08
+width = 0.01
+
+[geometry]
+
+[sketch]
+a = point 0, -at_wall/2
+b = point 0.5, -at_tip/2
+c = point 0.5, at_tip/2
+d = point 0, at_wall/2
+bottom = line a, b
+tip = line b, c
+top = line c, d
+wall = line d, a
+arm = domain bottom, tip, top, wall
+
+[mesh]
+size = 0.01
+
+[material.arm]
+like = steel
+
+[solid]
+out_of_plane = stress
+
+[solid.wall]
+fixed
+
+[solid.tip]
+force = 0, -2000/(width*at_tip)
+
+[results]
+sag = average(tip): -uy
+stress = at(0.02, at_wall/2 - 0.02*(at_wall - at_tip)): sxx
+mass = integral: 7850*width
+
+[optimization]
+minimize = mass
+
+[optimization.variables]
+at_wall = 0.02, 0.2
+at_tip = 0.02, 0.2
+width = 0.004, 0.05
+
+[optimization.limits]
+sag = 1e-3
+stress = 1.5e8
+
+[plot.cantilever]
+color = von_mises
+deformation = auto
