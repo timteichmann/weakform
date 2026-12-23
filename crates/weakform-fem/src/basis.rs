@@ -92,11 +92,17 @@ impl Element {
         }
     }
 
-    /// Nodes of a cell on one of its facets.
+    /// Nodes of a cell on one of its facets: the corners, then the edges between
+    /// them in the order of [`EDGE_VERTICES`].
     pub(crate) fn facet_nodes(self, dimension: usize, facet: usize) -> Vec<usize> {
         let corners = facet_vertices(dimension, facet);
-        let edges = (0..dimension * (dimension + 1) / 2)
-            .filter(|&e| EDGE_VERTICES[e].iter().all(|v| corners.contains(v)));
+        let sides = EDGE_VERTICES.iter().take(dimension * (dimension - 1) / 2);
+        let edges = sides.map(|side| {
+            let ends = side.map(|corner| corners[corner]);
+            let joins = |edge: &[usize; 2]| ends.iter().all(|end| edge.contains(end));
+            let edge = EDGE_VERTICES.iter().position(joins);
+            edge.expect("two corners are joined by an edge")
+        });
         match self.carrier() {
             Carrier::Vertices => corners.to_vec(),
             Carrier::VerticesAndEdges => corners
@@ -122,13 +128,13 @@ impl Element {
             Carrier::Vertices => mesh.vertices()[node],
             Carrier::VerticesAndEdges => match node.checked_sub(mesh.vertices().len()) {
                 None => mesh.vertices()[node],
-                Some(edge) => average(&mesh.edges()[edge]),
+                Some(edge) => mesh.edge_middle(edge),
             },
             Carrier::Cells => average(mesh.cell_vertices(node)),
             Carrier::CellVertices => {
                 mesh.vertices()[mesh.cell_vertices(node / corners)[node % corners]]
             }
-            Carrier::Edges => average(&mesh.edges()[node]),
+            Carrier::Edges => mesh.edge_middle(node),
         }
     }
 }

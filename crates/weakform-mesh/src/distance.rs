@@ -3,7 +3,7 @@
 use crate::{BoundaryId, Mesh, Point, facet_vertices};
 use weakform_geometry::vector::{add, cross, dot, norm, scale, sub};
 
-/// A facet with the box that contains it.
+/// A facet, or a part of a curved one.
 struct Facet {
     corners: Vec<Point>,
     /// The height of the cell above the facet.
@@ -38,16 +38,14 @@ impl NearestFacet {
         let selected = mesh.boundary_facets().iter();
         let facets: Vec<Facet> = selected
             .filter(|facet| boundaries.contains(&facet.boundary))
-            .map(|facet| {
+            .flat_map(|facet| {
                 let vertices = mesh.cell_vertices(facet.cell);
                 let position = |local: usize| mesh.vertices()[vertices[local]];
-                let corners: Vec<Point> = facet_vertices(dimension, facet.facet)
-                    .iter()
-                    .map(|&local| position(local))
-                    .collect();
+                let corner = position(facet_vertices(dimension, facet.facet)[0]);
                 let (normal, _) = mesh.facet_normal(facet.cell, facet.facet);
-                let height = dot(sub(corners[0], position(facet.facet)), normal).abs();
-                Facet { corners, height }
+                let height = dot(sub(corner, position(facet.facet)), normal).abs();
+                let pieces = mesh.flat_pieces(facet.cell, facet.facet).into_iter();
+                pieces.map(move |corners| Facet { corners, height })
             })
             .collect();
         if facets.is_empty() {

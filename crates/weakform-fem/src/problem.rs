@@ -492,13 +492,12 @@ impl Problem {
                         .collect::<Result<Vec<_>, _>>()?;
                     let rule = crate::quadrature::simplex(1, 5);
                     for edge in self.boundary_nodes(data, *boundary) {
-                        let [a, b] = self.mesh.edges()[edge].map(|v| self.mesh.vertices()[v]);
                         let integral = rule.iter().map(|([t, ..], weight)| {
-                            let position = std::array::from_fn(|i| a[i] + t * (b[i] - a[i]));
+                            let (position, tangent) = self.mesh.edge_curve(edge, *t);
                             let along: f64 = functions
                                 .iter()
                                 .enumerate()
-                                .map(|(i, f)| f.evaluate(position, time) * (b[i] - a[i]))
+                                .map(|(i, f)| f.evaluate(position, time) * tangent[i])
                                 .sum();
                             weight * along
                         });

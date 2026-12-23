@@ -1,6 +1,6 @@
 //! Triangulation of the boundary of a solid.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use weakform_geometry::vector::{Point, add, cross, distance, scale, sub, unit};
@@ -51,6 +51,22 @@ impl EdgeMesh {
         let own = self.curve.curvature_radius(t) * max_angle;
         let limits = self.limits.iter().map(|limit| limit.at(point));
         limits.fold(own.max(self.floor), f64::min)
+    }
+
+    /// The point between two vertices with the same distance from both.
+    fn middle(&self, segment: usize) -> Point {
+        let [mut low, mut high] = [0, 1].map(|i| self.parameters[segment + i]);
+        let [start, end] = [low, high].map(|t| self.curve.point(t));
+        // Close enough for the result to be exact up to rounding.
+        for _ in 0..50 {
+            let point = self.curve.point((low + high) / 2.0);
+            if distance(point, start) < distance(point, end) {
+                low = (low + high) / 2.0;
+            } else {
+                high = (low + high) / 2.0;
+            }
+        }
+        self.curve.point((low + high) / 2.0)
     }
 }
 
@@ -926,6 +942,36 @@ impl SurfaceMesh {
         }
         self.split_segments(segments.into_iter().collect())?;
         Ok(changed)
+    }
+
+    /// Points on the curves and surfaces for the middles of all edges of triangles,
+    /// which are given by their sorted vertices.
+    pub fn edge_middles(&self) -> HashMap<[usize; 2], Point> {
+        let mut middles = HashMap::new();
+        for edge in &self.edges {
+            for (segment, pair) in edge.vertices.windows(2).enumerate() {
+                middles.insert(sorted2([pair[0], pair[1]]), edge.middle(segment));
+            }
+        }
+        for face in &self.faces {
+            if matches!(face.chart, Chart::Plane(_)) {
+                continue;
+            }
+            for (_, vertices) in face.inside_triangles() {
+                for i in 0..3 {
+                    let ends = [vertices[i], vertices[(i + 1) % 3]];
+                    let key = sorted2(ends.map(|v| face.vertices[v]));
+                    middles.entry(key).or_insert_with(|| {
+                        let [a, b] = key.map(|v| self.points[v]);
+                        let [p, q] = ends.map(|v| face.triangulation.point(v));
+                        let near = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
+                        let chord = scale(add(a, b), 0.5);
+                        face.chart.point(face.chart.coordinates_near(chord, near))
+                    });
+                }
+            }
+        }
+        middles
     }
 
     /// Mesh vertices of all triangles together with the indices of their faces.

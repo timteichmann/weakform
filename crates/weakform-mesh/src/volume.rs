@@ -18,6 +18,8 @@ pub struct MeshOptions {
     pub growth: f64,
     /// Largest angle in radians that one element spans on a curved surface.
     pub max_angle: f64,
+    /// Whether the sides of cells follow curved surfaces.
+    pub curved: bool,
 }
 
 impl MeshOptions {
@@ -26,6 +28,7 @@ impl MeshOptions {
             size,
             growth: 0.4,
             max_angle: 0.4,
+            curved: true,
         }
     }
 
@@ -116,9 +119,12 @@ pub fn mesh_solid(solid: &Solid, options: &MeshOptions) -> Result<Mesh, MeshErro
         return Err(MeshError::Inconsistent);
     }
     let names = solid.faces.iter().map(|face| face.name.clone()).collect();
-    let mesh = Mesh::new(points, cells, names, |face| {
+    let mut mesh = Mesh::new(points, cells, names, |face| {
         faces.get(face).copied().flatten()
     });
+    if options.curved {
+        mesh.bend_edges(&surface.edge_middles());
+    }
     if solid.bodies.is_empty() {
         return Ok(mesh);
     }

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use weakform_geometry::vector::{add, cross, dot, norm, scale, sub};
 
+mod curved;
 mod delaunay2;
 mod delaunay3;
 mod distance;
@@ -67,6 +68,7 @@ const NONE: usize = usize::MAX;
 
 /// A conforming mesh of positively oriented segments, triangles or tetrahedra.
 ///
+/// Meshes of round parts have cells with curved sides, see [`Mesh::cell_bends`].
 /// Unused coordinates of points are zero.
 #[derive(Clone, Debug)]
 pub struct Mesh {
@@ -75,6 +77,8 @@ pub struct Mesh {
     /// Only the first `dimension + 1` entries of each cell are used.
     cells: Vec<[usize; 4]>,
     edges: Vec<[usize; 2]>,
+    /// Distance of the middle of each edge from its chord, or empty if all are straight.
+    bends: Vec<Point>,
     cell_edges: Vec<[usize; 6]>,
     neighbors: Vec<[usize; 4]>,
     domains: Vec<DomainId>,
@@ -112,6 +116,7 @@ impl Mesh {
             domains: vec![DomainId(0); cells.len()],
             domain_names: vec!["domain_1".to_owned()],
             edges: Vec::new(),
+            bends: Vec::new(),
             cell_edges: Vec::with_capacity(cells.len()),
             boundary_facets: Vec::new(),
             boundary_names,
@@ -314,13 +319,9 @@ impl Mesh {
         })
     }
 
-    /// Length, area or volume of a cell.
-    pub fn cell_measure(&self, cell: usize) -> f64 {
-        let divisor = [1.0, 1.0, 2.0, 6.0][self.dimension];
-        6.0 * signed_volume(self.cell_points(cell)) / divisor
-    }
-
     /// Outward unit normal of a facet and its area or length, which is 1 for points.
+    ///
+    /// Both are those of the flat facet between the corners if it is curved.
     pub fn facet_normal(&self, cell: usize, facet: usize) -> (Point, f64) {
         let points = self.cell_points(cell);
         let vertices = facet_vertices(self.dimension, facet);
@@ -344,7 +345,7 @@ impl Mesh {
         self.boundary_facets
             .iter()
             .filter(|facet| facet.boundary == boundary)
-            .map(|facet| self.facet_normal(facet.cell, facet.facet).1)
+            .map(|facet| self.facet_measure(facet.cell, facet.facet))
             .sum()
     }
 

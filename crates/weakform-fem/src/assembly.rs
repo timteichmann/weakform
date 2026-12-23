@@ -1,5 +1,6 @@
 //! Evaluation and assembly of integrals over the mesh.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::thread;
 
@@ -28,7 +29,9 @@ pub(crate) struct Kernel {
     jacobian: Vec<(usize, Trial)>,
 }
 
-/// Affine map from the reference tetrahedron to a cell.
+/// Affine map from the reference tetrahedron to a cell, or the linear part of a
+/// curved map at one point.
+#[derive(Clone)]
 struct Geometry {
     origin: Point,
     /// Column `d` is the image of reference axis `d`.
@@ -52,7 +55,10 @@ fn dot(a: Point, b: Point) -> f64 {
 
 impl Geometry {
     fn new([a, b, c, d]: [Point; 4]) -> Self {
-        let columns = [b, c, d].map(|p| [p[0] - a[0], p[1] - a[1], p[2] - a[2]]);
+        Self::from_columns(a, [b, c, d].map(|p| std::array::from_fn(|i| p[i] - a[i])))
+    }
+
+    fn from_columns(origin: Point, columns: [Point; 3]) -> Self {
         let normal = cross(columns[1], columns[2]);
         let determinant = dot(columns[0], normal);
         let inverse = [
@@ -62,7 +68,7 @@ impl Geometry {
         ]
         .map(|row| row.map(|value| value / determinant));
         Geometry {
-            origin: a,
+            origin,
             columns,
             inverse,
             determinant,
@@ -102,10 +108,80 @@ impl Geometry {
     }
 }
 
+/// The map from the reference simplex to a cell, which may have curved sides.
+struct Shape {
+    dimension: usize,
+    straight: Geometry,
+    bends: Option<[Point; 6]>,
+}
+
+impl Shape {
+    fn new(mesh: &Mesh, cell: usize) -> Self {
+        Shape {
+            dimension: mesh.dimension(),
+            straight: Geometry::new(mesh.cell_points(cell)),
+            bends: mesh.cell_bends(cell),
+        }
+    }
+
+    /// The length of a side of a cube that is as large as the cell, up to a factor.
+    fn size(&self) -> f64 {
+        self.straight.determinant.powf(1.0 / self.dimension as f64)
+    }
+
+    /// The position and the linear part of the map at a point of the reference
+    /// simplex with its basis functions there.
+    fn at(&self, reference: Point, tables: &Tables) -> (Point, Cow<'_, Geometry>) {
+        let mut position = self.straight.map(reference);
+        let Some(bends) = &self.bends else {
+            return (position, Cow::Borrowed(&self.straight));
+        };
+        let mut columns = self.straight.columns;
+        for (edge, bend) in bends.iter().enumerate() {
+            // The basis function of the edge moves its middle.
+            let node = self.dimension + 1 + edge;
+            for i in 0..3 {
+                position[i] += tables.quadratic[0][node] * bend[i];
+                for (d, column) in columns.iter_mut().enumerate() {
+                    column[i] += tables.quadratic[d + 1][node] * bend[i];
+                }
+            }
+        }
+        let geometry = Geometry::from_columns(position, columns);
+        (position, Cow::Owned(geometry))
+    }
+
+    /// The reference coordinates of a position.
+    ///
+    /// Far outside of curved cells the result is that of the straight cell.
+    fn unmap(&self, position: Point) -> Point {
+        let start = self.straight.unmap(position);
+        let far = |point: Point| point.iter().any(|x| !(-1.0..=2.0).contains(x));
+        if self.bends.is_none() || far(start) {
+            return start;
+        }
+        let mut reference = start;
+        for _ in 0..20 {
+            let tables = Tables::reference(self.dimension, reference);
+            let (current, geometry) = self.at(reference, &tables);
+            let offset: Point = std::array::from_fn(|i| position[i] - current[i]);
+            let step = geometry.inverse.map(|row| dot(row, offset));
+            reference = std::array::from_fn(|i| reference[i] + step[i]);
+            if far(reference) || geometry.determinant <= 0.0 {
+                return start;
+            }
+            if step.iter().all(|x| x.abs() < 1e-13) {
+                break;
+            }
+        }
+        reference
+    }
+}
+
 /// A cell with everything needed to evaluate fields in it.
 struct Side {
     cell: usize,
-    geometry: Geometry,
+    shape: Shape,
     /// Degrees of freedom of all fields.
     dofs: Vec<usize>,
     tables: Tables,
@@ -142,7 +218,7 @@ struct Layout {
 /// A kernel with everything that is the same for all pieces.
 struct Job<'a> {
     kernel: &'a Kernel,
-    points: Vec<Vec<ReferencePoint>>,
+    points: Rules,
     layout: &'a Layout,
     state: &'a State,
     rate_factors: &'a [f64],
@@ -176,6 +252,13 @@ pub(crate) struct Residual {
 
 /// Number of pieces that one thread processes before results are collected.
 const BATCH: usize = 512;
+
+/// Quadrature points for each facet, or for the whole cell.
+struct Rules {
+    straight: Vec<Vec<ReferencePoint>>,
+    /// The map of curved cells adds to the degree of the integrands.
+    curved: Vec<Vec<ReferencePoint>>,
+}
 
 fn reference_points(mesh: &Mesh, region: Region, degree: usize) -> Vec<Vec<ReferencePoint>> {
     let dimension = mesh.dimension();
@@ -233,7 +316,7 @@ impl Problem {
         }
         Side {
             cell,
-            geometry: Geometry::new(self.mesh.cell_points(cell)),
+            shape: Shape::new(&self.mesh, cell),
             dofs,
             tables: Tables {
                 linear: [[0.0; MAX_NODES]; 4],
@@ -514,32 +597,67 @@ impl Problem {
         })
     }
 
+    /// Reference coordinates in a neighbor for a point on the common facet.
+    fn across(&self, cell: usize, tables: &Tables, neighbor: usize) -> Point {
+        let own = self.mesh.cell_vertices(cell);
+        let mut reference = [0.0; 3];
+        let others = self.mesh.cell_vertices(neighbor)[1..].iter();
+        for (coordinate, vertex) in reference.iter_mut().zip(others) {
+            if let Some(local) = own.iter().position(|other| other == vertex) {
+                *coordinate = tables.linear[0][local];
+            }
+        }
+        reference
+    }
+
+    fn rules(&self, region: Region, degree: usize, curved_degree: usize) -> Rules {
+        let points = |degree| reference_points(&self.mesh, region, degree);
+        Rules {
+            straight: points(degree),
+            curved: if self.mesh.is_curved() {
+                points(curved_degree)
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
     /// Calls `visit` with the integration weight at each quadrature point of a piece.
     fn visit_points(
         &self,
         piece: Piece,
-        points: &[Vec<ReferencePoint>],
+        rules: &Rules,
         side: &mut Side,
         neighbor: &mut Option<Side>,
         mut visit: impl FnMut(f64, &Location, &Side, Option<&Side>),
     ) {
         let dimension = self.dimension();
-        let (normal, measure) = match piece.facet {
-            None => ([f64::NAN; 3], side.geometry.determinant),
-            Some(facet) => {
-                // Weights refer to the reference simplex of the facet.
-                let (normal, area) = self.mesh.facet_normal(piece.cell, facet);
-                (normal, area * if dimension == 3 { 2.0 } else { 1.0 })
-            }
+        let cell_size = side.shape.size();
+        let points = match side.shape.bends {
+            None => &rules.straight,
+            Some(_) => &rules.curved,
         };
-        let cell_size = side.geometry.determinant.powf(1.0 / dimension as f64);
         for point in &points[piece.facet.unwrap_or(0)] {
-            let position = side.geometry.map(point.position);
-            side.tables = side.geometry.physical_tables(&point.tables);
+            let (position, geometry) = side.shape.at(point.position, &point.tables);
+            let tables = geometry.physical_tables(&point.tables);
+            let (normal, measure) = match piece.facet {
+                None => ([f64::NAN; 3], geometry.determinant),
+                Some(facet) => {
+                    // The barycentric coordinate that is zero on the facet grows
+                    // against the normal. Weights refer to the reference simplex
+                    // of the facet, whose size is that of the cell times the slope.
+                    let gradient = [1, 2, 3].map(|row| tables.linear[row][facet]);
+                    let slope = dot(gradient, gradient).sqrt();
+                    let normal = gradient.map(|x| -x / slope);
+                    (normal, geometry.determinant * slope)
+                }
+            };
+            side.tables = tables;
             if let Some(neighbor) = neighbor {
-                let reference = neighbor.geometry.unmap(position);
+                let reference = self.across(side.cell, &point.tables, neighbor.cell);
                 let tables = Tables::reference(dimension, reference);
-                neighbor.tables = neighbor.geometry.physical_tables(&tables);
+                let (_, geometry) = neighbor.shape.at(reference, &tables);
+                neighbor.tables = geometry.physical_tables(&tables);
             }
             let circumference = match self.coordinates {
                 Coordinates::Cartesian => 1.0,
@@ -657,12 +775,13 @@ impl Problem {
             magnitudes: vec![0.0; self.dof_count()],
         };
         let layout = self.layout();
+        let degree = self.quadrature_degree();
         let threads = thread_count();
         for kernel in kernels {
             let with_matrix = matrix.is_some() && !kernel.jacobian.is_empty();
             let job = Job {
                 kernel,
-                points: reference_points(&self.mesh, kernel.region, self.quadrature_degree()),
+                points: self.rules(kernel.region, degree, degree + 2),
                 layout: &layout,
                 state,
                 rate_factors,
@@ -745,7 +864,8 @@ impl Problem {
 
     /// Integrates an expression over a region for a given state.
     ///
-    /// Polynomials up to `degree` in the coordinates are integrated exactly.
+    /// Polynomials up to `degree` in the coordinates are integrated exactly, except
+    /// over curved facets, where the error is tiny.
     pub fn integrate(
         &self,
         state: &State,
@@ -755,7 +875,7 @@ impl Problem {
     ) -> Result<f64, Error> {
         let program = self.compile_single(integrand, region)?;
         let layout = self.layout();
-        let points = reference_points(&self.mesh, region, degree);
+        let points = self.rules(region, degree, 2 * degree + self.dimension());
         let (mut inputs, mut registers) = (Vec::new(), Vec::new());
         let mut total = 0.0;
         for piece in self.pieces(region) {
@@ -820,14 +940,15 @@ impl Problem {
         let (mut inputs, mut registers) = (Vec::new(), Vec::new());
         for Piece { cell, .. } in self.pieces(region) {
             let mut side = self.side(cell);
-            let size = side.geometry.determinant;
+            let size = side.shape.straight.determinant;
             for (local, (point, tables)) in points.iter().enumerate() {
+                let (position, geometry) = side.shape.at(*point, tables);
                 let location = Location {
-                    position: side.geometry.map(*point),
+                    position,
                     normal: [f64::NAN; 3],
-                    cell_size: size.powf(1.0 / dimension as f64),
+                    cell_size: side.shape.size(),
                 };
-                side.tables = side.geometry.physical_tables(tables);
+                side.tables = geometry.physical_tables(tables);
                 self.gather_inputs(
                     &program,
                     &layout,
@@ -853,13 +974,14 @@ impl Problem {
         expr: &Expr,
         position: Point,
     ) -> Result<Option<f64>, Error> {
-        // Positions on the surface may lie outside by rounding.
-        const TOLERANCE: f64 = 1e-9;
+        // Positions on the surface may lie outside by rounding, and those on
+        // round parts because the curved sides of cells are not exactly there.
+        let tolerance = if self.mesh.is_curved() { 1e-3 } else { 1e-9 };
         let program = self.compile_single(expr, Region::Volume)?;
         let dimension = self.dimension();
         // The smallest barycentric coordinate is negative outside a cell.
         let depth = |cell: usize| {
-            let reference = Geometry::new(self.mesh.cell_points(cell)).unmap(position);
+            let reference = Shape::new(&self.mesh, cell).unmap(position);
             let rest = 1.0 - reference[..dimension].iter().sum::<f64>();
             reference[..dimension].iter().copied().fold(rest, f64::min)
         };
@@ -870,16 +992,18 @@ impl Problem {
                 (best, cell) = (value, candidate);
             }
         }
-        if best < -TOLERANCE || position[dimension..].iter().any(|&x| x != 0.0) {
+        if best < -tolerance || position[dimension..].iter().any(|&x| x != 0.0) {
             return Ok(None);
         }
         let mut side = self.side(cell);
-        let tables = Tables::reference(dimension, side.geometry.unmap(position));
-        side.tables = side.geometry.physical_tables(&tables);
+        let reference = side.shape.unmap(position);
+        let tables = Tables::reference(dimension, reference);
+        let (_, geometry) = side.shape.at(reference, &tables);
+        side.tables = geometry.physical_tables(&tables);
         let location = Location {
             position,
             normal: [f64::NAN; 3],
-            cell_size: side.geometry.determinant.powf(1.0 / dimension as f64),
+            cell_size: side.shape.size(),
         };
         let mut inputs = Vec::new();
         let layout = self.layout();

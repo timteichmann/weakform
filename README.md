@@ -25,7 +25,8 @@ Early development. Implemented so far:
   - Compressible flow with shocks and friction (not coupled to others yet)
 - Import of STEP files with solids and assemblies, including spline surfaces
 - Sketches of planar geometry with several domains
-- Triangular and tetrahedral meshing, graded towards small features
+- Triangular and tetrahedral meshing, graded towards small features, with curved
+  cells along round surfaces
 - Physics in weak form, with exact Jacobians derived automatically, including
   those of couplings
 - Newton's method with a direct sparse solver and preconditioned GMRES

@@ -66,12 +66,15 @@ fn plate_with_hole() {
 fn pipe_without_seams() {
     let exact = PI * (400.0 - 100.0) * 15.0 * 1e-9;
     check(PIPE, exact, &[0.01, 0.004], 0.7);
-    // Flat triangles approximate cylinders with an error of second order.
+    // Curved triangles approximate cylinders with an error of fourth order.
     let [coarse, fine] = [0.004, 0.002].map(|size| mesh(PIPE, size));
     for (name, radius) in [("face_1", 0.02), ("face_2", 0.01)] {
         let exact = 2.0 * PI * radius * 0.015;
         let [a, b] = [&coarse, &fine].map(|mesh| 1.0 - area(mesh, name) / exact);
-        assert!(b > 0.0 && b < a / 2.5 && b < 0.01, "{name}: {a:e} {b:e}");
+        assert!(
+            b.abs() < a.abs() / 6.0 && b.abs() < 1e-4,
+            "{name}: {a:e} {b:e}"
+        );
     }
 }
 
@@ -135,9 +138,9 @@ fn check_curved(name: &str, exact: f64, lowest_quality: f64) {
         assert!(worst > lowest_quality, "{name}: quality {worst}");
         error.abs()
     });
-    assert!(errors[0] < 0.06, "{name}: {errors:?}");
-    // The order is 2, but errors of hollow and bulging faces partly cancel.
-    assert!(errors[1] < errors[0] / 2.2, "{name}: {errors:?}");
+    assert!(errors[0] < 5e-4, "{name}: {errors:?}");
+    // The order is 4, but errors of hollow and bulging faces partly cancel.
+    assert!(errors[1] < errors[0] / 3.0, "{name}: {errors:?}");
 }
 
 #[test]

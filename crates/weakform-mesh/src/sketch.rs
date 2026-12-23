@@ -63,6 +63,11 @@ pub fn mesh_sketch(sketch: &Sketch, options: &MeshOptions) -> Result<Mesh, MeshE
         segments.get(&[facet[0], facet[1]]).copied()
     });
     smooth(&mut mesh);
+    if options.curved {
+        let middles = surface.edge_middles().into_iter();
+        let own = |ends: [usize; 2]| sorted2(ends.map(|v| indices[v]));
+        mesh.bend_edges(&middles.map(|(ends, middle)| (own(ends), middle)).collect());
+    }
     let names = geometry
         .faces
         .iter()

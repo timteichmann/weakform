@@ -206,10 +206,7 @@ impl Nodes<'_> {
         let vertices = self.mesh.vertices();
         match node.checked_sub(vertices.len()) {
             None => vertices[node],
-            Some(edge) => {
-                let [a, b] = self.mesh.edges()[edge].map(|vertex| vertices[vertex]);
-                std::array::from_fn(|i| (a[i] + b[i]) / 2.0)
-            }
+            Some(edge) => self.mesh.edge_middle(edge),
         }
     }
 
