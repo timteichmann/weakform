@@ -370,8 +370,28 @@ hardening: `yield_stress = 250e6 + 2e9*ep`. `plastic_heating = 0.9` turns that
 fraction of the work into `[heat]`. Without hardening there is a largest load that
 the solid can carry, and no solution beyond it.
 
+With `creep`, materials with a `creep_rate` deform slowly under a load that lasts. It is
+the equivalent strain per time, which may depend on `von_mises`, `ep` and
+the temperature: `creep_rate = 1e-20*von_mises^4*exp(-3e5/(8.314*T))` for a hot metal.
+`ep` then includes this strain. Creep can be combined with `plasticity`.
+
+With `relaxation`, a part of the stiffness fades with time, as in plastics and rubber.
+Materials have a list of these parts, as fractions of the shear modulus, and one of the
+times they take. `youngs_modulus` and `poisson_ratio` are those of a sudden load:
+
+```
+[material.polymer]
+youngs_modulus = 1e9
+poisson_ratio = 0.4
+relaxation_fractions = 0.3, 0.5
+relaxation_times = 1, 20
+```
+
+Relaxation is possible in studies in time and with a `frequency`, creep only in time.
+A smaller `tolerance` in `[study]` helps to follow stresses that become small.
+
 Materials that depend on the direction cannot be used with `large_deformation`,
-`plasticity` or `[porous]` so far.
+`plasticity`, `creep`, `relaxation` or `[porous]` so far.
 
 ### Plates and beams
 

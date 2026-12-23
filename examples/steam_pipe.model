@@ -1,0 +1,44 @@
+# A steel pipe with hot steam creeps for ten years. The stress is largest inside at
+# first and moves outwards as the most loaded parts give way.
+
+[parameters]
+pressure = 20e6
+inner = 0.1
+outer = 0.14
+hour = 3600
+
+[geometry]
+rectangle = inner, 0, outer, 0.01
+axisymmetric
+
+[mesh]
+divisions = 16, 2
+
+[material.steel]
+youngs_modulus = 160e9
+poisson_ratio = 0.3
+# Strain per second, with the stress in units of 100 MPa
+creep_rate = 1e-6 / hour * (von_mises / 1e8)^5
+
+[solid]
+creep
+
+[solid.x_min]
+pressure = pressure
+
+[solid.ends]
+boundaries = y_min, y_max
+displacement = free, 0
+
+[study]
+end = 87600 * hour
+tolerance = 1e-4
+
+[results]
+hoop_stress_inside = average(x_min): stt
+hoop_stress_outside = average(x_max): stt
+widening = average(x_max): ur
+
+[plot.pipe]
+title = Hoop stress in Pa
+color = stt

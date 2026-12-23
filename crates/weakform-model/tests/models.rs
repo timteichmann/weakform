@@ -3655,3 +3655,76 @@ fn tables_and_functions_describe_materials() {
     let results = simulation.results(&solutions[0].state).unwrap();
     check(&results, "q", 4500.0, 1e-4);
 }
+
+#[test]
+fn solids_creep_under_lasting_loads() {
+    let bar = |dimension: usize, condition: &str| {
+        let (shape, divisions, sides, free) = match dimension {
+            1 => ("interval = 0, 1", "2", "", ""),
+            2 => (
+                "rectangle = 0, 0, 1, 0.2",
+                "2, 1",
+                "[solid.y_min]\ndisplacement = free, 0\n",
+                ", free",
+            ),
+            _ => (
+                "box = 0, 0, 0, 1, 0.2, 0.2",
+                "2, 1, 1",
+                "[solid.y_min]\ndisplacement = free, 0, free\n\
+                 [solid.z_min]\ndisplacement = free, free, 0\n",
+                ", free, free",
+            ),
+        };
+        let stress = if dimension < 3 {
+            "out_of_plane = stress"
+        } else {
+            ""
+        };
+        solve(&format!(
+            "[geometry]\n{shape}\n[mesh]\ndivisions = {divisions}\n[material.m]\n\
+             youngs_modulus = 1e11\npoisson_ratio = 0.3\ncreep_rate = 1e-28*von_mises^3\n\
+             [solid]\ncreep\n{stress}\n[solid.x_min]\ndisplacement = 0{free}\n{sides}\
+             [solid.x_max]\n{condition}\n[study]\nend = 100\ntolerance = 1e-4\n\
+             [results]\nu = average(x_max): ux\ns = average(x_max): sxx"
+        ))
+    };
+    for (dimension, zeros) in [(1, ""), (2, ", 0"), (3, ", 0, 0")] {
+        let results = bar(dimension, &format!("force = 1e8{zeros}"));
+        check(&results, "u", 1e8 / 1e11 + 1e-28 * 1e24 * 100.0, 1e-6);
+    }
+    // A stretched bar loses its stress.
+    let expected = (1e8f64.powi(-2) + 2.0 * 1e11 * 1e-28 * 100.0).powf(-0.5);
+    check(&bar(1, "displacement = 1e-3"), "s", expected, 3e-3);
+    check(&bar(2, "displacement = 1e-3, free"), "s", expected, 3e-3);
+}
+
+#[test]
+fn plastics_relax() {
+    let shear = |study: &str| {
+        format!(
+            "[geometry]\nrectangle = 0, 0, 1, 1\n[mesh]\ndivisions = 2, 2\n[material.m]\n\
+             youngs_modulus = 1e9\npoisson_ratio = 0.4\nrelaxation_fractions = 0.3, 0.5\n\
+             relaxation_times = 1, 20\n[solid]\nrelaxation\n[solid.all]\n\
+             boundaries = x_min, x_max, y_min, y_max\ndisplacement = 0.01*y, 0\n\
+             [study]\n{study}\n[results]\ns = average: sxy"
+        )
+    };
+    let initial = 0.01 * 1e9 / 2.8;
+    let faded = 0.3 * (1.0 - f64::exp(-5.0)) + 0.5 * (1.0 - f64::exp(-0.25));
+    let results = solve(&shear("end = 5\ntolerance = 1e-4"));
+    check(&results, "s", initial * (1.0 - faded), 1e-3);
+
+    // Losses in oscillations.
+    let results = oscillate(&shear("frequency = 0.05"));
+    let [_, amplitude, _] = results[0].1;
+    let w = 0.1 * std::f64::consts::PI;
+    let part = |g: f64, t: f64| {
+        (
+            g * (w * t).powi(2) / (1.0 + (w * t).powi(2)),
+            g * w * t / (1.0 + (w * t).powi(2)),
+        )
+    };
+    let (a, b) = (part(0.3, 1.0), part(0.5, 20.0));
+    let expected = initial * (0.2 + a.0 + b.0).hypot(a.1 + b.1);
+    assert!((amplitude / expected - 1.0).abs() < 1e-6);
+}

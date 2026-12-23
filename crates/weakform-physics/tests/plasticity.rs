@@ -15,11 +15,19 @@ struct Body {
 fn body(mut problem: Problem, material: Elasticity, limit: impl Fn(Expr) -> Expr) -> Body {
     let count = problem.dimension();
     let displacement = problem.add_field("displacement", count, Element::Quadratic);
-    let plasticity = Plasticity::add_fields(&mut problem, displacement);
-    let stress = plasticity.stress(&problem, &material, displacement);
+    let plasticity = Plasticity::add_fields(&mut problem, displacement, true);
+    let plastic = plasticity.strain_tensor(&problem);
+    let stress = stress_without(&problem, &material, displacement, &[plastic]);
     add_elasticity(&mut problem, Region::Volume, displacement, &stress);
     let limit = limit(plasticity.accumulated.value(0));
-    plasticity.add_flow_rule(&mut problem, Region::Volume, &material, &stress, &limit);
+    plasticity.add_flow_rule(
+        &mut problem,
+        Region::Volume,
+        &material,
+        &stress,
+        Some(&limit),
+        None,
+    );
     Body {
         problem,
         displacement,

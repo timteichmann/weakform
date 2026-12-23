@@ -15,7 +15,7 @@ use crate::geometry::build_mesh;
 use crate::physics::TurbulenceStart;
 
 /// Properties that materials may have.
-pub(crate) const PROPERTIES: [&str; 26] = [
+pub(crate) const PROPERTIES: [&str; 29] = [
     "conductivity",
     "density",
     "heat_capacity",
@@ -26,6 +26,9 @@ pub(crate) const PROPERTIES: [&str; 26] = [
     "piezoelectric",
     "polarization",
     "yield_stress",
+    "creep_rate",
+    "relaxation_fractions",
+    "relaxation_times",
     "expansion",
     "relative_permittivity",
     "electrical_conductivity",
@@ -469,7 +472,7 @@ impl<'a> Setup<'a> {
         Ok(())
     }
 
-    fn property_entry(
+    pub fn property_entry(
         &self,
         domain: DomainId,
         name: &str,
@@ -524,7 +527,7 @@ impl<'a> Setup<'a> {
         })
     }
 
-    fn missing_property(&self, domain: DomainId, name: &str) -> ModelError {
+    pub fn missing_property(&self, domain: DomainId, name: &str) -> ModelError {
         let domain = &self.problem.mesh().domain_names()[domain.0];
         ModelError::general(format!(
             "the material of the domain \"{domain}\" needs an entry \"{name}\""

@@ -19,6 +19,7 @@ Early development. Implemented so far:
   - Composites, wood and other materials that depend on the direction
   - Piezoelectric sensors, actuators and resonators
   - Metals that yield and harden, and the stresses that remain afterwards
+  - Creep of hot parts and relaxation of plastics
   - Contact with friction, press fits and gaps
   - Induction heating
   - Electrostatics, electric currents and Joule heating, with electrodes in circuits

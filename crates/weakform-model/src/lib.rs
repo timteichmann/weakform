@@ -12,6 +12,7 @@ mod functions;
 mod gas;
 mod geometry;
 mod global;
+mod inelastic;
 mod materials;
 mod moving_mesh;
 mod optimization;
