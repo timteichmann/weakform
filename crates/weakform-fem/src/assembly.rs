@@ -4,12 +4,12 @@ use std::collections::HashSet;
 use std::thread;
 
 use weakform_linalg::{CsrMatrix, thread_count};
-use weakform_mesh::{Mesh, Point, facet_vertices};
+use weakform_mesh::{BoundaryId, Mesh, Point, facet_vertices};
 use weakform_symbolic::{Expr, Graph, NodeId, Part, Program, Slot, Symbol};
 
 use crate::basis::{Element, MAX_NODES, Table, Tables, reference_nodes};
 use crate::problem::Coordinates;
-use crate::{Error, Problem, Region, State, quadrature};
+use crate::{Error, Field, Problem, Region, State, quadrature};
 
 /// Where the trial function of a Jacobian coefficient lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -684,6 +684,29 @@ impl Problem {
             }
         }
         residual
+    }
+
+    /// What the constraints of a field supply through a boundary in total.
+    ///
+    /// This is the force on a body for a displacement or velocity and the heat
+    /// flowing in for a temperature. It is balanced exactly with all other
+    /// contributions and more accurate than an integral of derivatives.
+    pub fn reaction(
+        &self,
+        state: &State,
+        field: Field,
+        component: usize,
+        boundary: BoundaryId,
+    ) -> Result<f64, Error> {
+        assert!(component < field.components());
+        let kernels = self.compile_kernels(false)?;
+        let residual = self.assemble(&kernels, state, 0.0, None);
+        let data = self.data(field);
+        Ok(self
+            .boundary_nodes(data, boundary)
+            .into_iter()
+            .map(|node| residual.values[data.offset + node * data.stride + component])
+            .sum())
     }
 
     fn compile_single(&self, expr: &Expr, region: Region) -> Result<Program, Error> {

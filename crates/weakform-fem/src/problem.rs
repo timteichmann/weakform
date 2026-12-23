@@ -89,6 +89,11 @@ impl Field {
         Expr::symbol(Symbol::Field(self.slot(component, Part::Rate)))
     }
 
+    /// The derivative of a component on the other side of an inner facet.
+    pub fn neighbor_derivative(self, component: usize, axis: usize) -> Expr {
+        Expr::symbol(Symbol::Neighbor(self.derivative_slot(component, axis)))
+    }
+
     /// The value of a component on the other side of an inner facet.
     pub fn neighbor(self, component: usize) -> Expr {
         Expr::symbol(Symbol::Neighbor(self.value_slot(component)))
@@ -437,7 +442,7 @@ impl Problem {
     }
 
     /// All nodes of a field on a boundary, without repetition.
-    fn boundary_nodes(&self, field: &FieldData, boundary: BoundaryId) -> Vec<usize> {
+    pub(crate) fn boundary_nodes(&self, field: &FieldData, boundary: BoundaryId) -> Vec<usize> {
         let mut nodes: Vec<usize> = self
             .mesh
             .boundary_facets()
@@ -455,6 +460,11 @@ impl Problem {
         nodes.dedup();
         nodes
     }
+}
+
+/// A length that characterizes the size of the current cell.
+pub fn cell_size() -> Expr {
+    Expr::symbol(Symbol::CellSize)
 }
 
 /// A compiled function of position and time only.

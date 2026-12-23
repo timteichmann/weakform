@@ -17,6 +17,6 @@ mod transient;
 pub use basis::Element;
 pub use error::Error;
 pub use output::{Output, write_mesh_vtu, write_vtu};
-pub use problem::{Coordinates, Field, Problem, Region, State};
+pub use problem::{Coordinates, Field, Problem, Region, State, cell_size};
 pub use solve::{LinearSolver, SolveOptions, SolveReport};
 pub use transient::{TransientOptions, TransientReport, time};

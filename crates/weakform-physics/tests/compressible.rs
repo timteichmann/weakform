@@ -1,0 +1,257 @@
+//! Compressible flow compared with exact solutions.
+
+use std::f64::consts::PI;
+
+use weakform_fem::{Element, Field, Problem, Region, SolveOptions, State, TransientOptions, time};
+use weakform_mesh::{Mesh, interval_mesh, rectangle_mesh};
+use weakform_physics::*;
+use weakform_symbolic::{Expr, Symbol, sum};
+
+const AIR: Gas = Gas {
+    heat_capacity_ratio: 1.4,
+    gas_constant: 1.0,
+};
+
+fn side(problem: &Problem, name: &str) -> Region {
+    Region::Boundary(problem.mesh().boundary(name).unwrap())
+}
+
+fn create(mesh: Mesh, element: Element) -> (Problem, Field) {
+    let mut problem = Problem::new(mesh);
+    let components = problem.dimension() + 2;
+    let flow = problem.add_field("flow", components, element);
+    add_compressible_flow(&mut problem, flow, &AIR);
+    (problem, flow)
+}
+
+fn initialize(problem: &Problem, flow: Field, values: &[Expr]) -> State {
+    let mut state = problem.zero_state();
+    for (i, value) in values.iter().enumerate() {
+        problem.interpolate(&mut state, flow, i, value).unwrap();
+    }
+    state
+}
+
+/// Error of the density after a vortex has moved with the flow.
+fn vortex_error(n: usize) -> f64 {
+    let (mut problem, flow) = create(
+        rectangle_mesh([0.0; 2], [10.0; 2], [n, n]),
+        Element::DiscontinuousLinear,
+    );
+    add_compressible_storage(&mut problem, flow);
+    let (strength, gamma) = (3.0, AIR.heat_capacity_ratio);
+    let x = Expr::coordinate(0) - 4.0 - time();
+    let y = Expr::coordinate(1) - 5.0;
+    let bell = (0.5 * (1.0 - x.pow(2.0) - y.pow(2.0))).exp();
+    let swirl = strength / (2.0 * PI) * &bell;
+    let velocity = [1.0 - &swirl * &y, &swirl * &x];
+    let temperature = 1.0 - (gamma - 1.0) / (2.0 * gamma) * swirl.pow(2.0);
+    let density = temperature.pow(1.0 / (gamma - 1.0));
+    let exact = AIR.conserved(&density, &velocity, &(&density * &temperature));
+    for name in ["x_min", "x_max", "y_min", "y_max"] {
+        let side = side(&problem, name);
+        add_compressible_boundary(&mut problem, side, flow, &AIR, Some(&exact));
+    }
+    let initial: Vec<Expr> = exact
+        .iter()
+        .map(|e| e.substitute(&|s| (s == Symbol::Time).then(|| 0.0.into())))
+        .collect();
+    let mut state = initialize(&problem, flow, &initial);
+    let options = TransientOptions::fixed(1.0, 0.8 / n as f64);
+    problem
+        .solve_transient(&mut state, &options, |_| {})
+        .unwrap();
+    let difference = (flow.value(0) - &exact[0]).pow(2.0);
+    problem
+        .integrate(&state, Region::Volume, &difference, 6)
+        .unwrap()
+        .sqrt()
+}
+
+#[test]
+fn moving_vortex_converges_with_second_order() {
+    let [coarse, fine] = [16, 32].map(vortex_error);
+    let rate = (coarse / fine).log2();
+    println!("vortex {coarse:e} {fine:e} rate {rate}");
+    assert!(rate > 1.7, "{rate}");
+}
+
+/// Mean error of the density in a shock tube (Sod) with a known solution.
+fn shock_tube_error(n: usize) -> f64 {
+    let (mut problem, flow) = create(interval_mesh(0.0, 1.0, n), Element::Constant);
+    add_compressible_storage(&mut problem, flow);
+    let step = |left: f64, right: f64| {
+        // The sign function makes a jump at the middle.
+        let x = Expr::coordinate(0) - 0.5;
+        0.5 * (left + right) + 0.5 * (right - left) * (&x / x.abs())
+    };
+    let initial = AIR.conserved(&step(1.0, 0.125), &[0.0.into()], &step(1.0, 0.1));
+    for name in ["x_min", "x_max"] {
+        let side = side(&problem, name);
+        add_compressible_boundary(&mut problem, side, flow, &AIR, None);
+    }
+    let mut state = initialize(&problem, flow, &initial);
+    let options = TransientOptions::fixed(0.2, 0.2 / n as f64);
+    problem
+        .solve_transient(&mut state, &options, |_| {})
+        .unwrap();
+    // Regions from left to right: undisturbed, fan, contact, shock, undisturbed.
+    let exact = |x: f64| {
+        let s = (x - 0.5) / 0.2;
+        let sound = 1.4_f64.sqrt();
+        match s {
+            _ if s < -sound => 1.0,
+            _ if s < -0.070_27 => {
+                let c = (2.0 / 2.4) * sound - 0.4 / 2.4 * s;
+                (c / sound).powf(5.0)
+            }
+            _ if s < 0.927_45 => 0.426_32,
+            _ if s < 1.752_16 => 0.265_57,
+            _ => 0.125,
+        }
+    };
+    let values = problem.nodal_average(&state, &flow.value(0)).unwrap();
+    let middle = &values[n + 1..];
+    let total: f64 = (0..n)
+        .map(|i| (middle[i] - exact((i as f64 + 0.5) / n as f64)).abs())
+        .sum();
+    total / n as f64
+}
+
+#[test]
+fn shock_tube_approaches_exact_solution() {
+    let [coarse, fine] = [200, 800].map(shock_tube_error);
+    println!("shock tube {coarse:e} {fine:e}");
+    // First-order methods converge with about the square root at contacts.
+    assert!(fine < 0.01 && fine < coarse / 2.0);
+}
+
+/// Supersonic flow against a wedge, which causes an oblique shock.
+#[test]
+fn oblique_shock_has_exact_strength() {
+    let (mach, angle): (f64, f64) = (2.5, 15.0_f64.to_radians());
+    // Rotating the flow instead of the wall keeps the domain rectangular.
+    let (mut problem, flow) = create(
+        rectangle_mesh([0.0; 2], [1.0, 0.8], [60, 48]),
+        Element::Constant,
+    );
+    let speed = mach * AIR.heat_capacity_ratio.sqrt();
+    let velocity = [speed * angle.cos(), -speed * angle.sin()].map(Expr::constant);
+    let stream = AIR.conserved(&1.0.into(), &velocity, &1.0.into());
+    for name in ["x_min", "y_max"] {
+        let side = side(&problem, name);
+        add_compressible_boundary(&mut problem, side, flow, &AIR, Some(&stream));
+    }
+    let wall = side(&problem, "y_min");
+    add_compressible_boundary(&mut problem, wall, flow, &AIR, None);
+    let outlet = side(&problem, "x_max");
+    let inner: Vec<Expr> = (0..4).map(|i| flow.value(i)).collect();
+    add_compressible_boundary(&mut problem, outlet, flow, &AIR, Some(&inner));
+    let mut state = initialize(&problem, flow, &stream);
+    let report = problem.solve(&mut state, &SolveOptions::default()).unwrap();
+    // Pressure on the wall away from the tip, where the shock has formed.
+    let (_, _, pressure) = AIR.primitive(flow);
+    let average = problem
+        .integrate(&state, wall, &(pressure * Expr::coordinate(0)), 2)
+        .unwrap()
+        * 2.0;
+    // Pressure ratio from the relation of shock angle, Mach number and deflection.
+    let beta = {
+        let (mut low, mut high) = ((1.0 / mach).asin(), 1.1);
+        for _ in 0..60 {
+            let b: f64 = 0.5 * (low + high);
+            let m2 = (mach * b.sin()).powi(2);
+            let deflection =
+                2.0 / b.tan() * (m2 - 1.0) / (mach * mach * (1.4 + (2.0 * b).cos()) + 2.0);
+            if deflection < angle.tan() {
+                low = b;
+            } else {
+                high = b;
+            }
+        }
+        low
+    };
+    let exact = 1.0 + 2.8 / 2.4 * ((mach * beta.sin()).powi(2) - 1.0);
+    println!(
+        "shock {average} {exact}, {} iterations",
+        report.newton_iterations
+    );
+    assert!((average / exact - 1.0).abs() < 0.01);
+}
+
+/// Gas between a resting and a fast moving plate heats up by friction.
+#[test]
+fn friction_heats_gas_between_plates() {
+    let (speed, viscosity, conductivity) = (0.8, 0.1, 0.5);
+    let (mut problem, flow) = create(
+        rectangle_mesh([0.0; 2], [0.5, 1.0], [4, 8]),
+        Element::DiscontinuousLinear,
+    );
+    let material = (&viscosity.into(), &conductivity.into());
+    add_viscous_flow(&mut problem, flow, &AIR, material.0, material.1);
+    let y = Expr::coordinate(1);
+    let temperature = 1.0 + viscosity * speed * speed / (2.0 * conductivity) * &y * (1.0 - &y);
+    let velocity = [speed * &y, 0.0.into()];
+    let exact = AIR.conserved(&(1.0 / &temperature), &velocity, &1.0.into());
+    for (name, u) in [("y_min", 0.0), ("y_max", speed)] {
+        let side = side(&problem, name);
+        let velocity = [u.into(), 0.0.into()];
+        add_no_slip_wall(
+            &mut problem,
+            side,
+            flow,
+            &AIR,
+            material,
+            &velocity,
+            &1.0.into(),
+        );
+    }
+    // The state is uniform along the plates; stress and heat work at the ends.
+    for name in ["x_min", "x_max"] {
+        let side = side(&problem, name);
+        add_compressible_boundary(&mut problem, side, flow, &AIR, Some(&exact));
+        let shear = viscosity * speed * Expr::normal(0);
+        problem.add_term(side, flow.value_slot(2), -&shear);
+    }
+    let start = AIR.conserved(&1.0.into(), &velocity, &1.0.into());
+    let mut state = initialize(&problem, flow, &start);
+    let report = problem.solve(&mut state, &SolveOptions::default()).unwrap();
+    let error = (AIR.temperature(flow) - &temperature).pow(2.0);
+    let error = problem
+        .integrate(&state, Region::Volume, &error, 6)
+        .unwrap();
+    let rise = (&temperature - 1.0).pow(2.0);
+    let rise = problem.integrate(&state, Region::Volume, &rise, 6).unwrap();
+    let relative = (error / rise).sqrt();
+    println!(
+        "friction {relative}, {} iterations",
+        report.newton_iterations
+    );
+    assert!(relative < 0.05, "{relative}");
+}
+
+#[test]
+fn resting_gas_stays_at_rest() {
+    let mesh = rectangle_mesh([0.0; 2], [1.0; 2], [4, 4]);
+    for element in [Element::Constant, Element::DiscontinuousLinear] {
+        let mut problem = Problem::axisymmetric(mesh.clone());
+        let flow = problem.add_field("flow", 4, element);
+        add_compressible_flow(&mut problem, flow, &AIR);
+        add_compressible_storage(&mut problem, flow);
+        for name in ["x_min", "x_max", "y_min", "y_max"] {
+            let side = side(&problem, name);
+            add_compressible_boundary(&mut problem, side, flow, &AIR, None);
+        }
+        let rest = AIR.conserved(&1.0.into(), &[0.0.into(), 0.0.into()], &1.0.into());
+        let mut state = initialize(&problem, flow, &rest);
+        let options = TransientOptions::fixed(1.0, 0.1);
+        problem
+            .solve_transient(&mut state, &options, |_| {})
+            .unwrap();
+        let motion = sum([1, 2].map(|i| flow.value(i).pow(2.0)));
+        let motion = problem
+            .integrate(&state, Region::Volume, &motion, 4)
+            .unwrap();
+        assert!(motion.sqrt() < 1e-7, "{motion:e}");
+    }
+}

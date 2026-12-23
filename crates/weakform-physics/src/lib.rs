@@ -5,18 +5,27 @@
 //! All functions work in one, two and three dimensions and with axial symmetry
 //! unless they state otherwise.
 
+mod compressible;
 mod elasticity;
 mod electric;
+mod flow;
 mod heat;
 mod magnetic;
 mod operators;
 
+pub use compressible::{
+    Gas, add_compressible_boundary, add_compressible_flow, add_compressible_storage,
+    add_no_slip_wall, add_viscous_flow,
+};
 pub use elasticity::{
     Elasticity, OutOfPlane, add_elasticity, add_force, add_inertia, thermal_strain, von_mises,
 };
 pub use electric::{
     VACUUM_PERMITTIVITY, add_charge, add_displacement_current, add_electric_currents,
     add_electrostatics, electric_field, joule_heating,
+};
+pub use flow::{
+    add_advection, add_incompressible_flow, add_momentum_storage, flow_stress, material_rate,
 };
 pub use heat::{
     STEFAN_BOLTZMANN, add_convection, add_heat_conduction, add_heat_source, add_heat_storage,
