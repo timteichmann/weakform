@@ -246,6 +246,9 @@ fn domains_of(problem: &Problem, region: Region) -> Vec<DomainId> {
             domains
         }
         Region::InnerFacets | Region::InnerFacetsOf(_) => Vec::new(),
+        Region::Volumes(_) | Region::VolumeFaces(_) => {
+            unimplemented!("control volumes in a moving mesh")
+        }
     }
 }
 

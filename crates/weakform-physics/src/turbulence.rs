@@ -9,6 +9,7 @@ use crate::frequency::{
     add_frequency_transport, frequency, limited_viscosity, wall_distance, wall_turbulence,
 };
 use crate::operators::{add_flux, gradient};
+use crate::volumes::{Upwind, VolumeFlow};
 
 // Constants of the model of Spalart and Allmaras.
 const KARMAN: f64 = 0.41;
@@ -143,12 +144,13 @@ impl Turbulence {
     /// `viscosity` is the kinematic viscosity of the fluid. The equation is multiplied
     /// by `density`, which only changes its size.
     ///
-    /// Returns what is needed to stabilize it.
+    /// If the flow is described by control volumes, `flow` takes care of the transport.
+    /// Otherwise, this returns what is needed to stabilize it.
     pub fn add_transport(
         &self,
         problem: &mut Problem,
         region: Region,
-        velocity: Field,
+        (velocity, flow): (Field, Option<&VolumeFlow>),
         density: &Expr,
         viscosity: &Expr,
     ) -> Vec<Transported> {
@@ -157,7 +159,7 @@ impl Turbulence {
             return add_frequency_transport(
                 problem,
                 region,
-                velocity,
+                (velocity, flow),
                 fields,
                 (density, viscosity),
                 self.limits_stress(),
@@ -202,7 +204,10 @@ impl Turbulence {
         let recovery = DESTRUCTION * (&negative / &distance).pow(2.0)
             - RECOVERY * PRODUCTION * &vorticity * &negative;
         let source = source + recovery;
-        let transport = material_rate(problem, velocity, self.strength, 0);
+        let transport = match flow {
+            Some(_) => Expr::constant(0.0),
+            None => material_rate(problem, velocity, self.strength, 0),
+        };
         let excess = density * (transport - source);
         problem.add_term(region, slot, excess.clone());
         let cube = (&negative / viscosity).pow(3.0);
@@ -210,6 +215,10 @@ impl Turbulence {
         let diffusivity = density * (viscosity + spreading) / DIFFUSION;
         let flux: Vec<Expr> = slopes.iter().map(|slope| &diffusivity * slope).collect();
         add_flux(problem, region, self.strength, 0, &flux);
+        if let Some(flow) = flow {
+            let field = (self.strength, 0);
+            flow.add_transport(problem, field, density, &diffusivity, Upwind::Gradient);
+        }
         vec![Transported {
             field: self.strength,
             excess: excess + density * self.strength.rate(0),

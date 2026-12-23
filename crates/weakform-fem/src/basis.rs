@@ -245,6 +245,7 @@ impl Tables {
         let row = match part {
             Part::Value | Part::Rate => 0,
             Part::Derivative(axis) | Part::DerivativeRate(axis) => axis + 1,
+            Part::Ahead => unreachable!("only between control volumes"),
         };
         match element {
             Element::Linear | Element::DiscontinuousLinear => extended(&self.linear[row]),

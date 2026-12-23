@@ -1,6 +1,6 @@
 //! Mean turbulent flow compared with the universal profile next to walls.
 
-use weakform_fem::{Element, Problem, Region, SolveOptions};
+use weakform_fem::{DomainId, Element, Problem, Region, SolveOptions};
 use weakform_mesh::{Mesh, rectangle_mesh};
 use weakform_physics::*;
 use weakform_symbolic::Expr;
@@ -78,7 +78,7 @@ fn profile(model: TurbulenceModel, reynolds: f64, mesh: Mesh, distances: &[f64])
         &(&nu + eddy),
     );
     add_momentum_storage(&mut problem, region, velocity, &density);
-    turbulence.add_transport(&mut problem, region, velocity, &density, &nu);
+    turbulence.add_transport(&mut problem, region, (velocity, None), &density, &nu);
     turbulence.add_storage(&mut problem, region, &density);
     // With this force, the friction velocity is one.
     add_force(&mut problem, region, velocity, &[1.0.into(), 0.0.into()]);
@@ -158,7 +158,13 @@ fn velocity_follows_the_law_of_the_wall() {
 
 /// Coefficients of friction at some positions along a plate in a flow of the speed 1, and
 /// the drag of the plate. It begins at 0 and ends at 1.
-fn plate(counts: [usize; 3], first: f64, viscosity: f64, positions: &[f64]) -> (Vec<f64>, f64) {
+fn plate(
+    has_volumes: bool,
+    counts: [usize; 3],
+    first: f64,
+    viscosity: f64,
+    positions: &[f64],
+) -> (Vec<f64>, f64) {
     let [before, along, across] = counts;
     let heights = graded(across, first);
     let lengths = graded(along, 0.2 / along as f64);
@@ -204,22 +210,47 @@ fn plate(counts: [usize; 3], first: f64, viscosity: f64, positions: &[f64]) -> (
     let (density, nu) = (Expr::constant(1.0), Expr::constant(viscosity));
     let region = Region::Volume;
     let total = &nu + turbulence.eddy_viscosity(&problem, velocity, &nu);
-    LinearFlow::add(
-        &mut problem,
-        region,
-        velocity,
-        pressure,
-        &density,
-        &total,
-        false,
-    );
-    add_momentum_storage(&mut problem, region, velocity, &density);
-    let along = [velocity.value(0), velocity.value(1)];
-    for part in turbulence.add_transport(&mut problem, region, velocity, &density, &nu) {
-        let factors = (&density, &part.diffusivity);
-        let (field, excess) = (part.field, &part.excess);
-        add_streamline_stabilization(&mut problem, region, &along, field, factors, excess, false);
+    let time = false;
+    if has_volumes {
+        let domain = DomainId(0);
+        let flow = VolumeFlow::add(
+            &mut problem,
+            domain,
+            velocity,
+            pressure,
+            &density,
+            &total,
+            time,
+        );
+        let flow = (velocity, Some(&flow));
+        turbulence.add_transport(&mut problem, region, flow, &density, &nu);
+    } else {
+        LinearFlow::add(
+            &mut problem,
+            region,
+            velocity,
+            pressure,
+            &density,
+            &total,
+            time,
+        );
+        let along = [velocity.value(0), velocity.value(1)];
+        let flow = (velocity, None);
+        for part in turbulence.add_transport(&mut problem, region, flow, &density, &nu) {
+            let factors = (&density, &part.diffusivity);
+            let (field, excess) = (part.field, &part.excess);
+            add_streamline_stabilization(
+                &mut problem,
+                region,
+                &along,
+                field,
+                factors,
+                excess,
+                time,
+            );
+        }
     }
+    add_momentum_storage(&mut problem, region, velocity, &density);
     turbulence.add_storage(&mut problem, region, &density);
     let [wall, ahead, inlet, _, top] = names.map(|name| problem.mesh().boundary(name).unwrap());
     let fields = (velocity, pressure);
@@ -269,9 +300,19 @@ fn friction_of_a_plate_matches_reference() {
     // Computed by others with the same model on fine meshes, at a Reynolds number of
     // 4.85 million for the position.
     let (position, expected) = (0.97, 0.002_71);
-    for first in [1e-5, 1e-4, 1e-3] {
-        let (friction, drag) = plate([12, 40, 40], first, 2e-7, &[0.5, position]);
-        println!("first cell {first}: friction {friction:.5?}, drag {drag:.5}");
+    for (has_volumes, first) in [
+        (false, 1e-5),
+        (false, 1e-4),
+        (false, 1e-3),
+        (true, 1e-5),
+        (true, 1e-4),
+        (true, 1e-3),
+    ] {
+        let positions = [0.5, position];
+        let (friction, drag) = plate(has_volumes, [12, 40, 40], first, 2e-7, &positions);
+        println!(
+            "volumes {has_volumes}, first cell {first}: friction {friction:.5?}, drag {drag:.5}"
+        );
         assert!((friction[1] / expected - 1.0).abs() < 0.05);
     }
 }

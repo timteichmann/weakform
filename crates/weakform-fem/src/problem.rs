@@ -28,6 +28,23 @@ pub enum Region {
     InnerFacets,
     /// All facets between two cells of the same domain, like [`Region::InnerFacets`].
     InnerFacetsOf(DomainId),
+    /// Control volumes around the vertices of a domain, which only suit linear fields.
+    ///
+    /// The value of a field is that at the vertex, and its derivative an average over
+    /// the volume. Only values of test functions are possible: that of the volume is one
+    /// inside of it and zero elsewhere, so that a term is the balance of the volume.
+    Volumes(DomainId),
+    /// The faces between these control volumes, visited once from each side.
+    ///
+    /// Fields and test functions belong to the current side, and [`Field::neighbor`] gives
+    /// access to the other one. A flux through a face leaves one volume and enters the
+    /// other if its formula changes its sign when both sides are swapped. The normal
+    /// points to the other side, [`cell_size`] is the distance to it, and [`offset`] the
+    /// way.
+    ///
+    /// [`Field::ahead`] is the best way to use gradients here, because the Jacobian neglects
+    /// how other derivatives depend on the values.
+    VolumeFaces(DomainId),
 }
 
 impl Region {
@@ -41,7 +58,18 @@ impl Region {
     }
 
     pub(crate) fn is_facets(self) -> bool {
-        !matches!(self, Region::Volume | Region::Domain(_))
+        !matches!(
+            self,
+            Region::Volume | Region::Domain(_) | Region::Volumes(_)
+        )
+    }
+
+    /// The domain whose control volumes or faces between them the region consists of.
+    pub(crate) fn volumes_of(self) -> Option<DomainId> {
+        match self {
+            Region::Volumes(domain) | Region::VolumeFaces(domain) => Some(domain),
+            _ => None,
+        }
     }
 }
 
@@ -123,6 +151,17 @@ impl Field {
     /// The derivative of a component on the other side of an inner facet.
     pub fn neighbor_derivative(self, component: usize, axis: usize) -> Expr {
         Expr::symbol(Symbol::Neighbor(self.derivative_slot(component, axis)))
+    }
+
+    /// How much a component would change on the way to the center of the other control
+    /// volume with the gradient in the current one, see [`Region::VolumeFaces`].
+    pub fn ahead(self, component: usize) -> Expr {
+        Expr::symbol(Symbol::Field(self.slot(component, Part::Ahead)))
+    }
+
+    /// The same with the gradient in the other control volume.
+    pub fn neighbor_ahead(self, component: usize) -> Expr {
+        Expr::symbol(Symbol::Neighbor(self.slot(component, Part::Ahead)))
     }
 
     /// The time derivative of a component on the other side of an inner facet.
@@ -640,6 +679,10 @@ impl Problem {
     /// function; `test` selects its value or one of its derivatives.
     pub fn add_term(&mut self, region: Region, test: Slot, coefficient: Expr) {
         assert!(!test.part.is_rate(), "test functions do not depend on time");
+        assert!(
+            region.volumes_of().is_none() || test.part == Part::Value,
+            "test functions are constant in control volumes"
+        );
         self.terms.push(Term {
             region,
             test,
@@ -943,6 +986,13 @@ impl Problem {
 /// A length that characterizes the size of the current cell.
 pub fn cell_size() -> Expr {
     Expr::symbol(Symbol::CellSize)
+}
+
+/// The way along an axis to the center of the other control volume, see
+/// [`Region::VolumeFaces`].
+pub fn offset(axis: usize) -> Expr {
+    assert!(axis < 3, "axis {axis} out of range");
+    Expr::symbol(Symbol::Offset(axis))
 }
 
 /// A symmetric matrix that describes the size of the current cell in every direction.

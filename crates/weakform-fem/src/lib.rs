@@ -8,6 +8,7 @@ mod assembly;
 mod basis;
 mod batch;
 mod coarse;
+mod control;
 mod distant;
 mod eigen;
 mod error;
@@ -27,7 +28,7 @@ pub use eigen::{EigenOptions, Mode};
 pub use error::Error;
 pub use harmonic::{Oscillation, imaginary_unit};
 pub use output::{Output, write_mesh_vtu, write_vtu};
-pub use problem::{Coordinates, Field, Problem, Region, State, cell_metric, cell_size};
+pub use problem::{Coordinates, Field, Problem, Region, State, cell_metric, cell_size, offset};
 pub use refine::{ErrorEstimate, Measure};
 pub use solve::{LinearSolver, SolveOptions, SolveReport};
 pub use transient::{

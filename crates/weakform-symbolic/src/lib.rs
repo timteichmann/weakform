@@ -28,6 +28,9 @@ pub enum Part {
     Rate,
     /// Time derivative of a partial derivative.
     DerivativeRate(usize),
+    /// The change on the way from one control volume to another, if the gradient were the
+    /// same everywhere.
+    Ahead,
 }
 
 impl Part {
@@ -54,6 +57,8 @@ pub enum Symbol {
     Field(Slot),
     /// A field on the other side of a facet between two cells.
     Neighbor(Slot),
+    /// The way along an axis from the center of a control volume to that of its neighbor.
+    Offset(usize),
     /// A length that characterizes the size of the current cell.
     CellSize,
     /// An entry of the metric of the current cell, which is large along its short sides.

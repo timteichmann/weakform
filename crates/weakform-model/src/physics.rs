@@ -2584,8 +2584,13 @@ fn add_flow(
             eddies.push((domain, eddy));
             viscosities.push((domain, kinematic.clone()));
             let problem = &mut setup.problem;
-            let parts =
-                turbulence.add_transport(problem, region, active.field, &density, &kinematic);
+            let parts = turbulence.add_transport(
+                problem,
+                region,
+                (active.field, None),
+                &density,
+                &kinematic,
+            );
             turbulence.add_storage(problem, region, &density);
             if is_linear {
                 for part in parts {

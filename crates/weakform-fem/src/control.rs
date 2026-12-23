@@ -1,0 +1,668 @@
+//! Balances over control volumes around the nodes of linear fields.
+//!
+//! The volumes are polyhedra that share faces with their neighbors. All that is needed of
+//! them are their sizes and, for each pair of neighbors, the total area of the faces
+//! between them. Their unknowns are those of linear elements, so that both kinds of
+//! equations can be solved together.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use weakform_kernels::{for_each_chunk, map, thread_count, vectorized};
+use weakform_linalg::CsrMatrix;
+use weakform_mesh::{DomainId, EDGE_VERTICES, Point};
+use weakform_symbolic::{LANES, Lanes, Part, Slot, Symbol};
+
+use crate::assembly::{Kernel, Shape};
+use crate::basis::Element;
+use crate::problem::Coordinates;
+use crate::{Problem, Region, State};
+
+/// Number of volumes that a thread processes at a time.
+const PART: usize = 512;
+
+/// The faces between two volumes, seen from one of them.
+struct Face {
+    neighbor: u32,
+    /// The normal times the area.
+    area: Point,
+    /// What the difference of the values contributes to the gradient.
+    slope: Point,
+}
+
+/// Control volumes with the connections between them.
+pub(crate) struct ControlVolumes {
+    /// The fields that have an unknown in each volume.
+    fields: Vec<usize>,
+    /// The first unknown of each field for each volume.
+    unknowns: Vec<u32>,
+    centers: Vec<Point>,
+    sizes: Vec<f64>,
+    metrics: Vec<[Point; 3]>,
+    /// Position of the first face of each volume.
+    starts: Vec<usize>,
+    faces: Vec<Face>,
+}
+
+impl ControlVolumes {
+    /// The volumes of a domain. `fields` must be linear and exist there.
+    pub fn new(problem: &Problem, domain: DomainId, fields: Vec<usize>) -> Self {
+        let dimension = problem.dimension();
+        let corners = dimension + 1;
+        let mesh = &problem.mesh;
+        let cells = (0..mesh.cell_count()).filter(|&cell| mesh.cell_domain(cell) == domain);
+        let mut known: HashMap<Vec<u32>, u32> = HashMap::new();
+        let mut volumes = ControlVolumes {
+            fields,
+            unknowns: Vec::new(),
+            centers: Vec::new(),
+            sizes: Vec::new(),
+            metrics: Vec::new(),
+            starts: Vec::new(),
+            faces: Vec::new(),
+        };
+        // Both volumes, the area and the slopes at both ends of each edge of a cell.
+        let mut parts: Vec<([u32; 2], Point, Point)> = Vec::new();
+        for cell in cells {
+            let shape = Shape::new(mesh, cell);
+            let (volume, slopes) = shape.volume_and_slopes();
+            let metric = shape.metric();
+            let mut members = [0; 4];
+            for (corner, member) in members[..corners].iter_mut().enumerate() {
+                let position = mesh.vertices()[mesh.cell_vertices(cell)[corner]];
+                let key = volumes.fields.iter().map(|&index| {
+                    let field = &problem.fields[index];
+                    let node = problem.node(field, cell, corner);
+                    (field.offset + node * field.stride) as u32
+                });
+                let key: Vec<u32> = key.collect();
+                *member = *known.entry(key).or_insert_with_key(|key| {
+                    volumes.unknowns.extend(key);
+                    volumes.centers.push(position);
+                    volumes.sizes.push(0.0);
+                    volumes.metrics.push([[0.0; 3]; 3]);
+                    (volumes.sizes.len() - 1) as u32
+                });
+                // The distance from the axis at the center of the part of the volume.
+                let share = volume / corners as f64 * problem.part_circumference(cell, &[corner]);
+                volumes.sizes[*member as usize] += share;
+                let total = volumes.metrics[*member as usize].iter_mut().flatten();
+                for (total, value) in total.zip(metric.iter().flatten()) {
+                    *total += share * value;
+                }
+            }
+            for [a, b] in EDGE_VERTICES {
+                if a.max(b) >= corners {
+                    continue;
+                }
+                let factor = volume / corners as f64 * problem.part_circumference(cell, &[a, b]);
+                let area = std::array::from_fn(|i| factor * (slopes[b][i] - slopes[a][i]));
+                let [first, second] = [a, b].map(|corner| members[corner]);
+                let along = |corner: usize, factor: f64| slopes[corner].map(|x| x * factor);
+                let shares = [a, b].map(|corner| {
+                    volume / corners as f64 * problem.part_circumference(cell, &[corner])
+                });
+                parts.push(([first, second], area, along(b, shares[0])));
+                parts.push(([second, first], area.map(|x| -x), along(a, shares[1])));
+            }
+        }
+        for (metric, size) in volumes.metrics.iter_mut().zip(&volumes.sizes) {
+            metric.iter_mut().flatten().for_each(|value| *value /= size);
+        }
+        parts.sort_by_key(|part| part.0);
+        volumes.starts = vec![0; volumes.sizes.len() + 1];
+        let mut last = None;
+        for (pair, area, slope) in parts {
+            if last != Some(pair) {
+                last = Some(pair);
+                volumes.starts[pair[0] as usize + 1] += 1;
+                volumes.faces.push(Face {
+                    neighbor: pair[1],
+                    area: [0.0; 3],
+                    slope: [0.0; 3],
+                });
+            }
+            let face = volumes.faces.last_mut().expect("added above");
+            for i in 0..3 {
+                face.area[i] += area[i];
+                face.slope[i] += slope[i] / volumes.sizes[pair[0] as usize];
+            }
+        }
+        for i in 1..volumes.starts.len() {
+            volumes.starts[i] += volumes.starts[i - 1];
+        }
+        volumes
+    }
+
+    fn count(&self) -> usize {
+        self.sizes.len()
+    }
+
+    fn faces(&self, volume: usize) -> std::ops::Range<usize> {
+        self.starts[volume]..self.starts[volume + 1]
+    }
+
+    /// The way from one volume to another.
+    fn offset(&self, from: usize, to: usize) -> Point {
+        std::array::from_fn(|i| self.centers[to][i] - self.centers[from][i])
+    }
+
+    fn unknown(&self, volume: usize, place: usize) -> usize {
+        self.unknowns[volume * self.fields.len() + place] as usize
+    }
+
+    /// The gradient of a component in all volumes.
+    fn gradients(&self, place: usize, component: usize, values: &[f64]) -> Vec<Point> {
+        let value = |volume: usize| values[self.unknown(volume, place) + component];
+        map(self.count().div_ceil(PART), |part| {
+            let volumes = part * PART..((part + 1) * PART).min(self.count());
+            let gradient = |volume: usize| {
+                let own = value(volume);
+                let mut gradient = [0.0; 3];
+                for face in &self.faces[self.faces(volume)] {
+                    let difference = value(face.neighbor as usize) - own;
+                    (0..3).for_each(|i| gradient[i] += difference * face.slope[i]);
+                }
+                gradient
+            };
+            volumes.map(gradient).collect::<Vec<_>>()
+        })
+        .concat()
+    }
+}
+
+/// Where the value of a symbol comes from.
+enum Input {
+    Coordinate(usize),
+    Normal(usize),
+    Offset(usize),
+    CellSize,
+    CellMetric(usize, usize),
+    Constant(f64),
+    /// The place of the field, the component, whether it is the rate, and the side.
+    Value(usize, usize, bool, bool),
+    /// The place among the gradients, the axis and the side.
+    Slope(usize, usize, bool),
+    /// The gradient along the way to the neighbor.
+    Ahead(usize, bool),
+}
+
+/// The contributions of some volumes.
+#[derive(Default)]
+struct Results {
+    inputs: Vec<Lanes>,
+    registers: Vec<Lanes>,
+    outputs: Vec<Lanes>,
+    /// The residual and its magnitude for each test function of each volume.
+    residuals: Vec<[f64; 2]>,
+    /// Derivatives with respect to the values in the volume and in all neighbors.
+    own: Vec<f64>,
+    others: Vec<f64>,
+    /// Those with respect to [`Part::Ahead`] for each face.
+    ahead: Vec<f64>,
+}
+
+/// One entry of the Jacobian: test function, place and component of the trial function,
+/// output of the program and factor.
+struct Entry {
+    test: usize,
+    place: usize,
+    component: usize,
+    output: usize,
+    factor: f64,
+}
+
+impl Problem {
+    /// The circumference at the middle of the part of a cell that is next to some of its
+    /// corners, or 1 without an axis.
+    fn part_circumference(&self, cell: usize, near: &[usize]) -> f64 {
+        if self.coordinates == Coordinates::Cartesian {
+            return 1.0;
+        }
+        let vertices = self.mesh.cell_vertices(cell);
+        let radius = |corner: usize| self.mesh.vertices()[vertices[corner]][0];
+        let mean = |corners: &[usize]| {
+            corners.iter().map(|&corner| radius(corner)).sum::<f64>() / corners.len() as f64
+        };
+        let all: Vec<usize> = (0..vertices.len()).collect();
+        // Volumes consist of quadrilaterals and faces of lines, both between the middle
+        // of the cell and the corners or edges.
+        let share = if near.len() == 1 { 7.0 / 12.0 } else { 0.5 };
+        std::f64::consts::TAU * (share * mean(near) + (1.0 - share) * mean(&all))
+    }
+
+    /// The volumes for the terms of a kernel.
+    pub(crate) fn control_volumes(&self, domain: DomainId, slots: &[Slot]) -> ControlVolumes {
+        let mut fields: Vec<usize> = slots.iter().map(|slot| slot.field.0).collect();
+        fields.sort_unstable();
+        fields.dedup();
+        for &field in &fields {
+            assert!(
+                self.fields[field].element == Element::Linear,
+                "balances over control volumes need linear fields"
+            );
+        }
+        ControlVolumes::new(self, domain, fields)
+    }
+
+    /// Adds the balances of a kernel, like [`Problem::assemble`].
+    pub(crate) fn assemble_volumes(
+        &self,
+        kernel: &Kernel,
+        state: &State,
+        rate_factors: &[f64],
+        totals: &mut [[f64; 2]],
+        mut matrix: Option<&mut CsrMatrix>,
+    ) -> Option<Extrapolation> {
+        let volumes = kernel.volumes.as_ref().expect("prepared with the kernel");
+        let place_of = |slot: Slot| {
+            let place = volumes.fields.iter().position(|&f| f == slot.field.0);
+            place.expect("volumes have all fields of the kernel")
+        };
+        let mut gradients: Vec<((usize, usize), Vec<Point>)> = Vec::new();
+        let mut input = |slot: Slot, is_other: bool| {
+            let place = place_of(slot);
+            let mut gradient = || {
+                let key = (place, slot.component);
+                let known = gradients.iter().position(|(other, _)| *other == key);
+                known.unwrap_or_else(|| {
+                    let values = volumes.gradients(place, slot.component, &state.values);
+                    gradients.push((key, values));
+                    gradients.len() - 1
+                })
+            };
+            match slot.part {
+                Part::Value => Input::Value(place, slot.component, false, is_other),
+                Part::Rate => Input::Value(place, slot.component, true, is_other),
+                Part::Derivative(axis) => Input::Slope(gradient(), axis, is_other),
+                Part::Ahead => Input::Ahead(gradient(), is_other),
+                Part::DerivativeRate(_) => unreachable!("checked with the kernel"),
+            }
+        };
+        let symbols = kernel.program.symbols().iter();
+        let inputs: Vec<Input> = symbols
+            .map(|symbol| match *symbol {
+                Symbol::Coordinate(axis) => Input::Coordinate(axis),
+                Symbol::Normal(axis) => Input::Normal(axis),
+                Symbol::Offset(axis) => Input::Offset(axis),
+                Symbol::CellSize => Input::CellSize,
+                Symbol::CellMetric(row, column) => Input::CellMetric(row, column),
+                Symbol::Time => Input::Constant(state.time),
+                Symbol::TimeStep => Input::Constant(state.time_step),
+                Symbol::Approach => Input::Constant(f64::from(u8::from(state.is_approaching))),
+                Symbol::Domain(index) => Input::Constant(f64::from(u8::from(
+                    kernel.region.volumes_of() == Some(DomainId(index)),
+                ))),
+                Symbol::Field(slot) => input(slot, false),
+                Symbol::Neighbor(slot) => input(slot, true),
+            })
+            .collect();
+        let mut entries: [Vec<Entry>; 2] = [Vec::new(), Vec::new()];
+        if matrix.is_some() {
+            for (index, &(test, trial)) in kernel.jacobian.iter().enumerate() {
+                let is_rate = trial.slot.part.is_rate();
+                entries[usize::from(trial.neighbor)].push(Entry {
+                    test,
+                    place: place_of(trial.slot),
+                    component: trial.slot.component,
+                    output: kernel.tests.len() + index,
+                    factor: if is_rate {
+                        rate_factors[trial.slot.field.0]
+                    } else {
+                        1.0
+                    },
+                });
+            }
+        }
+        let tests: Vec<(usize, usize)> = kernel
+            .tests
+            .iter()
+            .map(|&test| (place_of(test), test.component))
+            .collect();
+        let plan = Balance {
+            kernel,
+            volumes,
+            state,
+            inputs,
+            gradients: gradients.into_iter().map(|(_, values)| values).collect(),
+            entries,
+            tests,
+        };
+
+        let count = volumes.count();
+        let threads = thread_count();
+        let batch = 4 * threads;
+        let mut extrapolation = (matrix.is_some() && !kernel.ahead.is_empty()).then(|| {
+            let trials = kernel.ahead.iter().map(|&(test, trial)| {
+                let place = place_of(trial.slot);
+                (test, (place, trial.slot.component), trial.neighbor)
+            });
+            Extrapolation {
+                volumes: volumes.clone(),
+                tests: plan.tests.clone(),
+                trials: trials.collect(),
+                values: Vec::with_capacity(volumes.faces.len() * kernel.ahead.len()),
+            }
+        });
+        let mut parts: Vec<Results> = Vec::new();
+        parts.resize_with(batch.min(count.div_ceil(PART)), Results::default);
+        for first in (0..count).step_by(batch * PART) {
+            let range = |index: usize| {
+                let start = (first + index * PART).min(count);
+                start..(start + PART).min(count)
+            };
+            for_each_chunk(&mut parts, 1, |index, part| {
+                plan.evaluate(range(index), &mut part[0]);
+            });
+            let rows = totals.len().div_ceil(batch).max(1);
+            for_each_chunk(totals, rows, |index, totals| {
+                for (part, results) in parts.iter().enumerate() {
+                    plan.add_residual(range(part), results, index * rows, totals);
+                }
+            });
+            if let Some(matrix) = matrix.as_deref_mut() {
+                let mut blocks = matrix.row_blocks(batch);
+                for_each_chunk(&mut blocks, 1, |_, block| {
+                    for (part, results) in parts.iter().enumerate() {
+                        plan.add_matrix(range(part), results, &mut block[0]);
+                    }
+                });
+            }
+            if let Some(extrapolation) = &mut extrapolation {
+                for (index, results) in parts.iter().enumerate() {
+                    if !range(index).is_empty() {
+                        extrapolation.values.extend_from_slice(&results.ahead);
+                    }
+                }
+            }
+        }
+        extrapolation
+    }
+}
+
+/// The part of a Jacobian that belongs to [`Part::Ahead`].
+///
+/// It would couple volumes that are not neighbors. A matrix with these entries would be
+/// several times larger, but the products with vectors are cheap.
+pub(crate) struct Extrapolation {
+    volumes: Arc<ControlVolumes>,
+    /// Place of the field and component.
+    tests: Vec<(usize, usize)>,
+    /// The test function, the place and component of the field, and its side.
+    trials: Vec<(usize, (usize, usize), bool)>,
+    /// For each face and trial function.
+    values: Vec<f64>,
+}
+
+impl Extrapolation {
+    /// Adds the product with `x` to `y`.
+    pub fn add_product(&self, x: &[f64], y: &mut [f64]) {
+        let volumes = &self.volumes;
+        let mut fields: Vec<(usize, usize)> = Vec::new();
+        let trials: Vec<(usize, usize, bool)> = self
+            .trials
+            .iter()
+            .map(|&(test, field, is_other)| {
+                let known = fields.iter().position(|&other| other == field);
+                let index = known.unwrap_or_else(|| {
+                    fields.push(field);
+                    fields.len() - 1
+                });
+                (test, index, is_other)
+            })
+            .collect();
+        let gradients: Vec<Vec<Point>> = fields
+            .iter()
+            .map(|&(place, component)| volumes.gradients(place, component, x))
+            .collect();
+        let tests = self.tests.len();
+        let count = volumes.count();
+        let parts = map(count.div_ceil(PART), |part| {
+            let range = part * PART..((part + 1) * PART).min(count);
+            let mut sums = vec![0.0; range.len() * tests];
+            for (volume, sums) in range.zip(sums.chunks_exact_mut(tests)) {
+                for index in volumes.faces(volume) {
+                    let other = volumes.faces[index].neighbor as usize;
+                    let offset = volumes.offset(volume, other);
+                    let values = &self.values[index * trials.len()..][..trials.len()];
+                    for (&(test, field, is_other), value) in trials.iter().zip(values) {
+                        let side = if is_other { other } else { volume };
+                        sums[test] += value * along(gradients[field][side], offset);
+                    }
+                }
+            }
+            sums
+        });
+        for (part, sums) in parts.iter().enumerate() {
+            for (place, sums) in sums.chunks_exact(tests).enumerate() {
+                for (&(field, component), sum) in self.tests.iter().zip(sums) {
+                    y[volumes.unknown(part * PART + place, field) + component] += sum;
+                }
+            }
+        }
+    }
+}
+
+/// A kernel with everything that is the same for all volumes.
+struct Balance<'a> {
+    kernel: &'a Kernel,
+    volumes: &'a ControlVolumes,
+    state: &'a State,
+    inputs: Vec<Input>,
+    gradients: Vec<Vec<Point>>,
+    /// For the values in the volume and in its neighbor.
+    entries: [Vec<Entry>; 2],
+    /// Place of the field and component.
+    tests: Vec<(usize, usize)>,
+}
+
+impl Balance<'_> {
+    fn evaluate(&self, range: std::ops::Range<usize>, part: &mut Results) {
+        let volumes = self.volumes;
+        let has_faces = matches!(self.kernel.region, Region::VolumeFaces(_));
+        let symbols = self.inputs.len();
+        let faces = volumes.starts[range.start]..volumes.starts[range.end];
+        let count = if has_faces { faces.len() } else { range.len() };
+        part.inputs.clear();
+        part.inputs
+            .resize(count.div_ceil(LANES) * symbols, [0.0; LANES]);
+        let mut point = 0;
+        for volume in range.clone() {
+            let own = if has_faces {
+                volumes.faces(volume)
+            } else {
+                0..1
+            };
+            for index in own {
+                let face = has_faces.then(|| &volumes.faces[index]);
+                let lanes = &mut part.inputs[point / LANES * symbols..][..symbols];
+                self.gather(volume, face, lanes, point % LANES);
+                point += 1;
+            }
+        }
+        // Unused lanes repeat the last point, because zeros could divide by zero.
+        let rest = count % LANES;
+        if rest > 0 {
+            let start = part.inputs.len() - symbols;
+            for lanes in &mut part.inputs[start..] {
+                let last = lanes[rest - 1];
+                lanes[rest..].fill(last);
+            }
+        }
+        let outputs = self.kernel.output_count();
+        part.outputs
+            .resize(count.div_ceil(LANES) * outputs, [0.0; LANES]);
+        for block in 0..count.div_ceil(LANES) {
+            self.kernel.program.evaluate_lanes(
+                &part.inputs[block * symbols..][..symbols],
+                &mut part.registers,
+                &mut part.outputs[block * outputs..][..outputs],
+            );
+        }
+
+        let tests = self.tests.len();
+        let [own_entries, other_entries] = &self.entries;
+        part.residuals.clear();
+        part.residuals.resize(range.len() * tests, [0.0; 2]);
+        part.own.clear();
+        part.own.resize(range.len() * own_entries.len(), 0.0);
+        part.others.clear();
+        part.ahead.clear();
+        let first_ahead = tests + self.kernel.jacobian.len();
+        let has_ahead = !own_entries.is_empty() || !other_entries.is_empty();
+        let mut point = 0;
+        for (place, volume) in range.enumerate() {
+            let own = if has_faces {
+                volumes.faces(volume)
+            } else {
+                0..1
+            };
+            let residuals = &mut part.residuals[place * tests..][..tests];
+            let sums = &mut part.own[place * own_entries.len()..][..own_entries.len()];
+            for index in own {
+                let weight = if has_faces {
+                    length(volumes.faces[index].area)
+                } else {
+                    volumes.sizes[volume]
+                };
+                let values = &part.outputs[point / LANES * outputs..][..outputs];
+                let lane = point % LANES;
+                for (residual, value) in residuals.iter_mut().zip(values) {
+                    let value = weight * value[lane];
+                    residual[0] += value;
+                    residual[1] += value.abs();
+                }
+                for (sum, entry) in sums.iter_mut().zip(own_entries) {
+                    *sum += weight * entry.factor * values[entry.output][lane];
+                }
+                let entries = other_entries.iter();
+                part.others.extend(
+                    entries.map(|entry| weight * entry.factor * values[entry.output][lane]),
+                );
+                if has_ahead {
+                    let derivatives = values[first_ahead..].iter();
+                    part.ahead
+                        .extend(derivatives.map(|value| weight * value[lane]));
+                }
+                point += 1;
+            }
+        }
+    }
+
+    fn gather(&self, volume: usize, face: Option<&Face>, lanes: &mut [Lanes], lane: usize) {
+        let volumes = self.volumes;
+        let other = face.map_or(volume, |face| face.neighbor as usize);
+        let area = face.map_or(1.0, |face| length(face.area));
+        let centers = [volume, other].map(|volume| volumes.centers[volume]);
+        let offset = volumes.offset(volume, other);
+        vectorized(|| {
+            for (input, lanes) in self.inputs.iter().zip(lanes) {
+                let side = |is_other: bool| if is_other { other } else { volume };
+                lanes[lane] = match *input {
+                    Input::Coordinate(axis) => (centers[0][axis] + centers[1][axis]) / 2.0,
+                    Input::Normal(axis) => face.map_or(f64::NAN, |face| face.area[axis] / area),
+                    Input::Offset(axis) => offset[axis],
+                    Input::CellSize if face.is_some() => length(offset),
+                    Input::CellSize => volumes.sizes[volume].powf(1.0 / 3.0),
+                    Input::CellMetric(row, column) => {
+                        let metric = |volume: usize| volumes.metrics[volume][row][column];
+                        (metric(volume) + metric(other)) / 2.0
+                    }
+                    Input::Constant(value) => value,
+                    Input::Value(place, component, is_rate, is_other) => {
+                        let source = if is_rate {
+                            &self.state.rates
+                        } else {
+                            &self.state.values
+                        };
+                        source[volumes.unknown(side(is_other), place) + component]
+                    }
+                    Input::Ahead(index, is_other) => {
+                        along(self.gradients[index][side(is_other)], offset)
+                    }
+                    Input::Slope(index, axis, is_other) => {
+                        self.gradients[index][side(is_other)][axis]
+                    }
+                };
+            }
+        });
+    }
+
+    /// Adds what belongs to rows beginning with `first`.
+    fn add_residual(
+        &self,
+        range: std::ops::Range<usize>,
+        part: &Results,
+        first: usize,
+        totals: &mut [[f64; 2]],
+    ) {
+        for (volume, residuals) in range.zip(part.residuals.chunks_exact(self.tests.len())) {
+            for (&(place, component), value) in self.tests.iter().zip(residuals) {
+                let row = self.volumes.unknown(volume, place) + component;
+                if let Some(total) = totals.get_mut(row.wrapping_sub(first)) {
+                    total[0] += value[0];
+                    total[1] += value[1];
+                }
+            }
+        }
+    }
+
+    fn add_matrix(
+        &self,
+        range: std::ops::Range<usize>,
+        part: &Results,
+        target: &mut weakform_linalg::RowBlock,
+    ) {
+        let volumes = self.volumes;
+        let rows = target.rows();
+        let first_face = volumes.starts[range.start];
+        let mut add = |volume: usize, other: usize, entries: &[Entry], values: &[f64]| {
+            // Entries for the same unknowns of the other volume have the same column.
+            let mut last = None;
+            for (entry, value) in entries.iter().zip(values) {
+                let (place, component) = self.tests[entry.test];
+                let row = volumes.unknown(volume, place) + component;
+                if !rows.contains(&row) {
+                    continue;
+                }
+                let (columns, target) = target.row_mut(row);
+                let column = volumes.unknown(other, entry.place);
+                let start = match last {
+                    Some((known, start)) if known == (row, column) => start,
+                    _ => columns
+                        .binary_search(&(column as u32))
+                        .expect("the pattern contains all couplings"),
+                };
+                last = Some(((row, column), start));
+                target[start + entry.component] += value;
+            }
+        };
+        let [own_entries, other_entries] = &self.entries;
+        for (place, volume) in range.enumerate() {
+            let touches = |&(place, component): &(usize, usize)| {
+                rows.contains(&(volumes.unknown(volume, place) + component))
+            };
+            if !self.tests.iter().any(touches) {
+                continue;
+            }
+            let count = own_entries.len();
+            add(volume, volume, own_entries, &part.own[place * count..]);
+            if other_entries.is_empty() {
+                continue;
+            }
+            for face in volumes.faces(volume) {
+                let other = volumes.faces[face].neighbor as usize;
+                let values = &part.others[(face - first_face) * other_entries.len()..];
+                add(volume, other, other_entries, values);
+            }
+        }
+    }
+}
+
+fn along(a: Point, b: Point) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn length(vector: Point) -> f64 {
+    vector.iter().map(|x| x * x).sum::<f64>().sqrt()
+}

@@ -8,6 +8,7 @@ use weakform_symbolic::{Expr, Outside, Table, sum};
 use crate::flow::material_rate;
 use crate::operators::{add_flux, gradient};
 use crate::turbulence::Transported;
+use crate::volumes::{Upwind, VolumeFlow};
 
 /// Decay of the energy by the frequency.
 const DECAY: f64 = 0.09;
@@ -132,7 +133,7 @@ pub(crate) fn limited_viscosity(
 pub(crate) fn add_frequency_transport(
     problem: &mut Problem,
     region: Region,
-    velocity: Field,
+    (velocity, flow): (Field, Option<&VolumeFlow>),
     (strength, field, distance_field): (Field, Field, Field),
     (density, viscosity): (&Expr, &Expr),
     limits_stress: bool,
@@ -176,7 +177,11 @@ pub(crate) fn add_frequency_transport(
 
     let generating = delayed(strength, 0).max(&Expr::constant(0.0));
     let source = generating * &square / &limited - DECAY * &omega * strength.value(0);
-    let transport = material_rate(problem, velocity, strength, 0);
+    // Control volumes only leave the part that the distance contributes.
+    let transport = match flow {
+        Some(_) => Expr::constant(0.0),
+        None => material_rate(problem, velocity, strength, 0),
+    };
     let excess = density * (transport - source);
     problem.add_term(region, strength.value_slot(0), excess.clone());
     let energy_excess = excess + density * strength.rate(0);
@@ -186,13 +191,29 @@ pub(crate) fn add_frequency_transport(
         .map(|slope| &diffusivity * slope)
         .collect();
     add_flux(problem, region, strength, 0, &flux);
+    if let Some(flow) = flow {
+        flow.add_transport(
+            problem,
+            (strength, 0),
+            density,
+            &diffusivity,
+            Upwind::Gradient,
+        );
+    }
 
     let spreading = viscosity + mixed(CONSTANTS.frequency) * eddies;
     let steepness = sum(slopes.iter().map(|slope| slope.pow(2.0)));
     let source = mixed(CONSTANTS.growth) * square / &omega - mixed(CONSTANTS.decay) * &omega
         + &spreading * steepness
         + (1.0 - near_wall) * cross / omega;
-    let transport = sum(slopes
+    let carried = match flow {
+        Some(_) => distance_slopes
+            .iter()
+            .map(|slope| -slope / &distance)
+            .collect(),
+        None => slopes.clone(),
+    };
+    let transport = sum(carried
         .iter()
         .enumerate()
         .map(|(axis, slope)| velocity.value(axis) * slope));
@@ -201,6 +222,9 @@ pub(crate) fn add_frequency_transport(
     let spreading = density * spreading;
     let flux: Vec<Expr> = slopes.iter().map(|slope| &spreading * slope).collect();
     add_flux(problem, region, field, 0, &flux);
+    if let Some(flow) = flow {
+        flow.add_transport(problem, (field, 0), density, &spreading, Upwind::Gradient);
+    }
     vec![
         Transported {
             field: strength,

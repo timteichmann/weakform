@@ -1,6 +1,6 @@
 use weakform_kernels::{add_scaled, for_each_chunk, map};
 
-use crate::{CsrMatrix, Preconditioner, dot, norm, thread_count};
+use crate::{Operator, Preconditioner, dot, norm, thread_count};
 
 /// Fewer values than this are handled by a single thread.
 const PARALLEL_VALUES: usize = 100_000;
@@ -39,7 +39,7 @@ pub struct GmresOutcome {
 /// Right preconditioning makes the monitored residual that of the original system, apart
 /// from the weights that a preconditioner has for its equations.
 pub fn gmres(
-    matrix: &CsrMatrix,
+    matrix: &dyn Operator,
     preconditioner: &dyn Preconditioner,
     b: &[f64],
     x: &mut [f64],
@@ -214,7 +214,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use crate::{Aggregate, Ilu0, TwoLevel, ZeroPivot};
+    use crate::{Aggregate, CsrMatrix, Ilu0, TwoLevel, ZeroPivot};
 
     /// Upwinded convection-diffusion on a square grid: nonsymmetric and sparse.
     fn convection_diffusion(n: usize) -> CsrMatrix {

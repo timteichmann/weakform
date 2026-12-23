@@ -26,6 +26,22 @@ pub use timing::{Phase, phase_times, timed};
 pub use two_level::{Aggregate, TwoLevel};
 pub use weakform_kernels::{dot, thread_count};
 
+/// A linear map from vectors to vectors of the same size, such as a matrix.
+pub trait Operator {
+    fn size(&self) -> usize;
+    fn multiply(&self, x: &[f64], result: &mut [f64]);
+}
+
+impl Operator for CsrMatrix {
+    fn size(&self) -> usize {
+        self.size()
+    }
+
+    fn multiply(&self, x: &[f64], result: &mut [f64]) {
+        self.multiply(x, result);
+    }
+}
+
 /// An approximate inverse of a matrix.
 pub trait Preconditioner: Send + Sync {
     /// Replaces `x` by the approximate solution of `A y = x`.

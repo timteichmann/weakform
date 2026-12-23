@@ -2,14 +2,16 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use weakform_geometry::vector::{cross, dot};
 use weakform_kernels::map;
 use weakform_linalg::CsrMatrix;
 use weakform_mesh::{BoundaryId, Mesh, Point, facet_vertices};
-use weakform_symbolic::{Expr, Graph, NodeId, Program, Slot, Symbol};
+use weakform_symbolic::{Expr, Graph, NodeId, Part, Program, Slot, Symbol};
 
 use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES, Table, Tables, reference_nodes};
+use crate::control::{ControlVolumes, Extrapolation};
 use crate::problem::Coordinates;
 use crate::{Error, Field, Problem, Region, State, quadrature};
 
@@ -28,12 +30,16 @@ pub(crate) struct Kernel {
     pub tests: Vec<Slot>,
     /// Index into `tests` and trial function of each Jacobian coefficient.
     pub jacobian: Vec<(usize, Trial)>,
+    /// The same for [`Part::Ahead`], whose outputs follow those of the Jacobian.
+    pub ahead: Vec<(usize, Trial)>,
+    /// Set if the region consists of control volumes or of the faces between them.
+    pub volumes: Option<Arc<ControlVolumes>>,
 }
 
 impl Kernel {
     /// Number of values that the program computes.
     pub fn output_count(&self) -> usize {
-        self.tests.len() + self.jacobian.len()
+        self.tests.len() + self.jacobian.len() + self.ahead.len()
     }
 }
 
@@ -169,6 +175,19 @@ impl Shape {
         })
     }
 
+    /// The volume of the cell without its bends, and the gradients of the linear
+    /// functions of its corners.
+    pub(crate) fn volume_and_slopes(&self) -> (f64, [Point; 4]) {
+        let inverse = &self.straight.inverse[..self.dimension];
+        let mut slopes = [[0.0; 3]; 4];
+        for (d, slope) in inverse.iter().enumerate() {
+            slopes[d + 1] = *slope;
+            (0..3).for_each(|i| slopes[0][i] -= slope[i]);
+        }
+        let parts = [1.0, 1.0, 2.0, 6.0][self.dimension];
+        (self.straight.determinant / parts, slopes)
+    }
+
     pub(crate) fn is_curved(&self) -> bool {
         self.bends.is_some()
     }
@@ -264,6 +283,8 @@ pub(crate) struct Residual {
     pub values: Vec<f64>,
     /// Sum of the magnitudes of all contributions to each entry.
     pub magnitudes: Vec<f64>,
+    /// What the matrix of the Jacobian does not contain.
+    pub extrapolations: Vec<Extrapolation>,
 }
 
 /// Number of pieces that a thread processes at a time.
@@ -290,6 +311,9 @@ fn reference_points(mesh: &Mesh, region: Region, degree: usize) -> Vec<Vec<Refer
                 .map(|(position, weight)| point(position, weight))
                 .collect(),
         ],
+        Region::Volumes(_) | Region::VolumeFaces(_) => {
+            unreachable!("control volumes need no quadrature")
+        }
         Region::Boundary(_) | Region::Side(..) | Region::InnerFacets | Region::InnerFacetsOf(_) => {
             let corners = reference_nodes(dimension);
             (0..=dimension)
@@ -392,6 +416,7 @@ impl Problem {
         inputs.extend(program.symbols().iter().map(|symbol| match *symbol {
             Symbol::Coordinate(axis) => location.position[axis],
             Symbol::Normal(axis) => location.normal[axis],
+            Symbol::Offset(_) => unreachable!("only between control volumes"),
             Symbol::CellSize => location.cell_size,
             Symbol::CellMetric(row, column) => side.shape.metric()[row][column],
             Symbol::Time => state.time,
@@ -411,8 +436,8 @@ impl Problem {
     /// Whether the region consists of facets with a cell on both sides.
     fn has_neighbors(&self, region: Region) -> bool {
         let boundary = match region {
-            Region::Volume | Region::Domain(_) => return false,
-            Region::InnerFacets | Region::InnerFacetsOf(_) => return true,
+            Region::Volume | Region::Domain(_) | Region::Volumes(_) => return false,
+            Region::InnerFacets | Region::InnerFacetsOf(_) | Region::VolumeFaces(_) => return true,
             Region::Boundary(boundary) | Region::Side(boundary, _) => boundary,
         };
         let mut facets = self.mesh.boundary_facets().iter();
@@ -426,6 +451,18 @@ impl Problem {
         for symbol in program.symbols() {
             let valid = match symbol {
                 Symbol::Normal(_) => on_facet,
+                Symbol::Offset(_) => matches!(region, Region::VolumeFaces(_)),
+                Symbol::Field(slot) | Symbol::Neighbor(slot)
+                    if slot.part == Part::Ahead && !matches!(region, Region::VolumeFaces(_)) =>
+                {
+                    false
+                }
+                Symbol::Field(slot) | Symbol::Neighbor(slot)
+                    if matches!(slot.part, Part::DerivativeRate(_))
+                        && region.volumes_of().is_some() =>
+                {
+                    false
+                }
                 Symbol::Neighbor(_) if !has_neighbors => false,
                 Symbol::Field(slot) | Symbol::Neighbor(slot) => self
                     .fields
@@ -468,6 +505,8 @@ impl Problem {
                 let residuals: Vec<NodeId> = sums.iter().map(|sum| graph.insert(sum)).collect();
                 let mut outputs = residuals.clone();
                 let mut jacobian = Vec::new();
+                let mut ahead = Vec::new();
+                let mut later = Vec::new();
                 if with_jacobian {
                     for (index, &residual) in residuals.iter().enumerate() {
                         for symbol in graph.compile(&[residual]).symbols() {
@@ -482,21 +521,44 @@ impl Problem {
                                 },
                                 _ => continue,
                             };
+                            // The derivatives in control volumes depend on their neighbors.
+                            let is_known = matches!(trial.slot.part, Part::Value | Part::Rate);
+                            let is_ahead = trial.slot.part == Part::Ahead;
+                            if region.volumes_of().is_some() && !is_known && !is_ahead {
+                                continue;
+                            }
                             let derivative = graph.derivative(residual, *symbol);
-                            if !graph.is_zero(derivative) {
+                            if graph.is_zero(derivative) {
+                                continue;
+                            }
+                            if is_ahead {
+                                ahead.push((index, trial));
+                                later.push(derivative);
+                            } else {
                                 jacobian.push((index, trial));
                                 outputs.push(derivative);
                             }
                         }
                     }
                 }
+                outputs.extend(later);
                 let program = graph.compile(&outputs);
                 self.check_symbols(&program, region)?;
+                let volumes = region.volumes_of().map(|domain| {
+                    let used = program.symbols().iter().filter_map(|symbol| match symbol {
+                        Symbol::Field(slot) | Symbol::Neighbor(slot) => Some(*slot),
+                        _ => None,
+                    });
+                    let slots: Vec<Slot> = used.chain(tests.iter().copied()).collect();
+                    Arc::new(self.control_volumes(domain, &slots))
+                });
                 Ok(Kernel {
                     region,
                     program,
                     tests,
                     jacobian,
+                    ahead,
+                    volumes,
                 })
             })
             .collect()
@@ -514,7 +576,8 @@ impl Problem {
             let mut has_neighbors = false;
             for &(test, trial) in &kernel.jacobian {
                 let pair = (kernel.tests[test].field.0, trial.slot.field.0);
-                if trial.neighbor {
+                // Neighboring control volumes belong to a common cell.
+                if trial.neighbor && kernel.volumes.is_none() {
                     has_neighbors = true;
                     outer_couplings.insert(pair);
                 } else {
@@ -654,6 +717,9 @@ impl Problem {
                     neighbor: beyond(cell, facet),
                 })
                 .collect(),
+            Region::Volumes(_) | Region::VolumeFaces(_) => {
+                unreachable!("control volumes do not consist of cells")
+            }
             Region::InnerFacets => cells.flat_map(|cell| self.inner_facets(cell)).collect(),
             Region::InnerFacetsOf(domain) => {
                 let is_inside = |cell: usize| self.mesh.cell_domain(cell) == domain;

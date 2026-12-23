@@ -153,6 +153,7 @@ impl Problem {
                 axis: match slot.part {
                     Part::Value | Part::Rate => None,
                     Part::Derivative(axis) | Part::DerivativeRate(axis) => Some(axis),
+                    Part::Ahead => unreachable!("only between control volumes"),
                 },
                 component: if element.is_edge() { slot.component } else { 0 },
             };
@@ -172,6 +173,7 @@ impl Problem {
         let inputs = symbols.map(|symbol| match *symbol {
             Symbol::Coordinate(axis) => Input::Coordinate(axis),
             Symbol::Normal(axis) => Input::Normal(axis),
+            Symbol::Offset(_) => unreachable!("only between control volumes"),
             Symbol::CellSize => Input::CellSize,
             Symbol::CellMetric(row, column) => Input::CellMetric(row, column),
             Symbol::Time => Input::Constant(state.time),
@@ -279,8 +281,16 @@ impl Problem {
         let size = self.dof_count();
         // The values with their magnitudes.
         let mut totals = vec![[0.0; 2]; size];
+        let mut extrapolations = Vec::new();
         let mut workers: Vec<Worker> = Vec::new();
         for kernel in kernels {
+            if kernel.volumes.is_some() {
+                let matrix = matrix.as_deref_mut();
+                let extrapolation =
+                    self.assemble_volumes(kernel, state, rate_factors, &mut totals, matrix);
+                extrapolations.extend(extrapolation);
+                continue;
+            }
             let plan = self.plan(kernel, state, rate_factors, matrix.is_some());
             let cells = CellPlan::new(&plan);
             let pieces = self.pieces(kernel.region, uses_neighbors(&kernel.program));
@@ -320,6 +330,7 @@ impl Problem {
         let mut residual = Residual {
             values: totals.iter().map(|total| total[0]).collect(),
             magnitudes: totals.iter().map(|total| total[1]).collect(),
+            extrapolations,
         };
         self.add_distant_sources(state, &mut residual, matrix);
         residual

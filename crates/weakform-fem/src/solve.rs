@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use weakform_linalg::{
-    Analysis, BlockIlu0, CsrMatrix, GmresOptions, Multigrid, MultigridOptions, Phase,
+    Analysis, BlockIlu0, CsrMatrix, GmresOptions, Multigrid, MultigridOptions, Operator, Phase,
     Preconditioner, Schwarz, SparseLu, TwoLevel, gmres, norm, timed,
 };
 
 use crate::assembly::{Kernel, Residual};
 use crate::basis::Element;
+use crate::control::Extrapolation;
 use crate::problem::FieldData;
 use crate::{Error, Problem, State};
 
@@ -117,6 +118,8 @@ pub(crate) struct System {
     residual_kernels: Vec<Kernel>,
     pub kernels: Vec<Kernel>,
     pub matrix: Arc<CsrMatrix>,
+    /// What the matrix does not contain of the current Jacobian.
+    extrapolations: Vec<Extrapolation>,
     /// Factors of an earlier Jacobian, which may still be close to the current one.
     factors: Option<Factors>,
     analysis: Option<Analysis>,
@@ -163,7 +166,7 @@ impl Factors {
     }
 
     /// The scaled step for a residual, or `None` if iterations do not find it.
-    fn step(&self, matrix: &CsrMatrix, residual: &Residual) -> Option<Vec<f64>> {
+    fn step(&self, system: &System, residual: &Residual) -> Option<Vec<f64>> {
         let mut step: Vec<f64> = (0..self.scale.len())
             .map(|i| {
                 if self.fixed[i] {
@@ -174,11 +177,17 @@ impl Factors {
             })
             .collect();
         timed(Phase::Solution, || match &self.solver {
-            Solver::Direct(factors) => {
+            Solver::Direct(factors) if system.extrapolations.is_empty() => {
                 factors.apply(&mut step);
                 Some(step)
             }
-            Solver::Iterative(preconditioner) => {
+            solver => {
+                let jacobian = Jacobian {
+                    matrix: &system.matrix,
+                    extrapolations: &system.extrapolations,
+                    fixed: &self.fixed,
+                    scale: &self.scale,
+                };
                 let rhs = step;
                 let mut step = vec![0.0; rhs.len()];
                 let options = GmresOptions {
@@ -186,10 +195,47 @@ impl Factors {
                     max_iterations: 200,
                     ..GmresOptions::default()
                 };
-                let outcome = gmres(matrix, &**preconditioner, &rhs, &mut step, &options);
+                let outcome = gmres(
+                    &jacobian,
+                    solver.preconditioner(),
+                    &rhs,
+                    &mut step,
+                    &options,
+                );
                 outcome.converged.then_some(step)
             }
         })
+    }
+}
+
+/// The complete linear system for a scaled step.
+struct Jacobian<'a> {
+    matrix: &'a CsrMatrix,
+    extrapolations: &'a [Extrapolation],
+    fixed: &'a [bool],
+    scale: &'a [f64],
+}
+
+impl Operator for Jacobian<'_> {
+    fn size(&self) -> usize {
+        self.matrix.size()
+    }
+
+    fn multiply(&self, x: &[f64], result: &mut [f64]) {
+        self.matrix.multiply(x, result);
+        if self.extrapolations.is_empty() {
+            return;
+        }
+        let is_free = |i: usize| f64::from(u8::from(!self.fixed[i]));
+        let step = x.iter().enumerate();
+        let step: Vec<f64> = step.map(|(i, x)| x * self.scale[i] * is_free(i)).collect();
+        let mut rest = vec![0.0; x.len()];
+        for part in self.extrapolations {
+            part.add_product(&step, &mut rest);
+        }
+        for (i, result) in result.iter_mut().enumerate() {
+            *result += rest[i] * self.scale[i] * is_free(i);
+        }
     }
 }
 
@@ -226,6 +272,7 @@ impl System {
             residual_kernels: problem.compile_kernels(false)?,
             matrix: Arc::new(problem.create_matrix(&kernels)),
             kernels,
+            extrapolations: Vec::new(),
             factors: None,
             analysis: None,
             needs_direct: false,
@@ -373,9 +420,10 @@ impl Problem {
             let matrix = Arc::make_mut(&mut system.matrix);
             matrix.set_zero();
             let mut inactive = Vec::new();
-            timed(Phase::Assembly, || {
+            let assembled = timed(Phase::Assembly, || {
                 self.assemble(&system.kernels, state, &rates.factors, Some(matrix))
             });
+            system.extrapolations = assembled.extrapolations;
             for (row, size) in cancelling.iter_mut().enumerate() {
                 let (columns, values) = matrix.row(row);
                 if values.iter().all(|&value| value == 0.0) {
@@ -400,6 +448,9 @@ impl Problem {
             }
             let mut lifting = vec![0.0; gap.len()];
             matrix.multiply(&gap, &mut lifting);
+            for part in &system.extrapolations {
+                part.add_product(&gap, &mut lifting);
+            }
             eliminate(matrix, &fixed);
             // Fields may differ by many orders of magnitude. Scaling the diagonal
             // to one makes their residuals comparable.
@@ -448,8 +499,15 @@ impl Problem {
                 }))
             };
             let preconditioner = solver.preconditioner();
+            let jacobian = Jacobian {
+                matrix,
+                extrapolations: &system.extrapolations,
+                fixed: &fixed,
+                scale: &scale,
+            };
             // Iterations also correct for rounding errors of the direct solver.
-            let linear = if is_direct {
+            let is_exact = is_direct && system.extrapolations.is_empty();
+            let linear = if is_exact {
                 GmresOptions {
                     max_iterations: 60,
                     restart: 30,
@@ -470,7 +528,7 @@ impl Problem {
                 options.linear
             };
             let outcome = timed(Phase::Solution, || {
-                gmres(matrix, preconditioner, &rhs, &mut step, &linear)
+                gmres(&jacobian, preconditioner, &rhs, &mut step, &linear)
             });
             linear_iterations += outcome.iterations;
             let is_slow = changes_locally && is_automatic && !is_direct && !outcome.converged;
@@ -541,8 +599,8 @@ impl Problem {
             }
             if options.reuse && gap.iter().all(|&gap| gap == 0.0) {
                 let last = match solver {
-                    Solver::Direct(_) => current,
-                    Solver::Iterative(_) => norm(&step),
+                    Solver::Direct(_) if is_exact => current,
+                    _ => norm(&step),
                 };
                 system.factors = Some(Factors {
                     solver,
@@ -594,7 +652,7 @@ impl Problem {
                     residual: size,
                 }));
             }
-            let Some(mut step) = factors.step(&system.matrix, &residual) else {
+            let Some(mut step) = factors.step(system, &residual) else {
                 return Ok(Reuse::Slow);
             };
             let current = norm(&step);

@@ -13,8 +13,8 @@ use crate::operators::divergence;
 const DIFFUSION: f64 = 9.0;
 
 /// How long transport and diffusion take to pass a cell, divided by `capacity`.
-struct Passing {
-    time: Expr,
+pub(crate) struct Passing {
+    pub time: Expr,
     /// One divided by the same without the length of the time steps, on the way to a
     /// stationary solution with the values at the beginning of a step.
     speed: Expr,
@@ -22,7 +22,7 @@ struct Passing {
 
 impl Passing {
     /// Flat cells are passed quickly only in the direction in which they are thin.
-    fn new(
+    pub fn new(
         problem: &Problem,
         velocity: &[Expr],
         capacity: &Expr,
@@ -40,13 +40,17 @@ impl Passing {
         let square = transport + diffusion;
         // Changing values would make the first steps from rest very nonlinear.
         let speed = square.sqrt().substitute(&|symbol| match symbol {
-            Symbol::Field(slot) => {
+            Symbol::Field(slot) | Symbol::Neighbor(slot) => {
                 let part = match slot.part {
                     Part::Value => Part::Rate,
                     Part::Derivative(axis) => Part::DerivativeRate(axis),
                     _ => return None,
                 };
-                let rate = Expr::symbol(Symbol::Field(Slot { part, ..slot }));
+                let slot = Slot { part, ..slot };
+                let rate = Expr::symbol(match symbol {
+                    Symbol::Neighbor(_) => Symbol::Neighbor(slot),
+                    _ => Symbol::Field(slot),
+                });
                 Some(Expr::symbol(symbol) - approaching() * time_step() * rate)
             }
             _ => None,
@@ -69,7 +73,7 @@ impl Passing {
     ///
     /// With this, the length of a step is about the number of cells that the flow passes in
     /// it, everywhere at once. Small cells would need very short steps otherwise.
-    fn delay(&self, rate: &Expr) -> Expr {
+    pub fn delay(&self, rate: &Expr) -> Expr {
         approaching() * rate * &self.speed
     }
 }
