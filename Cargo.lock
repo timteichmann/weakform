@@ -7,8 +7,10 @@ name = "weakform-cli"
 version = "0.1.0"
 dependencies = [
  "weakform-fem",
+ "weakform-geometry",
  "weakform-mesh",
  "weakform-physics",
+ "weakform-step",
  "weakform-symbolic",
 ]
 
@@ -22,12 +24,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "weakform-geometry"
+version = "0.1.0"
+
+[[package]]
 name = "weakform-linalg"
 version = "0.1.0"
 
 [[package]]
 name = "weakform-mesh"
 version = "0.1.0"
+dependencies = [
+ "weakform-geometry",
+ "weakform-step",
+]
 
 [[package]]
 name = "weakform-physics"
@@ -35,7 +45,15 @@ version = "0.1.0"
 dependencies = [
  "weakform-fem",
  "weakform-mesh",
+ "weakform-step",
  "weakform-symbolic",
+]
+
+[[package]]
+name = "weakform-step"
+version = "0.1.0"
+dependencies = [
+ "weakform-geometry",
 ]
 
 [[package]]

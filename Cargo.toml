@@ -11,6 +11,8 @@ publish = false
 [workspace.dependencies]
 weakform-symbolic = { path = "crates/weakform-symbolic" }
 weakform-linalg = { path = "crates/weakform-linalg" }
+weakform-geometry = { path = "crates/weakform-geometry" }
+weakform-step = { path = "crates/weakform-step" }
 weakform-mesh = { path = "crates/weakform-mesh" }
 weakform-fem = { path = "crates/weakform-fem" }
 weakform-physics = { path = "crates/weakform-physics" }

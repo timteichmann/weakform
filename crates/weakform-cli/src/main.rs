@@ -7,22 +7,39 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Instant;
 
-use weakform_fem::{Order, Output, Problem, SolveOptions, write_vtu};
-use weakform_mesh::box_mesh;
+use weakform_fem::{Order, Output, Problem, SolveOptions, write_mesh_vtu, write_vtu};
+use weakform_geometry::Solid;
+use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_solid, quality};
 use weakform_physics::{
     Elasticity, add_elasticity, add_heat_conduction, thermal_strain, von_mises,
 };
+use weakform_step::read_step;
 use weakform_symbolic::Expr;
 
 const HELP: &str = "\
-Usage: weakform thermal-stress [OPTIONS]
+Usage: weakform <COMMAND> [OPTIONS]
 
-Computes the deformation and stress of a box that is clamped at x = 0 and held
-at different temperatures at both ends along x. All quantities are in SI units.
+All quantities are in SI units.
 
-Options:
-  --size X,Y,Z            Dimensions [default: 1,0.2,0.2]
-  --divisions X,Y,Z       Mesh blocks per axis [default: 20,4,4]
+weakform mesh FILE [OPTIONS]
+
+Meshes the solid in a STEP file and lists its faces.
+
+  --mesh-size VALUE       Length of mesh edges [default: based on the part]
+  --output PATH           Mesh file in VTK format [default: none]
+
+weakform thermal-stress [OPTIONS]
+
+Computes the deformation and stress of a part that is clamped at one face and
+held at different temperatures at that face and another one. The part is a box,
+clamped at x = 0 and free at the other end, unless a STEP file is given.
+
+  --geometry FILE         STEP file with the part
+  --mesh-size VALUE       Length of mesh edges [default: based on the part]
+  --clamped-face NAME     Required with --geometry, see the mesh command
+  --free-face NAME        Required with --geometry
+  --size X,Y,Z            Dimensions of the box [default: 1,0.2,0.2]
+  --divisions X,Y,Z       Mesh blocks of the box [default: 20,4,4]
   --conductivity VALUE    Thermal conductivity [default: 50]
   --youngs-modulus VALUE  [default: 2e11]
   --poisson-ratio VALUE   [default: 0.3]
@@ -31,10 +48,90 @@ Options:
   --clamped VALUE         Temperature at the clamped end [default: 293.15]
   --free VALUE            Temperature at the free end [default: 393.15]
   --output PATH           Result file in VTK format [default: thermal-stress.vtu]
+
   -h, --help              Show this help
 ";
 
+/// Meshes the solid in a STEP file, by default with about 20 elements along its diagonal.
+fn mesh_file(path: &str, size: Option<f64>) -> Result<(Solid, Mesh), Box<dyn Error>> {
+    let in_file = |error: &dyn Error| format!("{path}: {error}");
+    let text = std::fs::read(path).map_err(|e| in_file(&e))?;
+    let solid = read_step(&text).map_err(|e| in_file(&e))?;
+    let size = size.unwrap_or_else(|| solid.diagonal() / 20.0);
+    let mesh = mesh_solid(&solid, &MeshOptions::with_size(size)).map_err(|e| in_file(&e))?;
+    Ok((solid, mesh))
+}
+
+fn find_boundary(mesh: &Mesh, name: &str) -> Result<BoundaryId, String> {
+    mesh.boundary(name)
+        .ok_or_else(|| format!("there is no face \"{name}\", see the mesh command"))
+}
+
+#[derive(Default)]
+struct MeshCommand {
+    file: String,
+    size: Option<f64>,
+    output: Option<String>,
+}
+
+impl MeshCommand {
+    fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut options = MeshCommand::default();
+        while let Some(name) = arguments.next() {
+            if !name.starts_with('-') && options.file.is_empty() {
+                options.file = name;
+                continue;
+            }
+            let mut value = || {
+                arguments
+                    .next()
+                    .ok_or_else(|| format!("{name}: missing value"))
+            };
+            match name.as_str() {
+                "--mesh-size" => options.size = Some(parse_number(&name, &value()?)?),
+                "--output" => options.output = Some(value()?),
+                _ => return Err(format!("unknown option \"{name}\"")),
+            }
+        }
+        if options.file.is_empty() {
+            return Err("the STEP file is missing".to_owned());
+        }
+        Ok(options)
+    }
+
+    fn run(&self) -> Result<(), Box<dyn Error>> {
+        let start = Instant::now();
+        let (solid, mesh) = mesh_file(&self.file, self.size)?;
+        let worst = (0..mesh.cells().len())
+            .map(|cell| quality(mesh.cell_points(cell)))
+            .fold(f64::INFINITY, f64::min);
+        println!(
+            "Meshed in {:.2} s: {} tetrahedra, {} vertices, lowest quality {worst:.2}",
+            start.elapsed().as_secs_f64(),
+            mesh.cells().len(),
+            mesh.vertices().len()
+        );
+        println!("{:<24}{:<12}Area in m^2", "Face", "Shape");
+        for (index, face) in solid.faces.iter().enumerate() {
+            let area = mesh.boundary_area(BoundaryId(index));
+            println!("{:<24}{:<12}{area:.4e}", face.name, face.surface.kind());
+        }
+        if let Some(path) = &self.output {
+            let in_file = |error| format!("{path}: {error}");
+            let mut writer = BufWriter::new(File::create(path).map_err(in_file)?);
+            write_mesh_vtu(&mut writer, &mesh).map_err(in_file)?;
+            writer.flush().map_err(in_file)?;
+            println!("Wrote {path}");
+        }
+        Ok(())
+    }
+}
+
 struct ThermalStress {
+    geometry: Option<String>,
+    mesh_size: Option<f64>,
+    clamped_face: Option<String>,
+    free_face: Option<String>,
     size: [f64; 3],
     divisions: [usize; 3],
     conductivity: f64,
@@ -50,6 +147,10 @@ struct ThermalStress {
 impl Default for ThermalStress {
     fn default() -> Self {
         ThermalStress {
+            geometry: None,
+            mesh_size: None,
+            clamped_face: None,
+            free_face: None,
             size: [1.0, 0.2, 0.2],
             divisions: [20, 4, 4],
             conductivity: 50.0,
@@ -101,6 +202,22 @@ impl ThermalStress {
                     options.output = value()?;
                     continue;
                 }
+                "--geometry" => {
+                    options.geometry = Some(value()?);
+                    continue;
+                }
+                "--mesh-size" => {
+                    options.mesh_size = Some(parse_number(&name, &value()?)?);
+                    continue;
+                }
+                "--clamped-face" => {
+                    options.clamped_face = Some(value()?);
+                    continue;
+                }
+                "--free-face" => {
+                    options.free_face = Some(value()?);
+                    continue;
+                }
                 "--conductivity" => &mut options.conductivity,
                 "--youngs-modulus" => &mut options.youngs_modulus,
                 "--poisson-ratio" => &mut options.poisson_ratio,
@@ -139,9 +256,18 @@ impl ThermalStress {
 
     fn run(&self) -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
-        let mut problem = Problem::new(box_mesh(self.size, self.divisions));
-        let clamped = problem.mesh().boundary("x_min").expect("side of the box");
-        let free = problem.mesh().boundary("x_max").expect("side of the box");
+        let mesh = match &self.geometry {
+            Some(path) => mesh_file(path, self.mesh_size)?.1,
+            None => box_mesh(self.size, self.divisions),
+        };
+        let face = |name: &Option<String>, option: &str, default: &str| match name {
+            Some(name) => find_boundary(&mesh, name),
+            None if self.geometry.is_some() => Err(format!("{option} is required with --geometry")),
+            None => find_boundary(&mesh, default),
+        };
+        let clamped = face(&self.clamped_face, "--clamped-face", "x_min")?;
+        let free = face(&self.free_face, "--free-face", "x_max")?;
+        let mut problem = Problem::new(mesh);
 
         let temperature = problem.add_field("temperature", 1, Order::Quadratic);
         add_heat_conduction(&mut problem, temperature, &self.conductivity.into());
@@ -220,6 +346,9 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let result: Result<(), Box<dyn Error>> = match arguments[0].as_str() {
+        "mesh" => MeshCommand::parse(arguments.into_iter().skip(1))
+            .map_err(Into::into)
+            .and_then(|command| command.run()),
         "thermal-stress" => ThermalStress::parse(arguments.into_iter().skip(1))
             .map_err(Into::into)
             .and_then(|command| command.run()),

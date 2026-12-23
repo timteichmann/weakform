@@ -7,3 +7,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+weakform-geometry.workspace = true
+
+[dev-dependencies]
+weakform-step.workspace = true

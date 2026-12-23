@@ -14,6 +14,6 @@ mod solve;
 
 pub use basis::Order;
 pub use error::Error;
-pub use output::{Output, write_vtu};
+pub use output::{Output, write_mesh_vtu, write_vtu};
 pub use problem::{Field, Problem, Region, State};
 pub use solve::{SolveOptions, SolveReport};

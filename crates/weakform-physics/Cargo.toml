@@ -14,3 +14,4 @@ weakform-fem.workspace = true
 
 [dev-dependencies]
 weakform-mesh.workspace = true
+weakform-step.workspace = true

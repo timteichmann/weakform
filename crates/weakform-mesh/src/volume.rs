@@ -1,0 +1,193 @@
+//! Tetrahedral meshing of solids.
+
+use std::collections::HashMap;
+
+use weakform_geometry::Solid;
+use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, sub};
+
+use crate::delaunay3::{Delaunay3, ENCLOSING, sorted3};
+use crate::optimize::Optimizer;
+use crate::surface::SurfaceMesh;
+use crate::{Mesh, signed_volume};
+
+#[derive(Clone, Copy, Debug)]
+pub struct MeshOptions {
+    /// Desired length of the mesh edges. Small features get smaller elements.
+    pub size: f64,
+    /// Growth of the element size per unit of distance from small features.
+    pub growth: f64,
+    /// Largest angle in radians that one element spans on a curved surface.
+    pub max_angle: f64,
+}
+
+impl MeshOptions {
+    pub fn with_size(size: f64) -> Self {
+        MeshOptions {
+            size,
+            growth: 0.4,
+            max_angle: 0.4,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MeshError {
+    InvalidOptions,
+    InvalidSolid(String),
+    /// A face has a shape that cannot be meshed.
+    Face {
+        face: String,
+        reason: String,
+    },
+    /// Refinement does not end, for instance at very sharp angles.
+    NoTermination,
+    /// The mesh does not enclose a volume although all faces were meshed.
+    Inconsistent,
+}
+
+impl std::fmt::Display for MeshError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MeshError::InvalidOptions => write!(f, "mesh sizes must be positive numbers"),
+            MeshError::InvalidSolid(message) => write!(f, "invalid solid: {message}"),
+            MeshError::Face { face, reason } => write!(f, "cannot mesh {face}: {reason}"),
+            MeshError::NoTermination => write!(
+                f,
+                "mesh refinement does not end; \
+                 the geometry may intersect itself or have very sharp angles"
+            ),
+            MeshError::Inconsistent => write!(f, "the surface mesh does not enclose a volume"),
+        }
+    }
+}
+
+impl std::error::Error for MeshError {}
+
+/// Meshes a solid with tetrahedra. Boundaries get the names of its faces.
+pub fn mesh_solid(solid: &Solid, options: &MeshOptions) -> Result<Mesh, MeshError> {
+    let valid = |x: f64| x > 0.0 && x.is_finite();
+    if !valid(options.size) || !valid(options.growth) || !valid(options.max_angle) {
+        return Err(MeshError::InvalidOptions);
+    }
+    solid.validate().map_err(MeshError::InvalidSolid)?;
+    let mut surface = SurfaceMesh::new(solid, options)?;
+    let mut volume = embed(&mut surface)?;
+    let faces: HashMap<[usize; 3], usize> = surface
+        .triangles()
+        .map(|(vertices, face)| (sorted3(vertices), face))
+        .collect();
+    let fixed = surface.points.len();
+    fill(&mut volume, &surface);
+
+    let cells = volume
+        .cells()
+        .filter(|&cell| volume.is_inside(cell))
+        .map(|cell| volume.vertices(cell).map(|v| v - ENCLOSING))
+        .collect();
+    let points = volume.points()[ENCLOSING..].to_vec();
+    let mut optimizer = Optimizer::new(points, cells, fixed, faces.keys().copied().collect());
+    optimizer.run();
+    let (points, cells) = optimizer.finish();
+    let positive = |cell: &[usize; 4]| signed_volume(cell.map(|v| points[v])) > 0.0;
+    if cells.is_empty() || !cells.iter().all(positive) {
+        return Err(MeshError::Inconsistent);
+    }
+    let names = solid.faces.iter().map(|face| face.name.clone()).collect();
+    Ok(Mesh::new(points, cells, names, |face| faces[&face]))
+}
+
+/// Connects the vertices of the surface with tetrahedra, refining it until all
+/// its triangles are among their faces.
+fn embed(surface: &mut SurfaceMesh) -> Result<Delaunay3, MeshError> {
+    let bound = |start: f64, choose: fn(f64, f64) -> f64| {
+        std::array::from_fn(|i| surface.points.iter().map(|p| p[i]).fold(start, choose))
+    };
+    let mut volume = Delaunay3::new(
+        bound(f64::INFINITY, f64::min),
+        bound(f64::NEG_INFINITY, f64::max),
+    );
+    let limit = 20 * surface.points.len() + 10_000;
+    loop {
+        let present = volume.points().len() - ENCLOSING;
+        for &point in &surface.points[present..] {
+            let cavity = volume.cavity(point).ok_or(MeshError::NoTermination)?;
+            volume.fill(cavity);
+        }
+        if surface.points.len() > limit {
+            return Err(MeshError::NoTermination);
+        }
+        let edges = volume.edges();
+        let missing = surface
+            .missing_segments(|a, b| edges.contains(&[a.min(b) + ENCLOSING, a.max(b) + ENCLOSING]));
+        if !missing.is_empty() {
+            surface.split_segments(missing)?;
+            surface.recover_segments()?;
+            continue;
+        }
+        let faces = volume.faces();
+        let changed =
+            surface.refine_missing(|face| faces.contains(&sorted3(face.map(|v| v + ENCLOSING))))?;
+        surface.recover_segments()?;
+        if !changed {
+            break;
+        }
+    }
+    volume.walls = surface
+        .triangles()
+        .map(|(vertices, _)| sorted3(vertices.map(|v| v + ENCLOSING)))
+        .collect();
+    if volume.classify() {
+        Ok(volume)
+    } else {
+        Err(MeshError::Inconsistent)
+    }
+}
+
+/// Center and radius of the sphere through the vertices of a tetrahedron.
+fn circumsphere([a, b, c, d]: [Point; 4]) -> (Point, f64) {
+    let [u, v, w] = [b, c, d].map(|p| sub(p, a));
+    let numerator = add(
+        scale(cross(v, w), dot(u, u)),
+        add(scale(cross(w, u), dot(v, v)), scale(cross(u, v), dot(w, w))),
+    );
+    let offset = scale(numerator, 0.5 / dot(u, cross(v, w)));
+    (add(a, offset), norm(offset))
+}
+
+/// Adds points inside the solid until its tetrahedra are small and well shaped.
+fn fill(volume: &mut Delaunay3, surface: &SurfaceMesh) {
+    let mut queue: Vec<(usize, [usize; 4])> = volume
+        .cells()
+        .filter(|&cell| volume.is_inside(cell))
+        .map(|cell| (cell, volume.vertices(cell)))
+        .collect();
+    while let Some((cell, vertices)) = queue.pop() {
+        if !volume.exists(cell, vertices) {
+            continue;
+        }
+        let corners = volume.corners(cell);
+        let (center, radius) = circumsphere(corners);
+        if !radius.is_finite() {
+            continue;
+        }
+        let shortest = crate::EDGE_VERTICES
+            .iter()
+            .map(|&[a, b]| distance(corners[a], corners[b]))
+            .fold(f64::INFINITY, f64::min);
+        let middle = scale(corners.into_iter().fold([0.0; 3], add), 0.25);
+        // A regular tetrahedron has a radius of 0.61 times its edge length.
+        if radius <= 0.75 * surface.sizes.at(middle) && radius <= 2.0 * shortest {
+            continue;
+        }
+        let Some(cavity) = volume.cavity(center) else {
+            continue;
+        };
+        // Points close to the surface would create flat elements.
+        let clearance = 0.4 * surface.sizes.at(center).min(radius);
+        if !cavity.is_inside() || volume.wall_distance(&cavity) < clearance {
+            continue;
+        }
+        let created = volume.fill(cavity);
+        queue.extend(created.into_iter().map(|c| (c, volume.vertices(c))));
+    }
+}

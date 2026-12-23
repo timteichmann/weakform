@@ -2,7 +2,19 @@
 
 use std::collections::HashMap;
 
-pub type Point = [f64; 3];
+use weakform_geometry::vector::{cross, norm, sub};
+
+mod delaunay2;
+mod delaunay3;
+mod optimize;
+mod predicates;
+mod size;
+mod surface;
+mod volume;
+
+pub use optimize::quality;
+pub use volume::{MeshError, MeshOptions, mesh_solid};
+pub use weakform_geometry::vector::Point;
 
 /// Vertices of each face of a tetrahedron, face `i` being opposite vertex `i`.
 /// They are ordered counterclockwise when seen from outside.
@@ -128,6 +140,19 @@ impl Mesh {
 
     pub fn cell_points(&self, cell: usize) -> [Point; 4] {
         self.cells[cell].map(|v| self.vertices[v])
+    }
+
+    /// Total area of the faces of a boundary.
+    pub fn boundary_area(&self, boundary: BoundaryId) -> f64 {
+        self.boundary_faces
+            .iter()
+            .filter(|face| face.boundary == boundary)
+            .map(|face| {
+                let points = self.cell_points(face.cell);
+                let [a, b, c] = FACE_VERTICES[face.local_face].map(|v| points[v]);
+                norm(cross(sub(b, a), sub(c, a))) / 2.0
+            })
+            .sum()
     }
 
     /// Moves every vertex that is not on the boundary.

@@ -1,5 +1,6 @@
 use std::io::{self, Write};
 
+use weakform_mesh::{FACE_VERTICES, Mesh};
 use weakform_symbolic::Expr;
 
 use crate::{Order, Problem, State};
@@ -129,6 +130,68 @@ fn write_array(
             write!(writer, "{:e} ", value(index, component))?;
         }
         writeln!(writer)?;
+    }
+    writeln!(writer, "</DataArray>")
+}
+
+/// Writes a mesh and its boundary faces as a VTK XML file (`.vtu`).
+///
+/// The cell data `boundary` is the index of the boundary of a face, or -1 for
+/// tetrahedra.
+pub fn write_mesh_vtu(writer: &mut dyn Write, mesh: &Mesh) -> io::Result<()> {
+    let faces = mesh.boundary_faces();
+    let cell_count = mesh.cells().len() + faces.len();
+    let point_count = mesh.vertices().len();
+    writeln!(
+        writer,
+        r#"<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="1.0" byte_order="LittleEndian">
+<UnstructuredGrid>
+<Piece NumberOfPoints="{point_count}" NumberOfCells="{cell_count}">
+<Points>"#
+    )?;
+    write_array(writer, "Points", 3, point_count, |vertex, component| {
+        mesh.vertices()[vertex][component]
+    })?;
+    let corners = faces
+        .iter()
+        .flat_map(|face| FACE_VERTICES[face.local_face].map(|v| mesh.cells()[face.cell][v] as i64));
+    let tetrahedra = mesh.cells().iter().flatten().map(|&v| v as i64);
+    let tetrahedron_count = mesh.cells().len() as i64;
+    let face_count = faces.len() as i64;
+    writeln!(writer, "</Points>\n<Cells>")?;
+    write_integers(writer, "Int64", "connectivity", tetrahedra.chain(corners))?;
+    let offsets = (1..=tetrahedron_count)
+        .map(|i| 4 * i)
+        .chain((1..=face_count).map(|i| 4 * tetrahedron_count + 3 * i));
+    write_integers(writer, "Int64", "offsets", offsets)?;
+    let types = (0..tetrahedron_count)
+        .map(|_| 10)
+        .chain((0..face_count).map(|_| 5));
+    write_integers(writer, "UInt8", "types", types)?;
+    writeln!(writer, "</Cells>\n<CellData>")?;
+    let boundaries = (0..tetrahedron_count)
+        .map(|_| -1)
+        .chain(faces.iter().map(|face| face.boundary.0 as i64));
+    write_integers(writer, "Int64", "boundary", boundaries)?;
+    writeln!(
+        writer,
+        "</CellData>\n</Piece>\n</UnstructuredGrid>\n</VTKFile>"
+    )
+}
+
+fn write_integers(
+    writer: &mut dyn Write,
+    kind: &str,
+    name: &str,
+    values: impl Iterator<Item = i64>,
+) -> io::Result<()> {
+    writeln!(
+        writer,
+        r#"<DataArray type="{kind}" Name="{name}" format="ascii">"#
+    )?;
+    for value in values {
+        writeln!(writer, "{value}")?;
     }
     writeln!(writer, "</DataArray>")
 }

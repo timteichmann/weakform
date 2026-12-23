@@ -1,0 +1,327 @@
+//! Incremental Delaunay tetrahedralization.
+
+use std::collections::{HashMap, HashSet};
+
+use weakform_geometry::vector::{Point, cross, dot, norm, sub};
+
+use crate::FACE_VERTICES;
+use crate::predicates::{in_sphere, orient3};
+
+const NONE: usize = usize::MAX;
+
+/// Number of auxiliary vertices that enclose all others and come before them.
+pub(crate) const ENCLOSING: usize = 4;
+
+#[derive(Clone, Copy)]
+struct Cell {
+    vertices: [usize; 4],
+    /// Neighbor `i` is opposite vertex `i`.
+    neighbors: [usize; 4],
+    inside: bool,
+    alive: bool,
+}
+
+pub(crate) struct Delaunay3 {
+    points: Vec<Point>,
+    cells: Vec<Cell>,
+    free: Vec<usize>,
+    recent: usize,
+    /// Faces that insertions must not remove, with sorted vertices.
+    pub walls: HashSet<[usize; 3]>,
+}
+
+/// The space that a new point would be connected to.
+pub(crate) struct Cavity {
+    point: Point,
+    inside: bool,
+    cells: Vec<usize>,
+    /// Outward facing faces and the cells beyond them.
+    faces: Vec<([usize; 3], usize)>,
+}
+
+impl Cavity {
+    pub fn is_inside(&self) -> bool {
+        self.inside
+    }
+}
+
+pub(crate) fn sorted3(mut face: [usize; 3]) -> [usize; 3] {
+    face.sort_unstable();
+    face
+}
+
+impl Delaunay3 {
+    /// Creates a tetrahedralization for points within the given bounds.
+    pub fn new(low: Point, high: Point) -> Self {
+        let size = 50.0 * (0..3).map(|i| high[i] - low[i]).fold(0.0, f64::max);
+        let corners = [
+            [-1.0, -1.0, -1.0],
+            [1.0, 1.0, -1.0],
+            [-1.0, 1.0, 1.0],
+            [1.0, -1.0, 1.0],
+        ];
+        let points: Vec<Point> = corners
+            .map(|c| std::array::from_fn(|i| (low[i] + high[i]) / 2.0 + size * c[i]))
+            .to_vec();
+        let positive = orient3(points[0], points[1], points[2], points[3]) > 0.0;
+        Delaunay3 {
+            points,
+            cells: vec![Cell {
+                vertices: if positive { [0, 1, 2, 3] } else { [0, 2, 1, 3] },
+                neighbors: [NONE; 4],
+                inside: false,
+                alive: true,
+            }],
+            free: Vec::new(),
+            recent: 0,
+            walls: HashSet::new(),
+        }
+    }
+
+    pub fn points(&self) -> &[Point] {
+        &self.points
+    }
+
+    /// Indices of all current cells.
+    pub fn cells(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.cells.len()).filter(|&c| self.cells[c].alive)
+    }
+
+    pub fn vertices(&self, cell: usize) -> [usize; 4] {
+        self.cells[cell].vertices
+    }
+
+    pub fn corners(&self, cell: usize) -> [Point; 4] {
+        self.cells[cell].vertices.map(|v| self.points[v])
+    }
+
+    /// Whether the cell still exists with these vertices.
+    pub fn exists(&self, cell: usize, vertices: [usize; 4]) -> bool {
+        self.cells[cell].alive && self.cells[cell].vertices == vertices
+    }
+
+    pub fn is_inside(&self, cell: usize) -> bool {
+        self.cells[cell].inside
+    }
+
+    fn locate(&self, point: Point) -> Option<usize> {
+        let mut current = self.recent;
+        'walk: for step in 0..self.cells.len() + 10 {
+            let cell = &self.cells[current];
+            for turn in 0..4 {
+                // Varying the first face prevents endless cycles.
+                let i = (turn + step) % 4;
+                let [a, b, c] = FACE_VERTICES[i].map(|v| self.points[cell.vertices[v]]);
+                if orient3(a, b, c, point) > 0.0 {
+                    current = cell.neighbors[i];
+                    if current == NONE {
+                        return None;
+                    }
+                    continue 'walk;
+                }
+            }
+            return Some(current);
+        }
+        None
+    }
+
+    /// Finds the cells to replace when inserting a point.
+    ///
+    /// Returns `None` if the point exists already, is outside, or cannot be
+    /// connected without removing a wall.
+    pub fn cavity(&self, point: Point) -> Option<Cavity> {
+        let start = self.locate(point)?;
+        let mut members = HashSet::from([start]);
+        let mut cells = vec![start];
+        let mut faces = Vec::new();
+        let mut next = 0;
+        while next < cells.len() {
+            let cell = &self.cells[cells[next]];
+            next += 1;
+            for i in 0..4 {
+                let neighbor = cell.neighbors[i];
+                if members.contains(&neighbor) {
+                    continue;
+                }
+                let face = FACE_VERTICES[i].map(|v| cell.vertices[v]);
+                let conflict = neighbor != NONE
+                    && !self.is_wall(face)
+                    && in_sphere(self.corners(neighbor), point) > 0.0;
+                if conflict {
+                    members.insert(neighbor);
+                    cells.push(neighbor);
+                } else {
+                    faces.push((face, neighbor));
+                }
+            }
+        }
+        faces.retain(|(face, neighbor)| {
+            // A neighbor that joined later makes this an inner face, not a wall.
+            !members.contains(neighbor) || self.is_wall(*face)
+        });
+        let valid = faces.iter().all(|&(face, neighbor)| {
+            let [a, b, c] = face.map(|v| self.points[v]);
+            !members.contains(&neighbor) && orient3(a, b, c, point) < 0.0
+        });
+        valid.then(|| Cavity {
+            point,
+            inside: self.cells[start].inside,
+            cells,
+            faces,
+        })
+    }
+
+    pub fn is_wall(&self, face: [usize; 3]) -> bool {
+        !self.walls.is_empty() && self.walls.contains(&sorted3(face))
+    }
+
+    /// Smallest distance between the point of a cavity and the planes of its walls.
+    pub fn wall_distance(&self, cavity: &Cavity) -> f64 {
+        cavity
+            .faces
+            .iter()
+            .filter(|(face, _)| self.is_wall(*face))
+            .map(|(face, _)| {
+                let [a, b, c] = face.map(|v| self.points[v]);
+                let normal = cross(sub(b, a), sub(c, a));
+                dot(normal, sub(a, cavity.point)) / norm(normal)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Connects the point of a cavity and returns the new cells.
+    ///
+    /// The cavity must have been computed since the last change.
+    pub fn fill(&mut self, cavity: Cavity) -> Vec<usize> {
+        self.points.push(cavity.point);
+        let vertex = self.points.len() - 1;
+        for &cell in &cavity.cells {
+            self.cells[cell].alive = false;
+            self.free.push(cell);
+        }
+        let mut created = Vec::with_capacity(cavity.faces.len());
+        let mut open_faces: HashMap<[usize; 2], (usize, usize)> = HashMap::new();
+        for ([a, b, c], neighbor) in cavity.faces {
+            let cell = Cell {
+                vertices: [a, c, b, vertex],
+                neighbors: [NONE, NONE, NONE, neighbor],
+                inside: cavity.inside,
+                alive: true,
+            };
+            let index = match self.free.pop() {
+                Some(index) => {
+                    self.cells[index] = cell;
+                    index
+                }
+                None => {
+                    self.cells.push(cell);
+                    self.cells.len() - 1
+                }
+            };
+            if neighbor != NONE {
+                let other = &mut self.cells[neighbor];
+                let side = (0..4)
+                    .find(|&i| ![a, b, c].contains(&other.vertices[i]))
+                    .expect("neighbors share only one face");
+                other.neighbors[side] = index;
+            }
+            for (side, edge) in [(0, [c, b]), (1, [a, b]), (2, [a, c])] {
+                let edge = [edge[0].min(edge[1]), edge[0].max(edge[1])];
+                match open_faces.remove(&edge) {
+                    Some((other, other_side)) => {
+                        self.cells[index].neighbors[side] = other;
+                        self.cells[other].neighbors[other_side] = index;
+                    }
+                    None => {
+                        open_faces.insert(edge, (index, side));
+                    }
+                }
+            }
+            created.push(index);
+        }
+        debug_assert!(open_faces.is_empty());
+        self.recent = created[0];
+        created
+    }
+
+    pub fn edges(&self) -> HashSet<[usize; 2]> {
+        self.cells()
+            .flat_map(|cell| {
+                let v = self.vertices(cell);
+                crate::EDGE_VERTICES.map(|[a, b]| [v[a].min(v[b]), v[a].max(v[b])])
+            })
+            .collect()
+    }
+
+    pub fn faces(&self) -> HashSet<[usize; 3]> {
+        self.cells()
+            .flat_map(|cell| {
+                let v = self.vertices(cell);
+                FACE_VERTICES.map(|face| sorted3(face.map(|i| v[i])))
+            })
+            .collect()
+    }
+
+    /// Marks cells as inside if an odd number of walls separates them from the outside.
+    ///
+    /// Returns whether the walls form a closed surface.
+    pub fn classify(&mut self) -> bool {
+        let start = self
+            .cells()
+            .find(|&c| self.vertices(c).contains(&0))
+            .expect("the enclosing corners are always connected");
+        let mut visited = vec![false; self.cells.len()];
+        visited[start] = true;
+        self.cells[start].inside = false;
+        let mut stack = vec![start];
+        let mut closed = true;
+        while let Some(current) = stack.pop() {
+            let cell = self.cells[current];
+            for i in 0..4 {
+                let neighbor = cell.neighbors[i];
+                if neighbor == NONE {
+                    continue;
+                }
+                let crosses = self.is_wall(FACE_VERTICES[i].map(|v| cell.vertices[v]));
+                let inside = cell.inside != crosses;
+                if std::mem::replace(&mut visited[neighbor], true) {
+                    closed &= self.cells[neighbor].inside == inside;
+                } else {
+                    self.cells[neighbor].inside = inside;
+                    stack.push(neighbor);
+                }
+            }
+        }
+        closed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn degenerate_grid_is_tetrahedralized() {
+        // All points of a regular grid lie on common spheres and planes.
+        let n = 5;
+        let mut mesh = Delaunay3::new([0.0; 3], [1.0; 3]);
+        for i in 0..n * n * n {
+            let point = [i % n, i / n % n, i / (n * n)].map(|x| x as f64 / (n - 1) as f64);
+            let cavity = mesh.cavity(point).unwrap();
+            mesh.fill(cavity);
+        }
+        assert!(mesh.cavity([0.25, 0.5, 0.75]).is_none(), "duplicate point");
+        let mut volume = 0.0;
+        for cell in mesh.cells() {
+            let [a, b, c, d] = mesh.corners(cell);
+            assert!(orient3(a, b, c, d) > 0.0);
+            if mesh.vertices(cell).iter().all(|&v| v >= ENCLOSING) {
+                volume += crate::signed_volume([a, b, c, d]);
+            }
+            for &point in mesh.points() {
+                assert!(in_sphere([a, b, c, d], point) <= 0.0);
+            }
+        }
+        assert!((volume - 1.0).abs() < 1e-12);
+    }
+}

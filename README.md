@@ -9,7 +9,8 @@ Weakform is written from scratch in Rust and has no third-party dependencies.
 ## Status
 Early development. Implemented so far:
 
-- Tetrahedral meshes of boxes
+- Import of STEP files with single solids bounded by planes and cylinders
+- Tetrahedral meshing of such solids, graded towards small features
 - Linear and quadratic Lagrange elements
 - Physics in weak form, with exact Jacobians derived automatically, including
   those of couplings
@@ -19,7 +20,8 @@ Early development. Implemented so far:
 
 ## Usage
 ```
-cargo run --release -- thermal-stress --output result.vtu
+cargo run --release -- mesh part.step --output mesh.vtu
+cargo run --release -- thermal-stress --geometry part.step --clamped-face face_1 --free-face face_2
 cargo run --release -- --help
 ```
 
@@ -29,6 +31,8 @@ cargo run --release -- --help
 |---|---|
 | `weakform-symbolic` | Expressions, differentiation, compiled evaluation |
 | `weakform-linalg` | Sparse matrices and linear solvers |
+| `weakform-geometry` | Boundary representation of solids |
+| `weakform-step` | STEP import |
 | `weakform-mesh` | Meshes and mesh generation |
 | `weakform-fem` | Discretization, assembly, nonlinear solution, output |
 | `weakform-physics` | Weak forms of the individual physics |
