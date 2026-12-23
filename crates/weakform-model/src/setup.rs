@@ -89,6 +89,11 @@ fn check_property(entry: &Entry, value: &Expr) -> Result<(), ModelError> {
     if NOT_NEGATIVE.contains(&key) && value < 0.0 {
         return Err(entry.error("must not be negative"));
     }
+    if key == "poisson_ratio" && !(value > -1.0 && value < 0.5) {
+        let message = "must lie between -1 and 0.5; rubber that keeps its volume is described \
+                       by \"mooney_rivlin\" or \"yeoh\"";
+        return Err(entry.error(message));
+    }
     Ok(())
 }
 
