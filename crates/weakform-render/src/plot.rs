@@ -2,7 +2,7 @@
 
 use crate::Image;
 use crate::canvas::{Align, Canvas, Corner};
-use crate::color::{Color, GRID, INK, LINE, SECONDARY_INK, SURFACE, Scale, labels, mix, ticks};
+use crate::color::{Color, GRID, INK, SECONDARY_INK, SURFACE, Scale, labels, mix, ticks};
 use crate::font::text_width;
 
 /// Height of capital letters in pixels.
@@ -435,41 +435,88 @@ fn short(value: f64) -> String {
     }
 }
 
-/// A plot of values over one coordinate.
+/// A quantity in a plot of curves.
 #[derive(Clone, Debug)]
-pub struct Curve {
-    pub title: String,
+pub struct Series {
+    pub name: String,
     /// Connected points in order.
     pub parts: Vec<Vec<[f64; 2]>>,
+}
+
+/// Curves of up to [`Curves::LARGEST_COUNT`] quantities over one coordinate.
+#[derive(Clone, Debug)]
+pub struct Curves {
+    pub title: String,
+    pub series: Vec<Series>,
     pub axis: String,
     pub range: Option<[f64; 2]>,
+    /// Whether equal distances stand for equal ratios of the values.
+    pub is_logarithmic: bool,
     pub size: [usize; 2],
 }
 
-impl Curve {
+impl Curves {
+    /// As many as there are colors that can be told apart.
+    pub const LARGEST_COUNT: usize = PARTS.len();
+
     pub fn draw(&self) -> Image {
+        /// More names at the ends of curves would be in each other's way.
+        const LARGEST_NAMED: usize = 4;
         let [width, height] = self.size.map(|size| size as f64);
         let mut canvas = Canvas::new(self.size[0], self.size[1]);
-        let points = || self.parts.iter().flatten();
-        let [left, right] = limits(points().map(|p| p[0]));
-        let [low, high] = self.range.unwrap_or_else(|| limits(points().map(|p| p[1])));
-        let scale = Scale::covering(low, high);
-        let [low, high] = if scale.is_signed || low == high {
-            [scale.low, scale.high]
-        } else {
-            let space = 0.04 * (high - low);
-            [low - space, high + space]
+        // Values are logarithms from here on if the axis is logarithmic.
+        let map = |value: f64| match self.is_logarithmic {
+            true if value > 0.0 => value.log10(),
+            true => f64::NAN,
+            false => value,
         };
-        let marks = ticks(low, high, 6);
-        let names = labels(&marks);
-        let widest = names.iter().map(|name| text_width(name, TEXT));
-        let from = MARGIN + widest.fold(0.0, f64::max) + 12.0;
+        let points = || self.series.iter().flat_map(|s| s.parts.iter().flatten());
+        let [left, right] = limits(points().map(|p| p[0]));
+        let range = self.range.map(|range| range.map(map));
+        let [low, high] = range.unwrap_or_else(|| limits(points().map(|p| map(p[1]))));
+        let [low, high] = if self.is_logarithmic {
+            // Whole powers of ten.
+            let (low, high) = (low.floor(), high.ceil());
+            [low, high.max(low + 1.0)]
+        } else {
+            let scale = Scale::covering(low, high);
+            if scale.is_signed && self.series.len() == 1 || low == high {
+                [scale.low, scale.high]
+            } else {
+                let space = 0.04 * (high - low);
+                [low - space, high + space]
+            }
+        };
+        let (marks, names) = if self.is_logarithmic {
+            let step = ((high - low) / 8.0).ceil().max(1.0);
+            let marks = (0..=((high - low) / step) as usize).map(|i| low + i as f64 * step);
+            let marks: Vec<f64> = marks.collect();
+            let names = marks.iter().map(|mark| format!("1e{mark}")).collect();
+            (marks, names)
+        } else {
+            let marks = ticks(low, high, 6);
+            let names: Vec<String> = labels(&marks);
+            (marks, names)
+        };
+        let widest = |names: &mut dyn Iterator<Item = &String>| {
+            names.map(|name| text_width(name, TEXT)).fold(0.0, f64::max)
+        };
+        let from = MARGIN + widest(&mut names.iter()) + 12.0;
+        let has_legend = self.series.len() > 1;
+        let is_named = has_legend && self.series.len() <= LARGEST_NAMED;
+        let room = if is_named {
+            widest(&mut self.series.iter().map(|s| &s.name)) + 12.0
+        } else {
+            0.0
+        };
+        let to = width - 2.0 * MARGIN - room;
         let horizontal = Axis {
             start: left,
             origin: from,
-            factor: (width - 2.0 * MARGIN - from) / (right - left).max(1e-300),
+            factor: (to - from) / (right - left).max(1e-300),
         };
-        let (top, bottom) = (MARGIN + 40.0, height - MARGIN - 40.0);
+        let top = MARGIN + 40.0 + if has_legend { 24.0 } else { 0.0 };
+        let bottom = height - MARGIN - 40.0;
         let vertical = Axis {
             start: low,
             origin: bottom,
@@ -477,7 +524,7 @@ impl Curve {
         };
         for (tick, name) in marks.iter().zip(names) {
             let y = vertical.pixel(*tick);
-            canvas.line([[from, y], [width - 2.0 * MARGIN, y]], 1.0, GRID);
+            canvas.line([[from, y], [to, y]], 1.0, GRID);
             canvas.text(&name, [from - 10.0, y], TEXT, Align::Right, SECONDARY_INK);
         }
         let marks = ticks(left, right, 8);
@@ -492,16 +539,28 @@ impl Curve {
                 SECONDARY_INK,
             );
         }
-        for part in &self.parts {
-            for pair in part.windows(2) {
-                let ends = [pair[0], pair[1]];
-                let ends = ends.map(|[x, y]| [horizontal.pixel(x), vertical.pixel(y)]);
-                if ends.iter().flatten().all(|value| value.is_finite()) {
-                    canvas.line(ends, 2.0, LINE);
+        let mut ends = Vec::new();
+        for (series, color) in self.series.iter().zip(PARTS) {
+            let mut last = None;
+            for part in &series.parts {
+                for pair in part.windows(2) {
+                    let ends = [pair[0], pair[1]];
+                    let ends = ends.map(|[x, y]| [horizontal.pixel(x), vertical.pixel(map(y))]);
+                    if !ends.iter().flatten().all(|value| value.is_finite()) {
+                        continue;
+                    }
+                    if let Some(line) = between(ends, top, bottom) {
+                        canvas.line(line, 2.0, color);
+                        last = Some(line[1][1]);
+                    }
                 }
             }
+            ends.push((last, &series.name));
         }
-        let middle = (from + width - 2.0 * MARGIN) / 2.0;
+        if is_named {
+            draw_names(&mut canvas, &ends, to + 10.0, [top, bottom]);
+        }
+        let middle = (from + to) / 2.0;
         canvas.text(
             &self.axis,
             [middle, bottom + 34.0],
@@ -511,7 +570,62 @@ impl Curve {
         );
         let title = [MARGIN, MARGIN + TITLE / 2.0];
         canvas.text(&self.title, title, TITLE, Align::Left, INK);
+        if has_legend {
+            let y = MARGIN + 38.0;
+            let mut x = MARGIN;
+            for (series, color) in self.series.iter().zip(PARTS) {
+                canvas.line([[x, y], [x + 18.0, y]], 3.0, color);
+                canvas.text(&series.name, [x + 26.0, y], TEXT, Align::Left, INK);
+                x += 26.0 + text_width(&series.name, TEXT) + 24.0;
+            }
+        }
         canvas.finish()
+    }
+}
+
+/// The part of a line between two heights.
+fn between(line: [[f64; 2]; 2], top: f64, bottom: f64) -> Option<[[f64; 2]; 2]> {
+    let [a, b] = line;
+    let at = |y: f64| [a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]), y];
+    let bound = |p: [f64; 2]| {
+        if p[1] < top {
+            at(top)
+        } else if p[1] > bottom {
+            at(bottom)
+        } else {
+            p
+        }
+    };
+    let is_outside = a[1].max(b[1]) < top || a[1].min(b[1]) > bottom;
+    (!is_outside).then(|| [bound(a), bound(b)])
+}
+
+/// Writes the names of curves next to their ends without overlaps.
+fn draw_names(
+    canvas: &mut Canvas,
+    ends: &[(Option<f64>, &String)],
+    left: f64,
+    [top, bottom]: [f64; 2],
+) {
+    const DISTANCE: f64 = 16.0;
+    let mut names: Vec<(f64, &String)> = ends
+        .iter()
+        .filter_map(|&(y, name)| Some((y?, name)))
+        .collect();
+    names.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut lowest = top;
+    for (y, _) in &mut names {
+        *y = y.max(lowest);
+        lowest = *y + DISTANCE;
+    }
+    // Those that went too far down push the others up again.
+    let mut highest = bottom;
+    for (y, _) in names.iter_mut().rev() {
+        *y = y.min(highest);
+        highest = *y - DISTANCE;
+    }
+    for (y, name) in names {
+        canvas.text(name, [left, y], TEXT, Align::Left, SECONDARY_INK);
     }
 }
 

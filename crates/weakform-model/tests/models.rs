@@ -4202,3 +4202,79 @@ fn melts_become_thinner_in_fast_flow() {
         check(&results, "heat", 200.0 * flow, 1e-4);
     }
 }
+
+#[test]
+fn graphs_and_tables_show_a_sweep() {
+    let directory = std::env::temp_dir().join(format!("weakform-graphs-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let model = |graph: &str| {
+        let path = directory.display();
+        format!(
+            "
+            [parameters]
+            left = 1
+            [geometry]
+            interval = 0, 2
+            [mesh]
+            divisions = 4
+            [material.a]
+            conductivity = 1
+            [heat]
+            [heat.x_min]
+            temperature = left
+            [heat.x_max]
+            temperature = 0
+            [sweep]
+            left = 1, 2, 3
+            [results]
+            middle = at(1): T
+            [output]
+            table = {path}/sweep.csv
+            [graph.sweep]
+            file = {path}/sweep.png
+            {graph}
+            [graph.line]
+            file = {path}/line.png
+            line = 0, 2
+            values = T, x
+            "
+        )
+    };
+    let text = model("results = middle");
+    let mut history = weakform_model::History::default();
+    let mut last = None;
+    for left in [1.0, 2.0, 3.0] {
+        let overrides = [("left".to_owned(), left)];
+        let mut simulation = Simulation::new(&text, Path::new(""), &overrides).unwrap();
+        simulation.add_to_file_names(&format!("_{left}"));
+        let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+        history.add(left, &simulation.results(&solutions[0].state).unwrap());
+        last = Some(simulation);
+    }
+    last.unwrap().write_sweep("left", &history).unwrap();
+    let table = std::fs::read_to_string(directory.join("sweep.csv")).unwrap();
+    let rows: Vec<Vec<f64>> = table
+        .lines()
+        .skip(1)
+        .map(|line| line.split(',').map(|x| x.parse().unwrap()).collect())
+        .collect();
+    assert_eq!(table.lines().next(), Some("left,middle"));
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        assert!((row[1] - row[0] / 2.0).abs() < 1e-9);
+    }
+    for name in ["sweep.png", "line_1.png", "line_3.png"] {
+        assert!(directory.join(name).exists(), "{name}");
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    for (graph, message) in [
+        ("results = midle", "middle"),
+        ("values = T", "line"),
+        ("results = middle\nlogarithmic\nrange = 0, 1", "positive"),
+    ] {
+        let result = Simulation::new(&model(graph), Path::new(""), &[]);
+        let error = result.err().unwrap().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+}

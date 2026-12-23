@@ -7,7 +7,6 @@ pub const SURFACE: Color = [255, 255, 255];
 pub const INK: Color = [0x19, 0x19, 0x19];
 pub const SECONDARY_INK: Color = [0x66, 0x66, 0x66];
 pub const GRID: Color = [0xe7, 0xe7, 0xe7];
-pub const LINE: Color = [0x25, 0x7d, 0xe0];
 
 const BLUE: [Color; 13] = [
     [0xcc, 0xe3, 0xfd],

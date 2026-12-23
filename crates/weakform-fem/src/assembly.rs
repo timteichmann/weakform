@@ -1164,10 +1164,60 @@ impl Problem {
         expr: &Expr,
         position: Point,
     ) -> Result<Option<f64>, Error> {
+        let values = self.evaluate_at(state, std::slice::from_ref(expr), &[position])?;
+        Ok(values[0].as_ref().map(|values| values[0]))
+    }
+
+    /// Evaluates formulas at several positions, which is faster than one by one if
+    /// they are close to each other.
+    pub fn evaluate_at(
+        &self,
+        state: &State,
+        exprs: &[Expr],
+        positions: &[Point],
+    ) -> Result<Vec<Option<Vec<f64>>>, Error> {
+        let programs = exprs.iter();
+        let programs = programs.map(|expr| self.compile_single(expr, Region::Volume));
+        let programs: Vec<Program> = programs.collect::<Result<_, _>>()?;
+        let dimension = self.dimension();
+        let layout = self.layout();
+        let (mut inputs, mut registers) = (Vec::new(), Vec::new());
+        let mut last = None;
+        let mut results = Vec::new();
+        for &position in positions {
+            let Some(cell) = self.cell_at(position, last) else {
+                results.push(None);
+                continue;
+            };
+            last = Some(cell);
+            let mut side = self.side(cell);
+            let reference = side.shape.unmap(position);
+            let tables = Tables::reference(dimension, reference);
+            let (_, geometry) = side.shape.at(reference, &tables);
+            side.tables = geometry.physical_tables(&tables);
+            let location = Location {
+                position,
+                normal: [f64::NAN; 3],
+                cell_size: side.shape.size(),
+            };
+            let mut values = Vec::new();
+            for program in &programs {
+                let sides = (&side, None);
+                self.gather_inputs(program, &layout, &location, sides, state, &mut inputs);
+                let mut value = [0.0];
+                program.evaluate(&inputs, &mut registers, &mut value);
+                values.push(value[0]);
+            }
+            results.push(Some(values));
+        }
+        Ok(results)
+    }
+
+    /// The cell that contains a position. `guess` is tried first.
+    fn cell_at(&self, position: Point, guess: Option<usize>) -> Option<usize> {
         // Positions on the surface may lie outside by rounding, and those on
         // round parts because the curved sides of cells are not exactly there.
         let tolerance = if self.mesh.is_curved() { 1e-3 } else { 1e-9 };
-        let program = self.compile_single(expr, Region::Volume)?;
         let dimension = self.dimension();
         // The smallest barycentric coordinate is negative outside a cell.
         let depth = |cell: usize| {
@@ -1175,6 +1225,9 @@ impl Problem {
             let rest = 1.0 - reference[..dimension].iter().sum::<f64>();
             reference[..dimension].iter().copied().fold(rest, f64::min)
         };
+        if let Some(guess) = guess.filter(|&guess| depth(guess) > 0.0) {
+            return Some(guess);
+        }
         let (mut best, mut cell) = (f64::NEG_INFINITY, 0);
         for candidate in 0..self.mesh.cell_count() {
             let value = depth(candidate);
@@ -1183,31 +1236,9 @@ impl Problem {
             }
         }
         if best < -tolerance || position[dimension..].iter().any(|&x| x != 0.0) {
-            return Ok(None);
+            return None;
         }
-        let mut side = self.side(cell);
-        let reference = side.shape.unmap(position);
-        let tables = Tables::reference(dimension, reference);
-        let (_, geometry) = side.shape.at(reference, &tables);
-        side.tables = geometry.physical_tables(&tables);
-        let location = Location {
-            position,
-            normal: [f64::NAN; 3],
-            cell_size: side.shape.size(),
-        };
-        let mut inputs = Vec::new();
-        let layout = self.layout();
-        self.gather_inputs(
-            &program,
-            &layout,
-            &location,
-            (&side, None),
-            state,
-            &mut inputs,
-        );
-        let mut value = [0.0];
-        program.evaluate(&inputs, &mut Vec::new(), &mut value);
-        Ok(Some(value[0]))
+        Some(cell)
     }
 }
 

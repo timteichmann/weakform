@@ -967,10 +967,24 @@ axial symmetry, integrals and reactions are those of the full circumference.
 | `cut = x, 0.1` | Removes what is in front of the plane `x = 0.1` |
 | `size = 1200, 800` | In pixels |
 
+`[graph.NAME]` draws up to eight curves as an image `NAME.png`:
+
+| Entry | Meaning |
+|---|---|
+| `results = a, b` | Names in `[results]`, over time or over the values of a `[sweep]`. For studies of `modes`, also `frequency_1`, ... |
+| `values = T, sqrt(T)` | Instead of `results`: formulas along a line |
+| `line = 0, 0, 1, 0` | With `values`: the coordinates of its start and its end |
+| `logarithmic` | Equal distances stand for equal ratios of the values |
+| `range = 0, 100` | Limits of the values |
+| `title`, `file`, `size` | As for plots |
+
+For oscillations, `results` are amplitudes, so a sweep of the `frequency` shows the response
+of a structure.
+
 `[output]` writes files to the working directory:
 
 | Entry | Meaning |
 |---|---|
 | `file` | Fields in VTK format (`.vtu`) |
 | `interval` | Time between files, which a `.pvd` file lists |
-| `table` | Results at every time step as comma-separated values |
+| `table` | Results at every time step, or for each value of a `[sweep]`, as comma-separated values |

@@ -51,3 +51,12 @@ domains = rest
 
 [plot.wax_temperature]
 color = T
+
+[graph.chip]
+results = chip
+title = Temperature of the chip
+
+[graph.section]
+line = 0, 0, 0, 0.03
+values = T
+title = Temperature above the chip

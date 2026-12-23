@@ -7,7 +7,7 @@ mod plot;
 mod png;
 
 pub use color::Color;
-pub use plot::{Arrow, Curve, Scene, Side, Triangle, View};
+pub use plot::{Arrow, Curves, Scene, Series, Side, Triangle, View};
 pub use png::write_png;
 
 /// A picture with rows from top to bottom.

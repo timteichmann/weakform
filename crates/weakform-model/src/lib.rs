@@ -12,6 +12,7 @@ mod functions;
 mod gas;
 mod geometry;
 mod global;
+mod graph;
 mod inelastic;
 mod materials;
 mod moving_mesh;
@@ -42,6 +43,8 @@ use weakform_fem::{
 pub use document::ModelError;
 use document::{Document, Section};
 use formula::Names;
+pub use graph::History;
+use graph::{Graph, read_graphs};
 pub use materials::MATERIAL_LIBRARY;
 use materials::complete_materials;
 pub use optimization::{BestParameters, Optimization, read_optimization};
@@ -67,6 +70,7 @@ pub struct Simulation {
     outputs: Vec<Output>,
     results: Vec<Quantity>,
     plots: Vec<Plot>,
+    graphs: Vec<Graph>,
     output_file: Option<String>,
     output_interval: Option<f64>,
     table_file: Option<String>,
@@ -208,10 +212,13 @@ impl Simulation {
         }
         let results = read_results(&setup)?;
         let plots = read_plots(&setup)?;
+        let is_transient = matches!(kind, Kind::Transient(_));
+        let names: Vec<&str> = results.iter().map(|result| result.name.as_str()).collect();
+        let graphs = read_graphs(&setup, &names, is_transient)?;
+        let is_swept = document.section("sweep").is_some();
         let refinement = match document.section("refinement") {
             None => None,
             Some(section) => {
-                let is_transient = matches!(kind, Kind::Transient(_));
                 let problem = &setup.problem;
                 let is_edge = |element| matches!(element, Element::Edge | Element::QuadraticEdge);
                 let mut fields = problem.fields().into_iter();
@@ -232,6 +239,7 @@ impl Simulation {
             can_approach: setup.can_approach,
             results,
             plots,
+            graphs,
             output_file: None,
             output_interval: None,
             table_file: None,
@@ -241,7 +249,7 @@ impl Simulation {
             source,
         };
         if let Some(section) = document.section("output") {
-            simulation.read_output(section, &setup.given)?;
+            simulation.read_output(section, &setup.given, is_swept)?;
         }
         // The caller varies the parameters, see `read_sweep` and `read_optimization`.
         let varying = ["sweep", "optimization"].map(|name| document.section(name));
@@ -256,7 +264,12 @@ impl Simulation {
         Ok(simulation)
     }
 
-    fn read_output(&mut self, section: &Section, names: &Names) -> Result<(), ModelError> {
+    fn read_output(
+        &mut self,
+        section: &Section,
+        names: &Names,
+        is_swept: bool,
+    ) -> Result<(), ModelError> {
         if let Some(entry) = section.get("file") {
             if !entry.value.ends_with(".vtu") {
                 return Err(entry.error("the name must end with .vtu"));
@@ -270,8 +283,8 @@ impl Simulation {
             self.output_interval = Some(entry.positive(names)?);
         }
         if let Some(entry) = section.get("table") {
-            if !self.is_transient() {
-                return Err(entry.error("needs a study with an \"end\""));
+            if !self.is_transient() && !is_swept {
+                return Err(entry.error("needs a study with an \"end\" or a [sweep]"));
             }
             if entry.value.is_empty() {
                 return Err(entry.error("a file name is missing"));
@@ -326,13 +339,21 @@ impl Simulation {
         self.output_interval = None;
         self.table_file = None;
         self.plots.clear();
+        self.graphs.clear();
     }
 
     /// Adds a text to the names of all files that are written, before the ending.
+    ///
+    /// Files that are meant for all solutions of a sweep keep their names.
     pub fn add_to_file_names(&mut self, text: &str) {
-        let files = [&mut self.output_file, &mut self.table_file];
+        let is_transient = self.is_transient();
+        let table = self.table_file.as_mut().filter(|_| is_transient);
+        let files = self.output_file.as_mut().into_iter().chain(table);
         let plots = self.plots.iter_mut().map(|plot| &mut plot.file);
-        for name in files.into_iter().flatten().chain(plots) {
+        let graphs = self.graphs.iter_mut();
+        let graphs = graphs.filter(|graph| is_transient || !graph.is_history());
+        let graphs = graphs.map(|graph| &mut graph.file);
+        for name in files.chain(plots).chain(graphs) {
             let position = name.rfind('.').unwrap_or(name.len());
             name.insert_str(position, text);
         }
@@ -409,6 +430,35 @@ impl Simulation {
         for (new, old) in self.plots.iter_mut().zip(&other.plots) {
             new.file.clone_from(&old.file);
         }
+        self.graphs.truncate(other.graphs.len());
+        for (new, old) in self.graphs.iter_mut().zip(&other.graphs) {
+            new.file.clone_from(&old.file);
+        }
+    }
+
+    /// Writes the table and the graphs of the results of a sweep.
+    ///
+    /// This may be any of its simulations. Studies in time have such files of their own.
+    pub fn write_sweep(&self, parameter: &str, history: &History) -> Result<(), ModelError> {
+        if self.is_transient() {
+            return Ok(());
+        }
+        self.write_history(parameter, history)
+    }
+
+    fn write_history(&self, axis: &str, history: &History) -> Result<(), ModelError> {
+        if let Some(path) = &self.table_file {
+            let table = history.table(axis);
+            write_file(path, |writer| writer.write_all(table.as_bytes()))?;
+        }
+        for graph in &self.graphs {
+            if let Some(image) = graph.draw_history(history, axis) {
+                write_file(&graph.file, |writer| {
+                    weakform_render::write_png(writer, &image)
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// The state that the solution starts from without anything better.
@@ -551,6 +601,20 @@ impl Simulation {
                 weakform_render::write_png(writer, &image)
             })?;
         }
+        self.write_lines(suffix, state)
+    }
+
+    /// Draws the graphs along lines.
+    fn write_lines(&self, suffix: &str, state: &State) -> Result<(), ModelError> {
+        for graph in &self.graphs {
+            let image = graph.draw_line(&self.problem, state).map_err(failed)?;
+            if let Some(image) = image {
+                let stem = graph.file.strip_suffix(".png").unwrap_or(&graph.file);
+                write_file(&format!("{stem}{suffix}.png"), |writer| {
+                    weakform_render::write_png(writer, &image)
+                })?;
+            }
+        }
         Ok(())
     }
 
@@ -578,30 +642,24 @@ fn write_file(
 struct Recorder {
     /// Times and names of the field files so far.
     files: Vec<(f64, String)>,
-    table: String,
+    history: History,
+    /// Whether anything needs the results at all times.
+    has_history: bool,
 }
 
 impl Recorder {
     fn new(simulation: &Simulation) -> Self {
-        let mut table = "time".to_owned();
-        for quantity in &simulation.results {
-            table.push(',');
-            table.push_str(&quantity.name);
-        }
-        table.push('\n');
+        let mut graphs = simulation.graphs.iter();
         Recorder {
             files: Vec::new(),
-            table,
+            history: History::default(),
+            has_history: simulation.table_file.is_some() || graphs.any(Graph::is_history),
         }
     }
 
     fn record(&mut self, simulation: &Simulation, state: &State) -> Result<(), ModelError> {
-        if simulation.table_file.is_some() {
-            self.table.push_str(&format!("{:e}", state.time));
-            for (_, value) in simulation.results(state)? {
-                self.table.push_str(&format!(",{value:e}"));
-            }
-            self.table.push('\n');
+        if self.has_history {
+            self.history.add(state.time, &simulation.results(state)?);
         }
         if let (Some(file), Some(interval)) = (&simulation.output_file, simulation.output_interval)
         {
@@ -632,9 +690,7 @@ impl Recorder {
     }
 
     fn finish(mut self, simulation: &Simulation, state: &State) -> Result<(), ModelError> {
-        if let Some(path) = &simulation.table_file {
-            write_file(path, |writer| writer.write_all(self.table.as_bytes()))?;
-        }
+        simulation.write_history("time", &self.history)?;
         let Some(file) = &simulation.output_file else {
             return Ok(());
         };

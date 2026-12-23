@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use weakform_fem::{Problem, Region, State};
 use weakform_mesh::{BoundaryId, DomainId, EDGE_VERTICES, Mesh, Point, facet_vertices};
-use weakform_render::{Arrow, Curve, Image, Scene, Side, Triangle, View};
+use weakform_render::{Arrow, Curves, Image, Scene, Series, Side, Triangle, View};
 use weakform_symbolic::{Expr, Symbol};
 
 use crate::ModelError;
@@ -53,6 +53,32 @@ pub(crate) fn read_plots(setup: &Setup<'_>) -> Result<Vec<Plot>, ModelError> {
     sections.map(|section| read_plot(setup, section)).collect()
 }
 
+/// The name of the image file that a section describes.
+pub(crate) fn read_file_name(section: &Section) -> Result<String, ModelError> {
+    Ok(match section.get("file") {
+        Some(entry) if !entry.value.ends_with(".png") => {
+            return Err(entry.error("the name must end with .png"));
+        }
+        Some(entry) => entry.value.clone(),
+        None => format!("{}.png", section.path[1]),
+    })
+}
+
+/// The width and height of the image that a section describes.
+pub(crate) fn read_size(setup: &Setup<'_>, section: &Section) -> Result<[usize; 2], ModelError> {
+    let size = match section.get("size") {
+        Some(entry) => {
+            let values = entry.numbers(&setup.given, 2)?;
+            if values.iter().any(|size| !(200.0..=8000.0).contains(size)) {
+                return Err(entry.error("must be between 200 and 8000 pixels"));
+            }
+            [values[0] as usize, values[1] as usize]
+        }
+        None => [1200, 800],
+    };
+    Ok(size)
+}
+
 fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
     let dimension = setup.problem.dimension();
     let only_in = |entry: &Entry, dimensions: &[usize]| {
@@ -67,13 +93,7 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         Err(entry.error(message))
     };
     let color = section.require("color")?;
-    let file = match section.get("file") {
-        Some(entry) if !entry.value.ends_with(".png") => {
-            return Err(entry.error("the name must end with .png"));
-        }
-        Some(entry) => entry.value.clone(),
-        None => format!("{}.png", section.path[1]),
-    };
+    let file = read_file_name(section)?;
     let arrows = match section.get("arrows") {
         Some(entry) => {
             only_in(entry, &[2])?;
@@ -141,16 +161,7 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         }
         None => None,
     };
-    let size = match section.get("size") {
-        Some(entry) => {
-            let values = entry.numbers(&setup.given, 2)?;
-            if values.iter().any(|size| !(200.0..=8000.0).contains(size)) {
-                return Err(entry.error("must be between 200 and 8000 pixels"));
-            }
-            [values[0] as usize, values[1] as usize]
-        }
-        None => [1200, 800],
-    };
+    let size = read_size(setup, section)?;
     let mut axes = [const { String::new() }; 3];
     for (name, axis) in axes.iter_mut().zip(setup.axes()) {
         (*axis).clone_into(name);
@@ -445,9 +456,13 @@ impl Plot {
             }
         }
         if mesh.dimension() == 1 {
-            return Ok(Curve {
+            return Ok(Curves {
                 title: self.title.clone(),
-                parts: curves,
+                series: vec![Series {
+                    name: self.title.clone(),
+                    parts: curves,
+                }],
+                is_logarithmic: false,
                 axis: self.axes[0].clone(),
                 range: self.range,
                 size: self.size,

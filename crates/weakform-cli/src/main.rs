@@ -15,8 +15,8 @@ use weakform_fem::{
 use weakform_geometry::Solid;
 use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_sketch, mesh_solid, quality};
 use weakform_model::{
-    MATERIAL_LIBRARY, Optimization, OscillatingResult, Progress, Simulation, draw_mesh,
-    plain_results, read_mesh, read_optimization, read_sweep,
+    History, MATERIAL_LIBRARY, Optimization, OscillatingResult, Progress, Simulation, Solution,
+    draw_mesh, plain_results, read_mesh, read_optimization, read_sweep,
 };
 use weakform_msh::read_msh;
 use weakform_physics::{
@@ -304,10 +304,27 @@ impl RunCommand {
             return Ok(());
         };
         let mut previous: Option<State> = None;
+        let mut history = History::default();
+        let mut last = None;
         for value in values {
             println!("\n{parameter} = {value}");
             let varied = [(parameter.clone(), value)];
-            previous = self.solve(&text, directory, &varied, previous.as_ref())?;
+            let (simulation, solutions) =
+                self.solve(&text, directory, &varied, previous.as_ref())?;
+            let results = plain_results(&simulation, &solutions).map_err(|e| in_file(&e))?;
+            history.add(value, &results);
+            // Modes are not states that another solution could start from.
+            previous = solutions
+                .into_iter()
+                .next_back()
+                .filter(|solution| solution.frequency.is_none())
+                .map(|solution| solution.state);
+            last = Some(simulation);
+        }
+        if let Some(simulation) = last {
+            simulation
+                .write_sweep(&parameter, &history)
+                .map_err(|e| in_file(&e))?;
         }
         Ok(())
     }
@@ -361,14 +378,14 @@ impl RunCommand {
         Ok(best.parameters)
     }
 
-    /// Solves the model once and prints its results. Returns the last state.
+    /// Solves the model once and prints its results.
     fn solve(
         &self,
         text: &str,
         directory: &Path,
         varied: &[(String, f64)],
         previous: Option<&State>,
-    ) -> Result<Option<State>, Box<dyn Error>> {
+    ) -> Result<(Simulation, Vec<Solution>), Box<dyn Error>> {
         let start = Instant::now();
         let in_file = |error: &dyn Error| format!("{}: {error}", self.file);
         let overrides = [&self.overrides, varied].concat();
@@ -434,11 +451,7 @@ impl RunCommand {
                 println!("{name} = {value:.6e}");
             }
         }
-        // Modes are not states that another solution could start from.
-        let last = solutions.into_iter().next_back();
-        Ok(last
-            .filter(|solution| solution.frequency.is_none())
-            .map(|solution| solution.state))
+        Ok((simulation, solutions))
     }
 }
 
