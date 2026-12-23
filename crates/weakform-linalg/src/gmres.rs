@@ -213,7 +213,7 @@ mod tests {
         let ilu = Ilu0::new(&matrix).unwrap();
         let mut x = vec![0.0; n * n];
         let single = gmres(&matrix, &ilu, &b, &mut x, &GmresOptions::default());
-        let two_level = TwoLevel::new(&matrix, ilu, aggregates);
+        let two_level = TwoLevel::new(&matrix, Box::new(ilu), aggregates);
         x.fill(0.0);
         let double = gmres(&matrix, &two_level, &b, &mut x, &GmresOptions::default());
         assert!(single.converged && double.converged);

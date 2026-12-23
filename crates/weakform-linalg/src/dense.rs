@@ -52,33 +52,88 @@ fn update_rows(
     }
 }
 
-/// Partially factorizes a square matrix in place, eliminating the first `pivots` unknowns.
+/// How a front eliminates its unknowns.
+pub(crate) struct Pivoting {
+    /// Pivots have to be at least this large.
+    pub smallest: f64,
+    /// Whether unknowns without a usable pivot can be left to a later front.
+    pub can_delay: bool,
+    pub threads: usize,
+}
+
+/// Result of a partial factorization.
+pub(crate) struct Elimination {
+    /// Number of eliminated unknowns. The others come directly after them.
+    pub eliminated: usize,
+    /// The row exchanged with each eliminated row, in this order.
+    pub exchanges: Vec<usize>,
+    /// Number of pivots that were too small and had to be replaced.
+    pub replaced: usize,
+}
+
+/// A pivot is accepted if it is not much smaller than the rest of its column,
+/// which keeps rounding errors from growing.
+const PIVOT_RATIO: f64 = 1e-3;
+/// Passing on more unknowns than this costs too much; the matrix is singular anyway.
+const MAX_DELAYED: usize = 500;
+
+/// Partially factorizes a square matrix in place, eliminating the first unknowns.
 ///
-/// Rows are exchanged only among the first `pivots` ones; `exchanges[k]` is the
-/// row exchanged with row `k`. Pivots smaller than `smallest` are replaced by
-/// it, and their number is returned. The unit diagonal of `L` is not stored.
+/// Rows and columns are exchanged only among those of the `labels`, which follow
+/// the columns. The unit diagonal of `L` is not stored.
 pub(crate) fn factorize(
     matrix: &mut [f64],
     size: usize,
-    pivots: usize,
-    smallest: f64,
-    exchanges: &mut Vec<usize>,
-    threads: usize,
-) -> usize {
-    let mut replaced = 0;
+    labels: &mut [u32],
+    pivoting: &Pivoting,
+) -> Elimination {
+    let candidates = labels.len();
+    let &Pivoting {
+        smallest,
+        can_delay,
+        threads,
+    } = pivoting;
+    let mut result = Elimination {
+        eliminated: 0,
+        exchanges: Vec::with_capacity(candidates),
+        replaced: 0,
+    };
     let mut upper = Vec::new();
+    let mut must_replace = false;
+    // Number of columns tried in vain since the last pivot.
+    let mut failed = 0;
     let mut start = 0;
-    while start < pivots {
-        let end = (start + BLOCK).min(pivots);
+    while start < candidates {
+        if failed >= candidates - start {
+            if can_delay && candidates - start <= MAX_DELAYED {
+                break;
+            }
+            must_replace = true;
+        }
+        let end = (start + BLOCK).min(candidates);
         // Factorize the columns of the block over all rows.
-        for k in start..end {
-            let pivot_row = (k..pivots)
-                .max_by(|&a, &b| {
-                    let magnitude = |row: usize| matrix[row * size + k].abs();
-                    magnitude(a).total_cmp(&magnitude(b))
-                })
-                .unwrap_or(k);
-            exchanges.push(pivot_row);
+        let mut k = start;
+        while k < end {
+            let found = (k..end).find_map(|column| {
+                let magnitude = |row: usize| matrix[row * size + column].abs();
+                let row = (k..candidates)
+                    .max_by(|&a, &b| magnitude(a).total_cmp(&magnitude(b)))
+                    .unwrap_or(k);
+                let pivot = magnitude(row);
+                let is_usable = must_replace
+                    || pivot >= smallest
+                        && (!can_delay
+                            || (candidates..size).all(|i| pivot >= PIVOT_RATIO * magnitude(i)));
+                is_usable.then_some((row, column))
+            });
+            let Some((pivot_row, column)) = found else {
+                break;
+            };
+            if column != k {
+                exchange_columns(matrix, size, k, column);
+                labels.swap(k, column);
+            }
+            result.exchanges.push(pivot_row);
             let (top, bottom) = matrix.split_at_mut((k + 1) * size);
             let pivot = &mut top[k * size..];
             if pivot_row != k {
@@ -87,7 +142,7 @@ pub(crate) fn factorize(
             }
             if pivot[k].abs() < smallest || pivot[k].is_nan() {
                 pivot[k] = if pivot[k] < 0.0 { -smallest } else { smallest };
-                replaced += 1;
+                result.replaced += 1;
             }
             let inverse = 1.0 / pivot[k];
             for row in bottom.chunks_exact_mut(size) {
@@ -99,10 +154,26 @@ pub(crate) fn factorize(
                     }
                 }
             }
+            k += 1;
         }
+        let done = k;
+        if done == start {
+            // Try other columns first.
+            failed += end - start;
+            for (i, column) in (start..end).enumerate() {
+                let other = candidates - 1 - i;
+                if other <= column {
+                    break;
+                }
+                exchange_columns(matrix, size, column, other);
+                labels.swap(column, other);
+            }
+            continue;
+        }
+        failed = 0;
         // Rows of U to the right of the block.
-        for k in start..end {
-            for i in k + 1..end {
+        for k in start..done {
+            for i in k + 1..done {
                 let (top, bottom) = matrix.split_at_mut(i * size);
                 let factor = bottom[k];
                 if factor != 0.0 {
@@ -116,13 +187,13 @@ pub(crate) fn factorize(
         let count = size - end;
         if count > 0 {
             upper.clear();
-            for k in start..end {
+            for k in start..done {
                 upper.extend_from_slice(&matrix[k * size + end..(k + 1) * size]);
             }
-            let shape = (end - start, count);
-            let rest = &mut matrix[end * size..];
-            if threads > 1 && count * count * (end - start) > PARALLEL_WORK {
-                let rows = count.div_ceil(threads);
+            let shape = (done - start, count);
+            let rest = &mut matrix[done * size..];
+            if threads > 1 && count * count * (done - start) > PARALLEL_WORK {
+                let rows = (size - done).div_ceil(threads);
                 thread::scope(|scope| {
                     for chunk in rest.chunks_mut(rows * size) {
                         let upper = &upper;
@@ -133,7 +204,14 @@ pub(crate) fn factorize(
                 update_rows(rest, size, start, end, &upper, shape);
             }
         }
-        start = end;
+        start = done;
     }
-    replaced
+    result.eliminated = start;
+    result
+}
+
+fn exchange_columns(matrix: &mut [f64], size: usize, a: usize, b: usize) {
+    for row in matrix.chunks_exact_mut(size) {
+        row.swap(a, b);
+    }
 }

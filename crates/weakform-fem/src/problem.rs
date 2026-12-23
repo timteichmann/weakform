@@ -417,7 +417,7 @@ impl Problem {
         field.element.node_count(&self.mesh) + field.copies.len()
     }
 
-    fn node_position(&self, field: &FieldData, node: usize) -> Point {
+    pub(crate) fn node_position(&self, field: &FieldData, node: usize) -> Point {
         let own = field.element.node_count(&self.mesh);
         let node = node
             .checked_sub(own)

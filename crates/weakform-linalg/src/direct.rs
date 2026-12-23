@@ -4,15 +4,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::thread;
 
-use crate::dense::{factorize, thread_count};
+use crate::dense::{Pivoting, factorize, thread_count};
 use crate::ordering::{Graph, nested_dissection};
 use crate::{CsrMatrix, Preconditioner};
 
 /// LU factorization of a sparse matrix by the multifrontal method.
 ///
-/// Rows are exchanged only among neighboring unknowns. This may leave small
-/// pivots, which are replaced and counted; use the factorization as a
-/// preconditioner to correct for that and for rounding errors.
+/// Unknowns without a usable pivot are eliminated later than planned. Pivots
+/// that are still too small in the end are replaced and counted; use the
+/// factorization as a preconditioner to correct for that and for rounding errors.
 pub struct SparseLu {
     /// Original index of each position of the elimination order.
     order: Vec<usize>,
@@ -23,11 +23,11 @@ pub struct SparseLu {
 /// The factorized part of a dense matrix that eliminates a few unknowns at once.
 #[derive(Default)]
 struct Front {
-    /// First eliminated position; the others follow it.
-    first: usize,
     pivots: usize,
-    /// Later positions that are coupled to the eliminated ones, sorted.
-    rest: Vec<u32>,
+    /// Positions of the rows that may contain pivots, before any exchange.
+    sources: Vec<u32>,
+    /// Positions of all columns, starting with those of the pivots.
+    columns: Vec<u32>,
     /// Rows of the pivots over all columns, containing `U` and part of `L`.
     upper: Vec<f64>,
     /// Remaining rows over the pivot columns.
@@ -205,6 +205,8 @@ fn postorder(graph: &Graph, order: Vec<usize>) -> (Vec<usize>, Vec<usize>) {
 /// Rows and values that a front passes on to its parent.
 struct Contribution {
     positions: Vec<u32>,
+    /// The number of positions, at the start, that should have been eliminated.
+    delayed: usize,
     values: Vec<f64>,
 }
 
@@ -215,6 +217,11 @@ struct Workspace {
 
 impl SparseLu {
     pub fn new(matrix: &CsrMatrix) -> Self {
+        Self::with_threads(matrix, thread_count())
+    }
+
+    /// Factorizes the matrix with a limited number of threads.
+    pub fn with_threads(matrix: &CsrMatrix, threads: usize) -> Self {
         let symbolic = Symbolic::new(matrix);
         let size = matrix.size();
         let mut positions = vec![0u32; size];
@@ -238,7 +245,6 @@ impl SparseLu {
             (0..count).map(|_| Mutex::new(None)).collect();
         let results: Vec<Mutex<Front>> = (0..count).map(|_| Mutex::new(Front::default())).collect();
         let replaced = AtomicUsize::new(0);
-        let threads = thread_count();
         let ready: Vec<usize> = (0..count)
             .rev()
             .filter(|&i| children[i].is_empty())
@@ -249,14 +255,27 @@ impl SparseLu {
         let process = |index: usize, workspace: &mut Workspace, threads: usize| {
             let (first, pivots, rest) = &symbolic.fronts[index];
             let (first, pivots) = (*first, *pivots);
-            let width = pivots + rest.len();
+            let received: Vec<Contribution> = children[index]
+                .iter()
+                .map(|&child| {
+                    contributions[child]
+                        .lock()
+                        .expect("no thread panics while holding the lock")
+                        .take()
+                        .expect("children are finished first")
+                })
+                .collect();
+            let mut columns: Vec<u32> = (first..first + pivots).map(|p| p as u32).collect();
+            for contribution in &received {
+                columns.extend(&contribution.positions[..contribution.delayed]);
+            }
+            let candidates = columns.len();
+            columns.extend(rest);
+            let width = columns.len();
             let mut front = vec![0.0; width * width];
             let local = &mut workspace.local;
-            for i in 0..pivots {
-                local[first + i] = i;
-            }
-            for (i, &position) in rest.iter().enumerate() {
-                local[position as usize] = pivots + i;
+            for (i, &position) in columns.iter().enumerate() {
+                local[position as usize] = i;
             }
             for i in 0..pivots {
                 let vertex = symbolic.order[first + i];
@@ -275,12 +294,7 @@ impl SparseLu {
                     }
                 }
             }
-            for &child in &children[index] {
-                let contribution = contributions[child]
-                    .lock()
-                    .expect("no thread panics while holding the lock")
-                    .take()
-                    .expect("children are finished first");
+            for contribution in received {
                 let n = contribution.positions.len();
                 for (row, values) in contribution
                     .positions
@@ -293,11 +307,18 @@ impl SparseLu {
                     }
                 }
             }
-            let mut exchanges = Vec::with_capacity(pivots);
-            let count = factorize(&mut front, width, pivots, smallest, &mut exchanges, threads);
-            replaced.fetch_add(count, Ordering::Relaxed);
-            let mut lower = Vec::with_capacity(rest.len() * pivots);
-            let mut values = Vec::with_capacity(rest.len() * rest.len());
+            let sources = columns[..candidates].to_vec();
+            let pivoting = Pivoting {
+                smallest,
+                can_delay: !rest.is_empty(),
+                threads,
+            };
+            let result = factorize(&mut front, width, &mut columns[..candidates], &pivoting);
+            replaced.fetch_add(result.replaced, Ordering::Relaxed);
+            let pivots = result.eliminated;
+            let remaining = width - pivots;
+            let mut lower = Vec::with_capacity(remaining * pivots);
+            let mut values = Vec::with_capacity(remaining * remaining);
             for row in front[pivots * width..].chunks_exact(width) {
                 lower.extend_from_slice(&row[..pivots]);
                 values.extend_from_slice(&row[pivots..]);
@@ -306,7 +327,8 @@ impl SparseLu {
             front.shrink_to_fit();
             if !rest.is_empty() {
                 let contribution = Contribution {
-                    positions: rest.clone(),
+                    positions: columns[pivots..].to_vec(),
+                    delayed: candidates - pivots,
                     values,
                 };
                 *contributions[index]
@@ -316,12 +338,12 @@ impl SparseLu {
             *results[index]
                 .lock()
                 .expect("no thread panics while holding the lock") = Front {
-                first,
                 pivots,
-                rest: rest.clone(),
+                sources,
+                columns,
                 upper: front,
                 lower,
-                exchanges,
+                exchanges: result.exchanges,
             };
         };
 
@@ -393,34 +415,40 @@ impl SparseLu {
 impl Preconditioner for SparseLu {
     fn apply(&self, x: &mut [f64]) {
         let mut y: Vec<f64> = self.order.iter().map(|&i| x[i]).collect();
+        let mut work: Vec<f64> = Vec::new();
         for front in &self.fronts {
-            let (first, n) = (front.first, front.pivots);
-            let width = n + front.rest.len();
-            let (pivots, _) = y[first..].split_at_mut(n);
+            let n = front.pivots;
+            let width = front.columns.len();
+            work.clear();
+            work.extend(front.sources.iter().map(|&p| y[p as usize]));
             for (k, &other) in front.exchanges.iter().enumerate() {
-                pivots.swap(k, other);
+                work.swap(k, other);
             }
             for i in 1..n {
                 let row = &front.upper[i * width..][..i];
-                pivots[i] -= crate::dot(row, &pivots[..i]);
+                work[i] -= crate::dot(row, &work[..i]);
             }
-            for (i, &position) in front.rest.iter().enumerate() {
-                let row = &front.lower[i * n..][..n];
-                let sum = crate::dot(row, &y[first..first + n]);
-                y[position as usize] -= sum;
+            for (value, &position) in work.iter().zip(&front.columns) {
+                y[position as usize] = *value;
+            }
+            if n > 0 {
+                let rows = front.lower.chunks_exact(n);
+                for (row, &position) in rows.zip(&front.columns[n..]) {
+                    y[position as usize] -= crate::dot(row, &work[..n]);
+                }
             }
         }
         for front in self.fronts.iter().rev() {
-            let (first, n) = (front.first, front.pivots);
-            let width = n + front.rest.len();
+            let (n, width) = (front.pivots, front.columns.len());
+            work.clear();
+            work.extend(front.columns.iter().map(|&p| y[p as usize]));
             for i in (0..n).rev() {
                 let row = &front.upper[i * width..][..width];
-                let mut sum =
-                    y[first + i] - crate::dot(&row[i + 1..n], &y[first + i + 1..first + n]);
-                for (value, &position) in row[n..].iter().zip(&front.rest) {
-                    sum -= value * y[position as usize];
-                }
-                y[first + i] = sum / row[i];
+                let sum = work[i] - crate::dot(&row[i + 1..], &work[i + 1..]);
+                work[i] = sum / row[i];
+            }
+            for (value, &position) in work[..n].iter().zip(&front.columns) {
+                y[position as usize] = *value;
             }
         }
         for (value, &i) in y.iter().zip(&self.order) {
@@ -463,12 +491,12 @@ fn transpose_structure(matrix: &CsrMatrix) -> Columns {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::norm;
 
     /// Builds a matrix from entries given in any order.
-    fn matrix(size: usize, mut entries: Vec<(usize, usize, f64)>) -> CsrMatrix {
+    pub(crate) fn matrix(size: usize, mut entries: Vec<(usize, usize, f64)>) -> CsrMatrix {
         entries.sort_unstable_by_key(|&(row, column, _)| (row, column));
         let mut starts = vec![0; size + 1];
         for &(row, _, _) in &entries {
@@ -518,10 +546,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn solves_saddle_point_systems() {
-        // Darcy flow on a grid: fluxes through edges with one constraint per cell.
-        let n = 30;
+    /// Darcy flow on a grid: fluxes through edges with one constraint per cell.
+    ///
+    /// The fluxes come first, those through vertical edges before the others.
+    pub(crate) fn darcy(n: usize) -> CsrMatrix {
         let (horizontal, vertical) = ((n + 1) * n, n * (n + 1));
         let flux = horizontal + vertical;
         let mut entries: Vec<_> = (0..flux).map(|i| (i, i, 1.0 + (i % 7) as f64)).collect();
@@ -540,7 +568,33 @@ mod tests {
             }
             entries.push((flux + cell, flux + cell, 0.0));
         }
-        let error = relative_error(&matrix(flux + n * n, entries));
+        matrix(flux + n * n, entries)
+    }
+
+    #[test]
+    fn solves_saddle_point_systems() {
+        let error = relative_error(&darcy(30));
+        assert!(error < 1e-10, "{error:e}");
+    }
+
+    #[test]
+    fn unknowns_without_pivot_are_delayed() {
+        // An antisymmetric matrix has no pivots on its diagonal.
+        let n = 200;
+        let mut entries = Vec::new();
+        for i in 0..n {
+            entries.push((i, i, 0.0));
+            for step in [1, 7, 20] {
+                if i + step < n {
+                    let value = 1.0 + ((i * step) as f64).sin();
+                    entries.push((i, i + step, value));
+                    entries.push((i + step, i, -value));
+                }
+            }
+        }
+        let matrix = matrix(n, entries);
+        assert_eq!(SparseLu::new(&matrix).replaced_pivots(), 0);
+        let error = relative_error(&matrix);
         assert!(error < 1e-10, "{error:e}");
     }
 

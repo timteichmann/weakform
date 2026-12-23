@@ -1,16 +1,19 @@
 use weakform_linalg::{
-    CsrMatrix, GmresOptions, Ilu0, Preconditioner, SparseLu, TwoLevel, gmres, norm,
+    CsrMatrix, GmresOptions, Ilu0, Preconditioner, Schwarz, SparseLu, TwoLevel, gmres, norm,
 };
 
 use crate::assembly::{Kernel, Residual};
+use crate::basis::Element;
 use crate::{Error, Problem, State};
 
 /// Residuals below this fraction of the terms that cancel in them are rounding errors.
 const ROUNDING: f64 = 1e-13;
 /// Steps below this fraction of the solution do not change it any more.
 const NEGLIGIBLE_STEP: f64 = 1e-12;
-/// Three-dimensional problems above this size are solved iteratively if possible.
+/// Three-dimensional problems above this size are solved iteratively.
 const DIRECT_LIMIT: usize = 60_000;
+/// Number of unknowns of the parts that are solved exactly by the iterative solver.
+const PART_SIZE: usize = 5000;
 /// Smallest fraction of a Newton step that is taken.
 const SMALLEST_DAMPING: f64 = 1.0 / 64.0;
 
@@ -21,8 +24,8 @@ pub enum LinearSolver {
     Automatic,
     /// Sparse LU factorization. Robust, but demanding for large volumes.
     Direct,
-    /// Preconditioned GMRES. Suited for large volumes, but not for problems
-    /// with zeros on the diagonal such as incompressible flow.
+    /// GMRES, preconditioned by an incomplete factorization or by exact solutions
+    /// on small parts. Needs much less time and memory for large volumes.
     Iterative,
 }
 
@@ -163,6 +166,16 @@ impl Problem {
         let mut residual = self.residual(system, state, &rates.factors, &fixed);
         // Relative size of the last step if its linear system was solved accurately.
         let mut last_step = f64::INFINITY;
+        let mut is_direct = match options.linear_solver {
+            LinearSolver::Direct => true,
+            LinearSolver::Iterative => false,
+            LinearSolver::Automatic => {
+                // Fields on edges lead to sparse factors but slow iterations.
+                self.dimension() < 3
+                    || system.matrix.size() < DIRECT_LIMIT
+                    || self.fields.iter().any(|f| f.element == Element::Edge)
+            }
+        };
         for iteration in 0.. {
             let (field, size) = self.worst_field(&residual, &cancelling, &mut peaks);
             let is_constrained = gap.iter().all(|&gap| gap == 0.0);
@@ -233,55 +246,56 @@ impl Problem {
             let position = old.iter().zip(&scale).map(|(x, s)| (x / s).powi(2));
             let position = position.sum::<f64>().sqrt();
             let mut damping = 1.0;
-            if self.is_direct(matrix, options.linear_solver) {
-                let factors = SparseLu::new(matrix);
-                // Iterations correct for rounding errors and replaced pivots.
-                let linear = GmresOptions {
+            let preconditioner = if is_direct {
+                Box::new(SparseLu::new(matrix))
+            } else {
+                self.divided_solver(matrix, &fixed, &scale)
+            };
+            let preconditioner = &*preconditioner;
+            // Iterations also correct for rounding errors of the direct solver.
+            let linear = if is_direct {
+                GmresOptions {
                     max_iterations: 60,
                     restart: 30,
                     ..options.linear
-                };
-                let outcome = gmres(matrix, &factors, &rhs, &mut step, &linear);
-                linear_iterations += outcome.iterations;
-                if outcome.relative_residual.is_nan() || outcome.relative_residual > 1e-2 {
-                    return Err(Error::Singular);
-                }
-                // Of a step that is mostly rounding errors, only the size matters.
-                let is_reliable = outcome.relative_residual <= 1e-4;
-                last_step = relative_step(&step, position, is_reliable);
-                loop {
-                    advance(state, &old, &step, &scale, damping);
-                    rates.update(self, state);
-                    residual = self.residual(system, state, &rates.factors, &fixed);
-                    // The next step with the same Jacobian shows whether this one
-                    // comes closer to the solution, independent of any scaling.
-                    let mut next = right_hand_side(&residual, 1.0 - damping);
-                    factors.apply(&mut next);
-                    let (next, current) = (norm(&next), norm(&step));
-                    let is_negligible = current <= 1e-8 * position;
-                    if is_negligible || next <= (1.0 - damping / 4.0) * current {
-                        break;
-                    }
-                    damping /= 2.0;
-                    if damping < SMALLEST_DAMPING {
-                        break;
-                    }
                 }
             } else {
-                let smoother = Ilu0::new(matrix).map_err(Error::Factorization)?;
-                let aggregates = self.aggregates(&fixed, &scale);
-                let preconditioner = TwoLevel::new(matrix, smoother, aggregates);
-                // An inaccurate step is corrected by the next Newton iteration, so
-                // the linear solver does not have to converge fully.
-                let outcome = gmres(matrix, &preconditioner, &rhs, &mut step, &options.linear);
-                linear_iterations += outcome.iterations;
-                if outcome.relative_residual.is_nan() || outcome.relative_residual > 0.9 {
+                options.linear
+            };
+            let outcome = gmres(matrix, preconditioner, &rhs, &mut step, &linear);
+            linear_iterations += outcome.iterations;
+            if outcome.relative_residual.is_nan() || outcome.relative_residual > 1e-2 {
+                if is_direct || options.linear_solver == LinearSolver::Iterative {
                     return Err(Error::Singular);
                 }
-                last_step = relative_step(&step, position, outcome.converged);
-                advance(state, &old, &step, &scale, 1.0);
+                // Repeats this iteration.
+                is_direct = true;
+                continue;
+            }
+            // Of a step that is mostly rounding errors, only the size matters.
+            let is_reliable = outcome.relative_residual <= 1e-4;
+            last_step = relative_step(&step, position, is_reliable);
+            // Size of the step that the preconditioner alone would take.
+            let approximate_step = |mut rhs: Vec<f64>| {
+                preconditioner.apply(&mut rhs);
+                norm(&rhs)
+            };
+            let current = approximate_step(rhs);
+            loop {
+                advance(state, &old, &step, &scale, damping);
                 rates.update(self, state);
                 residual = self.residual(system, state, &rates.factors, &fixed);
+                // The next step with the same Jacobian shows whether this one
+                // comes closer to the solution, independent of any scaling.
+                let next = approximate_step(right_hand_side(&residual, 1.0 - damping));
+                let is_negligible = current <= 1e-8 * position;
+                if is_negligible || next <= (1.0 - damping / 4.0) * current {
+                    break;
+                }
+                damping /= 2.0;
+                if damping < SMALLEST_DAMPING {
+                    break;
+                }
             }
             if damping == 1.0 {
                 // Without rounding errors, so that the gap vanishes exactly. This
@@ -297,17 +311,27 @@ impl Problem {
         unreachable!("the iteration only ends by returning")
     }
 
-    fn is_direct(&self, matrix: &CsrMatrix, solver: LinearSolver) -> bool {
-        match solver {
-            LinearSolver::Direct => true,
-            LinearSolver::Iterative => false,
-            LinearSolver::Automatic => {
-                let is_simple = self.fields.iter().all(|f| f.element.is_nodal())
-                    && self.terms.iter().all(|t| !t.region.is_inner())
-                    && (0..matrix.size()).all(|row| matrix.get(row, row) != 0.0);
-                self.dimension() < 3 || matrix.size() < DIRECT_LIMIT || !is_simple
-            }
-        }
+    /// Combines exact solutions on small parts with one for smooth changes.
+    fn divided_solver<'a>(
+        &self,
+        matrix: &'a CsrMatrix,
+        fixed: &[bool],
+        scale: &[f64],
+    ) -> Box<dyn Preconditioner + 'a> {
+        // Often sufficient, and it needs the least memory.
+        let is_simple = self.fields.iter().all(|f| f.element.is_nodal())
+            && self.terms.iter().all(|t| !t.region.is_inner())
+            && (0..matrix.size()).all(|row| matrix.get(row, row) != 0.0);
+        let incomplete = is_simple.then(|| Ilu0::new(matrix).ok()).flatten();
+        let smoother: Box<dyn Preconditioner> = match incomplete {
+            Some(factors) => Box::new(factors),
+            None => Box::new(Schwarz::new(matrix, &self.compact_parts(PART_SIZE), 1)),
+        };
+        Box::new(TwoLevel::new(
+            matrix,
+            smoother,
+            self.aggregates(fixed, scale),
+        ))
     }
 
     /// Name and relative residual of the field that is furthest from convergence.

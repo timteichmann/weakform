@@ -5,6 +5,7 @@ use weakform_mesh::Point;
 
 use crate::Problem;
 use crate::basis::Element;
+use crate::problem::FieldData;
 
 const NODES_PER_PART: usize = 50;
 /// Bounds the size of the coarse system, which is solved densely.
@@ -22,11 +23,11 @@ impl Problem {
             2 => &[2],
             _ => &[0, 1, 2],
         };
-        let mode_count = |components: usize| {
-            let is_vector = components == self.dimension();
-            components + if is_vector { axes.len() } else { 0 }
+        let mode_count = |field: &FieldData| {
+            let is_vector = field.components == self.dimension() && field.element.is_nodal();
+            field.components + if is_vector { axes.len() } else { 0 }
         };
-        let modes_per_part: usize = self.fields.iter().map(|f| mode_count(f.components)).sum();
+        let modes_per_part: usize = self.fields.iter().map(mode_count).sum();
         let positions: Vec<Point> = (0..Element::Quadratic.node_count(&self.mesh))
             .map(|node| Element::Quadratic.node_position(&self.mesh, node))
             .collect();
@@ -37,17 +38,36 @@ impl Problem {
         let mut parts = Vec::with_capacity(count);
         bisect(&mut nodes, &positions, count, &mut parts);
 
+        let vertices = self.mesh.vertices();
         let mut aggregates = Vec::new();
         for part in parts {
             let center: Point = std::array::from_fn(|axis| {
                 part.iter().map(|&n| positions[n][axis]).sum::<f64>() / part.len() as f64
             });
             for field in &self.fields {
-                assert!(field.element.is_nodal());
                 let mut aggregate = Aggregate {
                     dofs: Vec::new(),
-                    modes: vec![Vec::new(); mode_count(field.components)],
+                    modes: vec![Vec::new(); mode_count(field)],
                 };
+                if field.element == Element::Edge {
+                    // Constant vectors, integrated along each edge.
+                    let edges = part.iter().filter_map(|n| n.checked_sub(vertices.len()));
+                    for edge in edges {
+                        let dof = field.offset + edge;
+                        if fixed[dof] {
+                            continue;
+                        }
+                        aggregate.dofs.push(dof);
+                        let [a, b] = self.mesh.edges()[edge].map(|v| vertices[v]);
+                        for (axis, mode) in aggregate.modes.iter_mut().enumerate() {
+                            mode.push((b[axis] - a[axis]) / scale[dof]);
+                        }
+                    }
+                }
+                if !field.element.is_nodal() {
+                    aggregates.push(aggregate);
+                    continue;
+                }
                 let own = field.element.node_count(&self.mesh);
                 let nodes = part.iter().filter(|&&n| n < own);
                 let copies = |place: usize| {
@@ -87,6 +107,27 @@ impl Problem {
             }
         }
         aggregates
+    }
+
+    /// Divides all unknowns into compact parts with roughly `size` ones each.
+    pub(crate) fn compact_parts(&self, size: usize) -> Vec<Vec<usize>> {
+        let mut positions = Vec::new();
+        let mut unknowns = Vec::new();
+        for field in &self.fields {
+            for node in 0..self.node_count(field) {
+                positions.push(self.node_position(field, node));
+                let first = field.offset + node * field.stride;
+                unknowns.push(first..first + field.stride);
+            }
+        }
+        let count = self.dof_count().div_ceil(size);
+        let mut nodes: Vec<usize> = (0..positions.len()).collect();
+        let mut parts = Vec::with_capacity(count);
+        bisect(&mut nodes, &positions, count, &mut parts);
+        parts
+            .iter()
+            .map(|part| part.iter().flat_map(|&n| unknowns[n].clone()).collect())
+            .collect()
     }
 }
 

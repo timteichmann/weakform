@@ -1,4 +1,4 @@
-use crate::{CsrMatrix, Ilu0, Preconditioner, dot, norm};
+use crate::{CsrMatrix, Preconditioner, dot, norm};
 
 /// A group of unknowns and the smooth error shapes to be removed on it.
 pub struct Aggregate {
@@ -7,14 +7,14 @@ pub struct Aggregate {
     pub modes: Vec<Vec<f64>>,
 }
 
-/// Combines an incomplete factorization with an exact solution on a coarse space.
+/// Combines a preconditioner with an exact solution on a coarse space.
 ///
-/// Incomplete factorizations remove local errors quickly but hardly affect
+/// Most preconditioners remove local errors quickly but hardly affect
 /// smooth ones that span the whole domain. Those are nearly combinations of the
 /// modes of the aggregates, for which the system is solved directly.
 pub struct TwoLevel<'a> {
     matrix: &'a CsrMatrix,
-    smoother: Ilu0,
+    smoother: Box<dyn Preconditioner>,
     aggregates: Vec<Aggregate>,
     /// Index of the first mode of each aggregate.
     offsets: Vec<usize>,
@@ -23,7 +23,11 @@ pub struct TwoLevel<'a> {
 
 impl<'a> TwoLevel<'a> {
     /// Every unknown may be part of at most one aggregate.
-    pub fn new(matrix: &'a CsrMatrix, smoother: Ilu0, mut aggregates: Vec<Aggregate>) -> Self {
+    pub fn new(
+        matrix: &'a CsrMatrix,
+        smoother: Box<dyn Preconditioner>,
+        mut aggregates: Vec<Aggregate>,
+    ) -> Self {
         let mut offsets = Vec::with_capacity(aggregates.len());
         let mut size = 0;
         // Aggregate and position within it of each unknown.

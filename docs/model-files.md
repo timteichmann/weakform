@@ -387,7 +387,7 @@ Without `[study]`, or without `end`, the stationary state is computed.
 | `tolerance` | Error per step relative to the largest value of each unknown, 1e-3 |
 | `first_step`, `largest_step` | Limits of the time step, `end`/10000 and `end`/10 |
 | `iterations` | Largest number of Newton iterations, 25 |
-| `linear_solver` | `automatic`, `direct` or `iterative` |
+| `linear_solver` | `automatic`, `direct` or `iterative`, which needs less memory for large volumes |
 | `modes` | Number of natural frequencies of a solid to compute instead |
 | `near_frequency` | Finds those closest to this frequency instead of the lowest |
 | `frequency` | Everything oscillates with this frequency |
