@@ -118,7 +118,7 @@ impl Problem {
     pub fn evolution(&self, state: State, options: &TransientOptions) -> Evolution {
         assert!(options.first_step > 0.0);
         Evolution {
-            largest: self.field_sizes(&state.values),
+            largest: self.largest_sizes(&state),
             start: state.time,
             previous: vec![state],
             step: options.first_step,
@@ -345,6 +345,23 @@ impl Problem {
             field: String::new(),
             residual: f64::INFINITY,
         }))
+    }
+
+    /// The sizes to which errors are relative at the start.
+    fn largest_sizes(&self, state: &State) -> Vec<f64> {
+        let sizes = self.field_sizes(&state.values).into_iter();
+        sizes
+            .zip(&self.fields)
+            .map(|(size, field)| {
+                // The values of edges are integrals along them.
+                let length = if field.element.is_edge() {
+                    self.mean_cell_length()
+                } else {
+                    1.0
+                };
+                size.max(field.typical_size * length)
+            })
+            .collect()
     }
 
     /// Root mean square of the values of each field.

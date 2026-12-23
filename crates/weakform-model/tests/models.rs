@@ -2516,6 +2516,125 @@ fn refinement_resolves_a_sharp_corner() {
 }
 
 #[test]
+fn glass_reflects_a_part_of_a_pulse() {
+    // The pulse passes 1 m of air and 1 m of glass at half the speed.
+    let model = |end: f64| {
+        format!(
+            "
+            [geometry]
+            interval = 0, 2
+            [domains]
+            air = 0, 1
+            glass = 1, 2
+            [mesh]
+            divisions = 60
+            [material.air]
+            domains = air
+            [material.glass]
+            domains = glass
+            relative_permittivity = 4
+            [waves]
+            [waves.x_min]
+            open
+            incoming = exp(-((t - 1.5e-9)/0.5e-9)^2)
+            [waves.x_max]
+            open
+            [study]
+            end = {end}
+            tolerance = 1e-4
+            [results]
+            front = at(0.5): Ey
+            back = at(1.5): Ey
+            flux = at(0.5): Sx
+            energy = integral: wave_energy
+            "
+        )
+    };
+    let light = 299_792_458.0;
+    let impedance = 376.730_313;
+    let results = solve(&model(1.5e-9 + 0.5 / light));
+    check(&results, "front", 1.0, 5e-3);
+    check(&results, "flux", 1.0 / impedance, 0.01);
+    let results = solve(&model(1.5e-9 + 1.5 / light));
+    check(&results, "front", -1.0 / 3.0, 0.01);
+    check(&results, "flux", -1.0 / 9.0 / impedance, 0.02);
+    let results = solve(&model(1.5e-9 + 2.0 / light));
+    check(&results, "back", 2.0 / 3.0, 0.01);
+    // Everything leaves.
+    let results = solve(&model(1.5e-8));
+    assert!(results[3].1 < 1e-18, "{}", results[3].1);
+}
+
+#[test]
+fn pulses_cross_a_plane_at_an_angle() {
+    let wave = "g(t - (0.8*x + 0.6*y)/299792458)";
+    let results = solve(&format!(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 8, 8
+        [functions]
+        g(t) = exp(-((t - 3e-9)/1e-9)^2)
+        [waves]
+        polarization = in_plane
+        [waves.all]
+        boundaries = x_min, x_max, y_min, y_max
+        open
+        direction = 0.8, 0.6
+        incoming = -0.6*{wave}, 0.8*{wave}
+        [study]
+        end = 4e-9
+        tolerance = 1e-3
+        [results]
+        error = integral: (Ex + 0.6*{wave})^2 + (Ey - 0.8*{wave})^2
+        magnetic_error = integral: (376.730313*Hz - {wave})^2
+        size = integral: {wave}^2
+        "
+    ));
+    for error in [results[0].1, results[1].1] {
+        assert!((error / results[2].1).sqrt() < 0.03, "{results:?}");
+    }
+}
+
+#[test]
+fn pulses_heat_a_cavity() {
+    // After the source, the field energy that is lost becomes heat.
+    let results = solve(
+        "
+        [geometry]
+        box = 0, 0, 0, 1, 0.8, 0.5
+        [mesh]
+        divisions = 3, 2, 1
+        [material.air]
+        electrical_conductivity = 5e-4
+        density = 1
+        heat_capacity = 1
+        conductivity = 1
+        [waves]
+        [waves.walls]
+        boundaries = x_min, x_max, y_min, y_max, z_min, z_max
+        conductor
+        [waves.source]
+        domains = domain_1
+        current_density = 0, 0, exp(-((t - 2e-9)/0.6e-9)^2)*sin(pi*x)*sin(pi*y/0.8)
+        [heat]
+        [global.work]
+        [global.work.source]
+        domains = domain_1
+        integral = -Ez*exp(-((t - 2e-9)/0.6e-9)^2)*sin(pi*x)*sin(pi*y/0.8)
+        [study]
+        end = 1e-8
+        tolerance = 5e-4
+        [results]
+        balance = integral: wave_energy + T
+        work = average: work
+        ",
+    );
+    check(&results, "balance", results[1].1, 0.02);
+}
+
+#[test]
 fn the_mesh_follows_a_pulse() {
     // The source belongs to a pulse of 1 K with a width of 0.05 that moves along x.
     let model = |refinement: &str| {
@@ -2561,6 +2680,32 @@ fn the_mesh_follows_a_pulse() {
     assert!(value("behind").abs() < 1e-3);
     let error = (value("error") / value("size")).sqrt();
     assert!(error < 0.01, "{error}");
+
+    // A field that is still tiny needs no fine mesh if its typical size is known.
+    let start = |typical: &str| {
+        let text = "
+            [geometry]
+            interval = 0, 1
+            [mesh]
+            divisions = 10
+            [heat]
+            source = 1e-6*exp(-((x - 0.5)/0.01)^2)
+            [material.a]
+            conductivity = 1
+            density = 1
+            heat_capacity = 1
+            [study]
+            end = 0.01
+            [refinement]
+            steps = 8
+            tolerance = 0.02";
+        let text = text.replace("[heat]", &format!("[heat]\n{typical}"));
+        let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        simulation.run(None, |_| ()).unwrap();
+        simulation.problem().mesh().cell_count()
+    };
+    assert_eq!(start("typical_size = 1"), 10);
+    assert!(start("") > 20);
 
     let missing = model("[refinement]\nsteps = 6");
     let error = Simulation::new(&missing, Path::new(""), &[]).err().unwrap();

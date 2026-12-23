@@ -22,6 +22,7 @@ mod physics;
 mod plate;
 mod plot;
 mod porous;
+mod pulses;
 mod radiation;
 mod refinement;
 mod remeshing;

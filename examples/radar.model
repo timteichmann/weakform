@@ -1,0 +1,78 @@
+# A short radio pulse comes from the left. It hits a metal pipe and a block of wet
+# wood, and echoes return. The mesh is fine only where the wave is.
+
+[parameters]
+light = 299792458
+arrival = 1.2e-9
+duration = 0.4e-9
+
+[functions]
+pulse(t) = -sqrt(2)*(t - arrival)/duration*exp(0.5 - ((t - arrival)/duration)^2)
+
+[geometry]
+
+[sketch]
+a = point 0, 0
+b = point 2, 0
+c = point 2, 1
+d = point 0, 1
+e = point 1, 0.1
+f = point 1.4, 0.1
+g = point 1.4, 0.4
+h = point 1, 0.4
+lower = line a, b
+right = line b, c
+upper = line c, d
+left = line d, a
+pipe = circle 0.8, 0.7, 0.1
+edge = line e, f, g, h, e
+air = domain lower, right, upper, left; pipe; edge
+wood = domain edge
+
+[mesh]
+size = 0.1
+
+[material.air]
+domains = air
+
+[material.wood]
+domains = wood
+relative_permittivity = 6
+electrical_conductivity = 0.02
+
+[waves]
+typical_size = 1
+
+[waves.left]
+open
+incoming = pulse(t)
+
+[waves.right]
+open
+
+# The other edges are planes of symmetry with regard to the electric field.
+
+[waves.pipe]
+conductor
+
+[study]
+end = 6e-9
+tolerance = 2e-3
+
+[refinement]
+steps = 8
+tolerance = 0.1
+
+[results]
+echo = average(left): Ez - pulse(t)
+behind = average(right): Ez
+energy = integral: wave_energy
+heating = integral: wave_heating
+
+[output]
+table = radar.csv
+
+[plot.radar]
+title = Electric field
+color = Ez
+mesh

@@ -24,6 +24,7 @@ use crate::phases::{add_phases, create_phases};
 use crate::plate::{add_plate, create_plate};
 use crate::plot::extent;
 use crate::porous::{add_porous, biot_coefficient, create_porous};
+use crate::pulses::{add_pulses, create_pulses};
 use crate::radiation::add_surface_radiation;
 use crate::setup::{Check, MainField, Setup, Target, components, magnitude};
 use crate::species::{Drift, add_species, create_species};
@@ -207,7 +208,11 @@ pub(crate) fn add_physics(
     let plate = create_plate(setup)?;
     let electric = create_electric(setup)?;
     let magnetic = create_magnetic(setup, study)?;
-    let mut waves = create_waves(setup, study)?;
+    let pulses = create_pulses(setup, study)?;
+    let mut waves = match pulses {
+        Some(_) => None,
+        None => create_waves(setup, study)?,
+    };
     let flow = create_flow(setup, study)?;
     let moving = create_moving_mesh(setup)?;
     let gas = create_gas(setup, heat.is_some())?;
@@ -242,7 +247,7 @@ pub(crate) fn add_physics(
             return Err(ModelError::general(message));
         }
     }
-    let has_others = magnetic.is_some() || waves.is_some() || gas.is_some();
+    let has_others = magnetic.is_some() || waves.is_some() || pulses.is_some() || gas.is_some();
     if setup.unknowns.is_empty() && !has_others {
         let message = "the model needs at least one of the sections [heat], [solid], \
                        [sound], [electric], [magnetic], [waves], [flow], [porous], \
@@ -324,6 +329,9 @@ pub(crate) fn add_physics(
     }
     if let Some(waves) = &mut waves {
         heating.extend(add_waves(setup, waves)?);
+    }
+    if let Some(pulses) = &pulses {
+        heating.extend(add_pulses(setup, pulses, &mut initial)?);
     }
     let mut fluids = Fluids::default();
     if let Some(flow) = &flow {
@@ -602,7 +610,7 @@ pub(crate) fn read_element(section: &Section, default: Element) -> Result<Elemen
 }
 
 /// Fields whose errors only matter as far as they affect others.
-const AUXILIARY: [&str; 2] = ["mesh_displacement", "phase_potential"];
+const AUXILIARY: [&str; 3] = ["mesh_displacement", "phase_potential", "vector_potential"];
 
 pub(crate) fn create_field<'a>(
     setup: &mut Setup<'a>,
@@ -615,6 +623,20 @@ pub(crate) fn create_field<'a>(
     let field = setup.problem.add_field(name, components, element);
     if domains.len() < setup.all_domains().len() {
         setup.problem.restrict(field, &domains);
+    }
+    // The densities of a gas are never small, and other fields of a physics have
+    // different units.
+    if name != "conserved"
+        && element != Element::Uniform
+        && !AUXILIARY.contains(&name)
+        && setup
+            .main_fields
+            .last()
+            .is_none_or(|last| last.physics != section.name() || name.ends_with("_im"))
+        && let Some(entry) = section.get("typical_size")
+    {
+        let size = entry.positive(&setup.given)?;
+        setup.problem.set_typical_size(field, size);
     }
     if name.ends_with("_im")
         && let Some(real) = setup.main_fields.last_mut()

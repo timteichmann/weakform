@@ -144,6 +144,8 @@ pub(crate) struct FieldData {
     pub domains: Option<Vec<DomainId>>,
     /// Whether rates may jump, so that they are taken from the last step alone.
     pub is_sudden: bool,
+    /// Smaller values count as almost zero.
+    pub typical_size: f64,
     /// Boundaries across which the field may jump.
     pub gaps: Vec<BoundaryId>,
     /// Nodes in addition to those of the mesh, one on each further side of a gap,
@@ -284,6 +286,7 @@ impl Problem {
             stride,
             domains: None,
             is_sudden: false,
+            typical_size: 0.0,
             gaps: Vec::new(),
             copies: Vec::new(),
             moved: HashMap::new(),
@@ -680,6 +683,29 @@ impl Problem {
 
     pub(crate) fn data(&self, field: Field) -> &FieldData {
         &self.fields[field.id.0]
+    }
+
+    /// Sets a size of values to which errors are relative as long as the field is smaller.
+    ///
+    /// Without it, a field that only begins to develop needs a high accuracy.
+    pub fn set_typical_size(&mut self, field: Field, size: f64) {
+        self.fields[field.id.0].typical_size = size;
+    }
+
+    /// A length that is typical of the whole mesh.
+    pub(crate) fn mesh_length(&self) -> f64 {
+        self.mesh_volume().powf(1.0 / self.dimension() as f64)
+    }
+
+    /// A length that is typical of the cells.
+    pub(crate) fn mean_cell_length(&self) -> f64 {
+        let count = self.mesh.cell_count() as f64;
+        (self.mesh_volume() / count).powf(1.0 / self.dimension() as f64)
+    }
+
+    fn mesh_volume(&self) -> f64 {
+        let cells = 0..self.mesh.cell_count();
+        cells.map(|cell| self.mesh.cell_measure(cell)).sum()
     }
 
     /// The range of degrees of freedom that belong to a field.

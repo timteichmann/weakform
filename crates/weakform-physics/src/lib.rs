@@ -71,4 +71,4 @@ pub use sound::{add_sound, add_sound_absorption, add_sound_contact, add_sound_so
 pub use species::{FARADAY, GAS_CONSTANT, diffusive_flux, migration_flux};
 pub use turbulence::Turbulence;
 pub use view::{Absorption, Image, Patch, absorption, balance_views, filled_views, view_areas};
-pub use waves::{Complex, Wave, absorbing_factors};
+pub use waves::{Complex, Pulse, Wave, absorbing_factors};

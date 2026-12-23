@@ -246,7 +246,7 @@ error is above the `tolerance`, which is needed then, are repeated on a better m
 `steps` limits how fine the cells become, `cells` is 50000 by default, and `fraction` has
 no effect. Errors are relative to the largest size of a field so far. A field that only
 begins to develop, such as the velocity of a fluid at rest, may demand many cells for
-this reason; `physics` can leave it out. The files of an `interval` have different
+this reason; its `typical_size` prevents this. The files of an `interval` have different
 meshes. This is not possible for magnetic fields in three-dimensional space.
 
 ## Materials
@@ -286,6 +286,11 @@ A section such as `[heat]` switches a physics on, everywhere or in the domains
 listed in `domains`. `initial` sets its initial values, and `order = 1` selects
 linear instead of quadratic elements for heat, solids, electric and planar
 magnetic fields.
+
+Accuracy in time and that of `[refinement]` are relative to the size of a field. While it
+is still almost zero, as in a fluid at rest or before a pulse arrives, this would demand
+tiny steps and cells. `typical_size` in the section of a physics, such as 1 m/s for
+`[flow]`, is a size that a field will reach, and errors are relative to it until then.
 
 Conditions follow in sections below it. `[heat.NAME]` applies to the boundary or
 domain with that name. Any other name can be used together with an entry
@@ -530,7 +535,7 @@ accuracy.
 
 ### Electromagnetic waves
 
-`[waves]` describes microwaves, radio waves and light of a single `frequency`. This
+`[waves]` describes microwaves, radio waves and light, usually of a single `frequency`. This
 is that of `[study]`, or an entry in `[waves]` if everything else is steady or
 changes slowly, as in microwave heating. A study with `modes` and `near_frequency`
 finds the resonances of cavities without losses, and the cut-off frequencies of
@@ -568,6 +573,14 @@ wavelength of thickness and five cells across are sufficient.
 In a waveguide the impedance differs from that of the material. If the electric
 field is perpendicular to the waveguide, it is `377/sqrt(1 - (fc/f)^2)` in air,
 where `fc` is the cut-off frequency.
+
+In a study with an `end` and without a `frequency`, the waves have any shape in time,
+such as the pulses of a radar. `incoming`, `electric_field` and `current_density` are
+then formulas with `t`. All names have their values at the moment, and `wave_energy` is
+the energy per volume. `absorbing`, `metal`, `phase` and `loss_tangent` belong to a single
+frequency and are not available. Materials must not change with time. An `initial`
+electric field is possible if it has one component. Steps in time dampen the waves
+slightly, which a smaller `tolerance` of the study reduces.
 
 ### Sound
 

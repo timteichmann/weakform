@@ -1,12 +1,15 @@
-//! Electromagnetic waves of a single frequency.
+//! Electromagnetic waves.
 //!
-//! All quantities are complex amplitudes that stand for the real part of their
-//! product with `exp(i ω t)`.
+//! For those of a single frequency, all quantities are complex amplitudes that stand for
+//! the real part of their product with `exp(i ω t)`.
 
 use std::ops::Mul;
 
 use weakform_fem::{Coordinates, Field, Problem, Region, imaginary_unit};
 use weakform_symbolic::{Expr, Part, Slot, Symbol, sum};
+
+/// In a vacuum, in meters per second.
+const SPEED_OF_LIGHT: f64 = 299_792_458.0;
 
 /// A complex number whose parts are formulas.
 #[derive(Clone, Debug)]
@@ -113,27 +116,178 @@ fn tangential(vector: &[Expr]) -> Vec<Expr> {
     parts.map(|(i, v)| v - &outward * Expr::normal(i)).collect()
 }
 
+/// The tangential electric field of a wave that enters through a boundary, plus its
+/// tangential magnetic field in the same units.
+fn entering(field: &[Expr], direction: Option<&[Expr]>) -> Vec<Expr> {
+    let along = tangential(field);
+    let Some(direction) = direction else {
+        return along.iter().map(|value| 2.0 * value).collect();
+    };
+    let axes = direction.iter().enumerate();
+    let inward = -sum(axes.map(|(i, d)| d * Expr::normal(i)));
+    let mut result: Vec<Expr> = along.iter().map(|value| value * (1.0 + &inward)).collect();
+    if field.len() > 1 {
+        // The magnetic field has a part from the field across the boundary.
+        let axes = field.iter().enumerate();
+        let outward = sum(axes.map(|(i, value)| value * Expr::normal(i)));
+        for (value, d) in result.iter_mut().zip(tangential(direction)) {
+            *value = &*value + &outward * d;
+        }
+    }
+    result
+}
+
+/// The flux of energy for each axis of the problem from the components of the
+/// electric and of the magnetic field.
+fn energy_flux(problem: &Problem, electric: &[Expr], magnetic: &[Expr]) -> Vec<Expr> {
+    let orientation = match problem.coordinates() {
+        Coordinates::Cartesian => 1.0,
+        Coordinates::Axisymmetric => -1.0,
+    };
+    let spread = |axes: &[usize], values: &[Expr]| {
+        let mut result: [Expr; 3] = [0.0, 0.0, 0.0].map(Expr::constant);
+        for (&axis, value) in axes.iter().zip(values) {
+            result[axis] = value.clone();
+        }
+        result
+    };
+    let count = electric.len();
+    let e = spread(electric_axes(problem.dimension(), count), electric);
+    let h = spread(curl_axes(problem.dimension(), count), magnetic);
+    (0..problem.dimension())
+        .map(|axis| {
+            let (j, k) = ((axis + 1) % 3, (axis + 2) % 3);
+            orientation * (&e[j] * &h[k] - &e[k] * &h[j])
+        })
+        .collect()
+}
+
+/// Which of three axes the components of the electric field have.
+///
+/// Axisymmetric problems have the axes `r`, `z` and the angle.
+fn electric_axes(dimension: usize, components: usize) -> &'static [usize] {
+    match (dimension, components) {
+        (1, _) => &[1],
+        (2, 1) => &[2],
+        (2, _) => &[0, 1],
+        _ => &[0, 1, 2],
+    }
+}
+
+/// Which of three axes the components of the magnetic field have.
+fn curl_axes(dimension: usize, components: usize) -> &'static [usize] {
+    match (dimension, components) {
+        (1, _) => &[2],
+        (2, 1) => &[0, 1],
+        (2, _) => &[2],
+        _ => &[0, 1, 2],
+    }
+}
+
+/// Electromagnetic waves of any shape in time.
+///
+/// The magnetic flux density is the curl of a vector potential, whose rate of change
+/// is the negative electric field. The potential is multiplied by the speed of light in
+/// a vacuum, so both fields have values of a similar size. Both have the same components, as those of
+/// a [`Wave`].
+#[derive(Clone, Copy, Debug)]
+pub struct Pulse {
+    pub field: Field,
+    pub potential: Field,
+}
+
+impl Pulse {
+    fn components(&self) -> Vec<Expr> {
+        let components = 0..self.field.components();
+        components.map(|i| self.field.value(i)).collect()
+    }
+
+    /// Adds Maxwell's equations.
+    pub fn add_propagation(
+        &self,
+        problem: &mut Problem,
+        region: Region,
+        permeability: &Expr,
+        permittivity: &Expr,
+        conductivity: &Expr,
+    ) {
+        let strengths = self.magnetic_field(problem, permeability);
+        for (combination, strength) in curl(problem, self.field).iter().zip(&strengths) {
+            for (test, factor) in combination {
+                problem.add_term(region, *test, -(factor * strength));
+            }
+        }
+        for i in 0..self.field.components() {
+            let current = permittivity * self.field.rate(i) + conductivity * self.field.value(i);
+            problem.add_term(region, self.field.value_slot(i), current);
+            let rate = self.potential.rate(i) + SPEED_OF_LIGHT * self.field.value(i);
+            // In the units of the other equation.
+            problem.add_term(region, self.potential.value_slot(i), permittivity * rate);
+        }
+    }
+
+    /// Adds a current density in a volume, or a current per width on a surface.
+    pub fn add_current(&self, problem: &mut Problem, region: Region, density: &[Expr]) {
+        for (i, density) in density.iter().enumerate() {
+            problem.add_term(region, self.field.value_slot(i), density.clone());
+        }
+    }
+
+    /// Adds a boundary like [`Wave::add_admittance`].
+    pub fn add_admittance(&self, problem: &mut Problem, region: Region, admittance: &Expr) {
+        for (i, value) in tangential(&self.components()).into_iter().enumerate() {
+            problem.add_term(region, self.field.value_slot(i), admittance * value);
+        }
+    }
+
+    /// Adds a wave that enters like [`Wave::add_incoming`].
+    pub fn add_incoming(
+        &self,
+        problem: &mut Problem,
+        region: Region,
+        admittance: &Expr,
+        field: &[Expr],
+        direction: Option<&[Expr]>,
+    ) {
+        for (i, value) in entering(field, direction).into_iter().enumerate() {
+            problem.add_term(region, self.field.value_slot(i), -(admittance * value));
+        }
+    }
+
+    /// The magnetic field strength for each axis of the curl.
+    pub fn magnetic_field(&self, problem: &Problem, permeability: &Expr) -> Vec<Expr> {
+        let curl = curl(problem, self.potential);
+        let strengths = curl
+            .iter()
+            .map(|c| evaluate(c, |slot| slot) / (SPEED_OF_LIGHT * permeability));
+        strengths.collect()
+    }
+
+    /// The flux of energy for each axis of the problem.
+    pub fn energy_flux(&self, problem: &Problem, permeability: &Expr) -> Vec<Expr> {
+        let magnetic = self.magnetic_field(problem, permeability);
+        energy_flux(problem, &self.components(), &magnetic)
+    }
+
+    /// The energy of both fields per volume.
+    pub fn energy(&self, problem: &Problem, permeability: &Expr, permittivity: &Expr) -> Expr {
+        let square = |values: Vec<Expr>| sum(values.into_iter().map(|value| value.pow(2.0)));
+        let magnetic = square(self.magnetic_field(problem, permeability));
+        0.5 * (permittivity * square(self.components()) + permeability * magnetic)
+    }
+}
+
 impl Wave {
     /// Which of three axes the components of the electric field have.
     ///
     /// Axisymmetric problems have the axes `r`, `z` and the angle.
     pub fn electric_axes(&self, problem: &Problem) -> &'static [usize] {
-        match (problem.dimension(), self.field.components()) {
-            (1, _) => &[1],
-            (2, 1) => &[2],
-            (2, _) => &[0, 1],
-            _ => &[0, 1, 2],
-        }
+        electric_axes(problem.dimension(), self.field.components())
     }
 
     /// Which of three axes the components of the magnetic field have.
     pub fn curl_axes(&self, problem: &Problem) -> &'static [usize] {
-        match (problem.dimension(), self.field.components()) {
-            (1, _) => &[2],
-            (2, 1) => &[0, 1],
-            (2, _) => &[2],
-            _ => &[0, 1, 2],
-        }
+        curl_axes(problem.dimension(), self.field.components())
     }
 
     /// Adds a complex term to the equation of the field.
@@ -239,24 +393,9 @@ impl Wave {
         field: &[Complex],
         direction: Option<&[Expr]>,
     ) {
-        let part = |pick: fn(&Complex) -> &Expr| -> Vec<Expr> {
+        let part = |pick: fn(&Complex) -> &Expr| {
             let parts: Vec<Expr> = field.iter().map(|value| pick(value).clone()).collect();
-            let along = tangential(&parts);
-            let Some(direction) = direction else {
-                return along.iter().map(|value| 2.0 * value).collect();
-            };
-            let axes = direction.iter().enumerate();
-            let inward = -sum(axes.map(|(i, d)| d * Expr::normal(i)));
-            let mut result: Vec<Expr> = along.iter().map(|value| value * (1.0 + &inward)).collect();
-            if parts.len() > 1 {
-                // The magnetic field has a part from the field across the boundary.
-                let axes = parts.iter().enumerate();
-                let outward = sum(axes.map(|(i, value)| value * Expr::normal(i)));
-                for (value, d) in result.iter_mut().zip(tangential(direction)) {
-                    *value = &*value + &outward * d;
-                }
-            }
-            result
+            entering(&parts, direction)
         };
         let (real, imaginary) = (part(|c| &c.real), part(|c| &c.imaginary));
         let factor = &Complex::new(0.0, -self.angular_frequency) * admittance;
@@ -309,26 +448,11 @@ impl Wave {
             None => vec![(self.field, 1.0)],
             Some(other) => vec![(self.field, 0.5), (other, 0.5)],
         };
-        let orientation = match problem.coordinates() {
-            Coordinates::Cartesian => 1.0,
-            Coordinates::Axisymmetric => -1.0,
-        };
-        let spread = |axes: &[usize], values: &[Expr]| {
-            let mut result: [Expr; 3] = [0.0, 0.0, 0.0].map(Expr::constant);
-            for (&axis, value) in axes.iter().zip(values) {
-                result[axis] = value.clone();
-            }
-            result
-        };
         let mut result = vec![Expr::constant(0.0); problem.dimension()];
         for ((field, weight), h) in pairs.into_iter().zip(&magnetic) {
             let e: Vec<Expr> = (0..field.components()).map(|i| field.value(i)).collect();
-            let e = spread(self.electric_axes(problem), &e);
-            let h = spread(self.curl_axes(problem), h);
-            for (axis, value) in result.iter_mut().enumerate() {
-                let (j, k) = ((axis + 1) % 3, (axis + 2) % 3);
-                let product = &e[j] * &h[k] - &e[k] * &h[j];
-                *value = &*value + weight * orientation * product;
+            for (sum, value) in result.iter_mut().zip(energy_flux(problem, &e, h)) {
+                *sum = &*sum + weight * value;
             }
         }
         result

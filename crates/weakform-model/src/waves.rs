@@ -1,4 +1,5 @@
-//! The section `[waves]`: electromagnetic waves of a single frequency.
+//! The section `[waves]`: electromagnetic waves of a single frequency. See `pulses.rs`
+//! for others.
 
 use std::f64::consts::{PI, TAU};
 
@@ -52,39 +53,18 @@ pub(crate) fn create_waves<'a>(
         (None, StudyKind::Modes) => (None, false),
         (None, _) => {
             let message = "[waves] needs a \"frequency\", either here or in [study], or a study \
-                           of \"modes\"";
+                           of \"modes\" or with an \"end\"";
             return Err(ModelError::new(section.line, message));
         }
     };
-    let dimension = setup.problem.dimension();
-    let is_axisymmetric = !setup.axis.is_empty() || setup.axes()[0] == "r";
-    let in_plane = match section.get("polarization") {
-        Some(entry) if dimension != 2 => {
-            return Err(entry.error("is only possible in two dimensions"));
-        }
-        Some(entry) => match entry.value.as_str() {
-            "out_of_plane" => false,
-            "in_plane" => true,
-            _ => return Err(entry.error("must be \"out_of_plane\" or \"in_plane\"")),
-        },
-        None => false,
-    };
-    let is_vector = dimension == 3 || in_plane;
-    let element = read_element(section, Element::Quadratic)?;
-    let element = match element {
-        _ if !is_vector => element,
-        Element::Linear => Element::Edge,
-        _ => Element::QuadraticEdge,
-    };
-    let count = if is_vector { dimension } else { 1 };
+    let Shape {
+        element,
+        electric_axes,
+        magnetic_axes,
+    } = read_shape(setup, section)?;
+    let count = electric_axes.len();
+    let is_vector = count > 1;
     let active = create_field(setup, section, "electric_field", count, element)?;
-    let third = if is_axisymmetric { "phi" } else { "z" };
-    let (electric_axes, magnetic_axes) = match (dimension, is_vector) {
-        (1, _) => (vec!["y"], vec!["z"]),
-        (2, false) => (vec![third], setup.axes().to_vec()),
-        (2, true) => (setup.axes().to_vec(), vec![third]),
-        _ => (setup.axes().to_vec(), setup.axes().to_vec()),
-    };
     let mut imaginary = None;
     if is_separate {
         imaginary = Some(create_field(setup, section, "electric_field_im", count, element)?.field);
@@ -117,6 +97,49 @@ pub(crate) fn create_waves<'a>(
         magnetic_axes,
         layers: Vec::new(),
     }))
+}
+
+/// How the fields of waves are represented.
+pub(crate) struct Shape {
+    pub element: Element,
+    /// Names of the axes of both fields.
+    pub electric_axes: Vec<&'static str>,
+    pub magnetic_axes: Vec<&'static str>,
+}
+
+pub(crate) fn read_shape(setup: &Setup<'_>, section: &Section) -> Result<Shape, ModelError> {
+    let dimension = setup.problem.dimension();
+    let is_axisymmetric = !setup.axis.is_empty() || setup.axes()[0] == "r";
+    let in_plane = match section.get("polarization") {
+        Some(entry) if dimension != 2 => {
+            return Err(entry.error("is only possible in two dimensions"));
+        }
+        Some(entry) => match entry.value.as_str() {
+            "out_of_plane" => false,
+            "in_plane" => true,
+            _ => return Err(entry.error("must be \"out_of_plane\" or \"in_plane\"")),
+        },
+        None => false,
+    };
+    let is_vector = dimension == 3 || in_plane;
+    let element = read_element(section, Element::Quadratic)?;
+    let element = match element {
+        _ if !is_vector => element,
+        Element::Linear => Element::Edge,
+        _ => Element::QuadraticEdge,
+    };
+    let third = if is_axisymmetric { "phi" } else { "z" };
+    let (electric_axes, magnetic_axes) = match (dimension, is_vector) {
+        (1, _) => (vec!["y"], vec!["z"]),
+        (2, false) => (vec![third], setup.axes().to_vec()),
+        (2, true) => (setup.axes().to_vec(), vec![third]),
+        _ => (setup.axes().to_vec(), setup.axes().to_vec()),
+    };
+    Ok(Shape {
+        element,
+        electric_axes,
+        magnetic_axes,
+    })
 }
 
 /// Adds the waves and returns the heat they generate, if this can be used.
@@ -234,15 +257,19 @@ pub(crate) fn add_waves(
     Ok(heating)
 }
 
-struct Material {
-    permeability: Expr,
-    permittivity: Expr,
-    loss_tangent: Expr,
-    conductivity: Expr,
+pub(crate) struct Material {
+    pub permeability: Expr,
+    pub permittivity: Expr,
+    pub loss_tangent: Expr,
+    pub conductivity: Expr,
 }
 
 impl Material {
-    fn read(setup: &Setup<'_>, section: &Section, domain: DomainId) -> Result<Self, ModelError> {
+    pub fn read(
+        setup: &Setup<'_>,
+        section: &Section,
+        domain: DomainId,
+    ) -> Result<Self, ModelError> {
         let value = |name: &str, default: f64| -> Result<Expr, ModelError> {
             let value = setup.optional_property(domain, name)?;
             let value = value.unwrap_or_else(|| default.into());
@@ -264,7 +291,7 @@ impl Material {
         })
     }
 
-    fn loses_energy(&self) -> bool {
+    pub fn loses_energy(&self) -> bool {
         let zero = Some(0.0);
         let parts = [&self.loss_tangent, &self.conductivity];
         parts
@@ -273,7 +300,7 @@ impl Material {
     }
 
     /// The ratio of the tangential magnetic and electric field of a plane wave.
-    fn admittance(&self) -> Expr {
+    pub fn admittance(&self) -> Expr {
         (&self.permittivity / &self.permeability).sqrt()
     }
 }
@@ -502,6 +529,31 @@ fn prescribe_field(
     Ok(())
 }
 
+/// The unit vector along which a wave enters, if it is given.
+pub(crate) fn read_direction(
+    section: &Section,
+    is_incoming: bool,
+    names: &Names,
+    dimension: usize,
+) -> Result<Option<Vec<Expr>>, ModelError> {
+    Ok(match section.get("direction") {
+        Some(entry) if !is_incoming => {
+            return Err(entry.error("needs an \"incoming\" wave"));
+        }
+        Some(entry) => {
+            let values = entry.formulas(names, dimension)?;
+            let length = crate::setup::magnitude(&values);
+            Some(
+                values
+                    .iter()
+                    .map(|value| value / &length)
+                    .collect::<Vec<_>>(),
+            )
+        }
+        None => None,
+    })
+}
+
 /// Adds a boundary that waves pass, are absorbed by or enter through.
 fn add_open_boundary(
     setup: &mut Setup<'_>,
@@ -520,22 +572,7 @@ fn add_open_boundary(
         Some(entry) => Some(read_amplitudes(section, entry, &names, count)?),
         None => None,
     };
-    let direction = match section.get("direction") {
-        Some(entry) if incoming.is_none() => {
-            return Err(entry.error("needs an \"incoming\" wave"));
-        }
-        Some(entry) => {
-            let values = entry.formulas(&names, dimension)?;
-            let length = crate::setup::magnitude(&values);
-            Some(
-                values
-                    .iter()
-                    .map(|value| value / &length)
-                    .collect::<Vec<_>>(),
-            )
-        }
-        None => None,
-    };
+    let direction = read_direction(section, incoming.is_some(), &names, dimension)?;
     let ids = boundaries(entry, target)?.to_vec();
     for id in ids {
         setup.sides(section.line, id, &active.domains)?;

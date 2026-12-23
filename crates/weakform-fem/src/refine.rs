@@ -170,6 +170,13 @@ impl Problem {
         if !data.element.is_edge() && scale <= CONSTANT * values {
             squares.fill(0.0);
         }
+        if data.typical_size > 0.0 {
+            let is_gradient = data.element.is_edge()
+                || data.element.is_nodal() && measure == Measure::Derivatives;
+            let length = if is_gradient { self.mesh_length() } else { 1.0 };
+            let volume = self.integrate(state, Region::Volume, &1.0.into(), DEGREE)?;
+            scale = scale.max((data.typical_size / length).powi(2) * volume);
+        }
         Ok(ErrorEstimate { squares, scale })
     }
 
