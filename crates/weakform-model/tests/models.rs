@@ -2458,6 +2458,50 @@ fn linear_elements_capture_strong_shocks() {
 }
 
 #[test]
+fn a_ramp_turns_supersonic_flow_by_a_shock() {
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        a = point 0, 0
+        b = point 0.2, 0
+        c = point 1.2, tan(10*pi/180)
+        d = point 1.2, 1
+        e = point 0, 1
+        floor = line a, b
+        ramp = line b, c
+        outlet = line c, d
+        top = line d, e
+        inlet = line e, a
+        gas = domain floor, ramp, outlet, top, inlet
+        [mesh]
+        size = 0.1
+        [gas]
+        order = 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1.4, 2, 0, 1
+        [gas.inlet]
+        state = 1.4, 2, 0, 1
+        [gas.top]
+        state = 1.4, 2, 0, 1
+        [gas.outlet]
+        state = rho, vx, vy, p
+        [refinement]
+        steps = 5
+        [results]
+        pressure = at(1, 0.3): p
+        density = at(1, 0.3): rho
+        mach = at(1, 0.3): mach
+        ",
+    );
+    // For a shock at 39.31 degrees, which turns a flow at Mach 2 by 10 degrees.
+    check(&results, "pressure", 1.70658, 0.01);
+    check(&results, "density", 2.04180, 0.01);
+    check(&results, "mach", 1.64052, 0.01);
+}
+
+#[test]
 fn detonations_have_the_speed_of_chapman_and_jouguet() {
     let unburnt = |end: f64| {
         let results = solve(&format!(
