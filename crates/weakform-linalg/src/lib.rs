@@ -12,7 +12,7 @@ mod two_level;
 
 pub use csr::{CsrMatrix, RowBlock};
 pub use dense::thread_count;
-pub use direct::SparseLu;
+pub use direct::{Analysis, SparseLu};
 pub use gmres::{GmresOptions, GmresOutcome, gmres};
 pub use ilu::{Ilu0, ZeroPivot};
 pub use schwarz::Schwarz;

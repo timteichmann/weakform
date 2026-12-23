@@ -1,7 +1,7 @@
 //! Sparse direct solver.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use crate::dense::{Pivoting, factorize, thread_count};
@@ -14,8 +14,7 @@ use crate::{CsrMatrix, Preconditioner};
 /// that are still too small in the end are replaced and counted; use the
 /// factorization as a preconditioner to correct for that and for rounding errors.
 pub struct SparseLu {
-    /// Original index of each position of the elimination order.
-    order: Vec<usize>,
+    analysis: Analysis,
     fronts: Vec<Front>,
     replaced_pivots: usize,
 }
@@ -38,8 +37,18 @@ struct Front {
 /// First position, number of pivots, and later positions of a front.
 type FrontStructure = (usize, usize, Vec<u32>);
 
+/// How a matrix is best factorized, which only depends on where it has entries.
+///
+/// This takes a considerable part of the time, so it pays off to use it again for
+/// similar matrices.
+#[derive(Clone)]
+pub struct Analysis(Arc<Symbolic>);
+
 /// Structure of the elimination, independent of the values.
 struct Symbolic {
+    /// A number that differs between matrices with different entries.
+    fingerprint: u64,
+    /// Original index of each position of the elimination order.
     order: Vec<usize>,
     fronts: Vec<FrontStructure>,
     /// The front that uses the result of each front.
@@ -53,17 +62,49 @@ const MERGE_FRACTION: f64 = 0.15;
 /// Fronts with fewer pivots than this are merged more eagerly.
 const SMALL_FRONT: usize = 16;
 
+/// Unknowns without a usable diagonal entry, such as a pressure.
+fn weak_diagonal(matrix: &CsrMatrix) -> Vec<bool> {
+    let size = matrix.size();
+    let largest = (0..size)
+        .map(|row| matrix.get(row, row).abs())
+        .fold(0.0, f64::max);
+    (0..size)
+        .map(|row| matrix.get(row, row).abs() <= 1e-12 * largest)
+        .collect()
+}
+
+/// Combines the positions of all entries and the unknowns with a weak diagonal.
+fn fingerprint(matrix: &CsrMatrix, weak: &[bool]) -> u64 {
+    // The hash function of Fowler, Noll and Vo, for numbers instead of bytes.
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut include = |number: u64| hash = (hash ^ number).wrapping_mul(PRIME).rotate_left(23);
+    for (row, &weak) in weak.iter().enumerate() {
+        include(u64::from(weak) << 40 | matrix.row_range(row).len() as u64);
+    }
+    for &column in matrix.columns() {
+        include(u64::from(column));
+    }
+    hash
+}
+
+impl Analysis {
+    /// Analyzes a matrix, or returns `known` if it fits.
+    pub fn new(matrix: &CsrMatrix, known: Option<&Analysis>) -> Self {
+        let weak = weak_diagonal(matrix);
+        let fingerprint = fingerprint(matrix, &weak);
+        match known.filter(|known| known.0.fingerprint == fingerprint) {
+            Some(known) => known.clone(),
+            None => Analysis(Arc::new(Symbolic::new(matrix, &weak, fingerprint))),
+        }
+    }
+}
+
 impl Symbolic {
-    fn new(matrix: &CsrMatrix) -> Self {
+    fn new(matrix: &CsrMatrix, weak: &[bool], fingerprint: u64) -> Self {
         let size = matrix.size();
         let graph = Graph::new(matrix);
-        let largest = (0..size)
-            .map(|row| matrix.get(row, row).abs())
-            .fold(0.0, f64::max);
-        let weak: Vec<bool> = (0..size)
-            .map(|row| matrix.get(row, row).abs() <= 1e-12 * largest)
-            .collect();
-        let order = nested_dissection(&graph, &weak);
+        let order = nested_dissection(&graph, weak);
         let (order, parents) = postorder(&graph, order);
         let mut positions = vec![0u32; size];
         for (position, &vertex) in order.iter().enumerate() {
@@ -139,6 +180,7 @@ impl Symbolic {
             .map(|(_, _, rest)| rest.first().map(|&next| front_of[next as usize]))
             .collect();
         Symbolic {
+            fingerprint,
             order,
             fronts,
             parents,
@@ -220,9 +262,18 @@ impl SparseLu {
         Self::with_threads(matrix, thread_count())
     }
 
+    /// Factorizes a matrix that has been analyzed.
+    pub fn with_analysis(matrix: &CsrMatrix, analysis: &Analysis) -> Self {
+        Self::factorize(matrix, analysis, thread_count())
+    }
+
     /// Factorizes the matrix with a limited number of threads.
     pub fn with_threads(matrix: &CsrMatrix, threads: usize) -> Self {
-        let symbolic = Symbolic::new(matrix);
+        Self::factorize(matrix, &Analysis::new(matrix, None), threads)
+    }
+
+    fn factorize(matrix: &CsrMatrix, analysis: &Analysis, threads: usize) -> Self {
+        let symbolic = &*analysis.0;
         let size = matrix.size();
         let mut positions = vec![0u32; size];
         for (position, &vertex) in symbolic.order.iter().enumerate() {
@@ -392,7 +443,7 @@ impl SparseLu {
                 .map(|front| front.into_inner().expect("all threads have finished"))
                 .collect(),
             replaced_pivots: replaced.into_inner(),
-            order: symbolic.order,
+            analysis: analysis.clone(),
         }
     }
 
@@ -414,7 +465,7 @@ impl SparseLu {
 
 impl Preconditioner for SparseLu {
     fn apply(&self, x: &mut [f64]) {
-        let mut y: Vec<f64> = self.order.iter().map(|&i| x[i]).collect();
+        let mut y: Vec<f64> = self.analysis.0.order.iter().map(|&i| x[i]).collect();
         let mut work: Vec<f64> = Vec::new();
         for front in &self.fronts {
             let n = front.pivots;
@@ -451,7 +502,7 @@ impl Preconditioner for SparseLu {
                 y[position as usize] = *value;
             }
         }
-        for (value, &i) in y.iter().zip(&self.order) {
+        for (value, &i) in y.iter().zip(&self.analysis.0.order) {
             x[i] = *value;
         }
     }
@@ -630,7 +681,7 @@ pub(crate) mod tests {
             }
             let matrix = matrix(n * n * n, entries);
             let start = std::time::Instant::now();
-            let symbolic = Symbolic::new(&matrix);
+            let symbolic = Analysis::new(&matrix, None).0;
             let analysis = start.elapsed();
             let largest = symbolic.fronts.iter().map(|f| f.1 + f.2.len()).max();
             let start = std::time::Instant::now();

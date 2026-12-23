@@ -173,7 +173,12 @@ fn coupled_errors(setting: Setting, n: usize, element: Element) -> [f64; 4] {
         }
     }
     let mut state = problem.zero_state();
-    let report = problem.solve(&mut state, &SolveOptions::default()).unwrap();
+    // Fast convergence shows that the Jacobian is exact.
+    let options = SolveOptions {
+        reuse: false,
+        ..SolveOptions::default()
+    };
+    let report = problem.solve(&mut state, &options).unwrap();
     assert!(report.newton_iterations <= 7, "{report:?}");
     let [a, b] = errors(&problem, &state, t, &exact);
     let [c, d] = errors(&problem, &state, u, &exact);

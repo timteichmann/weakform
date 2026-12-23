@@ -1,5 +1,6 @@
 use weakform_linalg::{
-    CsrMatrix, GmresOptions, Ilu0, Preconditioner, Schwarz, SparseLu, TwoLevel, gmres, norm,
+    Analysis, CsrMatrix, GmresOptions, Ilu0, Preconditioner, Schwarz, SparseLu, TwoLevel, gmres,
+    norm,
 };
 
 use crate::assembly::{Kernel, Residual};
@@ -17,6 +18,12 @@ const PART_SIZE: usize = 5000;
 /// Smaller diagonal entries of gradients, relative to those of other functions on
 /// the same edge, are rounding errors.
 const ROUNDED_DIAGONAL: f64 = 1e-12;
+/// Largest ratio of two steps with the same factors, above which new ones are faster.
+const SLOW_CONVERGENCE: f64 = 0.4;
+/// Largest number of steps with the same factors.
+const LARGEST_REUSE: usize = 12;
+/// Largest relative change of the time step for which old factors may still be useful.
+const SIMILAR_RATES: f64 = 0.4;
 /// Smallest fraction of a Newton step that is taken.
 const SMALLEST_DAMPING: f64 = 1.0 / 64.0;
 
@@ -40,6 +47,9 @@ pub struct SolveOptions {
     pub max_iterations: usize,
     pub linear_solver: LinearSolver,
     pub linear: GmresOptions,
+    /// Takes further steps with the same Jacobian as long as they converge quickly,
+    /// which needs much less time than a new one.
+    pub reuse: bool,
 }
 
 impl Default for SolveOptions {
@@ -49,12 +59,14 @@ impl Default for SolveOptions {
             max_iterations: 25,
             linear_solver: LinearSolver::Automatic,
             linear: GmresOptions::default(),
+            reuse: true,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct SolveReport {
+    /// Steps with a new Jacobian.
     pub newton_iterations: usize,
     /// Sum over all Newton iterations.
     pub linear_iterations: usize,
@@ -67,6 +79,54 @@ pub(crate) struct System {
     residual_kernels: Vec<Kernel>,
     pub kernels: Vec<Kernel>,
     pub matrix: CsrMatrix,
+    /// Factors of an earlier Jacobian, which may still be close to the current one.
+    factors: Option<Factors>,
+    analysis: Option<Analysis>,
+}
+
+/// A factorized Jacobian with everything that belongs to it.
+struct Factors {
+    lu: SparseLu,
+    scale: Vec<f64>,
+    /// Unknowns that are prescribed or have no equation.
+    fixed: Vec<bool>,
+    /// Size of the terms that cancel in each equation.
+    cancelling: Vec<f64>,
+    /// Factors of the rates, which depend on the time step.
+    rates: Vec<f64>,
+}
+
+impl Factors {
+    fn is_similar(&self, rates: &RateFormula) -> bool {
+        let pairs = self.rates.iter().zip(&rates.factors);
+        pairs
+            .into_iter()
+            .all(|(old, new)| (new - old).abs() <= SIMILAR_RATES * old.abs())
+    }
+
+    /// The scaled step for a residual.
+    fn step(&self, residual: &Residual) -> Vec<f64> {
+        let mut step: Vec<f64> = (0..self.scale.len())
+            .map(|i| {
+                if self.fixed[i] {
+                    0.0
+                } else {
+                    -residual.values[i] * self.scale[i]
+                }
+            })
+            .collect();
+        self.lu.apply(&mut step);
+        step
+    }
+}
+
+/// How steps with old factors ended.
+enum Reuse {
+    Converged(SolveReport),
+    /// The state is closer to the solution than before.
+    Slow,
+    /// The state is the same as before.
+    Failed,
 }
 
 /// Expresses the rates of a time step as `factor * values + history`.
@@ -93,6 +153,8 @@ impl System {
             residual_kernels: problem.compile_kernels(false)?,
             matrix: problem.create_matrix(&kernels),
             kernels,
+            factors: None,
+            analysis: None,
         })
     }
 }
@@ -145,6 +207,17 @@ impl Problem {
         // so that the linearized equations spread the change over the volume.
         let mut target = state.clone();
         let mut fixed = self.apply_constraints(&mut target)?;
+        // Within a study in time, the last factors often lead to the solution.
+        if system.factors.as_ref().is_some_and(|f| f.is_similar(rates)) {
+            let start = state.clone();
+            state.values.clone_from(&target.values);
+            match self.reuse_factors(system, state, rates, options, None)? {
+                Reuse::Converged(report) => return Ok(report),
+                Reuse::Slow => {}
+                Reuse::Failed => *state = start,
+            }
+        }
+        system.factors = None;
         let target = target.values;
         let gap_to_target = |state: &State, fixed: &[bool]| -> Vec<f64> {
             (0..fixed.len())
@@ -249,12 +322,18 @@ impl Problem {
             let position = old.iter().zip(&scale).map(|(x, s)| (x / s).powi(2));
             let position = position.sum::<f64>().sqrt();
             let mut damping = 1.0;
-            let preconditioner = if is_direct {
-                Box::new(SparseLu::new(matrix))
-            } else {
-                self.divided_solver(matrix, &fixed, &scale)
+            let factors = is_direct.then(|| {
+                let analysis = Analysis::new(matrix, system.analysis.as_ref());
+                SparseLu::with_analysis(matrix, system.analysis.insert(analysis))
+            });
+            let divided;
+            let preconditioner: &dyn Preconditioner = match &factors {
+                Some(factors) => factors,
+                None => {
+                    divided = self.divided_solver(matrix, &fixed, &scale);
+                    &*divided
+                }
             };
-            let preconditioner = &*preconditioner;
             // Iterations also correct for rounding errors of the direct solver.
             let linear = if is_direct {
                 GmresOptions {
@@ -310,6 +389,74 @@ impl Problem {
                 }
             }
             gap = gap_to_target(state, &fixed);
+            if let Some(lu) = factors.filter(|_| options.reuse)
+                && gap.iter().all(|&gap| gap == 0.0)
+            {
+                system.factors = Some(Factors {
+                    lu,
+                    scale,
+                    fixed: fixed.clone(),
+                    cancelling: cancelling.clone(),
+                    rates: rates.factors.clone(),
+                });
+                match self.reuse_factors(system, state, rates, options, Some(current))? {
+                    Reuse::Converged(report) => {
+                        return Ok(SolveReport {
+                            newton_iterations: iteration + 1,
+                            linear_iterations,
+                            ..report
+                        });
+                    }
+                    Reuse::Slow => residual = self.residual(system, state, &rates.factors, &fixed),
+                    Reuse::Failed => {}
+                }
+            }
+        }
+        unreachable!("the iteration only ends by returning")
+    }
+
+    /// Improves a state with the factors of an earlier Jacobian as long as this
+    /// converges quickly. Prescribed values must be in place.
+    ///
+    /// `last` is the size of the step before with the same factors.
+    fn reuse_factors(
+        &self,
+        system: &System,
+        state: &mut State,
+        rates: &RateFormula,
+        options: &SolveOptions,
+        mut last: Option<f64>,
+    ) -> Result<Reuse, Error> {
+        let factors = system.factors.as_ref().expect("checked by the caller");
+        let mut peaks = vec![0.0; self.fields.len()];
+        let start = state.clone();
+        rates.update(self, state);
+        let mut residual = self.residual(system, state, &rates.factors, &factors.fixed);
+        for iteration in 0.. {
+            let (_, size) = self.worst_field(&residual, &factors.cancelling, &mut peaks);
+            if size <= options.tolerance {
+                return Ok(Reuse::Converged(SolveReport {
+                    newton_iterations: 0,
+                    linear_iterations: 0,
+                    residual: size,
+                }));
+            }
+            let step = factors.step(&residual);
+            let current = norm(&step);
+            let is_worse = !current.is_finite() || last.is_some_and(|last| current >= last);
+            if is_worse && iteration > 0 {
+                *state = start;
+                return Ok(Reuse::Failed);
+            }
+            let is_slow = last.is_some_and(|last| current > SLOW_CONVERGENCE * last);
+            if is_worse || is_slow || iteration == LARGEST_REUSE {
+                return Ok(Reuse::Slow);
+            }
+            last = Some(current);
+            let old = state.values.clone();
+            advance(state, &old, &step, &factors.scale, 1.0);
+            rates.update(self, state);
+            residual = self.residual(system, state, &rates.factors, &factors.fixed);
         }
         unreachable!("the iteration only ends by returning")
     }
