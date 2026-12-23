@@ -16,7 +16,7 @@ use weakform_symbolic::{LANES, Lanes, Part, Slot, Symbol};
 use crate::assembly::{Kernel, Shape};
 use crate::basis::Element;
 use crate::problem::Coordinates;
-use crate::{Problem, Region, State};
+use crate::{Error, Problem, Region, State};
 
 /// Number of volumes that a thread processes at a time.
 const PART: usize = 512;
@@ -45,7 +45,8 @@ pub(crate) struct ControlVolumes {
 }
 
 impl ControlVolumes {
-    /// The volumes of a domain. `fields` must be linear and exist there.
+    /// The volumes of a domain. `fields` must exist there and have values at vertices, or
+    /// a single one everywhere.
     pub fn new(problem: &Problem, domain: DomainId, fields: Vec<usize>) -> Self {
         let dimension = problem.dimension();
         let corners = dimension + 1;
@@ -72,7 +73,8 @@ impl ControlVolumes {
                 let position = mesh.vertices()[mesh.cell_vertices(cell)[corner]];
                 let key = volumes.fields.iter().map(|&index| {
                     let field = &problem.fields[index];
-                    let node = problem.node(field, cell, corner);
+                    let is_uniform = field.element == Element::Uniform;
+                    let node = problem.node(field, cell, if is_uniform { 0 } else { corner });
                     (field.offset + node * field.stride) as u32
                 });
                 let key: Vec<u32> = key.collect();
@@ -174,6 +176,8 @@ impl ControlVolumes {
 /// Where the value of a symbol comes from.
 enum Input {
     Coordinate(usize),
+    /// The distance from the axis, which is never zero.
+    Radius,
     Normal(usize),
     Offset(usize),
     CellSize,
@@ -231,18 +235,39 @@ impl Problem {
         std::f64::consts::TAU * (share * mean(near) + (1.0 - share) * mean(&all))
     }
 
-    /// The volumes for the terms of a kernel.
-    pub(crate) fn control_volumes(&self, domain: DomainId, slots: &[Slot]) -> ControlVolumes {
-        let mut fields: Vec<usize> = slots.iter().map(|slot| slot.field.0).collect();
-        fields.sort_unstable();
-        fields.dedup();
-        for &field in &fields {
-            assert!(
-                self.fields[field].element == Element::Linear,
-                "balances over control volumes need linear fields"
+    /// The volumes for balances of the fields in `tests`, which refer to those in `slots`.
+    pub(crate) fn control_volumes(
+        &self,
+        domain: DomainId,
+        tests: &[Slot],
+        slots: &[Slot],
+    ) -> Result<ControlVolumes, Error> {
+        let error = |slot: &Slot, message: &str| {
+            let name = &self.fields[slot.field.0].name;
+            Err(Error::InvalidSymbol(format!("\"{name}\" {message}")))
+        };
+        let element = |slot: &Slot| self.fields[slot.field.0].element;
+        if let Some(slot) = tests.iter().find(|slot| element(slot) != Element::Linear) {
+            return error(slot, "must be linear for balances over control volumes");
+        }
+        let has_values = |slot: &&Slot| {
+            let element = element(slot);
+            matches!(
+                element,
+                Element::Linear | Element::Quadratic | Element::Uniform
+            )
+        };
+        if let Some(slot) = slots.iter().find(|slot| !has_values(slot)) {
+            return error(
+                slot,
+                "has no values at vertices, which control volumes need",
             );
         }
-        ControlVolumes::new(self, domain, fields)
+        let used = tests.iter().chain(slots);
+        let mut fields: Vec<usize> = used.map(|slot| slot.field.0).collect();
+        fields.sort_unstable();
+        fields.dedup();
+        Ok(ControlVolumes::new(self, domain, fields))
     }
 
     /// Adds the balances of a kernel, like [`Problem::assemble`].
@@ -259,14 +284,19 @@ impl Problem {
             let place = volumes.fields.iter().position(|&f| f == slot.field.0);
             place.expect("volumes have all fields of the kernel")
         };
-        let mut gradients: Vec<((usize, usize), Vec<Point>)> = Vec::new();
+        let mut gradients: Vec<((usize, usize, bool), Vec<Point>)> = Vec::new();
         let mut input = |slot: Slot, is_other: bool| {
             let place = place_of(slot);
             let mut gradient = || {
-                let key = (place, slot.component);
+                let key = (place, slot.component, slot.part.is_rate());
                 let known = gradients.iter().position(|(other, _)| *other == key);
                 known.unwrap_or_else(|| {
-                    let values = volumes.gradients(place, slot.component, &state.values);
+                    let source = if slot.part.is_rate() {
+                        &state.rates
+                    } else {
+                        &state.values
+                    };
+                    let values = volumes.gradients(place, slot.component, source);
                     gradients.push((key, values));
                     gradients.len() - 1
                 })
@@ -274,14 +304,18 @@ impl Problem {
             match slot.part {
                 Part::Value => Input::Value(place, slot.component, false, is_other),
                 Part::Rate => Input::Value(place, slot.component, true, is_other),
-                Part::Derivative(axis) => Input::Slope(gradient(), axis, is_other),
-                Part::Ahead => Input::Ahead(gradient(), is_other),
-                Part::DerivativeRate(_) => unreachable!("checked with the kernel"),
+                Part::Derivative(axis) | Part::DerivativeRate(axis) => {
+                    Input::Slope(gradient(), axis, is_other)
+                }
+                Part::Ahead | Part::AheadRate => Input::Ahead(gradient(), is_other),
             }
         };
         let symbols = kernel.program.symbols().iter();
         let inputs: Vec<Input> = symbols
             .map(|symbol| match *symbol {
+                Symbol::Coordinate(0) if self.coordinates == Coordinates::Axisymmetric => {
+                    Input::Radius
+                }
                 Symbol::Coordinate(axis) => Input::Coordinate(axis),
                 Symbol::Normal(axis) => Input::Normal(axis),
                 Symbol::Offset(axis) => Input::Offset(axis),
@@ -335,7 +369,17 @@ impl Problem {
         let mut extrapolation = (matrix.is_some() && !kernel.ahead.is_empty()).then(|| {
             let trials = kernel.ahead.iter().map(|&(test, trial)| {
                 let place = place_of(trial.slot);
-                (test, (place, trial.slot.component), trial.neighbor)
+                let is_rate = trial.slot.part.is_rate();
+                Trial {
+                    test,
+                    field: (place, trial.slot.component),
+                    is_other: trial.neighbor,
+                    factor: if is_rate {
+                        rate_factors[trial.slot.field.0]
+                    } else {
+                        1.0
+                    },
+                }
             });
             Extrapolation {
                 volumes: volumes.clone(),
@@ -376,7 +420,7 @@ impl Problem {
                 }
             }
         }
-        extrapolation
+        extrapolation.filter(|extrapolation| !extrapolation.cancels())
     }
 }
 
@@ -388,27 +432,63 @@ pub(crate) struct Extrapolation {
     volumes: Arc<ControlVolumes>,
     /// Place of the field and component.
     tests: Vec<(usize, usize)>,
-    /// The test function, the place and component of the field, and its side.
-    trials: Vec<(usize, (usize, usize), bool)>,
+    trials: Vec<Trial>,
     /// For each face and trial function.
     values: Vec<f64>,
 }
 
+struct Trial {
+    test: usize,
+    /// Place and component of the field.
+    field: (usize, usize),
+    is_other: bool,
+    /// How much the quantity changes with the value of the field.
+    factor: f64,
+}
+
 impl Extrapolation {
+    /// Whether derivatives with respect to values and rates add up to nothing.
+    ///
+    /// This happens for the values at the beginning of a step.
+    fn cancels(&self) -> bool {
+        const ROUNDED: f64 = 1e-10;
+        let key = |trial: &Trial| (trial.test, trial.field, trial.is_other);
+        let mut sums: Vec<_> = self.trials.iter().map(key).collect();
+        sums.sort_unstable();
+        sums.dedup();
+        let place_of = |trial| sums.iter().position(|&sum| sum == key(trial));
+        let places: Vec<usize> = self.trials.iter().filter_map(place_of).collect();
+        let faces = self.values.chunks_exact(self.trials.len());
+        let mut totals = vec![[0.0; 2]; sums.len()];
+        for values in faces {
+            totals.fill([0.0; 2]);
+            for ((trial, &place), value) in self.trials.iter().zip(&places).zip(values) {
+                let value = trial.factor * value;
+                totals[place][0] += value;
+                totals[place][1] += value.abs();
+            }
+            let is_rounded = |[sum, size]: &[f64; 2]| sum.abs() <= ROUNDED * size;
+            if !totals.iter().all(is_rounded) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Adds the product with `x` to `y`.
     pub fn add_product(&self, x: &[f64], y: &mut [f64]) {
         let volumes = &self.volumes;
         let mut fields: Vec<(usize, usize)> = Vec::new();
-        let trials: Vec<(usize, usize, bool)> = self
+        let trials: Vec<(usize, usize, bool, f64)> = self
             .trials
             .iter()
-            .map(|&(test, field, is_other)| {
-                let known = fields.iter().position(|&other| other == field);
+            .map(|trial| {
+                let known = fields.iter().position(|&other| other == trial.field);
                 let index = known.unwrap_or_else(|| {
-                    fields.push(field);
+                    fields.push(trial.field);
                     fields.len() - 1
                 });
-                (test, index, is_other)
+                (trial.test, index, trial.is_other, trial.factor)
             })
             .collect();
         let gradients: Vec<Vec<Point>> = fields
@@ -425,9 +505,9 @@ impl Extrapolation {
                     let other = volumes.faces[index].neighbor as usize;
                     let offset = volumes.offset(volume, other);
                     let values = &self.values[index * trials.len()..][..trials.len()];
-                    for (&(test, field, is_other), value) in trials.iter().zip(values) {
+                    for (&(test, field, is_other, factor), value) in trials.iter().zip(values) {
                         let side = if is_other { other } else { volume };
-                        sums[test] += value * along(gradients[field][side], offset);
+                        sums[test] += factor * value * along(gradients[field][side], offset);
                     }
                 }
             }
@@ -560,6 +640,12 @@ impl Balance<'_> {
                 let side = |is_other: bool| if is_other { other } else { volume };
                 lanes[lane] = match *input {
                     Input::Coordinate(axis) => (centers[0][axis] + centers[1][axis]) / 2.0,
+                    Input::Radius => {
+                        // Quantities on the axis are those very close to it.
+                        const LEAST: f64 = 1e-6;
+                        let least = LEAST * volumes.sizes[volume].powf(1.0 / 3.0);
+                        ((centers[0][0] + centers[1][0]) / 2.0).max(least)
+                    }
                     Input::Normal(axis) => face.map_or(f64::NAN, |face| face.area[axis] / area),
                     Input::Offset(axis) => offset[axis],
                     Input::CellSize if face.is_some() => length(offset),

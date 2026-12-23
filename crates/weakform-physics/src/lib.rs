@@ -77,5 +77,5 @@ pub use species::{FARADAY, GAS_CONSTANT, diffusive_flux, migration_flux};
 pub use stabilized::{LinearFlow, add_streamline_stabilization};
 pub use turbulence::{StartingLayer, Transported, Turbulence, TurbulenceModel};
 pub use view::{Absorption, Image, Patch, absorption, balance_views, filled_views, view_areas};
-pub use volumes::{Upwind, VolumeFlow};
+pub use volumes::VolumeFlow;
 pub use waves::{Complex, Memory, Pulse, Wave, absorbing_factors};

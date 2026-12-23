@@ -5,22 +5,15 @@
 //! linear elements. Stresses, sources and everything that is coupled to the flow can
 //! therefore use the same terms as with elements, and all are solved together.
 
-use weakform_fem::{DomainId, Field, Problem, Region, offset};
+use weakform_fem::{DomainId, Field, Problem, Region, delayed, offset};
 use weakform_symbolic::{Expr, Symbol, sum};
 
-use crate::flow::flow_stress;
+use crate::flow::{flow_stress, restraint};
 use crate::operators::{add_tensor_flux, divergence};
 use crate::stabilized::Passing;
 
-/// How values at the face between two volumes follow from those in both.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Upwind {
-    /// The value from which the flow comes. It is never outside of the range of the
-    /// neighbors, but smooths everything.
-    Value,
-    /// Also takes the gradient there into account, which is much more accurate.
-    Gradient,
-}
+/// Prevents divisions by zero where nothing moves.
+pub(crate) const TINY: f64 = 1e-60;
 
 /// Incompressible flow whose velocity and pressure are both linear between vertices.
 ///
@@ -29,7 +22,8 @@ pub struct VolumeFlow {
     domain: DomainId,
     velocity: Field,
     is_transient: bool,
-    /// Volume that passes a face per area and time, from the current side.
+    /// Volume that passes a face per area and time, from the current side. On the way to a
+    /// stationary solution, it is that at the beginning of the step.
     flux: Expr,
 }
 
@@ -62,23 +56,31 @@ impl VolumeFlow {
         let passing = Passing::new(problem, &mean, &factors[0], &factors[1], is_transient);
         // The difference of the pressures without its smooth part. Without this, the
         // pressure could alternate between neighbors unnoticed.
-        let slope = (pressure.ahead(0) + pressure.neighbor_ahead(0)) / 2.0;
+        let slope = delayed(&((pressure.ahead(0) + pressure.neighbor_ahead(0)) / 2.0));
         let difference = pressure.neighbor(0) - pressure.value(0);
         let through = sum(axes.clone().map(|axis| offset(axis) * Expr::normal(axis)));
         let square = sum(axes.clone().map(|axis| offset(axis).pow(2.0)));
-        let leak = &passing.time * through / square * (difference - slope);
-        problem.add_term(faces, pressure.value_slot(0), leak.clone());
+        let factor = &passing.time * through / square;
+        let leak = &factor * (&difference - &slope);
+        problem.add_term(faces, pressure.value_slot(0), leak);
+        let last_leak = factor * (delayed(&difference) - slope);
         let along = mean.iter().enumerate();
-        let along = sum(along.map(|(axis, value)| value * Expr::normal(axis)));
+        let along = sum(along.map(|(axis, value)| delayed(value) * Expr::normal(axis)));
 
         let flow = VolumeFlow {
             domain,
             velocity,
             is_transient,
-            flux: along - leak,
+            flux: along - last_leak,
         };
+        // Differences compared to the speed that need no limit.
+        const NEGLIGIBLE: f64 = 0.1;
+        let square = sum(axes.clone().map(|i| velocity.value(i).pow(2.0)));
+        let negligible = NEGLIGIBLE * (square + TINY).sqrt();
         for i in axes {
-            flow.add_transport(problem, (velocity, i), density, viscosity, Upwind::Gradient);
+            flow.add_transport(problem, (velocity, i), density, viscosity, &negligible);
+            let restraint = density * restraint(problem, velocity, i);
+            problem.add_term(Region::Volumes(domain), velocity.value_slot(i), restraint);
         }
         flow
     }
@@ -86,14 +88,15 @@ impl VolumeFlow {
     /// Adds the transport of a component of a field with the flow.
     ///
     /// `capacity` is what the fluid contains per volume and unit of the field. The
-    /// diffusion is not part of this; `diffusivity` only tells how fast it is.
+    /// diffusion is not part of this; `diffusivity` only tells how fast it is. Differences
+    /// far below `negligible`, which must not be zero, may cause slight oscillations.
     pub fn add_transport(
         &self,
         problem: &mut Problem,
         (field, component): (Field, usize),
         capacity: &Expr,
         diffusivity: &Expr,
-        upwind: Upwind,
+        negligible: &Expr,
     ) {
         let components = 0..self.velocity.components();
         let components: Vec<Expr> = components.map(|i| self.velocity.value(i)).collect();
@@ -104,21 +107,17 @@ impl VolumeFlow {
             field.value_slot(component),
             passing.delay(&field.rate(component)),
         );
-        /// Share of the gradient on the side from which the flow comes, for which errors
-        /// are of third order in regular meshes.
-        const SHARE: f64 = 1.0 / 3.0;
         let zero = Expr::constant(0.0);
         let difference = field.neighbor(component) - field.value(component);
-        let (from_here, from_there) = match upwind {
-            Upwind::Value => (zero.clone(), difference),
-            Upwind::Gradient => {
-                let half = |slope: Expr| (0.5 - SHARE) * &difference + SHARE * slope;
-                (
-                    half(field.ahead(component)),
-                    &difference - half(field.neighbor_ahead(component)),
-                )
-            }
+        let small = between(&negligible.pow(2.0));
+        let change_to_face = if field.components() > 1 {
+            vector_change_to_face
+        } else {
+            scalar_change_to_face
         };
+        let to_face = |ahead: Expr| delayed(&change_to_face(&difference, &ahead, &small));
+        let from_here = to_face(field.ahead(component));
+        let from_there = &difference - to_face(field.neighbor_ahead(component));
         // The balance of mass times the value in the volume is left out.
         let leaving = self.flux.max(&zero) * from_here;
         let entering = self.flux.min(&zero) * from_there;
@@ -130,11 +129,41 @@ impl VolumeFlow {
     }
 }
 
+/// The change of a scalar from the center of a volume to the face between it and a neighbor.
+///
+/// `difference` is that to the center of the neighbor, and `ahead` the same according to
+/// the gradient in the volume. Errors are of second order. No new extremes arise, except
+/// for differences whose square is below `small`. With a sharp limit, tiny changes would
+/// always switch it on and off.
+///
+/// Along curved walls with flat cells, gradients say little about the way to the neighbor
+/// and `ahead` can be a thousand times too large. The mean of both volumes remains then.
+fn scalar_change_to_face(difference: &Expr, ahead: &Expr, small: &Expr) -> Expr {
+    let behind = 2.0 * ahead - difference;
+    let squares = behind.pow(2.0) + difference.pow(2.0);
+    ahead * (behind * difference + small) / (squares + 2.0 * small)
+}
+
+/// Like [`scalar_change_to_face`] for a component of a vector.
+///
+/// A component has extremes without a meaning of their own, for example where a flow
+/// turns. Values are therefore not kept within those of the neighbors, which would smear
+/// the flow. Only the difference from the mean of both volumes is limited.
+fn vector_change_to_face(difference: &Expr, ahead: &Expr, small: &Expr) -> Expr {
+    let excess = ahead - difference;
+    let allowed = difference.pow(2.0) + small;
+    difference / 2.0 + &excess * &allowed / (2.0 * (allowed.clone() + 4.0 * excess.pow(2.0)))
+}
+
 /// The mean of a quantity in two neighboring volumes.
 fn between(value: &Expr) -> Expr {
-    let other = value.substitute(&|symbol| match symbol {
+    (value + other_side(value)) / 2.0
+}
+
+/// A quantity in the neighboring volume.
+pub(crate) fn other_side(value: &Expr) -> Expr {
+    value.substitute(&|symbol| match symbol {
         Symbol::Field(slot) => Some(Expr::symbol(Symbol::Neighbor(slot))),
         _ => None,
-    });
-    (value + other) / 2.0
+    })
 }

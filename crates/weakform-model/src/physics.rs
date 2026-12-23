@@ -62,6 +62,8 @@ struct Flow<'a> {
     turbulence: Option<Turbulence>,
     /// The velocity around the axis.
     swirl: Option<Swirl>,
+    /// Whether control volumes describe it instead of elements.
+    has_volumes: bool,
 }
 
 struct Electric<'a> {
@@ -219,7 +221,7 @@ pub(crate) fn add_physics(
     // All unknowns come first, because any formula may refer to any of them.
     // What a flow with linear elements carries along would not be more accurate.
     let flow_element = match setup.document.section("flow") {
-        Some(section) => read_element(section, Element::Quadratic)?,
+        Some(section) => read_flow_method(section)?.0,
         None => Element::Quadratic,
     };
     let heat = create(setup, "heat", "temperature", flow_element, |_| 1)?;
@@ -657,6 +659,26 @@ pub(crate) fn read_element(section: &Section, default: Element) -> Result<Elemen
     }
 }
 
+/// The element of the velocity, and whether control volumes describe the flow.
+pub(crate) fn read_flow_method(section: &Section) -> Result<(Element, bool), ModelError> {
+    let has_volumes = match section.get("method") {
+        None => false,
+        Some(entry) => match entry.value.as_str() {
+            "elements" => false,
+            "volumes" => true,
+            _ => return Err(entry.error("must be elements or volumes")),
+        },
+    };
+    if !has_volumes {
+        return Ok((read_element(section, Element::Quadratic)?, false));
+    }
+    if read_element(section, Element::Linear)? != Element::Linear {
+        let entry = section.require("order")?;
+        return Err(entry.error("must be 1 with \"method = volumes\""));
+    }
+    Ok((Element::Linear, true))
+}
+
 /// Fields whose errors only matter as far as they affect others.
 const AUXILIARY: [&str; 3] = ["mesh_displacement", "phase_potential", "vector_potential"];
 
@@ -836,6 +858,38 @@ pub(crate) fn no_condition(section: &Section, known: &str) -> ModelError {
     ModelError::new(section.line, message)
 }
 
+/// Adds what a flow carries of a quantity, and what keeps it from oscillating.
+///
+/// `capacity` is the amount per volume and unit of the unknown.
+pub(crate) fn add_transport(
+    setup: &mut Setup<'_>,
+    active: &Active<'_>,
+    stream: &Stream,
+    capacity: &Expr,
+    diffusivity: &Expr,
+) -> Result<(), ModelError> {
+    let (domain, velocity) = (stream.domain, &stream.velocity);
+    let problem = &mut setup.problem;
+    let mut flows = setup.volume_flows.iter();
+    if !stream.is_seeping
+        && problem.element(active.field) == Element::Linear
+        && let Some((_, flow)) = flows.find(|(other, _)| *other == domain)
+    {
+        // Has no further effect.
+        if let Some(entry) = active.section.get("stabilized") {
+            entry.switch()?;
+        }
+        let quantity = (active.field, 0);
+        // Tiny differences need no limit.
+        let negligible = 1e-4 * active.field.value(0).abs() + 1e-30;
+        flow.add_transport(problem, quantity, capacity, diffusivity, &negligible);
+        return Ok(());
+    }
+    let region = Region::Domain(domain);
+    add_advection(problem, region, velocity, active.field, capacity);
+    stabilize(setup, active, domain, velocity, capacity, diffusivity)
+}
+
 /// Stabilizes the transport of an unknown if the section asks for it.
 ///
 /// Quadratic elements need this only on coarse meshes, linear ones always. Without it, the
@@ -1004,10 +1058,8 @@ fn add_heat(
                 ["density", "heat_capacity"]
             };
             let capacity = setup.property(domain, density)? * setup.property(domain, capacity)?;
-            let velocity = &stream.velocity;
-            add_advection(&mut setup.problem, region, velocity, temperature, &capacity);
             let conductivity = setup.first_value(domain, "conductivity")? + turbulent;
-            stabilize(setup, heat, domain, velocity, &capacity, &conductivity)?;
+            add_transport(setup, heat, stream, &capacity, &conductivity)?;
         }
         if let Some((electric, _)) = electric
             && electric.is_conducting
@@ -2423,11 +2475,12 @@ fn create_flow<'a>(
         let message = "[flow] needs a model in two or three dimensions";
         return Err(ModelError::new(section.line, message));
     }
-    let element = read_element(section, Element::Quadratic)?;
+    let (element, has_volumes) = read_flow_method(section)?;
     if element == Element::Linear {
-        let entries = ["swirl", "deforms"].map(|key| section.get(key));
-        if let Some(entry) = entries.into_iter().flatten().next() {
-            return Err(entry.error("cannot be combined with \"order = 1\" so far"));
+        let entry = section.get("deforms").filter(|_| !has_volumes);
+        if let Some(entry) = section.get("swirl").or(entry) {
+            let message = "cannot be combined with \"order = 1\" or \"method = volumes\" so far";
+            return Err(entry.error(message));
         }
         if let Some(phases) = setup.document.section("phases") {
             let message = "[phases] needs \"order = 2\" in [flow]";
@@ -2484,6 +2537,7 @@ fn create_flow<'a>(
         pressure,
         turbulence,
         swirl,
+        has_volumes,
     }))
 }
 
@@ -2576,18 +2630,28 @@ fn add_flow(
         let region = Region::Domain(domain);
         let density = setup.property(domain, "density")?;
         let viscosity = setup.property(domain, "viscosity")?;
+        let kinematic = &viscosity / &density;
         let mut total = viscosity.clone();
         if let Some(turbulence) = &flow.turbulence {
-            let kinematic = &viscosity / &density;
             let eddy = turbulence.eddy_viscosity(&setup.problem, active.field, &kinematic);
             total = &viscosity + &density * &eddy;
             eddies.push((domain, eddy));
+        }
+        let volumes = flow.has_volumes.then(|| {
+            let (velocity, pressure) = (active.field, flow.pressure);
+            let problem = &mut setup.problem;
+            let transient = setup.is_transient;
+            VolumeFlow::add(
+                problem, domain, velocity, pressure, &density, &total, transient,
+            )
+        });
+        if let Some(turbulence) = &flow.turbulence {
             viscosities.push((domain, kinematic.clone()));
             let problem = &mut setup.problem;
             let parts = turbulence.add_transport(
                 problem,
                 region,
-                (active.field, None),
+                (active.field, volumes.as_ref()),
                 &density,
                 &kinematic,
             );
@@ -2632,11 +2696,13 @@ fn add_flow(
             values.push((domain, friction));
         }
         let (problem, fields) = (&mut setup.problem, (active.field, flow.pressure));
-        if is_linear {
+        if is_linear && let Some(entry) = active.section.get("stabilized") {
             // Has no further effect.
-            if let Some(entry) = active.section.get("stabilized") {
-                entry.switch()?;
-            }
+            entry.switch()?;
+        }
+        if let Some(volumes) = volumes {
+            setup.volume_flows.push((domain, volumes));
+        } else if is_linear {
             let flow = LinearFlow::add(
                 problem,
                 region,

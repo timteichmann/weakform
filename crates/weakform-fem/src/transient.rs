@@ -1,10 +1,10 @@
 //! Time integration.
 
 use weakform_linalg::GmresOptions;
-use weakform_symbolic::{Expr, Graph, Symbol};
+use weakform_symbolic::{Expr, Graph, Slot, Symbol};
 
 use crate::solve::{RateFormula, System};
-use crate::{Error, Field, Problem, SolveOptions, SolveReport, State};
+use crate::{Error, Problem, SolveOptions, SolveReport, State};
 
 #[derive(Clone, Copy, Debug)]
 pub struct TransientOptions {
@@ -137,7 +137,7 @@ impl Problem {
         mut decide: impl FnMut(&State) -> Decision,
     ) -> Result<(), Error> {
         let mut system = System::new(self)?;
-        let dynamic = self.dynamic_fields();
+        let dynamic = self.dynamic_fields(false);
         while !evolution.has_ended(options) {
             let Evolution {
                 previous,
@@ -249,7 +249,7 @@ impl Problem {
             Err(error) => return Err(error),
         }
         let values = last.values.clone();
-        for field in self.dynamic_fields() {
+        for field in self.dynamic_fields(false) {
             for dof in self.dof_range(&self.fields[field]) {
                 let correction = next.values[dof] - values[dof];
                 for state in &mut evolution.previous {
@@ -273,6 +273,15 @@ impl Problem {
         const LARGEST_STEP_COUNT: usize = 300;
         /// Changes in a step below which the stationary solution should be close.
         const SMALL_CHANGE: f64 = 0.02;
+        /// How much closer the solution should be after an attempt to find it that failed.
+        const NEXT_CHANGE: f64 = 0.3;
+        /// Steps in which the changes should become smaller. Otherwise, the steps may go
+        /// around the solution forever, which only an attempt to find it can end.
+        const STEPS_FOR_PROGRESS: usize = 10;
+        /// Length from which steps are counted, as changes grow along with shorter ones.
+        const LONG_STEP: f64 = 1e3;
+        /// Changes compared to the smallest ones so far that count as progress.
+        const PROGRESS: f64 = 0.7;
         /// Iterations for a linear system, after which a shorter step is faster.
         const LARGEST_ITERATION_COUNT: usize = 150;
         /// Changes in a step compared to those allowed in an iteration.
@@ -285,7 +294,7 @@ impl Problem {
                 tolerance: options.linear.tolerance.max(0.03),
                 ..options.linear
             },
-            is_hasty: true,
+            patience: Some(3),
             roughness: 0.1,
             ..*options
         };
@@ -301,7 +310,12 @@ impl Problem {
         let mut last_error = None;
         // Steps have to grow after an attempt to find the solution that failed.
         let mut next_attempt = 0.0;
-        let dynamic = self.dynamic_fields();
+        let mut small_change = SMALL_CHANGE;
+        // Attempts become more thorough, because the steps alone were not sufficient.
+        let mut patience = 1;
+        let mut smallest_change = f64::INFINITY;
+        let mut steps_without_progress = 0;
+        let dynamic = self.dynamic_fields(true);
         for _ in 0..LARGEST_STEP_COUNT {
             let mut next = state.clone();
             next.time_step = step;
@@ -336,12 +350,23 @@ impl Problem {
             }
             let changes = self.field_sizes(&changes);
             let sizes = self.field_sizes(&next.values);
-            let is_close = step >= next_attempt
-                && dynamic
-                    .iter()
-                    .all(|&field| changes[field] <= SMALL_CHANGE * sizes[field]);
+            let relative = dynamic.iter().map(|&field| match changes[field] {
+                0.0 => 0.0,
+                change => change / sizes[field],
+            });
+            let change = relative.fold(0.0, f64::max);
+            if step < LONG_STEP || change <= PROGRESS * smallest_change {
+                smallest_change = change;
+                steps_without_progress = 0;
+            } else {
+                steps_without_progress += 1;
+            }
+            let is_stuck = steps_without_progress >= STEPS_FOR_PROGRESS;
+            let is_close = is_stuck || step >= next_attempt && change <= small_change;
             if is_close {
                 next_attempt = 16.0 * step;
+                small_change *= NEXT_CHANGE;
+                steps_without_progress = 0;
             }
             next.rates.fill(0.0);
             next.time_step = state.time_step;
@@ -362,7 +387,11 @@ impl Problem {
             step = step.min(largest_step);
             if is_close {
                 let mut last = state.clone();
-                match self.solve(&mut last, options) {
+                let options = SolveOptions {
+                    patience: Some(patience),
+                    ..*options
+                };
+                match self.solve(&mut last, &options) {
                     Ok(outcome) => {
                         *state = last;
                         report.newton_iterations += outcome.newton_iterations;
@@ -372,6 +401,7 @@ impl Problem {
                     }
                     Err(error) => last_error = Some(error),
                 }
+                patience *= 4;
             }
         }
         Err(last_error.unwrap_or(Error::NotConverged {
@@ -426,12 +456,19 @@ impl Problem {
     /// These are the ones whose time derivative appears in the equations. Fields
     /// with sudden changes would always demand tiny steps at the changes. They are
     /// judged by their effect on all other fields.
-    fn dynamic_fields(&self) -> Vec<usize> {
+    fn dynamic_fields(&self, is_approaching: bool) -> Vec<usize> {
         let mut graph = Graph::default();
         let terms: Vec<_> = self
             .terms
             .iter()
-            .map(|term| graph.insert(&term.coefficient))
+            .map(|term| {
+                // Delayed values need rates, but only on the way to a stationary solution.
+                let coefficient = term.coefficient.substitute(&|symbol| match symbol {
+                    Symbol::Approach if !is_approaching => Some(0.0.into()),
+                    _ => None,
+                });
+                graph.insert(&coefficient)
+            })
             .collect();
         let mut fields: Vec<usize> = graph
             .compile(&terms)
@@ -523,12 +560,28 @@ pub fn approaching() -> Expr {
     Expr::symbol(Symbol::Approach)
 }
 
-/// The value of a field, or its previous value in [`Problem::solve_gradually`].
+/// The current value of an expression, or that at the beginning of the step in
+/// [`Problem::solve_gradually`].
 ///
 /// There, steps can be longer than the time in which something grows by itself. With
-/// this value in the term that describes the growth, such steps are possible. The
-/// solution is not affected, since nothing changes any more in the end.
-pub fn delayed(field: Field, component: usize) -> Expr {
-    let change = time_step() * field.rate(component);
-    field.value(component) - approaching() * change
+/// this value in the term that describes the growth, such steps are possible. If a flow is
+/// carried along with this velocity, each step is a linear problem and stable whatever
+/// its length. The solution is not affected, since nothing changes any more in the end.
+///
+/// Rates stay as they are. The expression must not contain anything that is delayed already.
+pub fn delayed(value: &Expr) -> Expr {
+    let rate = |slot: Slot| {
+        let part = slot.part.to_rate()?;
+        Some(Slot { part, ..slot })
+    };
+    value.substitute(&|symbol| {
+        let rate = match symbol {
+            Symbol::Field(slot) => Symbol::Field(rate(slot)?),
+            Symbol::Neighbor(slot) => Symbol::Neighbor(rate(slot)?),
+            Symbol::Approach => panic!("the expression is delayed already"),
+            _ => return None,
+        };
+        let change = time_step() * Expr::symbol(rate);
+        Some(Expr::symbol(symbol) - approaching() * change)
+    })
 }

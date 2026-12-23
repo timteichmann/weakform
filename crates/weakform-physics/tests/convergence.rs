@@ -56,7 +56,7 @@ fn insert(expr: &Expr, exact: &dyn Fn(usize, usize) -> Expr) -> Expr {
             Part::DerivativeRate(axis) => function
                 .derivative(Symbol::Coordinate(axis))
                 .derivative(Symbol::Time),
-            Part::Ahead => unreachable!("only between control volumes"),
+            Part::Ahead | Part::AheadRate => unreachable!("only between control volumes"),
         })
     })
 }

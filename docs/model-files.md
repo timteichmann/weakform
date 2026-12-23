@@ -716,9 +716,16 @@ mesh, which `weakform run` warns of. The switch `stabilized` in `[flow]` and
 
 `order = 1` in `[flow]` selects linear elements for the velocity, which are always
 stabilized. They suit large volumes: with the same number of cells, they need a fraction
-of the time and memory, but about half the size of the cells for the same accuracy. The
-temperature then also uses linear elements unless `[heat]` has an `order` of its own.
-Linear flow cannot be combined with `swirl`, `deforms` and `[phases]` so far.
+of the time and memory, but about half the size of the cells for the same accuracy.
+
+`method = volumes` describes the flow by balances of small volumes around the points of
+the mesh instead. No mass or momentum is lost between them. It has the same number of
+unknowns as `order = 1`, and everything else can be coupled to it in the same way: heat,
+substances, turbulence, solids and meshes that move.
+
+With both, temperatures and concentrations also use linear elements, unless `[heat]` or
+`[species]` has an `order` of its own. They cannot be combined with `swirl` and `[phases]`
+so far, and `order = 1` not with `deforms`.
 
 The switch `turbulent` in `[flow]` computes the mean flow at high Reynolds numbers.
 It can name a model:

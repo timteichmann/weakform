@@ -9,7 +9,7 @@ use crate::frequency::{
     add_frequency_transport, frequency, limited_viscosity, wall_distance, wall_turbulence,
 };
 use crate::operators::{add_flux, gradient};
-use crate::volumes::{Upwind, VolumeFlow};
+use crate::volumes::VolumeFlow;
 
 // Constants of the model of Spalart and Allmaras.
 const KARMAN: f64 = 0.41;
@@ -68,6 +68,14 @@ pub struct Turbulence {
     pub distance: Field,
 }
 
+/// The distance from the wall, which is never exactly zero.
+///
+/// Control volumes also need finite quantities at vertices on the wall itself.
+pub(crate) fn distance_from(field: Field) -> Expr {
+    const LEAST: f64 = 1e-15;
+    field.value(0).max(&LEAST.into())
+}
+
 impl Turbulence {
     pub fn add_fields(problem: &mut Problem, model: TurbulenceModel) -> Self {
         let mut add = |name: &str| problem.add_field(name, 1, Element::Linear);
@@ -124,7 +132,7 @@ impl Turbulence {
     /// `viscosity` is that of the fluid, also divided by the density.
     pub fn eddy_viscosity(&self, problem: &Problem, velocity: Field, viscosity: &Expr) -> Expr {
         if let Some(frequency) = self.frequency {
-            let distance = self.distance.value(0);
+            let distance = distance_from(self.distance);
             let energy = self.positive();
             let fields = (&energy, frequency, &distance);
             return limited_viscosity(problem, velocity, fields, viscosity, self.limits_stress());
@@ -135,7 +143,7 @@ impl Turbulence {
 
     /// The energy per mass and the frequency, for models with these.
     pub fn energy_and_frequency(&self) -> Option<(Expr, Expr)> {
-        let frequency = frequency(self.frequency?, &self.distance.value(0));
+        let frequency = frequency(self.frequency?, &distance_from(self.distance));
         Some((self.positive(), frequency))
     }
 
@@ -166,7 +174,7 @@ impl Turbulence {
             );
         }
         let nu = self.positive();
-        let distance = self.distance.value(0);
+        let distance = distance_from(self.distance);
         let ratio = &nu / viscosity;
         // Prevents divisions by zero where nothing moves.
         let floor = 1e-6 * viscosity / distance.pow(2.0);
@@ -194,7 +202,7 @@ impl Turbulence {
             .map(|axis| self.strength.derivative(0, axis))
             .collect();
         let steepness = sum(slopes.iter().map(|slope| slope.pow(2.0)));
-        let generating = delayed(self.strength, 0).max(&Expr::constant(0.0));
+        let generating = delayed(&self.strength.value(0)).max(&Expr::constant(0.0));
         let source = PRODUCTION * strain * generating
             - DESTRUCTION * decay * (&nu / &distance).pow(2.0)
             + GRADIENT / DIFFUSION * steepness;
@@ -217,7 +225,8 @@ impl Turbulence {
         add_flux(problem, region, self.strength, 0, &flux);
         if let Some(flow) = flow {
             let field = (self.strength, 0);
-            flow.add_transport(problem, field, density, &diffusivity, Upwind::Gradient);
+            let negligible = 0.1 * (self.positive() + viscosity);
+            flow.add_transport(problem, field, density, &diffusivity, &negligible);
         }
         vec![Transported {
             field: self.strength,
@@ -263,7 +272,7 @@ impl Turbulence {
             Some(frequency) => {
                 let energy = 1.5 * fluctuation.pow(2.0);
                 // Next to walls, where the velocity is low, the frequency is high.
-                let distance = self.distance.value(0);
+                let distance = distance_from(self.distance);
                 let near_wall = 80.0 * viscosity / distance.pow(2.0);
                 let value = &energy / spreading + near_wall;
                 prescribe(frequency, (value * distance).ln());
@@ -285,7 +294,7 @@ impl Turbulence {
         let Some(frequency) = self.frequency else {
             return vec![(self.strength, ratio * viscosity)];
         };
-        let distance = self.distance.value(0);
+        let distance = distance_from(self.distance);
         let friction_velocity = if speed > 0.0 {
             Expr::constant(FRICTION * speed)
         } else {
@@ -331,7 +340,7 @@ impl Turbulence {
         }
         // Half of what forms along a flat plate of this length.
         let thickness = 0.185 * length * (viscosity / (speed * length)).pow(0.2);
-        let distance = self.distance.value(0);
+        let distance = distance_from(self.distance);
         let ratio = (&distance / thickness).min(&1.0.into());
         let friction_velocity = 0.035 * speed;
         let viscosity = KARMAN * friction_velocity * distance * (1.0 - &ratio).pow(2.0);
@@ -344,7 +353,7 @@ impl Turbulence {
     /// The flow at the edge of the mesh next to a wall.
     fn wall_layer(&self, problem: &Problem, velocity: Field, viscosity: &Expr) -> WallLayer {
         let axes = 0..problem.dimension();
-        let height = self.distance.value(0);
+        let height = distance_from(self.distance);
         let through = sum(axes.clone().map(|i| velocity.value(i) * Expr::normal(i)));
         let along: Vec<Expr> = axes
             .map(|i| velocity.value(i) - &through * Expr::normal(i))
@@ -385,7 +394,7 @@ impl Turbulence {
         // The difference of the temperatures, in units like those of the velocity.
         let difference = &prandtl * &y * (-&blending).exp()
             + (2.12 * (1.0 + &y).ln() + layer) * (-1.0 / blending).exp();
-        let friction_velocity = y * viscosity / self.distance.value(0);
+        let friction_velocity = y * viscosity / distance_from(self.distance);
         capacity * friction_velocity / difference
     }
 
@@ -401,7 +410,7 @@ impl Turbulence {
         viscosity: &Expr,
     ) -> (Vec<Expr>, Expr) {
         let layer = self.wall_layer(problem, velocity, viscosity);
-        let friction_velocity = &layer.distance * viscosity / self.distance.value(0);
+        let friction_velocity = &layer.distance * viscosity / distance_from(self.distance);
         let friction = density * friction_velocity.pow(2.0) / layer.speed;
         let force = layer.along.iter().map(|along| &friction * along);
         (force.collect(), layer.distance)
@@ -424,7 +433,7 @@ impl Turbulence {
         const INERTIA: f64 = 10.0;
         let dimension = problem.dimension();
         // At the edge of the mesh, this is the height of the bridged layer.
-        let height = self.distance.value(0);
+        let height = distance_from(self.distance);
         let normal = |axis: usize| Expr::normal(axis);
         let WallLayer {
             through,

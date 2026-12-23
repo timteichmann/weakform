@@ -16,4 +16,5 @@ weakform-symbolic.workspace = true
 weakform-fem.workspace = true
 
 [dev-dependencies]
+weakform-solids.workspace = true
 weakform-step.workspace = true

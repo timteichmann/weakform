@@ -164,6 +164,16 @@ impl Field {
         Expr::symbol(Symbol::Neighbor(self.slot(component, Part::Ahead)))
     }
 
+    /// The time derivative of [`Field::ahead`].
+    pub fn ahead_rate(self, component: usize) -> Expr {
+        Expr::symbol(Symbol::Field(self.slot(component, Part::AheadRate)))
+    }
+
+    /// The time derivative of [`Field::neighbor_ahead`].
+    pub fn neighbor_ahead_rate(self, component: usize) -> Expr {
+        Expr::symbol(Symbol::Neighbor(self.slot(component, Part::AheadRate)))
+    }
+
     /// The time derivative of a component on the other side of an inner facet.
     pub fn neighbor_rate(self, component: usize) -> Expr {
         Expr::symbol(Symbol::Neighbor(self.slot(component, Part::Rate)))

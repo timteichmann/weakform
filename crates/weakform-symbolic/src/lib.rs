@@ -31,11 +31,28 @@ pub enum Part {
     /// The change on the way from one control volume to another, if the gradient were the
     /// same everywhere.
     Ahead,
+    /// Time derivative of that.
+    AheadRate,
 }
 
 impl Part {
     pub fn is_rate(self) -> bool {
-        matches!(self, Part::Rate | Part::DerivativeRate(_))
+        matches!(self, Part::Rate | Part::DerivativeRate(_) | Part::AheadRate)
+    }
+
+    /// Whether this only exists between control volumes.
+    pub fn is_ahead(self) -> bool {
+        matches!(self, Part::Ahead | Part::AheadRate)
+    }
+
+    /// The time derivative of a part that is none itself.
+    pub fn to_rate(self) -> Option<Part> {
+        match self {
+            Part::Value => Some(Part::Rate),
+            Part::Derivative(axis) => Some(Part::DerivativeRate(axis)),
+            Part::Ahead => Some(Part::AheadRate),
+            _ => None,
+        }
     }
 }
 

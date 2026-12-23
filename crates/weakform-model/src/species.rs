@@ -10,8 +10,8 @@ use crate::contact::add_barrier;
 use crate::document::{Entry, Section};
 use crate::formula::split_list;
 use crate::physics::{
-    Active, Fluids, Initial, boundaries, conditions, create_field, no_condition, prescribe,
-    read_element, stabilize,
+    Active, Fluids, Initial, add_transport, boundaries, conditions, create_field, no_condition,
+    prescribe, read_element, read_flow_method,
 };
 use crate::setup::{Setup, Target, components, is_name};
 
@@ -42,7 +42,13 @@ pub(crate) fn create_species<'a>(
     };
     let element = match gas {
         Some(gas) => setup.problem.element(gas),
-        None => read_element(section, Element::Quadratic)?,
+        None => {
+            let element = match setup.document.section("flow") {
+                Some(flow) => read_flow_method(flow)?.0,
+                None => Element::Quadratic,
+            };
+            read_element(section, element)?
+        }
     };
     let entry = section.require("names")?;
     let names: Vec<String> = split_list(&entry.value)
@@ -189,9 +195,7 @@ pub(crate) fn add_species(
                 add_storage(&mut setup.problem, region, concentration, &porosity);
             }
             if let Some(stream) = stream {
-                let (velocity, one) = (&stream.velocity, Expr::constant(1.0));
-                add_advection(&mut setup.problem, region, velocity, concentration, &one);
-                stabilize(setup, part, domain, velocity, &one, &diffusivity)?;
+                add_transport(setup, part, stream, &1.0.into(), &diffusivity)?;
             }
         }
     }

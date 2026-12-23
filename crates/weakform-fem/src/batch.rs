@@ -153,7 +153,7 @@ impl Problem {
                 axis: match slot.part {
                     Part::Value | Part::Rate => None,
                     Part::Derivative(axis) | Part::DerivativeRate(axis) => Some(axis),
-                    Part::Ahead => unreachable!("only between control volumes"),
+                    Part::Ahead | Part::AheadRate => unreachable!("only between control volumes"),
                 },
                 component: if element.is_edge() { slot.component } else { 0 },
             };

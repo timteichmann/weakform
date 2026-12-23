@@ -69,7 +69,7 @@ impl Flow {
                 );
             }
             Flow::Volumes(flow) => {
-                flow.add_transport(problem, (field, 0), &one, &one, Upwind::Gradient);
+                flow.add_transport(problem, (field, 0), &one, &one, &1e-3.into());
             }
         }
     }

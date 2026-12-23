@@ -7,8 +7,8 @@ use weakform_symbolic::{Expr, Outside, Table, sum};
 
 use crate::flow::material_rate;
 use crate::operators::{add_flux, gradient};
-use crate::turbulence::Transported;
-use crate::volumes::{Upwind, VolumeFlow};
+use crate::turbulence::{Transported, distance_from};
+use crate::volumes::VolumeFlow;
 
 /// Decay of the energy by the frequency.
 const DECAY: f64 = 0.09;
@@ -138,7 +138,7 @@ pub(crate) fn add_frequency_transport(
     (density, viscosity): (&Expr, &Expr),
     limits_stress: bool,
 ) -> Vec<Transported> {
-    let distance = distance_field.value(0);
+    let distance = distance_from(distance_field);
     let energy = strength.value(0).max(&Expr::constant(0.0));
     let omega = frequency(field, &distance);
     let fields = (&energy, field, &distance);
@@ -175,7 +175,7 @@ pub(crate) fn add_frequency_transport(
     let square = smaller(&shear.pow(2.0), &limit);
     let eddies = &energy / &limited;
 
-    let generating = delayed(strength, 0).max(&Expr::constant(0.0));
+    let generating = delayed(&strength.value(0)).max(&Expr::constant(0.0));
     let source = generating * &square / &limited - DECAY * &omega * strength.value(0);
     // Control volumes only leave the part that the distance contributes.
     let transport = match flow {
@@ -192,13 +192,8 @@ pub(crate) fn add_frequency_transport(
         .collect();
     add_flux(problem, region, strength, 0, &flux);
     if let Some(flow) = flow {
-        flow.add_transport(
-            problem,
-            (strength, 0),
-            density,
-            &diffusivity,
-            Upwind::Gradient,
-        );
+        let negligible = 0.1 * &energy + (1e-2 * viscosity / &distance).pow(2.0);
+        flow.add_transport(problem, (strength, 0), density, &diffusivity, &negligible);
     }
 
     let spreading = viscosity + mixed(CONSTANTS.frequency) * eddies;
@@ -223,7 +218,7 @@ pub(crate) fn add_frequency_transport(
     let flux: Vec<Expr> = slopes.iter().map(|slope| &spreading * slope).collect();
     add_flux(problem, region, field, 0, &flux);
     if let Some(flow) = flow {
-        flow.add_transport(problem, (field, 0), density, &spreading, Upwind::Gradient);
+        flow.add_transport(problem, (field, 0), density, &spreading, &0.1.into());
     }
     vec![
         Transported {

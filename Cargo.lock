@@ -102,6 +102,7 @@ dependencies = [
  "weakform-geometry",
  "weakform-linalg",
  "weakform-mesh",
+ "weakform-solids",
  "weakform-step",
  "weakform-symbolic",
 ]

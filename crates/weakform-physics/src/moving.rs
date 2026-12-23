@@ -5,6 +5,7 @@ use weakform_symbolic::{Expr, Part, Slot, Symbol, sum};
 
 use crate::large_strain::Deformation;
 use crate::operators::{Tensor, add_tensor_flux, gradient};
+use crate::volumes::other_side;
 
 /// A mesh that moves with a boundary, while a fluid may move through it.
 #[derive(Clone, Debug)]
@@ -128,7 +129,7 @@ impl MovingDomains {
                     parts.push((test, share * coefficient));
                     continue;
                 };
-                let coefficient = share * moving.current(problem, coefficient);
+                let coefficient = share * moving.current_in(problem, region, coefficient);
                 match test.part {
                     Part::Derivative(axis) => {
                         let cofactor = &moving.mesh.deformation.cofactor[axis];
@@ -199,7 +200,8 @@ impl MovingDomains {
             };
             let turned = expr.substitute(&|symbol| match symbol {
                 Symbol::Normal(axis) if axis < dimension => {
-                    Some(moving.surface_vector(dimension, axis) / moving.area_growth(dimension))
+                    let vector = moving.surface_vector(dimension, region, axis);
+                    Some(vector / moving.area_growth(dimension, region))
                 }
                 _ => None,
             });
@@ -234,7 +236,10 @@ fn domains_of(problem: &Problem, region: Region) -> Vec<DomainId> {
     let mesh = problem.mesh();
     match region {
         Region::Volume => (0..mesh.domain_names().len()).map(DomainId).collect(),
-        Region::Domain(domain) | Region::Side(_, domain) => vec![domain],
+        Region::Domain(domain)
+        | Region::Side(_, domain)
+        | Region::Volumes(domain)
+        | Region::VolumeFaces(domain) => vec![domain],
         Region::Boundary(boundary) => {
             let mut domains = Vec::new();
             for facet in mesh.boundary_facets() {
@@ -246,10 +251,12 @@ fn domains_of(problem: &Problem, region: Region) -> Vec<DomainId> {
             domains
         }
         Region::InnerFacets | Region::InnerFacetsOf(_) => Vec::new(),
-        Region::Volumes(_) | Region::VolumeFaces(_) => {
-            unimplemented!("control volumes in a moving mesh")
-        }
     }
+}
+
+/// Whether terms belong to faces between control volumes.
+fn is_between(region: Region) -> bool {
+    matches!(region, Region::VolumeFaces(_))
 }
 
 impl MovingDomain {
@@ -267,6 +274,10 @@ impl MovingDomain {
     }
 
     fn current(&self, problem: &Problem, expr: &Expr) -> Expr {
+        self.current_in(problem, Region::Domain(self.domain), expr)
+    }
+
+    fn current_in(&self, problem: &Problem, region: Region, expr: &Expr) -> Expr {
         let dimension = problem.dimension();
         let displacement = self.mesh.displacement;
         expr.substitute(&|symbol| match symbol {
@@ -274,25 +285,39 @@ impl MovingDomain {
                 Some(Expr::coordinate(axis) + displacement.value(axis))
             }
             Symbol::Normal(axis) if axis < dimension => {
-                Some(self.surface_vector(dimension, axis) / self.area_growth(dimension))
+                let vector = self.surface_vector(dimension, region, axis);
+                Some(vector / self.area_growth(dimension, region))
             }
-            Symbol::Field(slot)
+            // The way to a neighbor. What changes along it with a gradient stays the same.
+            Symbol::Offset(axis) if axis < dimension => {
+                let change = displacement.neighbor(axis) - displacement.value(axis);
+                Some(Expr::symbol(symbol) + change)
+            }
+            Symbol::Field(slot) | Symbol::Neighbor(slot)
                 if slot.field != displacement.id()
-                    && problem.is_active(slot.field, self.domain) =>
+                    && problem.is_active(slot.field, self.domain)
+                    && (matches!(symbol, Symbol::Field(_)) || is_between(region)) =>
             {
                 let slope = |axis| {
-                    self.derivative(dimension, axis, |k| {
+                    let slope = self.derivative(dimension, axis, |k| {
                         let part = Part::Derivative(k);
                         Expr::symbol(Symbol::Field(Slot { part, ..slot }))
-                    })
+                    });
+                    match symbol {
+                        Symbol::Neighbor(_) => other_side(&slope),
+                        _ => slope,
+                    }
                 };
                 match slot.part {
                     Part::Derivative(axis) => Some(slope(axis)),
                     Part::Rate if !self.is_solid => {
                         // Seen from the moving mesh, a field also changes because the
                         // mesh reaches other places.
-                        let drift =
-                            (0..dimension).map(|axis| displacement.rate(axis) * slope(axis));
+                        let rate = |axis| match symbol {
+                            Symbol::Neighbor(_) => displacement.neighbor_rate(axis),
+                            _ => displacement.rate(axis),
+                        };
+                        let drift = (0..dimension).map(|axis| rate(axis) * slope(axis));
                         Some(Expr::symbol(symbol) - sum(drift))
                     }
                     _ => None,
@@ -303,20 +328,29 @@ impl MovingDomain {
     }
 
     /// A component of the current surface vector for an initial area of one.
-    fn surface_vector(&self, dimension: usize, axis: usize) -> Expr {
+    fn surface_vector(&self, dimension: usize, region: Region, axis: usize) -> Expr {
         let row = &self.mesh.deformation.cofactor[axis];
-        sum((0..dimension).map(|k| &row[k] * Expr::normal(k)))
+        let vector = sum((0..dimension).map(|k| &row[k] * Expr::normal(k)));
+        if is_between(region) {
+            // Has to be the same from both sides.
+            (&vector + other_side(&vector)) / 2.0
+        } else {
+            vector
+        }
     }
 
-    fn area_growth(&self, dimension: usize) -> Expr {
-        let vector = (0..dimension).map(|axis| self.surface_vector(dimension, axis).pow(2.0));
+    fn area_growth(&self, dimension: usize, region: Region) -> Expr {
+        let vector =
+            (0..dimension).map(|axis| self.surface_vector(dimension, region, axis).pow(2.0));
         sum(vector).sqrt()
     }
 
     fn growth(&self, problem: &Problem, region: Region) -> Expr {
         match region {
-            Region::Volume | Region::Domain(_) => self.mesh.deformation.volume.clone(),
-            _ => self.area_growth(problem.dimension()),
+            Region::Volume | Region::Domain(_) | Region::Volumes(_) => {
+                self.mesh.deformation.volume.clone()
+            }
+            _ => self.area_growth(problem.dimension(), region),
         }
     }
 }

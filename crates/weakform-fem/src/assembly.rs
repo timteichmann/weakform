@@ -453,13 +453,7 @@ impl Problem {
                 Symbol::Normal(_) => on_facet,
                 Symbol::Offset(_) => matches!(region, Region::VolumeFaces(_)),
                 Symbol::Field(slot) | Symbol::Neighbor(slot)
-                    if slot.part == Part::Ahead && !matches!(region, Region::VolumeFaces(_)) =>
-                {
-                    false
-                }
-                Symbol::Field(slot) | Symbol::Neighbor(slot)
-                    if matches!(slot.part, Part::DerivativeRate(_))
-                        && region.volumes_of().is_some() =>
+                    if slot.part.is_ahead() && !matches!(region, Region::VolumeFaces(_)) =>
                 {
                     false
                 }
@@ -523,7 +517,7 @@ impl Problem {
                             };
                             // The derivatives in control volumes depend on their neighbors.
                             let is_known = matches!(trial.slot.part, Part::Value | Part::Rate);
-                            let is_ahead = trial.slot.part == Part::Ahead;
+                            let is_ahead = trial.slot.part.is_ahead();
                             if region.volumes_of().is_some() && !is_known && !is_ahead {
                                 continue;
                             }
@@ -544,14 +538,15 @@ impl Problem {
                 outputs.extend(later);
                 let program = graph.compile(&outputs);
                 self.check_symbols(&program, region)?;
-                let volumes = region.volumes_of().map(|domain| {
-                    let used = program.symbols().iter().filter_map(|symbol| match symbol {
-                        Symbol::Field(slot) | Symbol::Neighbor(slot) => Some(*slot),
-                        _ => None,
-                    });
-                    let slots: Vec<Slot> = used.chain(tests.iter().copied()).collect();
-                    Arc::new(self.control_volumes(domain, &slots))
+                let used = program.symbols().iter().filter_map(|symbol| match symbol {
+                    Symbol::Field(slot) | Symbol::Neighbor(slot) => Some(*slot),
+                    _ => None,
                 });
+                let used: Vec<Slot> = used.collect();
+                let volumes = match region.volumes_of() {
+                    Some(domain) => Some(Arc::new(self.control_volumes(domain, &tests, &used)?)),
+                    None => None,
+                };
                 Ok(Kernel {
                     region,
                     program,

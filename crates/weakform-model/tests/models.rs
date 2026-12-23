@@ -14,8 +14,12 @@ fn solve(text: &str) -> Vec<(String, f64)> {
     simulation.results(&solutions[0].state).unwrap()
 }
 
+fn find(results: &[(String, f64)], name: &str) -> f64 {
+    results.iter().find(|(n, _)| n == name).unwrap().1
+}
+
 fn check(results: &[(String, f64)], name: &str, expected: f64, tolerance: f64) {
-    let (_, value) = results.iter().find(|(n, _)| n == name).unwrap();
+    let value = find(results, name);
     assert!(
         (value - expected).abs() <= tolerance * expected.abs(),
         "{name}: {value} instead of {expected}"
@@ -914,6 +918,8 @@ fn turbulent_flow_through_a_pipe() {
             ("", "", 0.08),
             ("\norder = 1", "", 0.08),
             ("= sst\norder = 1", many_layers, 0.08),
+            ("\nmethod = volumes", "", 0.08),
+            ("= sst\nmethod = volumes", many_layers, 0.08),
             ("= spalart_allmaras", layers, 0.08),
             ("= k_epsilon", "", 0.15),
             ("= k_epsilon", layers, 0.08),
@@ -962,80 +968,84 @@ fn turbulent_flow_through_a_pipe() {
 
 /// Water in a square duct, whose flow rate is known.
 #[test]
-fn linear_elements_describe_flow_in_a_volume() {
-    let results = solve(
-        "
-        [geometry]
-        box = 0, 0, 0, 2, 1, 1
-        [mesh]
-        divisions = 8, 20, 20
-        [material.water]
-        density = 1
-        viscosity = 0.02
-        conductivity = 0.01
-        heat_capacity = 1
-        [flow]
-        order = 1
-        [flow.walls]
-        boundaries = y_min, y_max, z_min, z_max
-        wall
-        [flow.x_min]
-        velocity = free, 0, 0
-        pressure = 2
-        [flow.x_max]
-        velocity = free, 0, 0
-        pressure = 0
-        [heat]
-        [heat.x_min]
-        temperature = 300
-        [heat.walls]
-        boundaries = y_min, y_max, z_min, z_max
-        flux = 1
-        [results]
-        rate = integral(x_max): vx
-        heat = integral(x_max): vx*(T - 300) + qx
-        inflow = integral(x_min): qx
-        ",
-    );
-    check(&results, "rate", 0.0351443 / 0.02, 0.02);
-    // All heat from the walls leaves, except for what spreads against the flow.
-    let get = |name: &str| results.iter().find(|(other, _)| other == name).unwrap().1;
-    let balance = [("heat".to_owned(), get("heat") - get("inflow"))];
-    check(&balance, "heat", 8.0, 0.05);
+fn linear_flow_in_a_volume() {
+    for method in ["order = 1", "method = volumes"] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            box = 0, 0, 0, 2, 1, 1
+            [mesh]
+            divisions = 8, 30, 30
+            [material.water]
+            density = 1
+            viscosity = 0.02
+            conductivity = 0.01
+            heat_capacity = 1
+            [flow]
+            {method}
+            [flow.walls]
+            boundaries = y_min, y_max, z_min, z_max
+            wall
+            [flow.x_min]
+            velocity = free, 0, 0
+            pressure = 2
+            [flow.x_max]
+            velocity = free, 0, 0
+            pressure = 0
+            [heat]
+            [heat.x_min]
+            temperature = 300
+            [heat.walls]
+            boundaries = y_min, y_max, z_min, z_max
+            flux = 1
+            [results]
+            rate = integral(x_max): vx
+            heat = integral(x_max): vx*(T - 300) + qx
+            inflow = integral(x_min): qx
+            "
+        ));
+        check(&results, "rate", 0.0351443 / 0.02, 0.02);
+        // All heat from the walls leaves, except for what spreads against the flow.
+        let get = |name: &str| results.iter().find(|(other, _)| other == name).unwrap().1;
+        let balance = [("heat".to_owned(), get("heat") - get("inflow"))];
+        check(&balance, "heat", 8.0, 0.05);
+    }
 }
 
 /// Vortices between walls without friction, which slow down at a known rate.
 #[test]
-fn linear_elements_describe_flow_in_time() {
-    let results = solve(
-        "
-        [parameters]
-        k = 3.141592653589793
-        [geometry]
-        rectangle = 0, 0, 1, 1
-        [mesh]
-        divisions = 40, 40
-        [material.fluid]
-        density = 2
-        viscosity = 0.02
-        [flow]
-        order = 1
-        initial = sin(k*x)*cos(k*y), -cos(k*x)*sin(k*y)
-        zero_pressure_at = 0, 0
-        [flow.sides]
-        boundaries = x_min, x_max
-        velocity = 0, free
-        [flow.ends]
-        boundaries = y_min, y_max
-        velocity = free, 0
-        [study]
-        end = 1
-        [results]
-        energy = integral: vx^2 + vy^2
-        ",
-    );
-    let decay = 4.0 * 0.01 * std::f64::consts::PI.powi(2);
-    check(&results, "energy", 0.5 * (-decay).exp(), 0.01);
+fn linear_flow_in_time() {
+    for method in ["order = 1", "method = volumes"] {
+        let results = solve(&format!(
+            "
+            [parameters]
+            k = 3.141592653589793
+            [geometry]
+            rectangle = 0, 0, 1, 1
+            [mesh]
+            divisions = 40, 40
+            [material.fluid]
+            density = 2
+            viscosity = 0.02
+            [flow]
+            {method}
+            initial = sin(k*x)*cos(k*y), -cos(k*x)*sin(k*y)
+            zero_pressure_at = 0, 0
+            [flow.sides]
+            boundaries = x_min, x_max
+            velocity = 0, free
+            [flow.ends]
+            boundaries = y_min, y_max
+            velocity = free, 0
+            [study]
+            end = 1
+            [results]
+            energy = integral: vx^2 + vy^2
+            "
+        ));
+        let decay = 4.0 * 0.01 * std::f64::consts::PI.powi(2);
+        check(&results, "energy", 0.5 * (-decay).exp(), 0.01);
+    }
 }
 
 #[test]
@@ -2750,9 +2760,184 @@ fn nozzles_limit_the_mass_flow() {
 }
 
 #[test]
+fn volumes_describe_flow_that_bends_a_flap() {
+    // The flow follows from balances of volumes and the flap from elements. They are
+    // solved together, on a mesh that moves with the flap.
+    let results = solve(
+        "
+        [parameters]
+        mean_velocity = 0.2
+        height = 0.41
+        [geometry]
+        [sketch]
+        a = point 0, 0
+        b = point 2.5, 0
+        c = point 2.5, height
+        d = point 0, height
+        wall = line a, b
+        outlet = line b, c
+        top = line c, d
+        inlet = line d, a
+        center = point 0.2, 0.2
+        p = point 0.2489897949, 0.19
+        q = point 0.6, 0.19
+        r = point 0.6, 0.21
+        s = point 0.2489897949, 0.21
+        surface = line p, q, r, s
+        root = arc center, p, s
+        cylinder = arc center, s, p
+        liquid = domain wall, outlet, top, inlet; cylinder, surface
+        flap = domain surface, root
+        [mesh]
+        size = 0.033
+        growth = 0.15
+        [mesh.curves]
+        surface = 0.004
+        cylinder = 0.004
+        [material.water]
+        domains = liquid
+        density = 1000
+        viscosity = 1
+        [material.rubber]
+        domains = flap
+        youngs_modulus = 1.4e6
+        poisson_ratio = 0.4
+        [flow]
+        method = volumes
+        domains = liquid
+        deforms
+        [flow.walls]
+        boundaries = wall, top, cylinder
+        wall
+        [flow.inlet]
+        velocity = 6*mean_velocity*y*(height - y)/height^2, 0
+        [solid]
+        domains = flap
+        large_deformation
+        [solid.root]
+        fixed
+        [results]
+        tip_x = at(0.599999, 0.2): ux
+        tip_y = at(0.599999, 0.2): uy
+        on_flap = reaction(root): ux
+        on_cylinder = reaction(cylinder): vx
+        ",
+    );
+    // From the benchmark of Turek and Hron
+    check(&results, "tip_x", 2.27e-5, 0.03);
+    check(&results, "tip_y", 8.21e-4, 0.1);
+    let force = -find(&results, "on_flap") - find(&results, "on_cylinder");
+    assert!((force / 14.295 - 1.0).abs() < 0.03);
+}
+
+#[test]
+fn liquid_turns_with_the_outer_of_two_cylinders() {
+    // The cells along the curved walls are much flatter than the walls bulge between
+    // their vertices.
+    for method in ["order = 1", "method = volumes"] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            [sketch]
+            inner = circle 0, 0, 1
+            outer = circle 0, 0, 2
+            liquid = domain outer; inner
+            [mesh]
+            size = 0.05
+            [mesh.layers]
+            boundaries = inner, outer
+            first = 0.0005
+            growth = 1.4
+            count = 8
+            [material.liquid]
+            density = 1
+            viscosity = 0.001
+            [flow]
+            {method}
+            zero_pressure_at = 1, 0
+            [flow.inner]
+            boundaries = inner
+            wall
+            [flow.outer]
+            boundaries = outer
+            velocity = -y/2, x/2
+            [results]
+            torque = integral(inner): x*friction_y - y*friction_x
+            speed = at(0, 1.5): speed
+            "
+        ));
+        // The velocity is 2/3*(r - 1/r).
+        check(&results, "torque", 8.0 / 3.0 * PI * 0.001, 0.01);
+        check(&results, "speed", 2.0 / 3.0 * (1.5 - 1.0 / 1.5), 0.005);
+    }
+}
+
+#[test]
+fn volumes_and_elements_agree_about_a_wing() {
+    let forces = |method: &str| {
+        solve(&format!(
+            "
+            [parameters]
+            reynolds = 1000
+            angle = 3*pi/180
+            [geometry]
+            [sketch]
+            nose = point 0, 0
+            tail = point 1, 0
+            above = point 0.5, 2.5
+            below = point 0.5, -1.5
+            a = point -4, -4
+            b = point 7, -4
+            c = point 7, 4
+            d = point -4, 4
+            top = arc below, tail, nose
+            bottom = arc above, nose, tail
+            floor = line a, b
+            outlet = line b, c
+            roof = line c, d
+            inlet = line d, a
+            air = domain floor, outlet, roof, inlet; top, bottom
+            [mesh]
+            size = 0.4
+            growth = 0.25
+            [mesh.curves]
+            top = 0.015
+            bottom = 0.015
+            [mesh.layers]
+            boundaries = top, bottom
+            first = 0.01
+            growth = 1.4
+            count = 4
+            [material.air]
+            density = 1
+            viscosity = 1/reynolds
+            [flow]
+            {method}
+            stabilized
+            [flow.wing]
+            boundaries = top, bottom
+            wall
+            [flow.wind]
+            boundaries = inlet, floor, roof
+            velocity = cos(angle), sin(angle)
+            [flow.outlet]
+            pressure = 0
+            [results]
+            drag = integral(top, bottom): 2*((friction_x + p*nx)*cos(angle) + (friction_y + p*ny)*sin(angle))
+            lift = integral(top, bottom): 2*((friction_y + p*ny)*cos(angle) - (friction_x + p*nx)*sin(angle))
+            "
+        ))
+    };
+    let exact = forces("order = 2");
+    let results = forces("method = volumes");
+    check(&results, "drag", find(&exact, "drag"), 0.03);
+    check(&results, "lift", find(&exact, "lift"), 0.05);
+}
+
+#[test]
 fn turbulent_flow_takes_heat_from_walls() {
     // Water-like fluid in a pipe, with a warm wall and with a warm tube around it.
-    let model = |radius: f64, fluid: &str, wall: &str, others: &str| {
+    let model = |method: &str, radius: f64, fluid: &str, wall: &str, others: &str| {
         let results = solve(&format!(
             "
             [geometry]
@@ -2771,6 +2956,7 @@ fn turbulent_flow_takes_heat_from_walls() {
             domains = {fluid}
             turbulent
             stabilized
+            {method}
             [flow.y_min]
             velocity = 0, 1
             turbulence = 100
@@ -2800,13 +2986,6 @@ fn turbulent_flow_takes_heat_from_walls() {
         // result is the heat transfer per area of the pipe.
         -(1.0 - results[0].1 / (PI / 4.0)).ln() / 400.0
     };
-    let direct = model(0.5, "domain_1", "x_max", "");
-    // The correlation of Gnielinski.
-    let expected = 178.7 * 1e-5 / 0.7;
-    assert!(
-        (direct / expected - 1.0).abs() < 0.08,
-        "{direct} {expected}"
-    );
     let tube = "
             [domains]
             fluid = 0, 0, 0.5, 100
@@ -2814,12 +2993,26 @@ fn turbulent_flow_takes_heat_from_walls() {
             [material.tube]
             domains = tube
             conductivity = 2e-4";
-    let total = model(0.6, "fluid", "fluid/tube", tube);
-    let resistance = 1.0 / direct + 0.5 * 1.2_f64.ln() / 2e-4;
-    assert!(
-        (total * resistance - 1.0).abs() < 0.03,
-        "{total} {resistance}"
-    );
+    // The correlation of Gnielinski.
+    let expected = 178.7 * 1e-5 / 0.7;
+    let compare = |method: &str| {
+        let direct = model(method, 0.5, "domain_1", "x_max", "");
+        assert!(
+            (direct / expected - 1.0).abs() < 0.08,
+            "{method} {direct} {expected}"
+        );
+        let total = model(method, 0.6, "fluid", "fluid/tube", tube);
+        let resistance = 1.0 / direct + 0.5 * 1.2_f64.ln() / 2e-4;
+        assert!(
+            (total * resistance - 1.0).abs() < 0.03,
+            "{method} {total} {resistance}"
+        );
+    };
+    std::thread::scope(|scope| {
+        for method in ["", "order = 1", "method = volumes"] {
+            scope.spawn(move || compare(method));
+        }
+    });
 }
 
 #[test]

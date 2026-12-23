@@ -1,13 +1,38 @@
-use weakform_fem::{DomainId, Field, Problem, Region, cell_size};
+use weakform_fem::{DomainId, Field, Problem, Region, approaching, cell_size, delayed, time_step};
 
 use weakform_symbolic::{Expr, sum};
 
 use crate::operators::{Tensor, add_tensor_flux, divergence, gradient};
+use crate::volumes::TINY;
 
 /// The derivative of a component of a field along the flow, `u · ∇f`.
 pub fn material_rate(problem: &Problem, velocity: Field, field: Field, component: usize) -> Expr {
     sum((0..problem.dimension())
         .map(|axis| velocity.value(axis) * field.derivative(component, axis)))
+}
+
+/// The change of a component of the velocity along the flow itself.
+///
+/// On the way to a stationary solution, the flow at the beginning of a step carries it.
+pub(crate) fn own_transport(problem: &Problem, velocity: Field, component: usize) -> Expr {
+    let along = (0..problem.dimension())
+        .map(|axis| delayed(&velocity.value(axis)) * velocity.derivative(component, axis));
+    sum(along) + restraint(problem, velocity, component)
+}
+
+/// Keeps steps towards a stationary solution from going too far.
+///
+/// A flow that is carried along by its own former velocity overshoots where it slows down
+/// or speeds up within a short distance. The part that this leaves out is `R = δu · ∇u`. With
+/// its size along the flow as a resistance to changes, errors shrink by `(|R| - R) / (A + |R|)`
+/// in each step, where `A` contains everything else.
+pub(crate) fn restraint(problem: &Problem, velocity: Field, component: usize) -> Expr {
+    let axes = 0..problem.dimension();
+    let square = sum(axes.clone().map(|axis| velocity.value(axis).pow(2.0)));
+    let changes = (axes.clone()).map(|i| material_rate(problem, velocity, velocity, i).pow(2.0));
+    let rate = ((sum(changes) + TINY) / (square + TINY)).sqrt();
+    let change = time_step() * velocity.rate(component);
+    approaching() * delayed(&rate) * change
 }
 
 /// Stress in an incompressible fluid.
@@ -49,7 +74,7 @@ pub fn add_incompressible_flow(
     let stress = flow_stress(problem, velocity, pressure, viscosity);
     add_tensor_flux(problem, region, velocity, &stress);
     for i in 0..problem.dimension() {
-        let inertia = density * material_rate(problem, velocity, velocity, i);
+        let inertia = density * own_transport(problem, velocity, i);
         problem.add_term(region, velocity.value_slot(i), inertia);
     }
     let continuity = -divergence(problem, velocity);

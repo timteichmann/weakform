@@ -509,7 +509,7 @@ impl Simulation {
             self.problem.solve_gradually(&mut state, &self.solver)
         } else {
             let options = SolveOptions {
-                is_hasty: self.can_approach,
+                patience: self.can_approach.then_some(3),
                 ..self.solver
             };
             self.problem.solve(&mut state, &options)

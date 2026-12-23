@@ -4,6 +4,7 @@ use weakform_linalg::{
     Analysis, BlockIlu0, CsrMatrix, GmresOptions, Multigrid, MultigridOptions, Operator, Phase,
     Preconditioner, Schwarz, SparseLu, TwoLevel, gmres, norm, timed,
 };
+use weakform_symbolic::Symbol;
 
 use crate::assembly::{Kernel, Residual};
 use crate::basis::Element;
@@ -53,10 +54,8 @@ const LARGEST_REUSE: usize = 12;
 const SIMILAR_RATES: f64 = 0.4;
 /// Smallest fraction of a Newton step that is taken.
 const SMALLEST_DAMPING: f64 = 1.0 / 64.0;
-/// Fraction below which a step shows that the solution is far away.
+/// Fraction below which a step is much shortened.
 const LARGE_DAMPING: f64 = 0.2;
-/// Number of such steps in a row after which hasty attempts end.
-const LARGEST_PATIENCE: usize = 3;
 
 /// Method for the linear systems.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,9 +80,9 @@ pub struct SolveOptions {
     /// Takes further steps with the same Jacobian as long as they converge quickly,
     /// which needs much less time than a new one.
     pub reuse: bool,
-    /// Whether to give up soon if the solution seems to be too far away, because there is
-    /// another way to find it.
-    pub is_hasty: bool,
+    /// Number of much shortened steps in a row after which the solution seems to be too far
+    /// away, if there is another way to find it.
+    pub patience: Option<usize>,
     /// Ends when the next step would be smaller than this fraction of the first one, which
     /// suffices on the way to a solution. Zero to reach `tolerance`.
     pub roughness: f64,
@@ -97,7 +96,7 @@ impl Default for SolveOptions {
             linear_solver: LinearSolver::Automatic,
             linear: GmresOptions::default(),
             reuse: true,
-            is_hasty: false,
+            patience: None,
             roughness: 0.0,
         }
     }
@@ -118,6 +117,10 @@ pub(crate) struct System {
     residual_kernels: Vec<Kernel>,
     pub kernels: Vec<Kernel>,
     pub matrix: Arc<CsrMatrix>,
+    /// Whether terms can use values at the beginning of a step.
+    has_delay: bool,
+    /// The Jacobian of a long step on that way, which guides iterations with `matrix`.
+    guide: Option<Arc<CsrMatrix>>,
     /// What the matrix does not contain of the current Jacobian.
     extrapolations: Vec<Extrapolation>,
     /// Factors of an earlier Jacobian, which may still be close to the current one.
@@ -268,7 +271,11 @@ impl RateFormula {
 impl System {
     pub fn new(problem: &Problem) -> Result<Self, Error> {
         let kernels = problem.compile_kernels(true)?;
+        let mut symbols = kernels.iter().flat_map(|kernel| kernel.program.symbols());
+        let has_delay = symbols.any(|&symbol| symbol == Symbol::Approach);
         Ok(System {
+            has_delay,
+            guide: None,
             residual_kernels: problem.compile_kernels(false)?,
             matrix: Arc::new(problem.create_matrix(&kernels)),
             kernels,
@@ -407,7 +414,9 @@ impl Problem {
                     residual: size.min(last_step),
                 });
             }
-            let is_far = options.is_hasty && shortened >= LARGEST_PATIENCE;
+            let is_far = options
+                .patience
+                .is_some_and(|patience| shortened >= patience);
             if iteration >= options.max_iterations || !size.is_finite() || is_far {
                 return Err(Error::NotConverged {
                     iterations: iteration,
@@ -452,10 +461,24 @@ impl Problem {
                 part.add_product(&gap, &mut lifting);
             }
             eliminate(matrix, &fixed);
+            let is_stationary = rates.factors.iter().all(|&factor| factor == 0.0);
+            let is_guided = system.has_delay && is_stationary && !state.is_approaching;
+            let mut guide = (is_guided && !is_direct && !is_open)
+                .then(|| system.guide.take().unwrap_or_else(|| system.matrix.clone()));
+            let matrix = Arc::make_mut(&mut system.matrix);
+            if let Some(guide) = &mut guide {
+                let guide = Arc::make_mut(guide);
+                self.assemble_guide(&system.kernels, state, guide);
+                eliminate(guide, &fixed);
+            }
             // Fields may differ by many orders of magnitude. Scaling the diagonal
             // to one makes their residuals comparable.
-            let scale = self.scaling(matrix);
+            let scale = self.scaling(guide.as_deref().unwrap_or(matrix));
             matrix.scale_symmetrically(&scale);
+            if let Some(guide) = &mut guide {
+                Arc::make_mut(guide).scale_symmetrically(&scale);
+            }
+            system.guide = guide;
             // Right-hand side for a residual and a fraction of the gap that remains.
             let right_hand_side = |residual: &Residual, remaining: f64| -> Vec<f64> {
                 (0..gap.len())
@@ -495,7 +518,7 @@ impl Problem {
                 }))
             } else {
                 Solver::Iterative(timed(Phase::Factorization, || {
-                    self.divided_solver(matrix, &fixed, &scale)
+                    self.divided_solver(system.guide.as_ref().unwrap_or(matrix), &fixed, &scale)
                 }))
             };
             let preconditioner = solver.preconditioner();
@@ -537,7 +560,7 @@ impl Problem {
             if is_slow || outcome.relative_residual.is_nan() || outcome.relative_residual > largest
             {
                 let is_large = self.dimension() == 3 && matrix.size() > DIRECT_LIMIT;
-                let gives_up = options.is_hasty && is_large;
+                let gives_up = options.patience.is_some() && is_large;
                 if is_direct || gives_up || options.linear_solver == LinearSolver::Iterative {
                     return Err(Error::Singular);
                 }
@@ -624,6 +647,23 @@ impl Problem {
             }
         }
         unreachable!("the iteration only ends by returning")
+    }
+
+    /// Assembles the Jacobian of a long step in [`Problem::solve_gradually`].
+    ///
+    /// Newton's method can describe that a flow speeds itself up where it changes within
+    /// a cell. No grid removes errors from such a system. Without these parts, they do,
+    /// and few iterations take care of the rest.
+    fn assemble_guide(&self, kernels: &[Kernel], state: &State, matrix: &mut CsrMatrix) {
+        const LENGTH: f64 = 1e6;
+        let mut state = state.clone();
+        state.is_approaching = true;
+        state.time_step = LENGTH;
+        let factors = vec![LENGTH.recip(); self.fields.len()];
+        matrix.set_zero();
+        timed(Phase::Assembly, || {
+            self.assemble(kernels, &state, &factors, Some(matrix))
+        });
     }
 
     /// Improves a state with the factors of an earlier Jacobian as long as this
