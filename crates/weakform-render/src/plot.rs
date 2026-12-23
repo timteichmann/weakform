@@ -1,0 +1,485 @@
+//! Complete plots with a scale and axes.
+
+use crate::Image;
+use crate::canvas::{Align, Canvas, Corner};
+use crate::color::{GRID, INK, LINE, SECONDARY_INK, SURFACE, Scale, labels, mix, ticks};
+use crate::font::text_width;
+
+/// Height of capital letters in pixels.
+const TEXT: f64 = 11.0;
+const TITLE: f64 = 14.0;
+const MARGIN: f64 = 24.0;
+/// Pixels to the right of the drawing for the scale.
+const SCALE_WIDTH: f64 = 130.0;
+
+/// A side of a triangle that is drawn as a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Hidden,
+    /// Between two cells of the mesh.
+    Mesh,
+    /// An edge of the geometry.
+    Outline,
+}
+
+/// A piece of a surface.
+#[derive(Clone, Copy, Debug)]
+pub struct Triangle {
+    pub corners: [[f64; 3]; 3],
+    pub values: [f64; 3],
+    /// Side `i` is opposite to corner `i`.
+    pub sides: [Side; 3],
+}
+
+/// A vector at a position.
+#[derive(Clone, Copy, Debug)]
+pub struct Arrow {
+    pub position: [f64; 3],
+    pub vector: [f64; 3],
+}
+
+/// How to look at a scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum View {
+    /// The first two axes point to the right and up.
+    Plane,
+    /// From a direction given by angles in degrees: the one around the third axis,
+    /// where 0 looks along the second axis, and the height above the horizon.
+    Angles { around: f64, above: f64 },
+}
+
+impl View {
+    /// Directions to the right, up and towards the viewer.
+    fn directions(self) -> [[f64; 3]; 3] {
+        let View::Angles { around, above } = self else {
+            return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        };
+        let (sin, cos) = around.to_radians().sin_cos();
+        let (rise, level) = above.to_radians().sin_cos();
+        [
+            [cos, sin, 0.0],
+            [-sin * rise, cos * rise, level],
+            [sin * level, -cos * level, rise],
+        ]
+    }
+}
+
+/// Everything that a plot of a surface shows.
+#[derive(Clone, Debug)]
+pub struct Scene {
+    pub title: String,
+    pub triangles: Vec<Triangle>,
+    pub arrows: Vec<Arrow>,
+    /// Length of the longest arrow in the units of the coordinates.
+    pub arrow_length: f64,
+    pub axes: [String; 3],
+    pub view: View,
+    /// Limits of the colors, or those of the values.
+    pub range: Option<[f64; 2]>,
+    /// Width and height in pixels.
+    pub size: [usize; 2],
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The limits of numbers, ignoring those that are not finite.
+fn limits(values: impl Iterator<Item = f64>) -> [f64; 2] {
+    let finite = values.filter(|value| value.is_finite());
+    let [low, high] = finite.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], value| {
+        [low.min(value), high.max(value)]
+    });
+    if low <= high { [low, high] } else { [0.0, 0.0] }
+}
+
+/// A linear map from numbers to pixels.
+#[derive(Clone, Copy)]
+struct Axis {
+    start: f64,
+    origin: f64,
+    factor: f64,
+}
+
+impl Axis {
+    fn pixel(&self, value: f64) -> f64 {
+        self.origin + self.factor * (value - self.start)
+    }
+}
+
+impl Scene {
+    pub fn draw(&self) -> Image {
+        let [width, height] = self.size.map(|size| size as f64);
+        let mut canvas = Canvas::new(self.size[0], self.size[1]);
+        let values = self.triangles.iter().flat_map(|t| t.values);
+        let range = limits(values);
+        let scale = match self.range {
+            Some([low, high]) => Scale {
+                low,
+                high,
+                is_signed: low == -high,
+            },
+            None => Scale::covering(range[0], range[1]),
+        };
+        let [right, up, front] = self.view.directions();
+        let corners = || self.triangles.iter().flat_map(|t| t.corners);
+        let [left, end] = limits(corners().map(|p| dot(p, right)));
+        let [bottom, top] = limits(corners().map(|p| dot(p, up)));
+
+        let is_plane = self.view == View::Plane;
+        let frame_low = [MARGIN + if is_plane { 60.0 } else { 0.0 }, MARGIN + 50.0];
+        let frame_high = [
+            width - MARGIN - SCALE_WIDTH,
+            height - MARGIN - if is_plane { 40.0 } else { 0.0 },
+        ];
+        let room = [0, 1].map(|i| (frame_high[i] - frame_low[i]).max(1.0));
+        let extent = [(end - left).max(1e-300), (top - bottom).max(1e-300)];
+        let factor = (room[0] / extent[0]).min(room[1] / extent[1]);
+        // The drawing is in the middle of the room.
+        let gap = [0, 1].map(|i| (room[i] - factor * extent[i]) / 2.0);
+        let horizontal = Axis {
+            start: left,
+            origin: frame_low[0] + gap[0],
+            factor,
+        };
+        let vertical = Axis {
+            start: bottom,
+            origin: frame_high[1] - gap[1],
+            factor: -factor,
+        };
+        let project = |p: [f64; 3]| [horizontal.pixel(dot(p, right)), vertical.pixel(dot(p, up))];
+
+        let corner = |triangle: &Triangle, i: usize| Corner {
+            position: project(triangle.corners[i]),
+            depth: factor * dot(triangle.corners[i], front),
+            value: triangle.values[i],
+        };
+        for triangle in &self.triangles {
+            let shade = if is_plane {
+                1.0
+            } else {
+                self.brightness(triangle, front)
+            };
+            let corners = [0, 1, 2].map(|i| corner(triangle, i));
+            canvas.triangle(corners, shade, &scale);
+        }
+        let styles = [
+            (Side::Mesh, 0.7, mix(INK, SURFACE, 0.35)),
+            (Side::Outline, 1.6, INK),
+        ];
+        for (kind, width, color) in styles {
+            for triangle in &self.triangles {
+                for (i, _) in triangle
+                    .sides
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| **s == kind)
+                {
+                    let ends = [(i + 1) % 3, (i + 2) % 3].map(|i| corner(triangle, i));
+                    canvas.hidden_line(ends, width, color, 3.0);
+                }
+            }
+        }
+        self.draw_arrows(&mut canvas, right, up, factor * self.arrow_length, project);
+        if is_plane {
+            let [low, high] = [[left, bottom], [end, top]];
+            draw_axes(&mut canvas, [horizontal, vertical], low, high, &self.axes);
+        } else {
+            self.draw_directions(
+                &mut canvas,
+                right,
+                up,
+                [MARGIN + 45.0, height - MARGIN - 45.0],
+            );
+        }
+        let from = [width - MARGIN - SCALE_WIDTH + 30.0, frame_low[1]];
+        draw_scale(&mut canvas, &scale, from, frame_high[1], range);
+        let title = [MARGIN, MARGIN + TITLE / 2.0];
+        canvas.text(&self.title, title, TITLE, Align::Left, INK);
+        canvas.finish()
+    }
+
+    /// Surfaces that face the viewer are the brightest.
+    fn brightness(&self, triangle: &Triangle, front: [f64; 3]) -> f64 {
+        let [a, b, c] = triangle.corners;
+        let edge = |p: [f64; 3]| [0, 1, 2].map(|i| p[i] - a[i]);
+        let (u, v) = (edge(b), edge(c));
+        let normal = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let length = dot(normal, normal).sqrt();
+        if length == 0.0 {
+            return 1.0;
+        }
+        0.72 + 0.28 * (dot(normal, front) / length).abs()
+    }
+
+    fn draw_arrows(
+        &self,
+        canvas: &mut Canvas,
+        right: [f64; 3],
+        up: [f64; 3],
+        longest: f64,
+        project: impl Fn([f64; 3]) -> [f64; 2],
+    ) {
+        let largest = limits(self.arrows.iter().map(|a| dot(a.vector, a.vector).sqrt()))[1];
+        for arrow in &self.arrows {
+            let [x, y] = project(arrow.position);
+            let along = [dot(arrow.vector, right), -dot(arrow.vector, up)];
+            let [dx, dy] = along.map(|part| part / largest * longest);
+            let length = dx.hypot(dy);
+            // Shorter arrows would be nothing but a head.
+            if !length.is_finite() || length < 3.0 {
+                continue;
+            }
+            let (start, tip) = ([x - dx / 2.0, y - dy / 2.0], [x + dx / 2.0, y + dy / 2.0]);
+            let head = (0.35 * length).min(7.0);
+            let (cos, sin) = (dx / length * head, dy / length * head);
+            canvas.line([start, tip], 1.4, INK);
+            for side in [-0.5, 0.5] {
+                let end = [tip[0] - cos + side * sin, tip[1] - sin - side * cos];
+                canvas.line([tip, end], 1.4, INK);
+            }
+        }
+    }
+
+    /// Small axes that show how the scene is turned.
+    fn draw_directions(
+        &self,
+        canvas: &mut Canvas,
+        right: [f64; 3],
+        up: [f64; 3],
+        origin: [f64; 2],
+    ) {
+        for (axis, name) in self.axes.iter().enumerate() {
+            let [dx, dy] = [right[axis], -up[axis]];
+            let at = |length: f64| [origin[0] + length * dx, origin[1] + length * dy];
+            canvas.line([origin, at(32.0)], 1.5, SECONDARY_INK);
+            canvas.text(name, at(43.0), TEXT, Align::Center, SECONDARY_INK);
+        }
+    }
+}
+
+/// Draws ticks and names below and to the left of a drawing.
+fn draw_axes(
+    canvas: &mut Canvas,
+    [horizontal, vertical]: [Axis; 2],
+    low: [f64; 2],
+    high: [f64; 2],
+    names: &[String; 3],
+) {
+    const GAP: f64 = 8.0;
+    let (bottom, left) = (vertical.pixel(low[1]) + GAP, horizontal.pixel(low[0]) - GAP);
+    let (right, top) = (horizontal.pixel(high[0]), vertical.pixel(high[1]));
+    // Labels need room, which small drawings lack.
+    let count = |length: f64, room: f64| ((length / room) as usize).clamp(1, 8);
+    let marks = ticks(low[0], high[0], count(right - left, 90.0));
+    for (tick, label) in marks.iter().zip(labels(&marks)) {
+        let x = horizontal.pixel(*tick);
+        canvas.line([[x, bottom], [x, bottom + 5.0]], 1.0, SECONDARY_INK);
+        canvas.text(
+            &label,
+            [x, bottom + 15.0],
+            TEXT,
+            Align::Center,
+            SECONDARY_INK,
+        );
+    }
+    let marks = ticks(low[1], high[1], count(bottom - top, 45.0));
+    for (tick, label) in marks.iter().zip(labels(&marks)) {
+        let y = vertical.pixel(*tick);
+        canvas.line([[left - 5.0, y], [left, y]], 1.0, SECONDARY_INK);
+        canvas.text(&label, [left - 10.0, y], TEXT, Align::Right, SECONDARY_INK);
+    }
+    let middle = (left + right) / 2.0;
+    canvas.text(
+        &names[0],
+        [middle, bottom + 34.0],
+        TEXT,
+        Align::Center,
+        SECONDARY_INK,
+    );
+    canvas.text(
+        &names[1],
+        [left - 5.0, top - 16.0],
+        TEXT,
+        Align::Center,
+        SECONDARY_INK,
+    );
+}
+
+/// Draws the colors with their values and the limits that occur.
+fn draw_scale(canvas: &mut Canvas, scale: &Scale, from: [f64; 2], bottom: f64, range: [f64; 2]) {
+    const WIDTH: f64 = 16.0;
+    let [left, top] = from;
+    let (top, bottom) = (top + 24.0, bottom - 24.0);
+    let height = bottom - top;
+    let steps = height.max(1.0) as usize;
+    for step in 0..steps {
+        let fraction = (step as f64 + 0.5) / steps as f64;
+        let value = scale.high + (scale.low - scale.high) * fraction;
+        let y = top + step as f64;
+        canvas.rectangle([left, y], [left + WIDTH, y + 1.0], scale.color(value));
+    }
+    let marks = ticks(
+        scale.low,
+        scale.high,
+        ((height / 60.0) as usize).clamp(2, 8),
+    );
+    for (tick, label) in marks.iter().zip(labels(&marks)) {
+        let y = bottom - height * (tick - scale.low) / (scale.high - scale.low);
+        canvas.line(
+            [[left + WIDTH, y], [left + WIDTH + 5.0, y]],
+            1.0,
+            SECONDARY_INK,
+        );
+        canvas.text(
+            &label,
+            [left + WIDTH + 10.0, y],
+            TEXT,
+            Align::Left,
+            SECONDARY_INK,
+        );
+    }
+    for (name, value, y) in [
+        ("max", range[1], top - 14.0),
+        ("min", range[0], bottom + 14.0),
+    ] {
+        let text = format!("{name} {}", short(value));
+        canvas.text(&text, [left, y], TEXT, Align::Left, INK);
+    }
+}
+
+/// A number with four digits.
+fn short(value: f64) -> String {
+    let size = value.abs();
+    if size == 0.0 {
+        "0".to_owned()
+    } else if (1e-3..1e5).contains(&size) {
+        let digits = (3.0 - size.log10().floor()).max(0.0) as usize;
+        format!("{value:.digits$}")
+    } else {
+        format!("{value:.3e}")
+    }
+}
+
+/// A plot of values over one coordinate.
+#[derive(Clone, Debug)]
+pub struct Curve {
+    pub title: String,
+    /// Connected points in order.
+    pub parts: Vec<Vec<[f64; 2]>>,
+    pub axis: String,
+    pub range: Option<[f64; 2]>,
+    pub size: [usize; 2],
+}
+
+impl Curve {
+    pub fn draw(&self) -> Image {
+        let [width, height] = self.size.map(|size| size as f64);
+        let mut canvas = Canvas::new(self.size[0], self.size[1]);
+        let points = || self.parts.iter().flatten();
+        let [left, right] = limits(points().map(|p| p[0]));
+        let [low, high] = self.range.unwrap_or_else(|| limits(points().map(|p| p[1])));
+        let scale = Scale::covering(low, high);
+        let [low, high] = if scale.is_signed || low == high {
+            [scale.low, scale.high]
+        } else {
+            let space = 0.04 * (high - low);
+            [low - space, high + space]
+        };
+        let marks = ticks(low, high, 6);
+        let names = labels(&marks);
+        let widest = names.iter().map(|name| text_width(name, TEXT));
+        let from = MARGIN + widest.fold(0.0, f64::max) + 12.0;
+        let horizontal = Axis {
+            start: left,
+            origin: from,
+            factor: (width - 2.0 * MARGIN - from) / (right - left).max(1e-300),
+        };
+        let (top, bottom) = (MARGIN + 40.0, height - MARGIN - 40.0);
+        let vertical = Axis {
+            start: low,
+            origin: bottom,
+            factor: (top - bottom) / (high - low),
+        };
+        for (tick, name) in marks.iter().zip(names) {
+            let y = vertical.pixel(*tick);
+            canvas.line([[from, y], [width - 2.0 * MARGIN, y]], 1.0, GRID);
+            canvas.text(&name, [from - 10.0, y], TEXT, Align::Right, SECONDARY_INK);
+        }
+        let marks = ticks(left, right, 8);
+        for (tick, name) in marks.iter().zip(labels(&marks)) {
+            let x = horizontal.pixel(*tick);
+            canvas.line([[x, bottom], [x, bottom + 5.0]], 1.0, SECONDARY_INK);
+            canvas.text(
+                &name,
+                [x, bottom + 15.0],
+                TEXT,
+                Align::Center,
+                SECONDARY_INK,
+            );
+        }
+        for part in &self.parts {
+            for pair in part.windows(2) {
+                let ends = [pair[0], pair[1]];
+                let ends = ends.map(|[x, y]| [horizontal.pixel(x), vertical.pixel(y)]);
+                if ends.iter().flatten().all(|value| value.is_finite()) {
+                    canvas.line(ends, 2.0, LINE);
+                }
+            }
+        }
+        let middle = (from + width - 2.0 * MARGIN) / 2.0;
+        canvas.text(
+            &self.axis,
+            [middle, bottom + 34.0],
+            TEXT,
+            Align::Center,
+            SECONDARY_INK,
+        );
+        let title = [MARGIN, MARGIN + TITLE / 2.0];
+        canvas.text(&self.title, title, TITLE, Align::Left, INK);
+        canvas.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two squares above each other, seen from above and from below.
+    #[test]
+    fn closer_surfaces_hide_others() {
+        let square = |height: f64, value: f64| {
+            let corner = |x: f64, y: f64| [x, y, height];
+            let (a, b) = (corner(0.0, 0.0), corner(1.0, 0.0));
+            let (c, d) = (corner(1.0, 1.0), corner(0.0, 1.0));
+            [[a, b, c], [a, c, d]].map(|corners| Triangle {
+                corners,
+                values: [value; 3],
+                sides: [Side::Hidden; 3],
+            })
+        };
+        let mut scene = Scene {
+            title: String::new(),
+            triangles: [square(0.0, 0.0), square(1.0, 1.0)].concat(),
+            arrows: Vec::new(),
+            arrow_length: 0.0,
+            axes: ["x", "y", "z"].map(str::to_owned),
+            view: View::Plane,
+            range: None,
+            size: [400, 300],
+        };
+        let scale = Scale::covering(0.0, 1.0);
+        for (above, value) in [(90.0, 1.0), (-90.0, 0.0)] {
+            let around = 0.0;
+            scene.view = View::Angles { around, above };
+            let image = scene.draw();
+            // The drawing is next to the scale, below the title.
+            let center = image.pixels[170 * 400 + 135];
+            assert_eq!(center, scale.color(value));
+        }
+    }
+}

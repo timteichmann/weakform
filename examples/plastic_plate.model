@@ -56,3 +56,8 @@ largest = max: von_mises
 file = plastic_plate.vtu
 interval = 0.5
 table = plastic_plate.csv
+
+[plot.plastic_plate]
+title = Remaining stress sxx in Pa
+color = sxx
+mesh

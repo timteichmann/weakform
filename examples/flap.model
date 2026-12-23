@@ -72,3 +72,8 @@ force_on_cylinder = reaction(cylinder): vx
 
 [output]
 file = flap.vtu
+
+[plot.flap]
+title = Speed in m/s
+color = speed
+size = 1600, 500

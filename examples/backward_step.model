@@ -61,3 +61,8 @@ backflow = min: vx
 
 [output]
 file = backward_step.vtu
+
+[plot.backward_step]
+title = Velocity vx compared to the wind
+color = vx
+arrows = vx, vy

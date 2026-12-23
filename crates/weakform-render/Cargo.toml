@@ -1,0 +1,9 @@
+[package]
+name = "weakform-render"
+description = "Images of meshes and the values on them"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

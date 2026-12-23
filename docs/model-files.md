@@ -335,6 +335,21 @@ axial symmetry, integrals and reactions are those of the full circumference.
 
 `[fields]` defines names for formulas that are also written to result files.
 
+`[plot.NAME]` draws the solution, or each mode, as an image `NAME.png`:
+
+| Entry | Meaning |
+|---|---|
+| `color = T` | Formula that is shown, as a graph in one dimension |
+| `title`, `file` | Instead of the formula and `NAME.png` |
+| `domains` | Shows only these |
+| `range = 0, 100` | Limits of the colors |
+| `arrows = vx, vy` | Arrows for a vector, in two dimensions |
+| `deformation = 50` | Exaggerates the displacement by a factor, or by `auto` |
+| `mesh` | Shows the cells |
+| `view = -35, 25` | Angles in degrees around the axis `z` and above the horizon |
+| `cut = x, 0.1` | Removes what is in front of the plane `x = 0.1` |
+| `size = 1200, 800` | In pixels |
+
 `[output]` writes files to the working directory:
 
 | Entry | Meaning |

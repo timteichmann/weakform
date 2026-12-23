@@ -46,3 +46,8 @@ stress_in_peg = max(peg_1): von_mises
 
 [output]
 file = assembly.vtu
+
+[plot.assembly]
+title = Temperature in K
+color = T
+cut = y, 0.03

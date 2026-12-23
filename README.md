@@ -30,7 +30,7 @@ Early development. Implemented so far:
   those of couplings
 - Newton's method with a direct sparse solver and preconditioned GMRES
 - Time integration with steps that adapt to the error
-- Output in VTK format, e.g. for ParaView
+- Images of the results as PNG files, output in VTK format, e.g. for ParaView
 
 ## Usage
 Simulations are described in text files, see
@@ -54,6 +54,7 @@ cargo run --release -- --help
 | `weakform-mesh` | Meshes and mesh generation |
 | `weakform-fem` | Discretization, assembly, nonlinear solution, output |
 | `weakform-physics` | Weak forms of the individual physics |
+| `weakform-render` | Images of results |
 | `weakform-model` | Simulations described by text files |
 | `weakform-cli` | The `weakform` command |
 

@@ -7,6 +7,7 @@ mod document;
 mod formula;
 mod geometry;
 mod physics;
+mod plot;
 mod results;
 mod setup;
 
@@ -24,6 +25,7 @@ pub use document::ModelError;
 use document::{Document, Section};
 use formula::Names;
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
+use plot::{Plot, read_plots};
 pub use results::OscillatingResult;
 use results::{Quantity, read_results};
 use setup::{Setup, check_name};
@@ -40,6 +42,7 @@ pub struct Simulation {
     has_flow: bool,
     outputs: Vec<Output>,
     results: Vec<Quantity>,
+    plots: Vec<Plot>,
     output_file: Option<String>,
     output_interval: Option<f64>,
     table_file: Option<String>,
@@ -138,6 +141,7 @@ impl Simulation {
             }
         }
         let results = read_results(&setup)?;
+        let plots = read_plots(&setup)?;
         let mut simulation = Simulation {
             initial,
             solver,
@@ -146,6 +150,7 @@ impl Simulation {
             turbulence: setup.turbulence.take(),
             has_flow: document.section("flow").is_some(),
             results,
+            plots,
             output_file: None,
             output_interval: None,
             table_file: None,
@@ -233,10 +238,9 @@ impl Simulation {
 
     /// Adds a text to the names of all files that are written, before the ending.
     pub fn add_to_file_names(&mut self, text: &str) {
-        for name in [&mut self.output_file, &mut self.table_file]
-            .into_iter()
-            .flatten()
-        {
+        let files = [&mut self.output_file, &mut self.table_file];
+        let plots = self.plots.iter_mut().map(|plot| &mut plot.file);
+        for name in files.into_iter().flatten().chain(plots) {
             let position = name.rfind('.').unwrap_or(name.len());
             name.insert_str(position, text);
         }
@@ -275,6 +279,7 @@ impl Simulation {
                     self.write_fields(&format!("{stem}_{part}.vtu"), &state)?;
                 }
             }
+            self.write_plots("", &oscillation.at_phase(0.0))?;
             let solution = Solution {
                 oscillation: Some(oscillation.clone()),
                 ..Solution::new(oscillation.at_phase(0.0))
@@ -307,6 +312,7 @@ impl Simulation {
             if let Some(path) = &self.output_file {
                 self.write_fields(path, &state)?;
             }
+            self.write_plots("", &state)?;
             return Ok((vec![Solution::new(state)], report));
         };
 
@@ -326,6 +332,7 @@ impl Simulation {
             return Err(error);
         }
         recorder.finish(&state)?;
+        self.write_plots("", &state)?;
         let report = Report {
             steps: report.steps,
             newton_iterations: report.newton_iterations,
@@ -348,6 +355,9 @@ impl Simulation {
                 self.write_fields(&format!("{stem}_{}.vtu", index + 1), &mode.state)?;
             }
         }
+        for (index, mode) in modes.iter().enumerate() {
+            self.write_plots(&format!("_{}", index + 1), &mode.state)?;
+        }
         let frequency = |square: f64| square.signum() * square.abs().sqrt() / std::f64::consts::TAU;
         Ok(modes
             .into_iter()
@@ -367,6 +377,20 @@ impl Simulation {
                 Ok((quantity.name.clone(), value))
             })
             .collect()
+    }
+
+    /// Draws all plots. `suffix` becomes part of the names of the files.
+    fn write_plots(&self, suffix: &str, state: &State) -> Result<(), ModelError> {
+        for plot in &self.plots {
+            let image = plot
+                .draw(&self.problem, state)
+                .map_err(|error| ModelError::general(format!("{}: {error}", plot.file)))?;
+            let stem = plot.file.strip_suffix(".png").unwrap_or(&plot.file);
+            write_file(&format!("{stem}{suffix}.png"), |writer| {
+                weakform_render::write_png(writer, &image)
+            })?;
+        }
+        Ok(())
     }
 
     fn write_fields(&self, path: &str, state: &State) -> Result<(), ModelError> {

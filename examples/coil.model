@@ -51,3 +51,8 @@ heat_in_plate = integral(plate): heating
 
 [output]
 file = coil.vtu
+
+[plot.coil]
+title = Magnetic flux density in T at phase zero
+color = B
+arrows = Br, Bz

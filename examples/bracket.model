@@ -34,3 +34,8 @@ heat_flow = reaction(face_1): T
 
 [output]
 file = bracket.vtu
+
+[plot.bracket]
+title = von Mises stress in Pa
+color = von_mises
+deformation = auto

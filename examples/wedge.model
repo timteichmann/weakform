@@ -43,3 +43,8 @@ ramp_pressure = at(0.7, 0.7*slope + 0.02): p
 
 [output]
 file = wedge.vtu
+
+[plot.wedge]
+title = Mach number
+color = mach
+arrows = vx, vy

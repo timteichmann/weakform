@@ -48,3 +48,7 @@ f = 100, 200, 300, 425, 600, 850
 
 [results]
 transmitted = average(outlet): p
+
+[plot.muffler]
+title = Sound pressure in Pa
+color = p

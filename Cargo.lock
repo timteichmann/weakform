@@ -48,6 +48,7 @@ dependencies = [
  "weakform-geometry",
  "weakform-mesh",
  "weakform-physics",
+ "weakform-render",
  "weakform-step",
  "weakform-symbolic",
 ]
@@ -62,6 +63,10 @@ dependencies = [
  "weakform-step",
  "weakform-symbolic",
 ]
+
+[[package]]
+name = "weakform-render"
+version = "0.1.0"
 
 [[package]]
 name = "weakform-step"

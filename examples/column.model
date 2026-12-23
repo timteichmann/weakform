@@ -33,3 +33,9 @@ load = 0, 4, 8, 12, 16
 
 [output]
 file = column.vtu
+
+[plot.column]
+title = Shape of the mode
+color = ux
+deformation = auto
+mesh

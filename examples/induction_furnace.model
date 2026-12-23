@@ -63,3 +63,8 @@ middle = at(0.0001, 0.001): T
 file = induction_furnace.vtu
 interval = 10
 table = induction_furnace.csv
+
+[plot.induction_furnace]
+title = Temperature in K
+color = T
+domains = rod

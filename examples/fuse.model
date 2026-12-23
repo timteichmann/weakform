@@ -62,3 +62,7 @@ half_current = reaction(left): V
 file = fuse.vtu
 interval = 1
 table = fuse.csv
+
+[plot.fuse]
+title = Temperature in K
+color = T

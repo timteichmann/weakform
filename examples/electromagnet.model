@@ -35,3 +35,8 @@ energy_in_air = integral(rest): B^2/(2*4e-7*pi)
 
 [output]
 file = electromagnet.vtu
+
+[plot.electromagnet]
+title = Magnetic flux density in T
+color = B
+arrows = Br, Bz

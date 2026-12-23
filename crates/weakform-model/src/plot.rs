@@ -1,0 +1,782 @@
+//! Images of solutions, described by sections like `[plot.temperature]`.
+
+use std::collections::HashMap;
+
+use weakform_fem::{Problem, Region, State};
+use weakform_mesh::{BoundaryId, DomainId, EDGE_VERTICES, Mesh, Point, facet_vertices};
+use weakform_render::{Arrow, Curve, Image, Scene, Side, Triangle, View};
+use weakform_symbolic::Expr;
+
+use crate::ModelError;
+use crate::document::{Entry, Section};
+use crate::formula::split_list;
+use crate::setup::Setup;
+
+/// Arrows along the longer side of an image.
+const ARROW_COUNT: f64 = 30.0;
+/// The largest displacement compared to the size of the model, if chosen automatically.
+const VISIBLE_DEFORMATION: f64 = 0.08;
+
+/// A plane that hides everything on one side of it.
+#[derive(Clone, Copy)]
+struct Cut {
+    axis: usize,
+    position: f64,
+}
+
+/// An image of each solution.
+pub(crate) struct Plot {
+    pub file: String,
+    title: String,
+    color: Expr,
+    arrows: Option<Vec<Expr>>,
+    /// The displacement and the factor that exaggerates it, if it is given.
+    deformation: Option<(Vec<Expr>, Option<f64>)>,
+    domains: Vec<DomainId>,
+    show_mesh: bool,
+    cut: Option<Cut>,
+    view: View,
+    range: Option<[f64; 2]>,
+    size: [usize; 2],
+    axes: [String; 3],
+}
+
+/// Reads all sections `[plot.NAME]`.
+pub(crate) fn read_plots(setup: &Setup<'_>) -> Result<Vec<Plot>, ModelError> {
+    let sections = setup.document.subsections("plot");
+    sections.map(|section| read_plot(setup, section)).collect()
+}
+
+fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
+    let dimension = setup.problem.dimension();
+    let only_in = |entry: &Entry, dimensions: &[usize]| {
+        if dimensions.contains(&dimension) {
+            return Ok(());
+        }
+        let known: Vec<String> = dimensions.iter().map(usize::to_string).collect();
+        let message = format!(
+            "only applies to models in {} dimensions",
+            known.join(" or ")
+        );
+        Err(entry.error(message))
+    };
+    let color = section.require("color")?;
+    let file = match section.get("file") {
+        Some(entry) if !entry.value.ends_with(".png") => {
+            return Err(entry.error("the name must end with .png"));
+        }
+        Some(entry) => entry.value.clone(),
+        None => format!("{}.png", section.path[1]),
+    };
+    let arrows = match section.get("arrows") {
+        Some(entry) => {
+            only_in(entry, &[2])?;
+            Some(entry.formulas(&setup.names, 2)?)
+        }
+        None => None,
+    };
+    let deformation = match section.get("deformation") {
+        Some(entry) => {
+            only_in(entry, &[2, 3])?;
+            let names = setup.axes().iter().map(|axis| format!("u{axis}"));
+            let displacement: Option<Vec<Expr>> =
+                names.map(|name| setup.names.get(&name).cloned()).collect();
+            let displacement =
+                displacement.ok_or_else(|| entry.error("needs the section [solid]"))?;
+            let factor = match entry.value.as_str() {
+                "auto" => None,
+                _ => Some(entry.number(&setup.given)?),
+            };
+            Some((displacement, factor))
+        }
+        None => None,
+    };
+    let show_mesh = match section.get("mesh") {
+        Some(entry) => {
+            only_in(entry, &[2, 3])?;
+            entry.switch()?;
+            true
+        }
+        None => false,
+    };
+    let cut = match section.get("cut") {
+        Some(entry) => {
+            only_in(entry, &[3])?;
+            Some(read_cut(setup, entry)?)
+        }
+        None => None,
+    };
+    let view = match section.get("view") {
+        Some(entry) => {
+            only_in(entry, &[3])?;
+            let angles = entry.numbers(&setup.given, 2)?;
+            View::Angles {
+                around: angles[0],
+                above: angles[1],
+            }
+        }
+        None if dimension == 3 => View::Angles {
+            around: -35.0,
+            above: 25.0,
+        },
+        None => View::Plane,
+    };
+    let range = match section.get("range") {
+        Some(entry) => {
+            let values = entry.numbers(&setup.given, 2)?;
+            if values[0] >= values[1] {
+                return Err(entry.error("the first value must be smaller"));
+            }
+            Some([values[0], values[1]])
+        }
+        None => None,
+    };
+    let size = match section.get("size") {
+        Some(entry) => {
+            let values = entry.numbers(&setup.given, 2)?;
+            if values.iter().any(|size| !(200.0..=8000.0).contains(size)) {
+                return Err(entry.error("must be between 200 and 8000 pixels"));
+            }
+            [values[0] as usize, values[1] as usize]
+        }
+        None => [1200, 800],
+    };
+    let mut axes = [const { String::new() }; 3];
+    for (name, axis) in axes.iter_mut().zip(setup.axes()) {
+        (*axis).clone_into(name);
+    }
+    Ok(Plot {
+        file,
+        title: match section.get("title") {
+            Some(entry) => entry.value.clone(),
+            None => color.value.clone(),
+        },
+        color: color.formula(&setup.names)?,
+        arrows,
+        deformation,
+        domains: setup.active_domains(section)?,
+        show_mesh,
+        cut,
+        view,
+        range,
+        size,
+        axes,
+    })
+}
+
+/// Reads a plane such as `x = 0.1`, written as `x, 0.1`.
+fn read_cut(setup: &Setup<'_>, entry: &Entry) -> Result<Cut, ModelError> {
+    let parts = split_list(&entry.value);
+    let axis = parts
+        .first()
+        .and_then(|name| setup.axes().iter().position(|axis| axis == name));
+    let (Some(axis), [_, position]) = (axis, parts.as_slice()) else {
+        return Err(entry.error("expected an axis and a position, as in \"x, 0.1\""));
+    };
+    let position = crate::formula::parse(position, &setup.given)
+        .ok()
+        .as_ref()
+        .and_then(crate::formula::constant)
+        .ok_or_else(|| entry.error("the position must be a number"))?;
+    Ok(Cut { axis, position })
+}
+
+/// A point of the surface with what is shown there.
+#[derive(Clone, Copy)]
+struct Sample {
+    /// Where the point is without the deformation, which decides on the cut.
+    origin: Point,
+    position: Point,
+    value: f64,
+}
+
+/// What is known at the vertices and edge midpoints of a mesh.
+struct Nodes<'a> {
+    mesh: &'a Mesh,
+    color: Vec<f64>,
+    displacement: Vec<Vec<f64>>,
+    factor: f64,
+}
+
+impl Nodes<'_> {
+    fn position(&self, node: usize) -> Point {
+        let vertices = self.mesh.vertices();
+        match node.checked_sub(vertices.len()) {
+            None => vertices[node],
+            Some(edge) => {
+                let [a, b] = self.mesh.edges()[edge].map(|vertex| vertices[vertex]);
+                std::array::from_fn(|i| (a[i] + b[i]) / 2.0)
+            }
+        }
+    }
+
+    /// The nodes of a cell: its corners and then its edges.
+    fn of_cell(&self, cell: usize) -> Vec<usize> {
+        let edges = self.mesh.cell_edges(cell).iter();
+        let first = self.mesh.vertices().len();
+        let corners = self.mesh.cell_vertices(cell).iter().copied();
+        corners.chain(edges.map(|edge| first + edge)).collect()
+    }
+
+    /// Adds up nodes with weights.
+    fn combine(&self, weights: &[(usize, f64)]) -> Sample {
+        let mut origin = [0.0; 3];
+        let mut position = [0.0; 3];
+        let mut value = 0.0;
+        for &(node, weight) in weights {
+            let point = self.position(node);
+            for axis in 0..3 {
+                origin[axis] += weight * point[axis];
+                let moved = self.displacement.get(axis).map_or(0.0, |u| u[node]);
+                position[axis] += weight * (point[axis] + self.factor * moved);
+            }
+            value += weight * self.color[node];
+        }
+        Sample {
+            origin,
+            position,
+            value,
+        }
+    }
+
+    fn sample(&self, node: usize) -> Sample {
+        self.combine(&[(node, 1.0)])
+    }
+}
+
+/// Values of the quadratic basis for barycentric coordinates: corners, then edges.
+fn quadratic(coordinates: &[f64]) -> Vec<f64> {
+    let count = coordinates.len();
+    let corners = coordinates.iter().map(|x| x * (2.0 * x - 1.0));
+    let edges = EDGE_VERTICES
+        .iter()
+        .filter(|[a, b]| *a < count && *b < count)
+        .map(|&[a, b]| 4.0 * coordinates[a] * coordinates[b]);
+    corners.chain(edges).collect()
+}
+
+/// Divides a triangle, given by its corners and then its sides, into flat ones.
+fn subdivide(
+    nodes: &Nodes<'_>,
+    triangle: [usize; 6],
+    sides: [Side; 3],
+    parts: usize,
+    add: &mut impl FnMut([Sample; 3], [Side; 3]),
+) {
+    let place = |[i, j]: [usize; 2]| {
+        let [x, y] = [i, j].map(|k| k as f64 / parts as f64);
+        let weights = quadratic(&[1.0 - x - y, x, y]);
+        let weights: Vec<(usize, f64)> = triangle.into_iter().zip(weights).collect();
+        let mut sample = nodes.combine(&weights);
+        // Between the nodes, a parabola can exceed the values that occur.
+        let known = triangle.map(|node| nodes.color[node]);
+        let low = known.into_iter().fold(f64::INFINITY, f64::min);
+        let high = known.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        if low <= high {
+            sample.value = sample.value.clamp(low, high);
+        }
+        sample
+    };
+    // Which sides of the whole triangle a point is on.
+    let is_on = |[i, j]: [usize; 2], side: usize| [i + j == parts, i == 0, j == 0][side];
+    let mut add_part = |corners: [[usize; 2]; 3]| {
+        let outer = std::array::from_fn(|k| {
+            let ends = [corners[(k + 1) % 3], corners[(k + 2) % 3]];
+            let side = (0..3).find(|&side| ends.iter().all(|&end| is_on(end, side)));
+            side.map_or(Side::Hidden, |side| sides[side])
+        });
+        add(corners.map(place), outer);
+    };
+    for i in 0..parts {
+        for j in 0..parts - i {
+            add_part([[i, j], [i + 1, j], [i, j + 1]]);
+            if i + j + 1 < parts {
+                add_part([[i + 1, j], [i + 1, j + 1], [i, j + 1]]);
+            }
+        }
+    }
+}
+
+/// A point between two others.
+fn between(a: Sample, b: Sample, fraction: f64) -> Sample {
+    let mix = |a: f64, b: f64| a + fraction * (b - a);
+    Sample {
+        origin: std::array::from_fn(|i| mix(a.origin[i], b.origin[i])),
+        position: std::array::from_fn(|i| mix(a.position[i], b.position[i])),
+        value: mix(a.value, b.value),
+    }
+}
+
+/// Removes the part of a triangle where `height` is positive.
+fn clip(
+    corners: [Sample; 3],
+    sides: [Side; 3],
+    height: &impl Fn(&Sample) -> f64,
+    add: &mut impl FnMut([Sample; 3], [Side; 3]),
+) {
+    let heights = corners.each_ref().map(height);
+    if heights.iter().all(|&h| h <= 0.0) {
+        add(corners, sides);
+        return;
+    }
+    // Corners of the rest, each with the side that starts there.
+    let mut rest: Vec<(Sample, Side)> = Vec::new();
+    for i in 0..3 {
+        let next = (i + 1) % 3;
+        let side = sides[(i + 2) % 3];
+        let (start, end) = (heights[i], heights[next]);
+        if start <= 0.0 {
+            rest.push((corners[i], side));
+        }
+        if (start <= 0.0) != (end <= 0.0) {
+            let fraction = start / (start - end);
+            let point = between(corners[i], corners[next], fraction);
+            // The cut starts where a side leaves the rest.
+            let side = if start <= 0.0 { Side::Outline } else { side };
+            rest.push((point, side));
+        }
+    }
+    for i in 2..rest.len() {
+        let first = if i == 2 { rest[0].1 } else { Side::Hidden };
+        let last = if i + 1 == rest.len() {
+            rest[i].1
+        } else {
+            Side::Hidden
+        };
+        let corners = [rest[0].0, rest[i - 1].0, rest[i].0];
+        add(corners, [rest[i - 1].1, last, first]);
+    }
+}
+
+/// The surface inside of a cell where `height` is zero.
+fn section(
+    nodes: &Nodes<'_>,
+    cell: usize,
+    height: &impl Fn(&Sample) -> f64,
+    add: &mut impl FnMut([Sample; 3], [Side; 3]),
+) {
+    /// The edge midpoints 4 to 9 follow the order of [`EDGE_VERTICES`].
+    const PARTS: [[usize; 4]; 8] = [
+        [0, 4, 6, 7],
+        [1, 4, 5, 8],
+        [2, 5, 6, 9],
+        [3, 7, 8, 9],
+        [4, 6, 7, 8],
+        [4, 5, 6, 8],
+        [6, 7, 8, 9],
+        [5, 6, 8, 9],
+    ];
+    let samples: Vec<Sample> = nodes
+        .of_cell(cell)
+        .into_iter()
+        .map(|node| nodes.sample(node))
+        .collect();
+    let heights: Vec<f64> = samples.iter().map(height).collect();
+    let is_above = |i: usize| heights[i] > 0.0;
+    if (0..samples.len()).all(is_above) || !(0..samples.len()).any(is_above) {
+        return;
+    }
+    for part in PARTS {
+        let (above, below): (Vec<usize>, Vec<usize>) = part.iter().partition(|&&i| is_above(i));
+        let cross = |a: usize, b: usize| {
+            between(
+                samples[a],
+                samples[b],
+                heights[a] / (heights[a] - heights[b]),
+            )
+        };
+        let polygon: Vec<Sample> = match (above.as_slice(), below.as_slice()) {
+            (&[a], rest) | (rest, &[a]) if rest.len() == 3 => {
+                rest.iter().map(|&b| cross(a, b)).collect()
+            }
+            (&[a, b], &[c, d]) => vec![cross(a, c), cross(a, d), cross(b, d), cross(b, c)],
+            _ => continue,
+        };
+        for i in 2..polygon.len() {
+            add([polygon[0], polygon[i - 1], polygon[i]], [Side::Hidden; 3]);
+        }
+    }
+}
+
+impl Plot {
+    pub fn draw(&self, problem: &Problem, state: &State) -> Result<Image, weakform_fem::Error> {
+        let mesh = problem.mesh();
+        let evaluate = |domain: DomainId, expr: &Expr| {
+            problem.nodal_average(state, Region::Domain(domain), expr)
+        };
+        let mut factor = 0.0;
+        if let Some((displacement, chosen)) = &self.deformation {
+            factor = match chosen {
+                Some(factor) => *factor,
+                None => self.visible_factor(problem, state, displacement)?,
+            };
+        }
+        let mut triangles = Vec::new();
+        let mut arrows = Vec::new();
+        let mut curves = Vec::new();
+        let spacing = extent(mesh).into_iter().fold(0.0, f64::max) / ARROW_COUNT;
+        for &domain in &self.domains {
+            let mut nodes = Nodes {
+                mesh,
+                color: evaluate(domain, &self.color)?,
+                displacement: Vec::new(),
+                factor,
+            };
+            if let Some((displacement, _)) = &self.deformation {
+                let components = displacement.iter().map(|u| evaluate(domain, u));
+                nodes.displacement = components.collect::<Result<_, _>>()?;
+            }
+            match mesh.dimension() {
+                1 => curves.extend(curve(&nodes, domain)),
+                2 => self.add_plane(&nodes, domain, &mut triangles),
+                _ => self.add_surface(&nodes, domain, &mut triangles),
+            }
+            if let Some(vector) = &self.arrows {
+                let components = vector.iter().map(|v| evaluate(domain, v));
+                let components: Vec<Vec<f64>> = components.collect::<Result<_, _>>()?;
+                add_arrows(&nodes, domain, &components, spacing, &mut arrows);
+            }
+        }
+        if mesh.dimension() == 1 {
+            return Ok(Curve {
+                title: self.title.clone(),
+                parts: curves,
+                axis: self.axes[0].clone(),
+                range: self.range,
+                size: self.size,
+            }
+            .draw());
+        }
+        Ok(Scene {
+            title: self.title.clone(),
+            triangles,
+            arrows,
+            arrow_length: 0.9 * spacing,
+            axes: self.axes.clone(),
+            view: self.view,
+            range: self.range,
+            size: self.size,
+        }
+        .draw())
+    }
+
+    /// A factor that makes the displacement clearly visible.
+    fn visible_factor(
+        &self,
+        problem: &Problem,
+        state: &State,
+        displacement: &[Expr],
+    ) -> Result<f64, weakform_fem::Error> {
+        let mut largest = 0.0_f64;
+        for &domain in &self.domains {
+            for component in displacement {
+                let values = problem.nodal_average(state, Region::Domain(domain), component)?;
+                largest = values.into_iter().fold(largest, |a, b| a.max(b.abs()));
+            }
+        }
+        let size = extent(problem.mesh()).into_iter().fold(0.0, f64::max);
+        Ok(if largest > 0.0 {
+            VISIBLE_DEFORMATION * size / largest
+        } else {
+            0.0
+        })
+    }
+
+    fn inner_side(&self) -> Side {
+        if self.show_mesh {
+            Side::Mesh
+        } else {
+            Side::Hidden
+        }
+    }
+
+    fn add_plane(&self, nodes: &Nodes<'_>, domain: DomainId, triangles: &mut Vec<Triangle>) {
+        let mesh = nodes.mesh;
+        let parts = if mesh.cell_count() > 20_000 { 2 } else { 4 };
+        for cell in cells_of(mesh, domain) {
+            let sides = [0, 1, 2].map(|side| match mesh.neighbor(cell, side) {
+                Some(other) if mesh.cell_domain(other) == domain => self.inner_side(),
+                _ => Side::Outline,
+            });
+            let own = nodes.of_cell(cell);
+            let own = std::array::from_fn(|i| own[i]);
+            subdivide(nodes, own, sides, parts, &mut |corners, sides| {
+                triangles.push(flat(corners, sides));
+            });
+        }
+    }
+
+    fn add_surface(&self, nodes: &Nodes<'_>, domain: DomainId, triangles: &mut Vec<Triangle>) {
+        let mesh = nodes.mesh;
+        let faces: HashMap<(usize, usize), BoundaryId> = mesh
+            .boundary_facets()
+            .iter()
+            .flat_map(|f| mesh.facet_sides(f).map(move |side| (side, f.boundary)))
+            .collect();
+        // Facets that can be seen, unless something is cut away.
+        let mut visible = Vec::new();
+        // The faces of the geometry that meet at each edge of the mesh.
+        let mut meeting: HashMap<usize, Vec<Option<BoundaryId>>> = HashMap::new();
+        for cell in cells_of(mesh, domain) {
+            for facet in 0..4 {
+                let neighbor = mesh.neighbor(cell, facet);
+                if neighbor.is_some_and(|other| mesh.cell_domain(other) == domain) {
+                    continue;
+                }
+                let edges = facet_edges(facet).map(|edge| mesh.cell_edges(cell)[edge]);
+                let face = faces.get(&(cell, facet)).copied();
+                for edge in edges {
+                    meeting.entry(edge).or_default().push(face);
+                }
+                // Contacts with other parts are inside of the model.
+                let is_hidden =
+                    neighbor.is_some_and(|other| self.domains.contains(&mesh.cell_domain(other)));
+                if !is_hidden || self.deformation.is_some() {
+                    visible.push((cell, facet, edges));
+                }
+            }
+        }
+        // The viewer sees the plane of the cut from the front.
+        let towards_viewer = |axis: usize| match self.view {
+            View::Plane => 1.0,
+            View::Angles { around, above } => {
+                let (sin, cos) = around.to_radians().sin_cos();
+                let (rise, level) = above.to_radians().sin_cos();
+                [sin * level, -cos * level, rise][axis]
+            }
+        };
+        let height = self.cut.map(|Cut { axis, position }| {
+            let sign = f64::signum(towards_viewer(axis));
+            move |sample: &Sample| sign * (sample.origin[axis] - position)
+        });
+        let parts = if visible.len() > 20_000 { 1 } else { 2 };
+        let mut add = |corners: [Sample; 3], sides: [Side; 3]| triangles.push(flat(corners, sides));
+        for (cell, facet, edges) in visible {
+            let corners = facet_vertices(3, facet);
+            let first = mesh.vertices().len();
+            let own: [usize; 6] = std::array::from_fn(|i| match i {
+                0..3 => mesh.cell_vertices(cell)[corners[i]],
+                _ => first + edges[i - 3],
+            });
+            // Edge `i` joins the corners `i` and `i + 1`, side `i` is opposite to corner `i`.
+            let sides = [1, 2, 0].map(|i: usize| {
+                let faces = &meeting[&edges[i]];
+                if faces.iter().all(|face| *face == faces[0]) {
+                    self.inner_side()
+                } else {
+                    Side::Outline
+                }
+            });
+            subdivide(
+                nodes,
+                own,
+                sides,
+                parts,
+                &mut |corners, sides| match &height {
+                    Some(height) => clip(corners, sides, height, &mut add),
+                    None => add(corners, sides),
+                },
+            );
+        }
+        if let Some(height) = &height {
+            for cell in cells_of(mesh, domain) {
+                section(nodes, cell, height, &mut add);
+            }
+        }
+    }
+}
+
+fn cells_of(mesh: &Mesh, domain: DomainId) -> impl Iterator<Item = usize> {
+    (0..mesh.cell_count()).filter(move |&cell| mesh.cell_domain(cell) == domain)
+}
+
+/// Edges of a tetrahedron around one of its facets, starting at each corner.
+fn facet_edges(facet: usize) -> [usize; 3] {
+    let corners = facet_vertices(3, facet);
+    std::array::from_fn(|i| {
+        let ends = [corners[i], corners[(i + 1) % 3]];
+        EDGE_VERTICES
+            .iter()
+            .position(|edge| edge.iter().all(|end| ends.contains(end)))
+            .expect("two corners are joined by an edge")
+    })
+}
+
+fn flat(corners: [Sample; 3], sides: [Side; 3]) -> Triangle {
+    Triangle {
+        corners: corners.map(|sample| sample.position),
+        values: corners.map(|sample| sample.value),
+        sides,
+    }
+}
+
+/// The size of a mesh along each axis.
+fn extent(mesh: &Mesh) -> [f64; 3] {
+    let vertices = mesh.vertices();
+    std::array::from_fn(|axis| {
+        let values = vertices.iter().map(|v| v[axis]);
+        let high = values.clone().fold(f64::NEG_INFINITY, f64::max);
+        high - values.fold(f64::INFINITY, f64::min)
+    })
+}
+
+/// Points of the graph in each group of cells that touch.
+fn curve(nodes: &Nodes<'_>, domain: DomainId) -> Vec<Vec<[f64; 2]>> {
+    const PARTS: usize = 8;
+    let start = |cell: usize| {
+        let ends = nodes.mesh.cell_vertices(cell).iter();
+        let values = ends.map(|&v| nodes.mesh.vertices()[v][0]);
+        values.fold(f64::INFINITY, f64::min)
+    };
+    let mut cells: Vec<usize> = cells_of(nodes.mesh, domain).collect();
+    cells.sort_by(|&a, &b| start(a).total_cmp(&start(b)));
+    let mut parts: Vec<Vec<[f64; 2]>> = Vec::new();
+    for cell in cells {
+        let own = nodes.of_cell(cell);
+        let mut points: Vec<[f64; 2]> = (0..=PARTS)
+            .map(|part| {
+                let x = part as f64 / PARTS as f64;
+                let weights = quadratic(&[1.0 - x, x]);
+                let weights: Vec<(usize, f64)> = own.iter().copied().zip(weights).collect();
+                let sample = nodes.combine(&weights);
+                [sample.origin[0], sample.value]
+            })
+            .collect();
+        points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        match parts.last_mut() {
+            Some(last) if last.last().map(|p| p[0]) == Some(points[0][0]) => {
+                last.extend(&points[1..]);
+            }
+            _ => parts.push(points),
+        }
+    }
+    parts
+}
+
+/// Adds arrows on a regular grid.
+fn add_arrows(
+    nodes: &Nodes<'_>,
+    domain: DomainId,
+    components: &[Vec<f64>],
+    spacing: f64,
+    arrows: &mut Vec<Arrow>,
+) {
+    let mesh = nodes.mesh;
+    let mut used = std::collections::HashSet::new();
+    for cell in cells_of(mesh, domain) {
+        let [a, b, c, _] = mesh.cell_points(cell);
+        let range = |axis: usize| {
+            let values = [a[axis], b[axis], c[axis]].map(|x| x / spacing);
+            let low = values.iter().copied().fold(f64::INFINITY, f64::min);
+            let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            // Points are in the middle between multiples of the spacing.
+            (low - 0.5).ceil() as i64..=(high - 0.5).floor() as i64
+        };
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        for column in range(0) {
+            for row in range(1) {
+                let point = [column, row].map(|i| (i as f64 + 0.5) * spacing);
+                let part = |p: Point, q: Point| {
+                    let (u, v) = (
+                        [p[0] - point[0], p[1] - point[1]],
+                        [q[0] - point[0], q[1] - point[1]],
+                    );
+                    (u[0] * v[1] - u[1] * v[0]) / area
+                };
+                let coordinates = [part(b, c), part(c, a), part(a, b)];
+                if coordinates.iter().any(|&x| x < -1e-9) || !used.insert((column, row)) {
+                    continue;
+                }
+                let own = nodes.of_cell(cell);
+                let weights = quadratic(&coordinates);
+                let weights: Vec<(usize, f64)> = own.into_iter().zip(weights).collect();
+                let vector = std::array::from_fn(|i| {
+                    let values = components.get(i);
+                    let terms = weights
+                        .iter()
+                        .map(|&(node, w)| values.map_or(0.0, |v| w * v[node]));
+                    terms.sum()
+                });
+                arrows.push(Arrow {
+                    position: nodes.combine(&weights).position,
+                    vector,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area(corners: &[Sample; 3]) -> f64 {
+        let [a, b, c] = corners.map(|s| s.position);
+        let edge = |p: Point| [0, 1, 2].map(|i| p[i] - a[i]);
+        let normal = cross_product(edge(b), edge(c));
+        0.5 * normal.iter().map(|x| x * x).sum::<f64>().sqrt()
+    }
+
+    fn cross_product(u: Point, v: Point) -> Point {
+        [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ]
+    }
+
+    #[test]
+    fn a_cut_closes_the_surface() {
+        let mesh = weakform_mesh::box_mesh([1.0, 2.0, 3.0], [2, 3, 4]);
+        let count = mesh.vertices().len() + mesh.edges().len();
+        let mut nodes = Nodes {
+            mesh: &mesh,
+            color: vec![0.0; count],
+            displacement: Vec::new(),
+            factor: 0.0,
+        };
+        nodes.color = (0..count).map(|node| nodes.position(node)[2]).collect();
+        // A slanted plane that passes no vertex.
+        let height = |s: &Sample| s.origin[0] + 0.1 * s.origin[2] - 0.63;
+        let mut total = 0.0;
+        for cell in 0..mesh.cell_count() {
+            section(&nodes, cell, &height, &mut |corners, _| {
+                for corner in &corners {
+                    assert!(height(corner).abs() < 1e-12);
+                    assert!((corner.value - corner.position[2]).abs() < 1e-12);
+                }
+                total += area(&corners);
+            });
+        }
+        // The plane leaves the box only through the sides across.
+        assert!((total - 2.0 * 3.0 * 1.01_f64.sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn clipping_keeps_the_part_below() {
+        let sample = |x: f64, y: f64| Sample {
+            origin: [x, y, 0.0],
+            position: [x, y, 0.0],
+            value: x,
+        };
+        let corners = [sample(0.0, 0.0), sample(1.0, 0.0), sample(0.0, 1.0)];
+        for (position, expected) in [(-0.1, 0.0), (0.25, 0.21875), (2.0, 0.5)] {
+            for turn in 0..3 {
+                let corners = std::array::from_fn(|i| corners[(i + turn) % 3]);
+                let height = |s: &Sample| s.origin[0] - position;
+                let (mut total, mut outlines) = (0.0, 0);
+                clip(
+                    corners,
+                    [Side::Hidden; 3],
+                    &height,
+                    &mut |corners, sides| {
+                        total += area(&corners);
+                        outlines += sides.iter().filter(|side| **side == Side::Outline).count();
+                    },
+                );
+                assert!((total - expected).abs() < 1e-14);
+                assert_eq!(outlines, usize::from(position == 0.25));
+            }
+        }
+    }
+}

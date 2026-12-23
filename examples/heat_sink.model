@@ -58,3 +58,8 @@ power_carried_away = integral(x_max): rho*1005*vx*(T - 293)
 
 [output]
 file = heat_sink.vtu
+
+[plot.heat_sink]
+title = Temperature in K
+color = T
+arrows = vx, vy
