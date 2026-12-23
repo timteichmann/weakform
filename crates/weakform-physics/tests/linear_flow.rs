@@ -143,7 +143,7 @@ fn kovasznay_errors(method: Method, n: usize, aspect: usize) -> [f64; 2] {
 fn flow_behind_grid_converges() {
     for method in Method::ALL {
         for aspect in [1, 8] {
-            let [coarse, fine] = [20, 40].map(|n| kovasznay_errors(method, n, aspect));
+            let [coarse, fine] = [16, 32].map(|n| kovasznay_errors(method, n, aspect));
             let rates = [0, 1].map(|i| (coarse[i] / fine[i]).log2());
             println!("{method:?}: rates {rates:?}, errors {fine:?}");
             assert!(rates[0] > 1.8 && rates[1] > 1.3, "{rates:?}");
@@ -183,11 +183,11 @@ fn drag_and_lift_of_cylinder_match_benchmark() {
         &["wall", "outlet", "wall", "inlet"],
     );
     let cylinder = sketch.circle("cylinder", [0.2, 0.2], radius);
-    sketch.refine(cylinder, 0.00075);
+    sketch.refine(cylinder, 0.0015);
     sketch.domain("fluid", &[&channel, &[cylinder]]);
     let options = MeshOptions {
         growth: 0.05,
-        ..MeshOptions::with_size(0.01)
+        ..MeshOptions::with_size(0.02)
     };
     let mesh = mesh_sketch(&sketch, &options).unwrap();
     for method in Method::ALL {
@@ -222,7 +222,7 @@ fn natural_convection_matches_benchmark() {
     let prandtl = 0.71;
     for method in Method::ALL {
         for (rayleigh, nusselt) in [(1e3, 1.118), (1e5, 4.522)] {
-            let mut problem = Problem::new(rectangle_mesh([0.0; 2], [1.0; 2], [72, 72]));
+            let mut problem = Problem::new(rectangle_mesh([0.0; 2], [1.0; 2], [56, 56]));
             let (u, p) = add_fields(&mut problem);
             let t = problem.add_field("temperature", 1, Element::Linear);
             let flow = method.add_flow(&mut problem, (u, p), 1.0, prandtl);

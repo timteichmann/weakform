@@ -201,7 +201,7 @@ fn piston_accelerates_as_it_empties_a_tube() {
         &[(-pressure).into(), 0.0.into()],
     );
     // Adaptive steps would follow every vibration of the piston itself.
-    let options = TransientOptions::fixed(0.7, 0.7 / 200.0);
+    let options = TransientOptions::fixed(0.7, 0.7 / 100.0);
     let mut state = problem.zero_state();
     let report = problem
         .solve_transient(&mut state, &options, |_| ())

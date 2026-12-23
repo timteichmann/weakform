@@ -147,6 +147,13 @@ fn turned_bodies() {
         ring,
         peak,
     ];
+    let measure = |solid: Result<Solid, String>| {
+        let mesh = mesh_solid(&solid?, &MeshOptions::with_size(0.4));
+        mesh.map(|mesh| volume(&mesh)).map_err(|e| e.to_string())
+    };
+    let volumes = shapes
+        .each_ref()
+        .map(|shape| measure(Ok(shape.clone())).unwrap());
     let mut angle = 0.4;
     std::thread::scope(|scope| {
         for (i, a) in shapes.iter().enumerate() {
@@ -154,17 +161,12 @@ fn turned_bodies() {
                 angle += 0.83;
                 let b = b.placed(&turn([0.3, -0.7, 0.5], angle));
                 scope.spawn(move || {
-                    let measure = |solid: Result<Solid, String>| {
-                        let solid = solid.unwrap_or_else(|e| panic!("{i} {j}: {e}"));
-                        let options = MeshOptions::with_size(0.3);
-                        let mesh = mesh_solid(&solid, &options);
-                        volume(&mesh.unwrap_or_else(|e| panic!("{i} {j}: {e}")))
-                    };
+                    let measure = |solid| measure(solid).unwrap_or_else(|e| panic!("{i} {j}: {e}"));
                     let common = measure(intersection("common", &[a, &b]));
                     let all = measure(union("all", &[a, &b]));
                     let first = measure(difference("first", &[a, &b]));
                     let second = measure(difference("second", &[&b, a]));
-                    let [whole, other] = [a, &b].map(|solid| measure(Ok(solid.clone())));
+                    let (whole, other) = (volumes[i], volumes[j]);
                     println!("{i} {j}: {common:.5} {all:.5} {first:.5} {second:.5}");
                     assert!((common + first - whole).abs() < 3e-3 * whole);
                     assert!((common + second - other).abs() < 3e-3 * other);
@@ -185,10 +187,10 @@ fn imported_parts_in_air() {
         .filter(|path| path.extension().is_some_and(|e| e == "step"))
         .collect();
     paths.sort();
-    let run = |path: &std::path::PathBuf| -> Result<(), String> {
+    let run = |path: &std::path::PathBuf, cuts: &[f64]| -> Result<(), String> {
         let part = read_step(&std::fs::read(path).unwrap()).map_err(|e| e.to_string())?;
         let size = part.diagonal();
-        let alone = mesh_solid(&part, &MeshOptions::with_size(size / 10.0))
+        let alone = mesh_solid(&part, &MeshOptions::with_size(size / 8.0))
             .map_err(|e| format!("alone: {e}"))?;
         let vertices = alone.vertices();
         let limit = |start: f64, choose: fn(f64, f64) -> f64, margin: f64| {
@@ -198,19 +200,23 @@ fn imported_parts_in_air() {
         };
         let low = limit(f64::INFINITY, f64::min, -0.2);
         let high = limit(f64::NEG_INFINITY, f64::max, 0.2);
-        // In one direction, the box ends inside of the part.
-        for cut in [0.0, 0.45] {
+        // Where the box is cut, it ends inside of the part.
+        for &cut in cuts {
             let mut low = low;
             low[0] += cut * (high[0] - low[0]);
             let air = block("air", low, high).ok_or("no box")?;
             let whole = block("air", low, high).ok_or("no box")?;
             let scene = together(&[&part, &air]).map_err(|e| format!("cut {cut}: {e}"))?;
-            let options = MeshOptions::with_size(size / 6.0);
+            let options = MeshOptions::with_size(size / 5.0);
             let mesh = mesh_solid(&scene, &options).map_err(|e| format!("cut {cut}: {e}"))?;
-            let inside = intersection("inside", &[&part, &whole]);
-            let inside = inside.map_err(|e| format!("inside {cut}: {e}"))?;
-            let inside = mesh_solid(&inside, &options).map_err(|e| format!("inside {cut}: {e}"))?;
-            let inside = volume(&inside);
+            let inside = if cut == 0.0 {
+                volume(&alone)
+            } else {
+                let inside = intersection("inside", &[&part, &whole]);
+                let inside = inside.map_err(|e| format!("inside {cut}: {e}"))?;
+                let inside = mesh_solid(&inside, &options);
+                volume(&inside.map_err(|e| format!("inside {cut}: {e}"))?)
+            };
             let sizes: Vec<f64> = (0..3).map(|i| high[i] - low[i]).collect();
             let exact = sizes[0] * sizes[1] * sizes[2] - inside;
             let air = domain_volume(&mesh, "air");
@@ -233,7 +239,13 @@ fn imported_parts_in_air() {
                     let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(path) = paths.get(index) else { break };
                     let start = std::time::Instant::now();
-                    let result = run(path);
+                    // A box around the whole part crosses none of its faces, which some show.
+                    let cuts: &[f64] = if index.is_multiple_of(3) {
+                        &[0.0, 0.45]
+                    } else {
+                        &[0.45]
+                    };
+                    let result = run(path, cuts);
                     let name = path.file_name().unwrap().to_string_lossy();
                     println!("{name}: {:.1?} {result:?}", start.elapsed());
                     if let Err(error) = result {

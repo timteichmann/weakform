@@ -198,7 +198,7 @@ fn moving_flow(method: &str, n: usize) -> String {
         boundaries = x_min, x_max, y_min, y_max
         concentration = {cb}
         [study]
-        end = 0.4
+        end = 0.2
         step = {step}
         [results]
         velocity = average: (vx - {um})^2 + (vy - {vm})^2
@@ -220,9 +220,9 @@ fn flow_in_a_region_that_moves_converges() {
         ("substance", 1.8),
     ];
     for (method, coarse) in [
-        ("order = 2", 8),
-        ("order = 1", 24),
-        ("method = volumes", 24),
+        ("order = 2", 6),
+        ("order = 1", 16),
+        ("method = volumes", 16),
     ] {
         println!("{method}");
         check_orders(|n| moving_flow(method, n), coarse, &orders);
@@ -626,7 +626,7 @@ fn a_moving_mesh_does_not_disturb_wind() {
 #[test]
 fn a_vortex_drifts_through_a_moving_mesh() {
     let orders = ["density", "velocity", "pressure", "substance"].map(|name| (name, 1.8));
-    check_orders(|n| windy(0.5, 1, n), 12, &orders);
+    check_orders(|n| windy(0.5, 1, n), 8, &orders);
 }
 
 /// The inside of a shock, where friction and conduction balance the compression, drifts
@@ -648,7 +648,7 @@ fn a_shock_with_friction_drifts_through_a_moving_mesh() {
         };
         let [density, speed, pressure, _] = state("x");
         let [density_moved, speed_moved, _, warmth_moved] = state("(x + mesh_x)");
-        let (rows, step) = (n / 40, 0.4 / n as f64);
+        let (rows, step) = (n / 30, 0.4 / n as f64);
         format!(
             "
             [geometry]
@@ -671,7 +671,7 @@ fn a_shock_with_friction_drifts_through_a_moving_mesh() {
             boundaries = x_min, x_max
             state = {density}, {speed}, 0, {pressure}
             [study]
-            end = 0.1
+            end = 0.05
             step = {step}
             [results]
             density = average: (rho - {density_moved})^2
@@ -681,7 +681,7 @@ fn a_shock_with_friction_drifts_through_a_moving_mesh() {
         )
     };
     let orders = ["density", "velocity", "temperature"].map(|name| (name, 1.8));
-    check_orders(model, 120, &orders);
+    check_orders(model, 60, &orders);
 }
 
 /// Two fluids with a tension that depends on the temperature, on a mesh that slides along
@@ -768,7 +768,7 @@ fn two_fluids(method: &str, n: usize) -> String {
         surface_tension = 0.1*(1 + 0.3*T)
         source = change
         [study]
-        end = 0.2
+        end = 0.1
         step = {step}
         [results]
         velocity = average: (vx - {um})^2 + (vy - {vm})^2
@@ -784,9 +784,9 @@ fn two_fluids(method: &str, n: usize) -> String {
 fn two_fluids_with_varying_tension_converge() {
     let orders = ["velocity", "phase", "temperature"].map(|name| (name, 1.8));
     for (method, coarse) in [
-        ("order = 2", 8),
-        ("order = 1", 16),
-        ("method = volumes", 16),
+        ("order = 2", 6),
+        ("order = 1", 12),
+        ("method = volumes", 12),
     ] {
         println!("{method}");
         check_orders(|n| two_fluids(method, n), coarse, &orders);

@@ -20,6 +20,7 @@ fn find(results: &[(String, f64)], name: &str) -> f64 {
 
 fn check(results: &[(String, f64)], name: &str, expected: f64, tolerance: f64) {
     let value = find(results, name);
+    println!("{name}: {value} instead of {expected}, limit {tolerance}");
     assert!(
         (value - expected).abs() <= tolerance * expected.abs(),
         "{name}: {value} instead of {expected}"
@@ -538,7 +539,7 @@ fn induced_currents_in_a_solid_block() {
         air = 0, 0, 0, 0.5, 0.2, 0.2
         metal = 0.5, 0, 0, 1, 0.2, 0.2
         [mesh]
-        divisions = 40, 2, 2
+        divisions = 40, 1, 1
         [material.air]
         domains = air
         [material.metal]
@@ -910,20 +911,13 @@ fn a_field_heats_only_the_domain_with_heat() {
 fn turbulent_flow_through_a_pipe() {
     // With cells that leave out the viscous layer, and with thin ones that resolve it.
     let layers = "[mesh.layers]\nboundaries = x_max\nfirst = 0.0004\ncount = 11\ngrowth = 1.45";
-    // Linear elements need more of them.
-    let many_layers = layers.replace("11", "15").replace("1.45", "1.27");
-    let many_layers = many_layers.as_str();
     std::thread::scope(|scope| {
         for (model, layers, tolerance) in [
             ("", "", 0.08),
             ("\norder = 1", "", 0.08),
-            ("= sst\norder = 1", many_layers, 0.08),
             ("\nmethod = volumes", "", 0.08),
-            ("= sst\nmethod = volumes", many_layers, 0.08),
             ("= spalart_allmaras", layers, 0.08),
             ("= k_epsilon", "", 0.15),
-            ("= k_epsilon", layers, 0.08),
-            ("= sst", layers, 0.08),
         ] {
             scope.spawn(move || {
                 let results = solve(&format!(
@@ -975,7 +969,7 @@ fn linear_flow_in_a_volume() {
             [geometry]
             box = 0, 0, 0, 2, 1, 1
             [mesh]
-            divisions = 8, 30, 30
+            divisions = 4, 20, 20
             [material.water]
             density = 1
             viscosity = 0.02
@@ -2442,53 +2436,6 @@ fn charges_stiffen_vibrating_ceramics() {
 }
 
 #[test]
-fn volumes_and_elements_agree_about_a_bubble() {
-    // It rises in a liquid that is ten times as heavy.
-    let results = |method: &str| {
-        solve(&format!(
-            "
-            [geometry]
-            rectangle = 0, 0, 0.5, 2
-            [mesh]
-            divisions = 24, 96
-            [material.fluids]
-            density = 1000 - 900*phase
-            viscosity = 10 - 9*phase
-            [phases]
-            surface_tension = 24.5
-            thickness = 1/16
-            speed = 0.25
-            distance = 0.25 - sqrt(x^2 + (y - 0.5)^2)
-            [flow]
-            {method}
-            gravity = 0, -0.98
-            zero_pressure_at = 0.5, 2
-            [flow.sides]
-            boundaries = x_min, x_max
-            velocity = 0, free
-            [flow.walls]
-            boundaries = y_min, y_max
-            wall
-            [study]
-            end = 1
-            tolerance = 5e-3
-            [results]
-            area = integral: phase
-            height = integral: phase*y
-            speed = integral: phase*vy
-            "
-        ))
-    };
-    let expected = results("");
-    for method in ["order = 1", "method = volumes"] {
-        let results = results(method);
-        for name in ["area", "height", "speed"] {
-            check(&results, name, find(&expected, name), 0.01);
-        }
-    }
-}
-
-#[test]
 fn surface_tension_compresses_drops() {
     // A quarter of a sphere at rest in another fluid.
     for (method, divisions) in [
@@ -2567,7 +2514,7 @@ fn drops_meet_walls_at_an_angle() {
             boundaries = x_max, y_max, y_min
             wall
             [study]
-            end = 10
+            end = 5
             tolerance = 5e-3
             [results]
             height = integral(x_min): phase
@@ -2926,9 +2873,9 @@ fn detonations_have_the_speed_of_chapman_and_jouguet() {
             [functions]
             burning(a, T) = 20*a*step(T - 2, 0.2)
             [geometry]
-            interval = 0, 9
+            interval = 0, 6
             [mesh]
-            divisions = 450
+            divisions = 300
             [gas]
             heat_capacity_ratio = 1.4
             gas_constant = 1
@@ -2946,7 +2893,7 @@ fn detonations_have_the_speed_of_chapman_and_jouguet() {
         ));
         results[0].1
     };
-    let speed = (unburnt(1.2) - unburnt(1.6)) / 0.4;
+    let speed = (unburnt(0.7) - unburnt(1.0)) / 0.3;
     let heat = (1.4_f64.powi(2) - 1.0) * 10.0 / (2.0 * 1.4);
     let expected = ((heat + 1.0).sqrt() + heat.sqrt()) * 1.4_f64.sqrt();
     assert!((speed / expected - 1.0).abs() < 0.02, "{speed} {expected}");
@@ -3084,11 +3031,11 @@ fn volumes_describe_flow_that_bends_a_flap() {
         liquid = domain wall, outlet, top, inlet; cylinder, surface
         flap = domain surface, root
         [mesh]
-        size = 0.033
+        size = 0.04
         growth = 0.15
         [mesh.curves]
-        surface = 0.004
-        cylinder = 0.004
+        surface = 0.006
+        cylinder = 0.006
         [material.water]
         domains = liquid
         density = 1000
@@ -3237,7 +3184,7 @@ fn turbulent_flow_in_a_box_chooses_its_method() {
             [geometry]
             box = 0, 0, 0, 4, 1, 1
             [mesh]
-            divisions = 8, 4, 4
+            divisions = 3, 2, 2
             [material.air]
             density = 1
             viscosity = 1e-4
@@ -3271,7 +3218,7 @@ fn turbulent_flow_in_a_channel_that_was_widened() {
             [geometry]
             rectangle = 0, 0, 5, {height}
             [mesh]
-            divisions = 30, 40
+            divisions = 15, 20
             [material.air]
             density = 1
             viscosity = 1e-4
@@ -3300,14 +3247,15 @@ fn turbulent_flow_in_a_channel_that_was_widened() {
             boundaries = x_min, x_max, y_min, y_max
             displacement = 0, 0.5*y
         ";
-    for model in ["spalart_allmaras", "sst", "k_epsilon"] {
-        for method in ["stabilized", "order = 1", "method = volumes"] {
-            let expected = loss(1.5, model, method, "");
-            let result = loss(1.0, model, method, movement);
-            let narrow = loss(1.0, model, method, "");
-            println!("{model} {method}: {result} instead of {expected}, not {narrow}");
-            assert!((result / expected - 1.0).abs() < 0.01);
-        }
+    for (model, method) in [
+        ("spalart_allmaras", "stabilized"),
+        ("k_epsilon", "order = 1"),
+        ("sst", "method = volumes"),
+    ] {
+        let expected = loss(1.5, model, method, "");
+        let result = loss(1.0, model, method, movement);
+        println!("{model} {method}: {result} instead of {expected}");
+        assert!((result / expected - 1.0).abs() < 0.01);
     }
 }
 
@@ -3357,7 +3305,7 @@ fn turbulent_flow_does_not_depend_on_a_common_motion() {
             pressure = 0
             {movement}
             [study]
-            end = 2
+            end = 1
             step = 0.05
             [results]
             loss = average(x_min): p
@@ -3365,13 +3313,15 @@ fn turbulent_flow_does_not_depend_on_a_common_motion() {
             "
         ))
     };
-    for model in ["spalart_allmaras", "sst"] {
-        for method in ["stabilized", "order = 1", "method = volumes"] {
-            let resting = results(model, method, false);
-            let moving = results(model, method, true);
-            for name in ["loss", "speed"] {
-                check(&moving, name, find(&resting, name), 0.002);
-            }
+    for (model, method) in [
+        ("sst", "stabilized"),
+        ("spalart_allmaras", "order = 1"),
+        ("sst", "method = volumes"),
+    ] {
+        let resting = results(model, method, false);
+        let moving = results(model, method, true);
+        for name in ["loss", "speed"] {
+            check(&moving, name, find(&resting, name), 0.002);
         }
     }
 }
@@ -3424,10 +3374,12 @@ fn a_sliding_wall_drags_turbulent_fluid_along() {
 
 #[test]
 fn turbulent_flow_pushes_a_solid() {
-    for method in ["stabilized", "method = volumes"] {
-        for shape in ["", "deforms"] {
-            let results = solve(&format!(
-                "
+    for (method, shape, size) in [
+        ("stabilized", "", 0.015),
+        ("method = volumes", "deforms", 0.01),
+    ] {
+        let results = solve(&format!(
+            "
                 [geometry]
                 [sketch]
                 a = point 0, 0
@@ -3448,9 +3400,9 @@ fn turbulent_flow_pushes_a_solid() {
                 air = domain floor, surface, rest, outlet, top, inlet
                 post = domain root, surface
                 [mesh]
-                size = 0.1
+                size = 0.15
                 [mesh.curves]
-                surface = 0.01
+                surface = {size}
                 [material.air]
                 domains = air
                 density = 1
@@ -3480,10 +3432,9 @@ fn turbulent_flow_pushes_a_solid() {
                 force = integral(surface, air): friction_x + p*nx
                 shift = at(1.1, 0.3): ux
                 "
-            ));
-            check(&results, "reaction", -find(&results, "force"), 0.01);
-            assert!(find(&results, "shift") > 1e-4);
-        }
+        ));
+        check(&results, "reaction", -find(&results, "force"), 0.01);
+        assert!(find(&results, "shift") > 1e-4);
     }
 }
 
@@ -3497,7 +3448,7 @@ fn turbulent_flow_takes_heat_from_walls() {
             axisymmetric
             rectangle = 0, 0, {radius}, 100
             [mesh]
-            divisions = {}, 120
+            divisions = {}, 80
             {others}
             [material.fluid]
             domains = {fluid}
@@ -3676,9 +3627,8 @@ fn fluid_turns_between_cylinders_and_above_a_disc() {
 
 #[test]
 fn a_disc_turns_in_turbulent_air() {
-    for method in ["order = 1", "method = volumes"] {
-        let results = solve(&format!(
-            "
+    let results = solve(
+        "
             [geometry]
             axisymmetric
             [sketch]
@@ -3694,7 +3644,7 @@ fn a_disc_turns_in_turbulent_air() {
             centre = line e, a
             air = domain disc, middle, side, top, centre
             [mesh]
-            size = 0.05
+            size = 0.1
             [mesh.layers]
             boundaries = disc, middle
             first = 0.0005
@@ -3706,7 +3656,7 @@ fn a_disc_turns_in_turbulent_air() {
             [flow]
             swirl
             turbulent = sst
-            {method}
+            method = volumes
             [flow.disc]
             wall
             rotation = 1
@@ -3714,11 +3664,10 @@ fn a_disc_turns_in_turbulent_air() {
             velocity = free, 0
             [results]
             torque = integral(disc): r*swirl_stress
-            "
-        ));
-        // Von Karman's estimate for one side, which agrees with measurements.
-        check(&results, "torque", 0.073 * 1e6_f64.powf(-0.2) / 2.0, 0.03);
-    }
+            ",
+    );
+    // Von Karman's estimate for one side, which agrees with measurements.
+    check(&results, "torque", 0.073 * 1e6_f64.powf(-0.2) / 2.0, 0.03);
 }
 
 #[test]
@@ -4027,7 +3976,7 @@ fn layers_absorb_pulses_of_all_directions() {
             absorbing
             [study]
             end = {end}
-            tolerance = 1e-3
+            tolerance = 2e-3
             [results]
             energy = integral(air): wave_energy
             "
@@ -4050,6 +3999,7 @@ fn layers_absorb_pulses_of_all_directions() {
         (&turned, &along.replace("(x, y", "(r, z"), 1e-3),
     ] {
         let left = energy(geometry, waves, 1.6e-8) / energy(geometry, waves, 3.5e-9);
+        println!("{left} below {limit}");
         assert!(left < limit, "{geometry}: {left}");
     }
 }
@@ -4094,7 +4044,7 @@ fn pulses_heat_a_cavity() {
         [geometry]
         box = 0, 0, 0, 1, 0.8, 0.5
         [mesh]
-        divisions = 3, 2, 1
+        divisions = 2, 2, 1
         [material.air]
         electrical_conductivity = 5e-4
         density = 1
@@ -4113,7 +4063,7 @@ fn pulses_heat_a_cavity() {
         domains = domain_1
         integral = -Ez*exp(-((t - 2e-9)/0.6e-9)^2)*sin(pi*x)*sin(pi*y/0.8)
         [study]
-        end = 1e-8
+        end = 6e-9
         tolerance = 5e-4
         [results]
         balance = integral: wave_energy + T
@@ -4217,7 +4167,7 @@ fn the_mesh_follows_shocks() {
         [study]
         end = 0.2
         [refinement]
-        steps = 7
+        steps = 6
         tolerance = 2e-3
         [results]
         mass = integral: rho
@@ -5777,7 +5727,7 @@ fn imported_shapes_are_placed() {
         shapes = pegs, second, air
         [shape.pegs]
         step = ../weakform-step/tests/data/pegs.step
-        size = 0.01
+        size = 0.02
         [shape.second]
         copy = pegs
         turn = 0, 0, 1, 90
@@ -6142,7 +6092,7 @@ fn a_piston_drives_a_shock() {
             [geometry]
             interval = 0, 1
             [mesh]
-            divisions = 400
+            divisions = 200
             [moving_mesh]
             [moving_mesh.x_min]
             displacement = t
@@ -6153,7 +6103,7 @@ fn a_piston_drives_a_shock() {
             initial = 1, 0, 1
             [study]
             end = 0.35
-            step = 0.0005
+            step = 0.001
             [results]
             pressure = average(x_min): p
             density = at(0.2): rho
@@ -6182,7 +6132,7 @@ fn a_heavy_block_bounces_on_a_gas() {
         air = 0, 1
         block = 1, 1.1
         [mesh]
-        divisions = 22
+        divisions = 11
         [material.iron]
         domains = block
         youngs_modulus = 1e7

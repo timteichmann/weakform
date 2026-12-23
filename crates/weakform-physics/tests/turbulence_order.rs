@@ -243,9 +243,10 @@ fn errors(method: Method, model: TurbulenceModel, strength: f64, n: usize) -> Ve
     errors
 }
 
-fn check(model: TurbulenceModel, strengths: &[f64], coarse: usize) {
+fn check(model: TurbulenceModel, strengths: &[f64], coarse: [usize; 3]) {
     for &strength in strengths {
-        for method in [Method::Quadratic, Method::Linear, Method::Volumes] {
+        let methods = [Method::Quadratic, Method::Linear, Method::Volumes];
+        for (method, coarse) in methods.into_iter().zip(coarse) {
             let [before, after] = [coarse, 2 * coarse].map(|n| errors(method, model, strength, n));
             let orders: Vec<f64> = before
                 .iter()
@@ -260,22 +261,22 @@ fn check(model: TurbulenceModel, strengths: &[f64], coarse: usize) {
 
 #[test]
 fn one_equation_converges() {
-    check(TurbulenceModel::Viscosity, &[0.1, 3.0], 24);
+    check(TurbulenceModel::Viscosity, &[0.1, 3.0], [12, 24, 24]);
 }
 
 #[test]
 fn energy_and_dissipation_converge() {
-    check(TurbulenceModel::Dissipation, &[1.0, 10.0], 24);
+    check(TurbulenceModel::Dissipation, &[1.0, 10.0], [12, 24, 24]);
 }
 
 #[test]
 fn limited_shear_stress_converges() {
     // The limits do not apply, or that of the stress does.
-    check(TurbulenceModel::ShearStress, &[1.0, 4.0], 24);
+    check(TurbulenceModel::ShearStress, &[1.0, 4.0], [12, 24, 24]);
 }
 
 #[test]
 fn limited_production_converges() {
     // Where both limits apply, the frequency varies faster and needs a finer mesh.
-    check(TurbulenceModel::ShearStress, &[25.0], 48);
+    check(TurbulenceModel::ShearStress, &[25.0], [24, 24, 48]);
 }

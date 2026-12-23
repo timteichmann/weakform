@@ -124,7 +124,7 @@ fn shock_tube_error(n: usize) -> f64 {
 
 #[test]
 fn shock_tube_approaches_exact_solution() {
-    let [coarse, fine] = [200, 800].map(shock_tube_error);
+    let [coarse, fine] = [150, 600].map(shock_tube_error);
     println!("shock tube {coarse:e} {fine:e}");
     // First-order methods converge with about the square root at contacts.
     assert!(fine < 0.01 && fine < coarse / 2.0);

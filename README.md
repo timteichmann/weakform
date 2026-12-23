@@ -99,3 +99,7 @@ cargo run --release -- --help
 ## Tests
 `cargo test` includes a verification suite that compares results with analytic
 solutions and checks convergence rates using manufactured solutions.
+
+`scripts/test.py` runs the same tests in much less time: each on one processor, many at
+once, and only those whose code or data has changed since they passed (`--all` runs every
+test, and names select some of them).

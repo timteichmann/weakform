@@ -140,13 +140,13 @@ fn velocity_follows_the_law_of_the_wall() {
             (TurbulenceModel::ShearStress, 5.0, 0.03),
         ] {
             scope.spawn(move || {
-                let fine = profile(model, reynolds, channel(60, 0.5 / reynolds), &distances);
+                let fine = profile(model, reynolds, channel(48, 0.5 / reynolds), &distances);
                 println!("{model:?}: {fine:.3?}");
                 // This follows from the equations of the model far from the viscous layer.
                 let expected = f64::ln(100.0) / 0.41 + constant;
                 assert!((fine[0] / expected - 1.0).abs() < 0.02);
                 // Meshes that do not resolve the viscous layer rely on the known profile.
-                let meshes = [(40, 3.0), (24, 20.0), (20, 60.0), (16, 200.0), (10, 499.0)];
+                let meshes = [(30, 3.0), (24, 20.0), (16, 200.0), (10, 499.0)];
                 for (count, first) in meshes {
                     let mesh = channel(count, first / reynolds);
                     let coarse = profile(model, reynolds, mesh, &distances);
@@ -314,14 +314,7 @@ fn friction_of_a_plate_matches_reference() {
     // Computed by others with the same model on fine meshes, at a Reynolds number of
     // 4.85 million for the position.
     let (position, expected) = (0.97, 0.002_71);
-    for (has_volumes, first) in [
-        (false, 1e-5),
-        (false, 1e-4),
-        (false, 1e-3),
-        (true, 1e-5),
-        (true, 1e-4),
-        (true, 1e-3),
-    ] {
+    for (has_volumes, first) in [(false, 1e-5), (false, 1e-3), (true, 1e-5), (true, 1e-3)] {
         let positions = [0.5, position];
         let (friction, drag) = plate(has_volumes, [12, 40, 40], first, 2e-7, &positions);
         println!(

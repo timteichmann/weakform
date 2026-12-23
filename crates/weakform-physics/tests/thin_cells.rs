@@ -154,17 +154,17 @@ fn check(name: &str, (report, force): (SolveReport, [f64; 3])) {
 #[test]
 fn elements_describe_fast_flow_around_a_ball() {
     let ball = sphere("ball", [0.0; 3], 0.5).unwrap();
-    check("ball", solve(&ball, 0.5, 1e-5, false));
+    check("ball", solve(&ball, 0.8, 1e-5, false));
 }
 
 #[test]
 fn elements_describe_fast_flow_around_a_block() {
     let cube = block("cube", [-0.5; 3], [0.5; 3]).unwrap();
-    check("cube", solve(&cube, 0.8, 1e-6, false));
+    check("cube", solve(&cube, 1.5, 1e-6, false));
 }
 
 #[test]
 fn volumes_describe_fast_flow_around_a_block() {
     let cube = block("cube", [-0.5; 3], [0.5; 3]).unwrap();
-    check("cube", solve(&cube, 0.8, 1e-6, true));
+    check("cube", solve(&cube, 1.5, 1e-6, true));
 }

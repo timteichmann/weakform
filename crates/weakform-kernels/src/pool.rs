@@ -140,7 +140,7 @@ impl Pool {
 ///
 /// Returns when all calls have finished. Tasks may call this function themselves.
 pub fn run(count: usize, work: &(dyn Fn(usize) + Sync)) {
-    if count <= 1 || thread_count() == 1 {
+    if count <= 1 {
         (0..count).for_each(work);
         return;
     }

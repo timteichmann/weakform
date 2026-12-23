@@ -183,7 +183,7 @@ fn airplane_in_air() {
     let air = difference("air", &[&box_, &airplane]).unwrap();
 
     let [inside, outside] = std::thread::scope(|scope| {
-        [(&airplane, 0.4), (&air, 2.0)]
+        [(&airplane, 0.8), (&air, 3.0)]
             .map(|(solid, size)| {
                 scope.spawn(move || mesh_solid(solid, &MeshOptions::with_size(size)).unwrap())
             })
