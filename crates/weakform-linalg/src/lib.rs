@@ -6,6 +6,7 @@ mod direct;
 mod gmres;
 mod ilu;
 mod ordering;
+mod symmetric;
 mod two_level;
 
 pub use csr::{CsrMatrix, RowBlock};
@@ -13,6 +14,7 @@ pub use dense::thread_count;
 pub use direct::SparseLu;
 pub use gmres::{GmresOptions, GmresOutcome, gmres};
 pub use ilu::{Ilu0, ZeroPivot};
+pub use symmetric::symmetric_eigen;
 pub use two_level::{Aggregate, TwoLevel};
 
 /// An approximate inverse of a matrix.

@@ -10,6 +10,7 @@ mod elasticity;
 mod electric;
 mod flow;
 mod heat;
+mod large_strain;
 mod magnetic;
 mod operators;
 
@@ -18,7 +19,8 @@ pub use compressible::{
     add_no_slip_wall, add_viscous_flow,
 };
 pub use elasticity::{
-    Elasticity, OutOfPlane, add_elasticity, add_force, add_inertia, thermal_strain, von_mises,
+    Elasticity, OutOfPlane, add_elasticity, add_force, add_inertia, add_mass, thermal_strain,
+    von_mises,
 };
 pub use electric::{
     VACUUM_PERMITTIVITY, add_charge, add_displacement_current, add_electric_currents,
@@ -31,6 +33,7 @@ pub use heat::{
     STEFAN_BOLTZMANN, add_convection, add_heat_conduction, add_heat_source, add_heat_storage,
     add_radiation,
 };
+pub use large_strain::Deformation;
 pub use magnetic::{
     Harmonic, VACUUM_PERMEABILITY, add_current, add_eddy_currents, add_gauge,
     add_harmonic_magnetic_field, add_magnetic_field, curl, flux_density,

@@ -7,6 +7,7 @@
 mod assembly;
 mod basis;
 mod coarse;
+mod eigen;
 mod error;
 mod output;
 mod problem;
@@ -15,6 +16,7 @@ mod solve;
 mod transient;
 
 pub use basis::Element;
+pub use eigen::{EigenOptions, Mode};
 pub use error::Error;
 pub use output::{Output, write_mesh_vtu, write_vtu};
 pub use problem::{Coordinates, Field, Problem, Region, State, cell_size};

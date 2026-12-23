@@ -17,6 +17,8 @@ pub enum Error {
     },
     /// The time step became too small to continue.
     StepTooSmall { time: f64 },
+    /// Eigenvalues cannot be computed for the given reason.
+    Eigenvalues(String),
 }
 
 impl std::fmt::Display for Error {
@@ -30,6 +32,7 @@ impl std::fmt::Display for Error {
                     "the linear system could not be factorized ({pivot}); {HINT}"
                 )
             }
+            Error::Eigenvalues(message) => write!(f, "eigenvalues cannot be found: {message}"),
             Error::Singular => write!(f, "the linear system has no solution; {HINT}"),
             Error::NotConverged {
                 iterations,

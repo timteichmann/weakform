@@ -382,6 +382,11 @@ impl Problem {
         }
     }
 
+    /// Whether a state has the right size for this problem.
+    pub fn fits(&self, state: &State) -> bool {
+        state.values.len() == self.dof_count()
+    }
+
     /// Sets one component of a field to a function of the coordinates.
     ///
     /// # Panics

@@ -1,0 +1,35 @@
+# The lowest natural frequency of a column falls as its load grows. The column
+# buckles where the frequency vanishes, at a load of 13.2 N per meter of width.
+
+[parameters]
+load = 0
+width = 0.04
+
+[geometry]
+rectangle = 0, 0, 1, width
+
+[mesh]
+divisions = 30, 2
+
+[material.rubber]
+youngs_modulus = 1e6
+poisson_ratio = 0
+density = 1000
+
+[solid]
+large_deformation
+
+[solid.x_min]
+fixed
+
+[solid.x_max]
+force = -load/width, 0
+
+[study]
+modes = 2
+
+[sweep]
+load = 0, 4, 8, 12, 16
+
+[output]
+file = column.vtu

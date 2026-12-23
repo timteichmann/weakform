@@ -162,7 +162,10 @@ Unknowns: displacement `ux`, ... Derived: stress `sxx`, `sxy`, ... (`srr`,
 Entries of `[solid]`: `out_of_plane = strain` (default) or `stress` for one and
 two dimensions; `reference_temperature`, required for materials with an
 `expansion` if there is `[heat]`; `inertia` for vibrations and waves, otherwise
-forces are in balance at all times.
+forces are in balance at all times; `large_deformation` for a rubber-like
+material that may stretch and turn by any amount. In that case stresses are
+those in the deformed shape, a `force` refers to the initial area, and a
+`pressure` follows the surface.
 
 ### Electric fields
 
@@ -228,8 +231,18 @@ Without `[study]`, or without `end`, the stationary state is computed.
 | `first_step`, `largest_step` | Limits of the time step, `end`/10000 and `end`/10 |
 | `iterations` | Largest number of Newton iterations, 25 |
 | `linear_solver` | `automatic`, `direct` or `iterative` |
+| `modes` | Number of natural frequencies of a solid to compute instead |
+| `near_frequency` | Finds those closest to this frequency instead of the lowest |
 
 Errors of the steps add up, so accurate results in time need a small tolerance.
+
+Natural frequencies are those around the stationary state, which matters for
+large deformations: compression lowers them, and a negative frequency means that
+the state is unstable, for example because a column buckles.
+
+`[sweep]` solves the model for several values of a parameter: `load = 0, 5, 10`.
+Each stationary solution starts from the previous one, so a sweep also helps if a
+strongly nonlinear model does not converge at once.
 
 ## Results
 

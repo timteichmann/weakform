@@ -8,10 +8,12 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Instant;
 
-use weakform_fem::{Element, Output, Problem, Region, SolveOptions, write_mesh_vtu, write_vtu};
+use weakform_fem::{
+    Element, Output, Problem, Region, SolveOptions, State, write_mesh_vtu, write_vtu,
+};
 use weakform_geometry::Solid;
 use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_solid, quality};
-use weakform_model::Simulation;
+use weakform_model::{Simulation, read_sweep};
 use weakform_physics::{
     Elasticity, add_elasticity, add_heat_conduction, thermal_strain, von_mises,
 };
@@ -166,12 +168,39 @@ impl RunCommand {
     }
 
     fn run(&self) -> Result<(), Box<dyn Error>> {
-        let start = Instant::now();
         let in_file = |error: &dyn Error| format!("{}: {error}", self.file);
         let text = std::fs::read_to_string(&self.file).map_err(|e| in_file(&e))?;
         let directory = Path::new(&self.file).parent().unwrap_or(Path::new(""));
-        let simulation =
-            Simulation::new(&text, directory, &self.overrides).map_err(|e| in_file(&e))?;
+        let sweep = read_sweep(&text).map_err(|e| in_file(&e))?;
+        let Some((parameter, values)) = sweep else {
+            self.solve(&text, directory, &[], None)?;
+            return Ok(());
+        };
+        let mut previous: Option<State> = None;
+        for value in values {
+            println!("\n{parameter} = {value}");
+            let varied = [(parameter.clone(), value)];
+            previous = self.solve(&text, directory, &varied, previous.as_ref())?;
+        }
+        Ok(())
+    }
+
+    /// Solves the model once and prints its results. Returns the last state.
+    fn solve(
+        &self,
+        text: &str,
+        directory: &Path,
+        varied: &[(String, f64)],
+        previous: Option<&State>,
+    ) -> Result<Option<State>, Box<dyn Error>> {
+        let start = Instant::now();
+        let in_file = |error: &dyn Error| format!("{}: {error}", self.file);
+        let overrides = [&self.overrides, varied].concat();
+        let mut simulation =
+            Simulation::new(text, directory, &overrides).map_err(|e| in_file(&e))?;
+        for (name, value) in varied {
+            simulation.add_to_file_names(&format!("_{name}={value}"));
+        }
         let problem = simulation.problem();
         println!(
             "Mesh: {} cells, {} unknowns",
@@ -179,8 +208,8 @@ impl RunCommand {
             problem.dof_count()
         );
         let mut last_message = Instant::now();
-        let (state, report) = simulation
-            .run(|time| {
+        let (solutions, report) = simulation
+            .run(previous, |time| {
                 if last_message.elapsed().as_secs() >= 5 {
                     println!("Time {time:.4e}");
                     last_message = Instant::now();
@@ -196,10 +225,20 @@ impl RunCommand {
             start.elapsed().as_secs_f64(),
             report.newton_iterations
         );
-        for (name, value) in simulation.results(&state).map_err(|e| in_file(&e))? {
-            println!("{name} = {value:.6e}");
+        for (index, solution) in solutions.iter().enumerate() {
+            if let Some(frequency) = solution.frequency {
+                println!("mode {}: {frequency:.6e} Hz", index + 1);
+            }
+            let results = simulation.results(&solution.state);
+            for (name, value) in results.map_err(|e| in_file(&e))? {
+                println!("{name} = {value:.6e}");
+            }
         }
-        Ok(())
+        // Modes are not states that another solution could start from.
+        let last = solutions.into_iter().next_back();
+        Ok(last
+            .filter(|solution| solution.frequency.is_none())
+            .map(|solution| solution.state))
     }
 }
 

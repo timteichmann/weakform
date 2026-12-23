@@ -13,13 +13,14 @@ mod setup;
 use std::path::Path;
 
 use weakform_fem::{
-    LinearSolver, Output, Problem, SolveOptions, State, TransientOptions, write_vtu,
+    EigenOptions, Field, LinearSolver, Output, Problem, SolveOptions, State, TransientOptions,
+    write_vtu,
 };
 
 pub use document::ModelError;
 use document::{Document, Section};
 use formula::Names;
-use physics::{Initial, add_physics};
+use physics::{Initial, StudyKind, add_physics};
 use results::{Quantity, read_results};
 use setup::{Setup, check_name};
 
@@ -28,13 +29,29 @@ pub struct Simulation {
     problem: Problem,
     initial: Vec<Initial>,
     solver: SolveOptions,
-    /// Options of the time integration, or `None` for a stationary model.
-    transient: Option<TransientOptions>,
+    kind: Kind,
     outputs: Vec<Output>,
     results: Vec<Quantity>,
     output_file: Option<String>,
     output_interval: Option<f64>,
     table_file: Option<String>,
+}
+
+/// What is computed.
+enum Kind {
+    Stationary,
+    Transient(TransientOptions),
+    /// Natural frequencies around the stationary state, by the squares of
+    /// angular frequencies, for the given displacement.
+    Modes(EigenOptions),
+}
+
+/// A solution of a model.
+pub struct Solution {
+    /// The natural frequency in Hz if the solution is a mode of vibration. It is
+    /// negative if the stationary state is unstable.
+    pub frequency: Option<f64>,
+    pub state: State,
 }
 
 /// What happened during the solution.
@@ -64,8 +81,19 @@ impl Simulation {
                 .set_coefficient_degree(entry.count(&setup.given)?);
         }
         let study = document.section("study");
-        let (solver, transient) = read_study(study, &setup.given)?;
-        let initial = add_physics(&mut setup, transient.is_some())?;
+        let (solver, mut kind) = read_study(study, &setup.given)?;
+        let study = StudyKind {
+            is_transient: matches!(kind, Kind::Transient(_)),
+            has_modes: matches!(kind, Kind::Modes(_)),
+        };
+        let initial = add_physics(&mut setup, study)?;
+        if let Kind::Modes(options) = &mut kind {
+            // Everything else, such as temperatures, stays as it is.
+            let unknowns = setup.unknowns.iter();
+            let displacement = unknowns.filter(|(name, ..)| matches!(&name[..], "ux" | "ur"));
+            let fields: Vec<Field> = displacement.map(|&(_, field, _)| field).collect();
+            options.fields = fields;
+        }
         if let Some(section) = document.section("fields") {
             for entry in section.all() {
                 check_name(entry)?;
@@ -84,7 +112,7 @@ impl Simulation {
         let mut simulation = Simulation {
             initial,
             solver,
-            transient,
+            kind,
             results,
             output_file: None,
             output_interval: None,
@@ -94,6 +122,10 @@ impl Simulation {
         };
         if let Some(section) = document.section("output") {
             simulation.read_output(section, &setup.given)?;
+        }
+        // The caller varies the parameters, see `read_sweep`.
+        if let Some(section) = document.section("sweep") {
+            section.all().for_each(drop);
         }
         document.check_unused()?;
         Ok(simulation)
@@ -107,13 +139,13 @@ impl Simulation {
             self.output_file = Some(entry.value.clone());
         }
         if let Some(entry) = section.get("interval") {
-            if self.transient.is_none() || self.output_file.is_none() {
+            if !self.is_transient() || self.output_file.is_none() {
                 return Err(entry.error("needs a study with an \"end\" and an output \"file\""));
             }
             self.output_interval = Some(entry.positive(names)?);
         }
         if let Some(entry) = section.get("table") {
-            if self.transient.is_none() {
+            if !self.is_transient() {
                 return Err(entry.error("needs a study with an \"end\""));
             }
             if entry.value.is_empty() {
@@ -129,10 +161,31 @@ impl Simulation {
         &self.problem
     }
 
+    fn is_transient(&self) -> bool {
+        matches!(self.kind, Kind::Transient(_))
+    }
+
+    /// Adds a text to the names of all files that are written, before the ending.
+    pub fn add_to_file_names(&mut self, text: &str) {
+        for name in [&mut self.output_file, &mut self.table_file]
+            .into_iter()
+            .flatten()
+        {
+            let position = name.rfind('.').unwrap_or(name.len());
+            name.insert_str(position, text);
+        }
+    }
+
     /// Solves the model and writes the files it asks for to the working directory.
     ///
-    /// `progress` is called with the time after every time step.
-    pub fn run(&self, mut progress: impl FnMut(f64)) -> Result<(State, Report), ModelError> {
+    /// `start` is a state of a similar model that is close to the solution, for
+    /// models that do not depend on time. `progress` is called with the time after
+    /// every time step.
+    pub fn run(
+        &self,
+        start: Option<&State>,
+        mut progress: impl FnMut(f64),
+    ) -> Result<(Vec<Solution>, Report), ModelError> {
         let failed = |error: &dyn std::error::Error| ModelError::general(error.to_string());
         let mut state = self.problem.zero_state();
         for (field, component, value) in &self.initial {
@@ -140,19 +193,26 @@ impl Simulation {
                 .interpolate(&mut state, *field, *component, value)
                 .map_err(|e| failed(&e))?;
         }
-        let Some(options) = &self.transient else {
+        let Kind::Transient(options) = &self.kind else {
+            if let Some(start) = start.filter(|start| self.problem.fits(start)) {
+                state = start.clone();
+            }
             let report = self
                 .problem
                 .solve(&mut state, &self.solver)
                 .map_err(|e| failed(&e))?;
-            if let Some(path) = &self.output_file {
-                self.write_fields(path, &state)?;
-            }
             let report = Report {
                 steps: 0,
                 newton_iterations: report.newton_iterations,
             };
-            return Ok((state, report));
+            if let Kind::Modes(options) = &self.kind {
+                return Ok((self.find_modes(&state, options)?, report));
+            }
+            if let Some(path) = &self.output_file {
+                self.write_fields(path, &state)?;
+            }
+            let frequency = None;
+            return Ok((vec![Solution { frequency, state }], report));
         };
 
         let mut recorder = Recorder::new(self);
@@ -175,7 +235,33 @@ impl Simulation {
             steps: report.steps,
             newton_iterations: report.newton_iterations,
         };
-        Ok((state, report))
+        let frequency = None;
+        Ok((vec![Solution { frequency, state }], report))
+    }
+
+    fn find_modes(
+        &self,
+        state: &State,
+        options: &EigenOptions,
+    ) -> Result<Vec<Solution>, ModelError> {
+        let modes = self
+            .problem
+            .solve_eigen(state, options)
+            .map_err(|error| ModelError::general(error.to_string()))?;
+        if let Some(path) = &self.output_file {
+            let stem = path.strip_suffix(".vtu").unwrap_or(path);
+            for (index, mode) in modes.iter().enumerate() {
+                self.write_fields(&format!("{stem}_{}.vtu", index + 1), &mode.state)?;
+            }
+        }
+        let frequency = |square: f64| square.signum() * square.abs().sqrt() / std::f64::consts::TAU;
+        Ok(modes
+            .into_iter()
+            .map(|mode| Solution {
+                frequency: Some(frequency(mode.eigenvalue)),
+                state: mode.state,
+            })
+            .collect())
     }
 
     /// The quantities in the section `[results]`, by name.
@@ -297,10 +383,10 @@ impl<'a> Recorder<'a> {
 fn read_study(
     section: Option<&Section>,
     names: &Names,
-) -> Result<(SolveOptions, Option<TransientOptions>), ModelError> {
+) -> Result<(SolveOptions, Kind), ModelError> {
     let mut solver = SolveOptions::default();
     let Some(section) = section else {
-        return Ok((solver, None));
+        return Ok((solver, Kind::Stationary));
     };
     if let Some(entry) = section.get("iterations") {
         solver.max_iterations = entry.count(names)?;
@@ -313,8 +399,15 @@ fn read_study(
             _ => return Err(entry.error("must be \"automatic\", \"direct\" or \"iterative\"")),
         };
     }
+    if let Some(entry) = section.get("modes") {
+        let mut options = EigenOptions::smallest(entry.count(names)?);
+        if let Some(entry) = section.get("near_frequency") {
+            options.near = (entry.positive(names)? * std::f64::consts::TAU).powi(2);
+        }
+        return Ok((solver, Kind::Modes(options)));
+    }
     let Some(end) = section.get("end") else {
-        return Ok((solver, None));
+        return Ok((solver, Kind::Stationary));
     };
     let end = end.positive(names)?;
     let mut options = match section.get("step") {
@@ -339,5 +432,27 @@ fn read_study(
         }
     };
     options.nonlinear = solver;
-    Ok((solver, Some(options)))
+    Ok((solver, Kind::Transient(options)))
+}
+
+/// The parameter that a model varies, with its values.
+///
+/// The model is meant to be solved for one value after another, each time
+/// starting from the previous solution.
+pub fn read_sweep(text: &str) -> Result<Option<(String, Vec<f64>)>, ModelError> {
+    let document = Document::parse(text)?;
+    let Some(section) = document.section("sweep") else {
+        return Ok(None);
+    };
+    let mut entries = section.all();
+    let entry = match (entries.next(), entries.next()) {
+        (Some(entry), None) => entry,
+        _ => {
+            let message = "[sweep] needs exactly one entry with a parameter";
+            return Err(ModelError::new(section.line, message));
+        }
+    };
+    let count = formula::split_list(&entry.value).len();
+    let values = entry.numbers(&Names::new(), count)?;
+    Ok(Some((entry.key.clone(), values)))
 }

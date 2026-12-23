@@ -33,14 +33,27 @@ struct Magnetic<'a> {
     gauge: Option<Field>,
 }
 
+/// What the physics must provide besides a stationary state.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StudyKind {
+    pub is_transient: bool,
+    /// Whether natural frequencies are computed.
+    pub has_modes: bool,
+}
+
 /// Initial values: a formula for a component of a field.
 pub(crate) type Initial = (Field, usize, Expr);
 
 /// Adds all physics of the document to the problem.
 pub(crate) fn add_physics(
     setup: &mut Setup<'_>,
-    is_transient: bool,
+    study: StudyKind,
 ) -> Result<Vec<Initial>, ModelError> {
+    let is_transient = study.is_transient;
+    if study.has_modes && setup.document.section("solid").is_none() {
+        let message = "natural frequencies need a section [solid]";
+        return Err(ModelError::general(message));
+    }
     if setup.document.section("gas").is_some() {
         return add_gas(setup);
     }
@@ -88,7 +101,7 @@ pub(crate) fn add_physics(
         )?;
     }
     if let Some(solid) = &solid {
-        add_solid(setup, solid, heat.as_ref(), is_transient, &mut initial)?;
+        add_solid(setup, solid, heat.as_ref(), study, &mut initial)?;
     }
     if let Some(flow) = &flow {
         add_flow(setup, flow, is_transient, &mut initial)?;
@@ -219,6 +232,7 @@ fn read_forces(
     active: &Active<'_>,
     section: &Section,
     target: &Target,
+    deformation: Option<&Deformation>,
 ) -> Result<bool, ModelError> {
     let (force, pressure) = (section.get("force"), section.get("pressure"));
     if force.is_none() && pressure.is_none() {
@@ -233,6 +247,12 @@ fn read_forces(
     if let Some(entry) = pressure {
         boundaries(entry, target)?;
         let pressure = entry.formula(&names)?;
+        if let Some(deformation) = deformation {
+            for &region in &regions {
+                deformation.add_pressure(&mut setup.problem, region, active.field, &pressure);
+            }
+            return Ok(true);
+        }
         let force: Vec<Expr> = (0..dimension)
             .map(|axis| -&pressure * Expr::normal(axis))
             .collect();
@@ -359,7 +379,7 @@ fn add_solid(
     setup: &mut Setup<'_>,
     solid: &Active<'_>,
     heat: Option<&Active<'_>>,
-    is_transient: bool,
+    study: StudyKind,
     initial: &mut Vec<Initial>,
 ) -> Result<(), ModelError> {
     let displacement = solid.field;
@@ -377,10 +397,20 @@ fn add_solid(
             _ => return Err(entry.error("must be \"strain\" or \"stress\"")),
         },
     };
+    let deformation = match solid.section.get("large_deformation") {
+        None => None,
+        Some(entry) if out_of_plane == OutOfPlane::Stress => {
+            return Err(entry.error("cannot be combined with \"out_of_plane = stress\" so far"));
+        }
+        Some(entry) => {
+            entry.switch()?;
+            Some(Deformation::new(&setup.problem, displacement))
+        }
+    };
     constrain_axis(setup, solid);
     let velocity = match solid.section.get("inertia") {
         None => None,
-        Some(entry) if !is_transient => {
+        Some(entry) if !study.is_transient => {
             return Err(entry.error("needs a study with an \"end\""));
         }
         Some(entry) => {
@@ -397,11 +427,9 @@ fn add_solid(
     let mut equivalent = Vec::new();
     for &domain in &solid.domains {
         let region = Region::Domain(domain);
-        let mut material = Elasticity::new(
-            setup.property(domain, "youngs_modulus")?,
-            setup.property(domain, "poisson_ratio")?,
-        )
-        .with_out_of_plane(out_of_plane);
+        let youngs_modulus = setup.property(domain, "youngs_modulus")?;
+        let poisson_ratio = setup.property(domain, "poisson_ratio")?;
+        let mut free_strain = Expr::constant(0.0);
         if let Some(heat) = heat.filter(|heat| heat.domains.contains(&domain))
             && let Some(expansion) = setup.optional_property(domain, "expansion")?
         {
@@ -409,11 +437,25 @@ fn add_solid(
                 .section
                 .require("reference_temperature")?
                 .formula(&setup.given)?;
-            let strain = thermal_strain(&expansion, &heat.field.value(0), &reference);
-            material = material.with_free_strain(strain);
+            free_strain = thermal_strain(&expansion, &heat.field.value(0), &reference);
         }
-        let stress = material.stress(&setup.problem, displacement);
+        let mut stress = if let Some(deformation) = &deformation {
+            let free_stretch = 1.0 + free_strain;
+            deformation.neo_hookean_stress(&youngs_modulus, &poisson_ratio, &free_stretch)
+        } else {
+            Elasticity::new(youngs_modulus, poisson_ratio)
+                .with_free_strain(free_strain)
+                .with_out_of_plane(out_of_plane)
+                .stress(&setup.problem, displacement)
+        };
         add_elasticity(&mut setup.problem, region, displacement, &stress);
+        if let Some(deformation) = &deformation {
+            stress = deformation.true_stress(&stress);
+        }
+        if study.has_modes {
+            let density = setup.property(domain, "density")?;
+            add_mass(&mut setup.problem, region, displacement, &density);
+        }
         if let Some(velocity) = velocity {
             let density = setup.property(domain, "density")?;
             add_inertia(&mut setup.problem, region, displacement, velocity, &density);
@@ -460,7 +502,7 @@ fn add_solid(
             any = true;
             prescribe(setup, solid, section, boundaries(entry, &target)?, &values)?;
         }
-        any |= read_forces(setup, solid, section, &target)?;
+        any |= read_forces(setup, solid, section, &target, deformation.as_ref())?;
         if !any {
             let known = "fixed, displacement, force and pressure";
             return Err(no_condition(section, known));
@@ -771,7 +813,7 @@ fn add_flow(
             any = true;
             prescribe(setup, active, section, boundaries(entry, &target)?, &values)?;
         }
-        any |= read_forces(setup, active, section, &target)?;
+        any |= read_forces(setup, active, section, &target, None)?;
         if !any {
             let known = "wall, velocity, pressure and force";
             return Err(no_condition(section, known));

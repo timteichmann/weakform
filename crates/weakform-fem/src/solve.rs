@@ -59,8 +59,8 @@ pub struct SolveReport {
 /// The compiled equations of a problem with storage for their Jacobian.
 pub(crate) struct System {
     residual_kernels: Vec<Kernel>,
-    kernels: Vec<Kernel>,
-    matrix: CsrMatrix,
+    pub kernels: Vec<Kernel>,
+    pub matrix: CsrMatrix,
 }
 
 /// Expresses the rates of a time step as `factor * values + history`.
@@ -343,7 +343,7 @@ fn advance(state: &mut State, old: &[f64], step: &[f64], scale: &[f64], damping:
 ///
 /// Rows without a diagonal entry, such as those of a pressure, are scaled by
 /// their largest entry after the scaling of the columns.
-fn scaling(matrix: &CsrMatrix) -> Vec<f64> {
+pub(crate) fn scaling(matrix: &CsrMatrix) -> Vec<f64> {
     let diagonal: Vec<f64> = (0..matrix.size())
         .map(|row| matrix.get(row, row).abs())
         .collect();
@@ -367,7 +367,7 @@ fn scaling(matrix: &CsrMatrix) -> Vec<f64> {
 /// Replaces the rows and columns of fixed unknowns by those of the identity.
 ///
 /// Dropping the columns is valid because fixed unknowns do not change in a step.
-fn eliminate(matrix: &mut CsrMatrix, fixed: &[bool]) {
+pub(crate) fn eliminate(matrix: &mut CsrMatrix, fixed: &[bool]) {
     for row in 0..matrix.size() {
         let (columns, values) = matrix.row_mut(row);
         for (&column, value) in columns.iter().zip(values) {

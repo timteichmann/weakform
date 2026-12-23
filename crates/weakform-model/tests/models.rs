@@ -7,8 +7,10 @@ use weakform_model::Simulation;
 
 fn solve(text: &str) -> Vec<(String, f64)> {
     let simulation = Simulation::new(text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
-    let (state, _) = simulation.run(|_| ()).unwrap_or_else(|e| panic!("{e}"));
-    simulation.results(&state).unwrap()
+    let (solutions, _) = simulation
+        .run(None, |_| ())
+        .unwrap_or_else(|e| panic!("{e}"));
+    simulation.results(&solutions[0].state).unwrap()
 }
 
 fn check(results: &[(String, f64)], name: &str, expected: f64, tolerance: f64) {
@@ -359,10 +361,55 @@ fn parameters_can_be_changed() {
         ";
     let overrides = [("k".to_owned(), 3.0)];
     let simulation = Simulation::new(text, Path::new(""), &overrides).unwrap();
-    let (state, _) = simulation.run(|_| ()).unwrap();
-    check(&simulation.results(&state).unwrap(), "end", 2.0, 1e-9);
+    let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+    let results = simulation.results(&solutions[0].state).unwrap();
+    check(&results, "end", 2.0, 1e-9);
     let unknown = [("q".to_owned(), 3.0)];
     assert!(Simulation::new(text, Path::new(""), &unknown).is_err());
+}
+
+#[test]
+fn natural_frequencies_and_sweeps() {
+    let text = "
+        [parameters]
+        load = 0
+        [geometry]
+        rectangle = 0, 0, 1, 0.04
+        [mesh]
+        divisions = 30, 2
+        [material.a]
+        youngs_modulus = 1e6
+        poisson_ratio = 0
+        density = 1000
+        [solid]
+        large_deformation
+        [solid.x_min]
+        fixed
+        [solid.x_max]
+        force = -load/0.04, 0
+        [study]
+        modes = 2
+        [sweep]
+        load = 0, 13/2, 20
+        ";
+    let (name, values) = weakform_model::read_sweep(text).unwrap().unwrap();
+    assert_eq!((name.as_str(), values.len()), ("load", 3));
+    let frequencies = values.iter().map(|&load| {
+        let overrides = [(name.clone(), load)];
+        let simulation = Simulation::new(text, Path::new(""), &overrides).unwrap();
+        let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+        solutions[0].frequency.unwrap()
+    });
+    let frequencies: Vec<f64> = frequencies.collect();
+    // First bending mode of a beam, and buckling at a load of 13.2.
+    let expected = 1.875_104_f64.powi(2) / (2.0 * PI) * (1e3 * 0.0016_f64 / 12.0).sqrt();
+    assert!(
+        (frequencies[0] / expected - 1.0).abs() < 0.01,
+        "{frequencies:?}"
+    );
+    let ratio = frequencies[1] / frequencies[0];
+    assert!((ratio - 0.5_f64.sqrt()).abs() < 0.02, "{frequencies:?}");
+    assert!(frequencies[2] < 0.0, "{frequencies:?}");
 }
 
 /// Checks that a mistake is reported in the right line.

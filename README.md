@@ -13,6 +13,7 @@ Early development. Implemented so far:
 - Physics that can be coupled freely, stationary or changing in time:
   - Heat conduction, convection and radiation
   - Linear elasticity, thermal expansion and vibrations
+  - Large deformations of rubber-like solids, natural frequencies and buckling
   - Electrostatics, electric currents and Joule heating
   - Magnetic fields, eddy currents and electromagnetic waves
   - Incompressible flow, also carrying heat

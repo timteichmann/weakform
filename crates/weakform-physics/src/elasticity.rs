@@ -125,6 +125,18 @@ pub fn add_inertia(
     }
 }
 
+/// Adds the mass of a body for the computation of its natural frequencies.
+///
+/// The eigenvalues are the squares of the angular frequencies. The term has no
+/// effect on stationary solutions and is not suited for changes in time, which
+/// need [`add_inertia`].
+pub fn add_mass(problem: &mut Problem, region: Region, displacement: Field, density: &Expr) {
+    for i in 0..displacement.components() {
+        let term = density * displacement.rate(i);
+        problem.add_term(region, displacement.value_slot(i), term);
+    }
+}
+
 /// The von Mises equivalent stress.
 pub fn von_mises(stress: &Tensor) -> Expr {
     let normal =
