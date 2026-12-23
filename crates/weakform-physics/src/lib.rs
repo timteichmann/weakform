@@ -74,6 +74,6 @@ pub use porous::{add_consolidation, add_porous_flow, add_seepage_contact, seepag
 pub use sound::{add_sound, add_sound_absorption, add_sound_contact, add_sound_source};
 pub use species::{FARADAY, GAS_CONSTANT, diffusive_flux, migration_flux};
 pub use stabilized::{LinearFlow, add_streamline_stabilization};
-pub use turbulence::{Transported, Turbulence, TurbulenceModel};
+pub use turbulence::{StartingLayer, Transported, Turbulence, TurbulenceModel};
 pub use view::{Absorption, Image, Patch, absorption, balance_views, filled_views, view_areas};
 pub use waves::{Complex, Memory, Pulse, Wave, absorbing_factors};

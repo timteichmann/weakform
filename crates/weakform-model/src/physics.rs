@@ -140,6 +140,8 @@ pub(crate) struct TurbulenceStart {
     viscosities: Vec<(DomainId, Expr)>,
     /// A typical velocity of the fluid that enters.
     speed: f64,
+    /// Set if its initial values are only a guess.
+    guessed_velocity: Option<Field>,
 }
 
 impl TurbulenceStart {
@@ -154,13 +156,29 @@ impl TurbulenceStart {
             let region = Region::Domain(*domain);
             let known = state.clone();
             let speed = self.speed;
-            let start = self
+            let mut start = self
                 .turbulence
-                .initial_values(viscosity, INCOMING_TURBULENCE, speed);
-            for (field, value) in start {
+                .initial_values(viscosity, INCOMING_TURBULENCE, speed)
+                .into_iter()
+                .map(|(field, value)| (field, 0, value))
+                .collect::<Vec<_>>();
+            if let Some(velocity) = self.guessed_velocity
+                && let Some(layer) =
+                    self.turbulence
+                        .starting_layer(problem, &self.walls, viscosity, speed)
+            {
+                for component in 0..velocity.components() {
+                    let value = velocity.value(component) * &layer.slowdown;
+                    start.push((velocity, component, value));
+                }
+                if let Some(strength) = layer.strength {
+                    start[0].2 = &start[0].2 + strength;
+                }
+            }
+            for (field, component, value) in start {
                 let values = problem.nodal_average(&known, region, &value)?;
-                let old = problem.nodal_average(&known, region, &field.value(0))?;
-                problem.set_values(state, field, 0, |vertex, _| {
+                let old = problem.nodal_average(&known, region, &field.value(component))?;
+                problem.set_values(state, field, component, |vertex, _| {
                     // Another domain may be responsible.
                     let value = [values[vertex], old[vertex]].into_iter();
                     value
@@ -2671,6 +2689,7 @@ fn add_flow(
             walls: Vec::new(),
             viscosities,
             speed: 0.0,
+            guessed_velocity: (!setup.is_transient).then_some(active.field),
         });
     }
     let contacts = match solid {
@@ -2835,12 +2854,10 @@ fn add_turbulent_inlet(
                 &(&intensity * &speed),
             );
         }
-        if turbulence.frequency.is_some() {
-            // Formulas that depend on more than the position have no value yet.
-            let largest = setup.problem.largest_on(inlet, &speed);
-            if let (Some(start), Some(largest)) = (&mut setup.turbulence, largest) {
-                start.speed = start.speed.max(largest);
-            }
+        // Formulas that depend on more than the position have no value yet.
+        let largest = setup.problem.largest_on(inlet, &speed);
+        if let (Some(start), Some(largest)) = (&mut setup.turbulence, largest) {
+            start.speed = start.speed.max(largest);
         }
     }
     Ok(())

@@ -1,7 +1,7 @@
 //! Mean flow in the presence of turbulence.
 
-use weakform_fem::{Element, Field, Problem, Region, State, cell_size, delayed};
-use weakform_mesh::{BoundaryId, NearestFacet};
+use weakform_fem::{Element, Field, Problem, Region, State, cell_metric, delayed};
+use weakform_mesh::{BoundaryId, NearestFacet, facet_vertices};
 use weakform_symbolic::{Expr, sum};
 
 use crate::flow::{flow_stress, material_rate};
@@ -39,6 +39,14 @@ pub struct Transported {
     /// Its balance without the diffusion.
     pub excess: Expr,
     pub diffusivity: Expr,
+}
+
+/// An estimate of the flow along walls.
+pub struct StartingLayer {
+    /// The velocity compared to that farther away.
+    pub slowdown: Expr,
+    /// What the walls add to the strength of the turbulence, for models without an energy.
+    pub strength: Option<Expr>,
 }
 
 /// Turbulence that makes a fluid more viscous on average.
@@ -234,7 +242,9 @@ impl Turbulence {
         let dimension = problem.dimension();
         let through = sum((0..dimension).map(|i| velocity.value(i) * Expr::normal(i)));
         let spreading = ratio * viscosity;
-        let exchange = RESISTANCE * density * (through.abs() + &spreading / cell_size());
+        let exchange = RESISTANCE
+            * density
+            * (through.abs() + &spreading * steepest_slope(problem, self.strength));
         let mut prescribe = |field: Field, value: Expr| {
             let difference = field.value(0) - value;
             problem.add_term(side, field.value_slot(0), &exchange * difference);
@@ -277,6 +287,49 @@ impl Turbulence {
         let energy = friction_velocity.pow(2.0) / 0.3 * &square / (&square + 100.0);
         let value = friction_velocity / (0.3 * KARMAN) + 80.0 * viscosity / distance;
         vec![(self.strength, energy), (frequency, value.ln())]
+    }
+
+    /// The slower flow along walls that a solution can start from, if a fluid of the
+    /// given `speed` flows past `walls`.
+    ///
+    /// Far from it, a solution would first have to form this layer, which takes many
+    /// steps with thin cells there.
+    pub fn starting_layer(
+        &self,
+        problem: &Problem,
+        walls: &[BoundaryId],
+        viscosity: &Expr,
+        speed: f64,
+    ) -> Option<StartingLayer> {
+        let mut range = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+        let mesh = problem.mesh();
+        for facet in mesh.boundary_facets() {
+            if walls.contains(&facet.boundary) {
+                let vertices = mesh.cell_vertices(facet.cell);
+                for &corner in facet_vertices(mesh.dimension(), facet.facet) {
+                    let position = mesh.vertices()[vertices[corner]];
+                    for axis in 0..3 {
+                        range[0][axis] = range[0][axis].min(position[axis]);
+                        range[1][axis] = range[1][axis].max(position[axis]);
+                    }
+                }
+            }
+        }
+        let extent = (0..3).map(|axis| (range[1][axis] - range[0][axis]).powi(2));
+        let length = extent.sum::<f64>().sqrt();
+        if !(length.is_finite() && length > 0.0 && speed > 0.0) {
+            return None;
+        }
+        // Half of what forms along a flat plate of this length.
+        let thickness = 0.185 * length * (viscosity / (speed * length)).pow(0.2);
+        let distance = self.distance.value(0);
+        let ratio = (&distance / thickness).min(&1.0.into());
+        let friction_velocity = 0.035 * speed;
+        let viscosity = KARMAN * friction_velocity * distance * (1.0 - &ratio).pow(2.0);
+        Some(StartingLayer {
+            slowdown: ratio.pow(1.0 / 7.0),
+            strength: self.frequency.is_none().then_some(viscosity),
+        })
     }
 
     /// The flow at the edge of the mesh next to a wall.
@@ -357,6 +410,8 @@ impl Turbulence {
         viscosity: &Expr,
     ) {
         const RESISTANCE: f64 = 100.0;
+        /// The turbulence next to the wall determines its friction.
+        const EXCHANGE: f64 = 400.0;
         const INERTIA: f64 = 10.0;
         let dimension = problem.dimension();
         // At the edge of the mesh, this is the height of the bridged layer.
@@ -379,15 +434,20 @@ impl Turbulence {
             let row = &stress[i];
             (0..dimension).map(move |j| &row[j] * Expr::normal(i) * Expr::normal(j))
         }));
-        let resistance = (RESISTANCE * total / cell_size() + INERTIA * density * &speed) * &through;
+        // Including the speed through the wall keeps this stable where the flow hits it.
+        let total_speed = (speed.pow(2.0) + through.pow(2.0)).sqrt();
+        let resistance = (RESISTANCE * total * steepest_slope(problem, velocity)
+            + INERTIA * density * total_speed)
+            * &through;
         for (i, along) in along.iter().enumerate() {
             let force = &friction * along + (&resistance - &traction) * normal(i);
             problem.add_term(side, velocity.value_slot(i), force);
         }
         problem.add_term(side, pressure.value_slot(0), through);
 
+        let slope = steepest_slope(problem, self.strength);
         let mut prescribe = |field: Field, value: &Expr, spreading: &Expr| {
-            let exchange = RESISTANCE * density * (viscosity + spreading) / cell_size();
+            let exchange = EXCHANGE * density * (viscosity + spreading) * &slope;
             let difference = field.value(0) - value;
             problem.add_term(side, field.value_slot(0), exchange * difference);
         };
@@ -407,6 +467,20 @@ impl Turbulence {
             }
         }
     }
+}
+
+/// How fast a field can change at most next to a boundary, compared to its values there.
+///
+/// It is one divided by the height of the cells for linear elements.
+fn steepest_slope(problem: &Problem, field: Field) -> Expr {
+    let axes = 0..problem.dimension();
+    let pairs = axes.clone().flat_map(|i| axes.clone().map(move |j| (i, j)));
+    let square = sum(pairs.map(|(i, j)| Expr::normal(i) * cell_metric(i, j) * Expr::normal(j)));
+    let steepness = match problem.element(field) {
+        Element::Linear => 1.0,
+        _ => 4.0,
+    };
+    0.5 * steepness * square.sqrt()
 }
 
 /// The flow in the thin layer between a wall and the mesh.

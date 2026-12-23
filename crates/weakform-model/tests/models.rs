@@ -906,11 +906,14 @@ fn a_field_heats_only_the_domain_with_heat() {
 fn turbulent_flow_through_a_pipe() {
     // With cells that leave out the viscous layer, and with thin ones that resolve it.
     let layers = "[mesh.layers]\nboundaries = x_max\nfirst = 0.0004\ncount = 11\ngrowth = 1.45";
+    // Linear elements need more of them.
+    let many_layers = layers.replace("11", "15").replace("1.45", "1.27");
+    let many_layers = many_layers.as_str();
     std::thread::scope(|scope| {
         for (model, layers, tolerance) in [
             ("", "", 0.08),
             ("\norder = 1", "", 0.08),
-            ("= sst\norder = 1", layers, 0.08),
+            ("= sst\norder = 1", many_layers, 0.08),
             ("= spalart_allmaras", layers, 0.08),
             ("= k_epsilon", "", 0.15),
             ("= k_epsilon", layers, 0.08),

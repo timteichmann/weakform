@@ -83,6 +83,9 @@ pub struct SolveOptions {
     /// Whether to give up soon if the solution seems to be too far away, because there is
     /// another way to find it.
     pub is_hasty: bool,
+    /// Ends when the next step would be smaller than this fraction of the first one, which
+    /// suffices on the way to a solution. Zero to reach `tolerance`.
+    pub roughness: f64,
 }
 
 impl Default for SolveOptions {
@@ -94,6 +97,7 @@ impl Default for SolveOptions {
             linear: GmresOptions::default(),
             reuse: true,
             is_hasty: false,
+            roughness: 0.0,
         }
     }
 }
@@ -146,6 +150,8 @@ struct Factors {
     cancelling: Vec<f64>,
     /// Factors of the rates, which depend on the time step.
     rates: Vec<f64>,
+    /// Accuracy of further solutions that are found by iteration.
+    tolerance: f64,
 }
 
 impl Factors {
@@ -176,7 +182,7 @@ impl Factors {
                 let rhs = step;
                 let mut step = vec![0.0; rhs.len()];
                 let options = GmresOptions {
-                    tolerance: REUSED_TOLERANCE,
+                    tolerance: self.tolerance,
                     max_iterations: 200,
                     ..GmresOptions::default()
                 };
@@ -343,6 +349,7 @@ impl Problem {
         let typical = self.typical_values();
         // Number of short steps in a row.
         let mut shortened = 0;
+        let mut first_step = None;
         for iteration in 0.. {
             let (field, size) = self.worst_field(&residual, &cancelling, &mut peaks);
             let is_constrained = gap.iter().all(|&gap| gap == 0.0);
@@ -468,8 +475,12 @@ impl Problem {
             linear_iterations += outcome.iterations;
             let is_slow = changes_locally && is_automatic && !is_direct && !outcome.converged;
             system.needs_direct |= is_slow;
-            if is_slow || outcome.relative_residual.is_nan() || outcome.relative_residual > 1e-2 {
-                if is_direct || options.linear_solver == LinearSolver::Iterative {
+            let largest = (3.0 * options.linear.tolerance).max(1e-2);
+            if is_slow || outcome.relative_residual.is_nan() || outcome.relative_residual > largest
+            {
+                let is_large = self.dimension() == 3 && matrix.size() > DIRECT_LIMIT;
+                let gives_up = options.is_hasty && is_large;
+                if is_direct || gives_up || options.linear_solver == LinearSolver::Iterative {
                     return Err(Error::Singular);
                 }
                 // Repeats this iteration.
@@ -486,7 +497,7 @@ impl Problem {
                 norm(&rhs)
             };
             let current = approximate_step(rhs);
-            loop {
+            let remaining = loop {
                 advance(state, &old, &step, &scale, damping);
                 rates.update(self, state);
                 residual = self.residual(system, state, &rates.factors, &fixed);
@@ -497,13 +508,13 @@ impl Problem {
                 // A limited step may come closer by less.
                 let progress = if is_limited { 0.0 } else { damping / 4.0 };
                 if is_negligible || next <= (1.0 - progress) * current {
-                    break;
+                    break next;
                 }
                 damping /= 2.0;
                 if damping < SMALLEST_DAMPING {
-                    break;
+                    break next;
                 }
-            }
+            };
             if damping == 1.0 {
                 // Without rounding errors, so that the gap vanishes exactly. This
                 // includes unknowns without an equation, which must not drift.
@@ -519,6 +530,15 @@ impl Problem {
                 0
             };
             gap = gap_to_target(state, &fixed);
+            let first = *first_step.get_or_insert(current);
+            let is_constrained = gap.iter().all(|&gap| gap == 0.0);
+            if is_constrained && damping == 1.0 && remaining < options.roughness * first {
+                return Ok(SolveReport {
+                    newton_iterations: iteration + 1,
+                    linear_iterations,
+                    residual: size,
+                });
+            }
             if options.reuse && gap.iter().all(|&gap| gap == 0.0) {
                 let last = match solver {
                     Solver::Direct(_) => current,
@@ -530,6 +550,7 @@ impl Problem {
                     fixed: fixed.clone(),
                     cancelling: cancelling.clone(),
                     rates: rates.factors.clone(),
+                    tolerance: options.linear.tolerance.max(REUSED_TOLERANCE),
                 });
                 match self.reuse_factors(system, state, rates, options, Some(last))? {
                     Reuse::Converged(report) => {

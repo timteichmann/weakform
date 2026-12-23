@@ -248,9 +248,12 @@ impl Problem {
             });
         }
         let degree = self.quadrature_degree();
+        // Bent edges matter less than what linear functions neglect anyway.
+        let is_linear = self.fields.iter().all(|f| f.element.degree() <= 1);
+        let bending = if is_linear { 0 } else { 2 };
         Plan {
             kernel,
-            rules: self.rules(kernel.region, degree, degree + 2),
+            rules: self.rules(kernel.region, degree, degree + bending),
             layout,
             state,
             is_boundary: matches!(kernel.region, Region::Boundary(_) | Region::Side(..)),

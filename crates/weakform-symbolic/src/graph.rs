@@ -21,6 +21,18 @@ enum Operation {
     Mul(NodeId, NodeId),
 }
 
+impl Operation {
+    fn operands(self) -> [Option<NodeId>; 2] {
+        match self {
+            Operation::Constant(_) | Operation::Symbol(_) => [None, None],
+            Operation::Unary(_, x) | Operation::Table(_, _, x) | Operation::Power(x, _) => {
+                [Some(x), None]
+            }
+            Operation::Add(a, b) | Operation::Mul(a, b) => [Some(a), Some(b)],
+        }
+    }
+}
+
 /// Expressions in which every distinct subexpression is stored once.
 ///
 /// Operands always precede the operations that use them.
@@ -173,15 +185,8 @@ impl Graph {
             if !needed[index] {
                 continue;
             }
-            match self.operations[index] {
-                Operation::Constant(_) | Operation::Symbol(_) => {}
-                Operation::Unary(_, x) | Operation::Table(_, _, x) | Operation::Power(x, _) => {
-                    needed[x.0] = true;
-                }
-                Operation::Add(a, b) | Operation::Mul(a, b) => {
-                    needed[a.0] = true;
-                    needed[b.0] = true;
-                }
+            for operand in self.operations[index].operands().into_iter().flatten() {
+                needed[operand.0] = true;
             }
         }
         needed
@@ -276,15 +281,29 @@ impl Graph {
     /// Compiles the nodes in `outputs` into a program that evaluates them all.
     pub fn compile(&self, outputs: &[NodeId]) -> Program {
         let needed = self.mark_needed(outputs);
+        // The last operation that uses each result, after which its register is free.
+        let mut last_use: Vec<usize> = (0..self.operations.len()).collect();
+        for (index, operation) in self.operations.iter().enumerate() {
+            if needed[index] {
+                for operand in operation.operands().into_iter().flatten() {
+                    last_use[operand.0] = index;
+                }
+            }
+        }
+        for output in outputs {
+            last_use[output.0] = usize::MAX;
+        }
         let mut registers = vec![usize::MAX; self.operations.len()];
+        // Free registers, of which the one used last is most likely in the cache.
+        let mut free: Vec<usize> = Vec::new();
+        let mut register_count = 0;
         let mut symbols = Vec::new();
         let mut instructions = Vec::new();
         for (index, operation) in self.operations.iter().enumerate() {
             if !needed[index] {
                 continue;
             }
-            registers[index] = instructions.len();
-            instructions.push(match *operation {
+            let instruction = match *operation {
                 Operation::Constant(bits) => Instruction::Constant(f64::from_bits(bits)),
                 Operation::Symbol(symbol) => {
                     symbols.push(symbol);
@@ -299,25 +318,41 @@ impl Graph {
                 }
                 Operation::Add(a, b) => Instruction::Add(registers[a.0], registers[b.0]),
                 Operation::Mul(a, b) => Instruction::Mul(registers[a.0], registers[b.0]),
+            };
+            let [a, b] = operation.operands();
+            let second = b.filter(|_| a != b);
+            for operand in [a, second].into_iter().flatten() {
+                if last_use[operand.0] == index {
+                    free.push(registers[operand.0]);
+                }
+            }
+            registers[index] = free.pop().unwrap_or_else(|| {
+                register_count += 1;
+                register_count - 1
             });
+            instructions.push((registers[index], instruction));
         }
         Program {
             symbols,
             instructions,
+            register_count,
             outputs: outputs.iter().map(|id| registers[id.0]).collect(),
             tables: self.tables.clone(),
         }
     }
 }
 
+/// Splits an exponent into a whole number of roots, if it is a small one.
+fn half_powers(exponent: f64) -> Option<i32> {
+    let double = 2.0 * exponent;
+    (double.fract() == 0.0 && double.abs() <= 128.0).then_some(double as i32)
+}
+
+/// The value for all lanes must be exactly that of a single one.
 fn power(x: f64, exponent: f64) -> f64 {
-    if exponent == 0.5 {
-        x.sqrt()
-    } else if exponent.fract() == 0.0 && exponent.abs() <= 64.0 {
-        x.powi(exponent as i32)
-    } else {
-        x.powf(exponent)
-    }
+    let mut result = [0.0; LANES];
+    power_lanes(&[x; LANES], exponent, &mut result);
+    result[0]
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -331,11 +366,14 @@ enum Instruction {
     Mul(usize, usize),
 }
 
-/// A compiled list of expressions; each instruction writes one register.
+/// A compiled list of expressions. Each instruction writes a register, whose earlier value
+/// is not needed any more.
 #[derive(Clone, Debug)]
 pub struct Program {
     symbols: Vec<Symbol>,
-    instructions: Vec<Instruction>,
+    /// Together with the registers that they write.
+    instructions: Vec<(usize, Instruction)>,
+    register_count: usize,
     outputs: Vec<usize>,
     tables: Vec<Arc<Table>>,
 }
@@ -351,8 +389,9 @@ impl Program {
         assert_eq!(inputs.len(), self.symbols.len());
         assert_eq!(outputs.len(), self.outputs.len());
         registers.clear();
-        for instruction in &self.instructions {
-            let value = match *instruction {
+        registers.resize(self.register_count, 0.0);
+        for &(target, instruction) in &self.instructions {
+            let value = match instruction {
                 Instruction::Constant(value) => value,
                 Instruction::Input(index) => inputs[index],
                 Instruction::Unary(function, x) => function.apply(registers[x]),
@@ -363,7 +402,7 @@ impl Program {
                 Instruction::Add(a, b) => registers[a] + registers[b],
                 Instruction::Mul(a, b) => registers[a] * registers[b],
             };
-            registers.push(value);
+            registers[target] = value;
         }
         for (output, &register) in outputs.iter_mut().zip(&self.outputs) {
             *output = registers[register];
@@ -379,34 +418,41 @@ impl Program {
     ) {
         assert_eq!(inputs.len(), self.symbols.len());
         assert_eq!(outputs.len(), self.outputs.len());
-        registers.resize(self.instructions.len(), [0.0; LANES]);
+        registers.resize(self.register_count.max(registers.len()), [0.0; LANES]);
         weakform_kernels::vectorized(|| {
-            for (index, instruction) in self.instructions.iter().enumerate() {
-                let (known, rest) = registers.split_at_mut(index);
-                let target = &mut rest[0];
-                match *instruction {
-                    Instruction::Constant(value) => *target = [value; LANES],
-                    Instruction::Input(index) => *target = inputs[index],
+            for &(target, instruction) in &self.instructions {
+                let mut result = [0.0; LANES];
+                match instruction {
+                    Instruction::Constant(value) => result = [value; LANES],
+                    Instruction::Input(index) => result = inputs[index],
+                    Instruction::Unary(Unary::Abs, x) => {
+                        for (result, x) in result.iter_mut().zip(&registers[x]) {
+                            *result = x.abs();
+                        }
+                    }
                     Instruction::Unary(function, x) => {
-                        *target = known[x].map(|x| function.apply(x))
+                        result = registers[x].map(|x| function.apply(x));
                     }
                     Instruction::Table(table, order, x) => {
-                        *target = known[x].map(|x| self.tables[table].evaluate(x, order));
+                        result = registers[x].map(|x| self.tables[table].evaluate(x, order));
                     }
-                    Instruction::Power(x, exponent) => power_lanes(&known[x], exponent, target),
+                    Instruction::Power(x, exponent) => {
+                        power_lanes(&registers[x], exponent, &mut result);
+                    }
                     Instruction::Add(a, b) => {
-                        let (a, b) = (&known[a], &known[b]);
+                        let (a, b) = (&registers[a], &registers[b]);
                         for i in 0..LANES {
-                            target[i] = a[i] + b[i];
+                            result[i] = a[i] + b[i];
                         }
                     }
                     Instruction::Mul(a, b) => {
-                        let (a, b) = (&known[a], &known[b]);
+                        let (a, b) = (&registers[a], &registers[b]);
                         for i in 0..LANES {
-                            target[i] = a[i] * b[i];
+                            result[i] = a[i] * b[i];
                         }
                     }
                 }
+                registers[target] = result;
             }
         });
         for (output, &register) in outputs.iter_mut().zip(&self.outputs) {
@@ -420,24 +466,42 @@ pub const LANES: usize = 8;
 /// Values of one quantity for several sets of inputs.
 pub type Lanes = [f64; LANES];
 
-/// Computes the most common powers with vector instructions.
+/// Computes powers, those of roots and of whole numbers with vector instructions.
 #[inline(always)]
 fn power_lanes(x: &Lanes, exponent: f64, target: &mut Lanes) {
-    if exponent == 2.0 {
-        for i in 0..LANES {
-            target[i] = x[i] * x[i];
-        }
-    } else if exponent == -1.0 {
-        for i in 0..LANES {
-            target[i] = 1.0 / x[i];
-        }
-    } else if exponent == 0.5 {
-        for i in 0..LANES {
-            target[i] = x[i].sqrt();
-        }
+    let Some(halves) = half_powers(exponent) else {
+        *target = x.map(|x| x.powf(exponent));
+        return;
+    };
+    let mut factor = *x;
+    let mut rest = halves.unsigned_abs();
+    if rest % 2 == 1 {
+        factor.iter_mut().for_each(|value| *value = value.sqrt());
     } else {
-        *target = x.map(|x| power(x, exponent));
+        rest /= 2;
     }
+    let mut result = [1.0; LANES];
+    let mut is_first = true;
+    while rest > 0 {
+        if rest % 2 == 1 {
+            if is_first {
+                result = factor;
+                is_first = false;
+            } else {
+                for i in 0..LANES {
+                    result[i] *= factor[i];
+                }
+            }
+        }
+        rest /= 2;
+        if rest > 0 {
+            factor.iter_mut().for_each(|value| *value *= *value);
+        }
+    }
+    if halves < 0 {
+        result.iter_mut().for_each(|value| *value = 1.0 / *value);
+    }
+    *target = result;
 }
 
 #[cfg(test)]

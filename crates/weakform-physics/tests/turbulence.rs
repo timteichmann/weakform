@@ -8,8 +8,8 @@ use weakform_symbolic::Expr;
 /// Any length is possible, since the flow repeats itself.
 const LENGTH: f64 = 0.001;
 
-/// Half of a channel with heights of the cells that grow by a factor.
-fn channel(count: usize, first: f64) -> Mesh {
+/// Heights of the edges of `count` cells from 0 to 1 that grow by a factor.
+fn graded(count: usize, first: f64) -> Vec<f64> {
     // The growth for which the cells fill the height.
     let total = |growth: f64| -> f64 { (0..count).map(|i| first * growth.powi(i as i32)).sum() };
     let (mut low, mut high) = (1.0, 10.0);
@@ -25,6 +25,12 @@ fn channel(count: usize, first: f64) -> Mesh {
     for i in 0..count {
         heights.push(heights[i] + first * low.powi(i as i32));
     }
+    heights
+}
+
+/// Half of a channel with cells that grow from the wall to the middle.
+fn channel(count: usize, first: f64) -> Mesh {
+    let heights = graded(count, first);
     let mesh = rectangle_mesh([0.0; 2], [LENGTH, count as f64], [1, count]);
     let move_up = |[x, y, z]: [f64; 3]| [x, heights[y.round() as usize], z];
     let vertices: Vec<_> = mesh.vertices().iter().copied().map(move_up).collect();
@@ -148,4 +154,124 @@ fn velocity_follows_the_law_of_the_wall() {
             });
         }
     });
+}
+
+/// Coefficients of friction at some positions along a plate in a flow of the speed 1, and
+/// the drag of the plate. It begins at 0 and ends at 1.
+fn plate(counts: [usize; 3], first: f64, viscosity: f64, positions: &[f64]) -> (Vec<f64>, f64) {
+    let [before, along, across] = counts;
+    let heights = graded(across, first);
+    let lengths = graded(along, 0.2 / along as f64);
+    let mesh = rectangle_mesh([0.0; 2], [1.0; 2], [before + along, across]);
+    let index = |x: f64, count: usize| (x * count as f64).round() as usize;
+    let place = |[x, y, z]: [f64; 3]| {
+        let i = index(x, before + along);
+        let x = if i < before {
+            -0.3 * (1.0 - i as f64 / before as f64).powf(1.5)
+        } else {
+            lengths[i - before]
+        };
+        [x, 0.5 * heights[index(y, across)], z]
+    };
+    let vertices: Vec<_> = mesh.vertices().iter().copied().map(place).collect();
+    let cells = (0..mesh.cell_count()).map(|cell| {
+        let vertices = mesh.cell_vertices(cell);
+        [vertices[0], vertices[1], vertices[2]]
+    });
+    let names = ["wall", "ahead", "inlet", "outlet", "top"];
+    let points = vertices.clone();
+    let mesh = Mesh::new(
+        vertices,
+        cells.collect(),
+        names.map(str::to_owned).to_vec(),
+        move |facet| {
+            let all = |test: &dyn Fn([f64; 3]) -> bool| facet.iter().all(|&v| test(points[v]));
+            [
+                all(&|p| p[1] == 0.0 && p[0] >= 0.0),
+                all(&|p| p[1] == 0.0 && p[0] <= 0.0),
+                all(&|p| p[0] == -0.3),
+                all(&|p| p[0] > 0.999_999),
+                all(&|p| p[1] > 0.499_999),
+            ]
+            .iter()
+            .position(|&is_on| is_on)
+        },
+    );
+    let mut problem = Problem::new(mesh);
+    let velocity = problem.add_field("velocity", 2, Element::Linear);
+    let pressure = problem.add_field("pressure", 1, Element::Linear);
+    let turbulence = Turbulence::add_fields(&mut problem, TurbulenceModel::Viscosity);
+    let (density, nu) = (Expr::constant(1.0), Expr::constant(viscosity));
+    let region = Region::Volume;
+    let total = &nu + turbulence.eddy_viscosity(&problem, velocity, &nu);
+    LinearFlow::add(
+        &mut problem,
+        region,
+        velocity,
+        pressure,
+        &density,
+        &total,
+        false,
+    );
+    add_momentum_storage(&mut problem, region, velocity, &density);
+    let along = [velocity.value(0), velocity.value(1)];
+    for part in turbulence.add_transport(&mut problem, region, velocity, &density, &nu) {
+        let factors = (&density, &part.diffusivity);
+        let (field, excess) = (part.field, &part.excess);
+        add_streamline_stabilization(&mut problem, region, &along, field, factors, excess, false);
+    }
+    turbulence.add_storage(&mut problem, region, &density);
+    let [wall, ahead, inlet, _, top] = names.map(|name| problem.mesh().boundary(name).unwrap());
+    let fields = (velocity, pressure);
+    turbulence.add_wall(&mut problem, Region::Boundary(wall), fields, &density, &nu);
+    problem.constrain(velocity, 1, ahead, 0.0);
+    problem.constrain(velocity, 0, inlet, 1.0);
+    problem.constrain(velocity, 1, inlet, 0.0);
+    problem.constrain(velocity, 0, top, 1.0);
+    let (ratio, fluctuation) = (Expr::constant(3.0), Expr::constant(0.01));
+    let side = Region::Boundary(inlet);
+    turbulence.add_inlet(
+        &mut problem,
+        side,
+        velocity,
+        (&density, &nu),
+        &ratio,
+        &fluctuation,
+    );
+    let mut state = problem.zero_state();
+    turbulence.set_distances(&problem, &mut state, &[wall]);
+    let layer = turbulence.starting_layer(&problem, &[wall], &nu, 1.0);
+    let layer = layer.unwrap();
+    let values = [layer.slowdown, 3.0 * &nu + layer.strength.unwrap()];
+    let values = problem.nodal_averages(&state, region, &values).unwrap();
+    problem.set_values(&mut state, velocity, 0, |vertex, _| values[0][vertex]);
+    let strength = turbulence.strength;
+    problem.set_values(&mut state, strength, 0, |vertex, _| values[1][vertex]);
+    let report = problem.solve_gradually(&mut state, &SolveOptions::default());
+    println!("{} unknowns: {:?}", problem.dof_count(), report.unwrap());
+    let (friction, _) = turbulence.wall_friction(&problem, velocity, &density, &nu);
+    // The mean over a short part of the plate.
+    let mean = |place: f64, width: f64| {
+        let window = (0.5 - (Expr::coordinate(0) - place).abs() / width).max(&0.0.into());
+        let value = |expr: &Expr| {
+            let side = Region::Boundary(wall);
+            problem.integrate(&state, side, expr, 6).unwrap()
+        };
+        2.0 * value(&(&friction[0] * &window)) / value(&window)
+    };
+    let drag = problem.integrate(&state, Region::Boundary(wall), &friction[0], 4);
+    let local = positions.iter().map(|&x| mean(x, 0.06).abs()).collect();
+    (local, 2.0 * drag.unwrap().abs())
+}
+
+#[test]
+fn friction_of_a_plate_matches_reference() {
+    // Computed by others with the same model on fine meshes, at a Reynolds number of
+    // 4.85 million for the position.
+    let (position, expected) = (0.97, 0.002_71);
+    for first in [1e-5, 1e-4, 1e-3] {
+        let (friction, drag) = plate([12, 40, 40], first, 2e-7, &[0.5, position]);
+        println!("first cell {first}: friction {friction:.5?}, drag {drag:.5}");
+        assert!((friction[1] / expected - 1.0).abs() < 0.05);
+    }
 }

@@ -41,6 +41,10 @@ const COARSEST: usize = 1500;
 /// Nodes that are factorized at a time, without their couplings to others.
 const NODES_PER_PART: usize = 3000;
 const MAX_LEVELS: usize = 20;
+/// Fractions that are added to the diagonal of the factors, one after the other until
+/// they are stable.
+const EXCESSES: [f64; 2] = [0.1, 0.4];
+const LARGEST_EXCESS: f64 = 1.5;
 /// Another grid that is not at least this much smaller has no use.
 const LEAST_REDUCTION: f64 = 0.8;
 
@@ -57,6 +61,10 @@ pub struct Multigrid {
     /// The unknown at each place of the finest grid, or `u32::MAX`.
     unknowns: Vec<u32>,
     size: usize,
+    /// Factors between the unknowns here and those of the original system, one for each
+    /// unknown of a node.
+    balance: Vec<f64>,
+    weights: Vec<f64>,
     levels: Vec<Level>,
     coarsest: SparseLu,
     /// Entries of all grids compared to those of the finest one.
@@ -86,6 +94,16 @@ impl Multigrid {
                 target.copy_from_slice(&nodes.modes[place * count..][..count]);
             }
         }
+        let balance = balance(&mut current);
+        let mut weights = vec![1.0; matrix.size()];
+        let factors = balance.iter().cycle();
+        let places = modes.chunks_exact_mut(count).zip(&unknowns).zip(factors);
+        for ((modes, &unknown), factor) in places {
+            modes.iter_mut().for_each(|value| *value /= factor);
+            if unknown != u32::MAX {
+                weights[unknown as usize] = factor.recip();
+            }
+        }
         let finest = current.values.len() as f64;
         let mut entries = finest;
         let mut levels = Vec::new();
@@ -101,9 +119,10 @@ impl Multigrid {
             let mut coarse = restriction.product(&current.product(&prolongation));
             fill_empty(&mut coarse);
             let parts = divide(&coarse, &aggregates);
+            let matrix = current.compact();
             levels.push(Level {
-                smoother: Smoother::new(&current, parts)?,
-                matrix: current.compact(),
+                smoother: Smoother::stable(&current, &matrix, &parts)?,
+                matrix,
                 prolongation: prolongation.compact(),
                 restriction: restriction.compact(),
             });
@@ -114,6 +133,8 @@ impl Multigrid {
         Ok(Multigrid {
             unknowns,
             size,
+            balance,
+            weights,
             levels,
             coarsest: SparseLu::new(&expand(&current)),
             complexity: entries / finest,
@@ -194,6 +215,8 @@ impl Multigrid {
 
 impl Preconditioner for Multigrid {
     fn apply(&self, x: &mut [f64]) {
+        let factors = || self.unknowns.iter().zip(self.balance.iter().cycle());
+        x.iter_mut().zip(&self.weights).for_each(|(x, w)| *x *= w);
         // Single precision has a limited range.
         let largest = x.iter().fold(0.0_f64, |a, b| a.max(b.abs()));
         if largest == 0.0 || !largest.is_finite() {
@@ -206,15 +229,19 @@ impl Preconditioner for Multigrid {
         let b: Vec<f32> = self.unknowns.iter().map(gather).collect();
         debug_assert_eq!(b.len() % self.size, 0);
         let solution = self.cycle(0, &b);
-        for (&unknown, value) in self.unknowns.iter().zip(solution) {
+        for ((&unknown, factor), value) in factors().zip(solution) {
             if unknown != u32::MAX {
-                x[unknown as usize] = f64::from(value) * largest;
+                x[unknown as usize] = f64::from(value) * largest * factor;
             }
         }
     }
 
     fn is_variable(&self) -> bool {
         true
+    }
+
+    fn weights(&self) -> Option<&[f64]> {
+        Some(&self.weights)
     }
 }
 
@@ -384,6 +411,45 @@ struct Aggregates {
     count: usize,
     /// The group of each node, or `u32::MAX` if it needs none.
     group: Vec<u32>,
+}
+
+/// Scales the unknowns of all nodes in the same way so that couplings in both directions
+/// have similar sizes, and returns the factors.
+///
+/// Otherwise, tiny errors of one kind of unknown can hide those of all others.
+fn balance(matrix: &mut BlockMatrix<f64>) -> Vec<f64> {
+    /// One-sided couplings beyond this ratio say nothing about the size of the unknowns.
+    const LARGEST_RATIO: f64 = 1e24;
+    const STEPS: usize = 6;
+    let size = matrix.shape[0];
+    let mut squares = vec![0.0; size * size];
+    for block in matrix.values.chunks_exact(size * size) {
+        let pairs = squares.iter_mut().zip(block);
+        pairs.for_each(|(square, value)| *square += value * value);
+    }
+    // The squares of the factors.
+    let mut factors = vec![1.0_f64; size];
+    for _ in 0..STEPS {
+        for i in 0..size {
+            let others = (0..size).filter(|&j| j != i);
+            let from: f64 = others
+                .clone()
+                .map(|j| squares[j * size + i] * factors[j])
+                .sum();
+            let to: f64 = others.map(|j| squares[i * size + j] / factors[j]).sum();
+            let ratio = from / to;
+            if ratio > LARGEST_RATIO.recip() && ratio < LARGEST_RATIO {
+                factors[i] = ratio.sqrt();
+            }
+        }
+    }
+    let factors: Vec<f64> = factors.iter().map(|factor| factor.sqrt()).collect();
+    for block in matrix.values.chunks_exact_mut(size * size) {
+        for (index, value) in block.iter_mut().enumerate() {
+            *value *= factors[index / size] / factors[index % size];
+        }
+    }
+    factors
 }
 
 /// How strongly each entry couples its nodes, compared to the diagonal.
@@ -693,8 +759,43 @@ struct Part {
 }
 
 impl Smoother {
-    fn new(matrix: &BlockMatrix<f64>, parts: Vec<Vec<u32>>) -> Result<Self, ZeroPivot> {
-        let parts = map(parts.len(), |index| Part::new(matrix, &parts[index]));
+    /// Strengthens the diagonal until the smoother does not amplify any errors.
+    ///
+    /// Otherwise, couplings that the factors leave out can do so on very flat cells.
+    fn stable(
+        matrix: &BlockMatrix<f64>,
+        compact: &BlockMatrix<f32>,
+        parts: &[Vec<u32>],
+    ) -> Result<Self, ZeroPivot> {
+        for excess in EXCESSES {
+            let smoother = Smoother::new(matrix, parts, excess)?;
+            if smoother.growth(compact) < 1.0 {
+                return Ok(smoother);
+            }
+        }
+        Smoother::new(matrix, parts, LARGEST_EXCESS)
+    }
+
+    /// How much errors grow in a step after several ones.
+    fn growth(&self, matrix: &BlockMatrix<f32>) -> f64 {
+        const STEPS: usize = 5;
+        let count = matrix.height() * self.size;
+        // Numbers without any pattern.
+        let mut x: Vec<f32> = (0..count).map(|i| (i as f32 * 0.37).sin()).collect();
+        let mut sizes = [0.0; STEPS];
+        for size in &mut sizes {
+            let mut image = vec![0.0; count];
+            matrix.residual(&x, None, &mut image);
+            add(&mut x, -1.0, &self.solve(&image));
+            *size = product(&x, &x).sqrt();
+        }
+        sizes[STEPS - 1] / sizes[STEPS - 2]
+    }
+
+    fn new(matrix: &BlockMatrix<f64>, parts: &[Vec<u32>], excess: f64) -> Result<Self, ZeroPivot> {
+        let parts = map(parts.len(), |index| {
+            Part::new(matrix, &parts[index], excess)
+        });
         let parts: Vec<Part> = parts.into_iter().collect::<Result<_, _>>()?;
         let mut places = vec![0; matrix.height()];
         for (place, &node) in parts.iter().flat_map(|part| &part.nodes).enumerate() {
@@ -738,7 +839,7 @@ impl Smoother {
 }
 
 impl Part {
-    fn new(matrix: &BlockMatrix<f64>, members: &[u32]) -> Result<Self, ZeroPivot> {
+    fn new(matrix: &BlockMatrix<f64>, members: &[u32], excess: f64) -> Result<Self, ZeroPivot> {
         let size = matrix.shape[0];
         let square = size * size;
         let mut sorted = members.to_vec();
@@ -781,6 +882,11 @@ impl Part {
                 }
                 factors.columns.push(column);
                 factors.values.extend_from_slice(matrix.block(entry));
+                if column as usize == row {
+                    let block = factors.values.len() - square;
+                    let diagonal = factors.values[block..].iter_mut().step_by(size + 1);
+                    diagonal.for_each(|value| *value *= 1.0 + excess);
+                }
             }
             factors.starts.push(factors.columns.len());
             if diagonal.len() <= row {
@@ -955,6 +1061,21 @@ mod tests {
             let counts = [12, 40].map(|n| iterations(&grid(n, 2, axes, flow)));
             assert!(counts[1] <= counts[0] + 10 && counts[1] < 30, "{counts:?}");
         }
+    }
+
+    #[test]
+    fn units_of_the_unknowns_do_not_matter() {
+        let same = grid(16, 2, [1.0, 1.0, 100.0], 3.0);
+        let (mut matrix, nodes) = grid(16, 2, [1.0, 1.0, 100.0], 3.0);
+        let unit = |index: usize| [1.0, 1e5][index % 2];
+        for row in 0..matrix.size() {
+            let (columns, values) = matrix.row_mut(row);
+            for (&column, value) in columns.iter().zip(values) {
+                *value *= unit(row) / unit(column as usize);
+            }
+        }
+        let counts = [same, (matrix, nodes)].map(|problem| iterations(&problem));
+        assert!(counts[1] <= counts[0] + 3, "{counts:?}");
     }
 
     #[test]

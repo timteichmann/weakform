@@ -1,5 +1,6 @@
 //! Time integration.
 
+use weakform_linalg::GmresOptions;
 use weakform_symbolic::{Expr, Graph, Symbol};
 
 use crate::solve::{RateFormula, System};
@@ -272,11 +273,20 @@ impl Problem {
         const LARGEST_STEP_COUNT: usize = 300;
         /// Changes in a step below which the stationary solution should be close.
         const SMALL_CHANGE: f64 = 0.02;
+        /// Iterations for a linear system, after which a shorter step is faster.
+        const LARGEST_ITERATION_COUNT: usize = 150;
         /// Changes in a step compared to those allowed in an iteration.
         const LARGEST_CHANGE: f64 = 2.0;
         let coarse = SolveOptions {
             tolerance: options.tolerance.max(1e-6),
             max_iterations: options.max_iterations.min(12),
+            linear: GmresOptions {
+                max_iterations: options.linear.max_iterations.min(LARGEST_ITERATION_COUNT),
+                tolerance: options.linear.tolerance.max(0.03),
+                ..options.linear
+            },
+            is_hasty: true,
+            roughness: 0.1,
             ..*options
         };
         let mut system = System::new(self)?;
@@ -286,6 +296,8 @@ impl Problem {
             residual: f64::INFINITY,
         };
         let mut step = 1.0;
+        // Grows slowly where longer steps have failed.
+        let mut largest_step = f64::INFINITY;
         let mut last_error = None;
         // Steps have to grow after an attempt to find the solution that failed.
         let mut next_attempt = 0.0;
@@ -298,6 +310,7 @@ impl Problem {
             let outcome = match self.newton(&mut system, &mut next, &rates, &coarse) {
                 Ok(outcome) => outcome,
                 Err(error @ (Error::NotConverged { .. } | Error::Singular)) => {
+                    largest_step = step / 2.0;
                     step /= 8.0;
                     if step < 1e-30 {
                         return Err(error);
@@ -334,11 +347,19 @@ impl Problem {
             next.time_step = state.time_step;
             next.is_approaching = false;
             *state = next;
+            if step == largest_step {
+                largest_step *= if outcome.newton_iterations <= 4 {
+                    3.0
+                } else {
+                    1.5
+                };
+            }
             step *= match outcome.newton_iterations {
                 0..=4 => 4.0,
                 5..=7 => 2.0,
                 _ => 1.0,
             };
+            step = step.min(largest_step);
             if is_close {
                 let mut last = state.clone();
                 match self.solve(&mut last, options) {

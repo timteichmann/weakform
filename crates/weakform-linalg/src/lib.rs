@@ -35,6 +35,12 @@ pub trait Preconditioner: Send + Sync {
     fn is_variable(&self) -> bool {
         false
     }
+
+    /// Factors for the residual of each equation that make them comparable, if there are
+    /// better ones than the same for all.
+    fn weights(&self) -> Option<&[f64]> {
+        None
+    }
 }
 
 pub fn norm(a: &[f64]) -> f64 {

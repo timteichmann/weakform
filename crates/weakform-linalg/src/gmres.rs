@@ -36,7 +36,8 @@ pub struct GmresOutcome {
 
 /// Solves `A x = b` with restarted, right-preconditioned GMRES, starting from `x`.
 ///
-/// Right preconditioning makes the monitored residual that of the original system.
+/// Right preconditioning makes the monitored residual that of the original system, apart
+/// from the weights that a preconditioner has for its equations.
 pub fn gmres(
     matrix: &CsrMatrix,
     preconditioner: &dyn Preconditioner,
@@ -45,7 +46,24 @@ pub fn gmres(
     options: &GmresOptions,
 ) -> GmresOutcome {
     let size = matrix.size();
-    let b_norm = norm(b);
+    let weights = preconditioner.weights();
+    let weigh = |values: &mut [f64]| {
+        if let Some(weights) = weights {
+            let pairs = values.iter_mut().zip(weights);
+            pairs.for_each(|(value, weight)| *value *= weight);
+        }
+    };
+    let unweigh = |values: &mut [f64]| {
+        if let Some(weights) = weights {
+            let pairs = values.iter_mut().zip(weights);
+            pairs.for_each(|(value, weight)| *value /= weight);
+        }
+    };
+    let b_norm = {
+        let mut b = b.to_vec();
+        weigh(&mut b);
+        norm(&b)
+    };
     if b_norm == 0.0 {
         x.fill(0.0);
         return GmresOutcome {
@@ -65,6 +83,7 @@ pub fn gmres(
         for (r, b) in residual.iter_mut().zip(b) {
             *r = b - *r;
         }
+        weigh(&mut residual);
         let residual_norm = norm(&residual);
         let converged = residual_norm <= target;
         // A cycle without real progress means that more of them will not help either.
@@ -94,12 +113,14 @@ pub fn gmres(
         while triangular.len() < restart && iterations < options.max_iterations {
             iterations += 1;
             scratch.copy_from_slice(&basis[triangular.len()]);
+            unweigh(&mut scratch);
             preconditioner.apply(&mut scratch);
             if is_variable {
                 directions.push(scratch.clone());
             }
             let mut next = vec![0.0; size];
             matrix.multiply(&scratch, &mut next);
+            weigh(&mut next);
             let mut column = remove_projections(&mut next, &basis);
             let next_norm = norm(&next);
             for (row, &(c, s)) in rotations.iter().enumerate() {
@@ -139,6 +160,7 @@ pub fn gmres(
             add_scaled(&mut scratch, *coefficient, vector);
         }
         if !is_variable {
+            unweigh(&mut scratch);
             preconditioner.apply(&mut scratch);
         }
         for (x, s) in x.iter_mut().zip(&scratch) {
