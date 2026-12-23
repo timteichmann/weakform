@@ -20,7 +20,7 @@ Early development. Implemented so far:
   - Metals that yield and harden, and the stresses that remain afterwards
   - Contact with friction, press fits and gaps
   - Induction heating
-  - Electrostatics, electric currents and Joule heating
+  - Electrostatics, electric currents and Joule heating, with electrodes in circuits
   - Magnetic fields and eddy currents
   - Forces and torques of electric and magnetic fields, also on deformable solids
   - Microwaves, antennas and light, with absorbing layers and heating
@@ -33,6 +33,7 @@ Early development. Implemented so far:
   - Diffusion, transport and reactions of substances, also of ions
   - Equations written by the user
   - Compressible flow with shocks and friction, also pushing at solids and heating them
+- Structures that repeat periodically
 - A library of common materials
 - Import of STEP files with solids and assemblies, including spline surfaces
 - Import of STL files

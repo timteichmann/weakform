@@ -150,6 +150,8 @@ pub(crate) struct FieldData {
     pub copies: Vec<usize>,
     /// The nodes of cells that use copies.
     pub moved: HashMap<usize, Vec<usize>>,
+    /// For each node, the one whose values it shares. Empty if all are independent.
+    pub united: Vec<usize>,
 }
 
 pub(crate) struct Term {
@@ -282,6 +284,7 @@ impl Problem {
             gaps: Vec::new(),
             copies: Vec::new(),
             moved: HashMap::new(),
+            united: Vec::new(),
         });
         Field {
             id: FieldId(self.fields.len() - 1),
@@ -328,6 +331,7 @@ impl Problem {
     pub fn separate(&mut self, field: Field, boundaries: &[BoundaryId]) {
         let data = &self.fields[field.id.0];
         assert!(data.element.is_nodal(), "the field may already jump");
+        assert!(data.united.is_empty(), "nodes must be united afterwards");
         let mut gaps = data.gaps.clone();
         gaps.extend(boundaries.iter().filter(|id| !data.gaps.contains(id)));
         let (copies, moved) = self.divide_nodes(data.element, &gaps);
@@ -414,11 +418,103 @@ impl Problem {
         (copies, moved)
     }
 
+    /// Lets a field have the same value on all of some boundaries, like the potential
+    /// of a conductor.
+    ///
+    /// The value is an unknown. Without further terms on the boundaries, nothing is
+    /// supplied there in total.
+    ///
+    /// # Panics
+    /// If the field is not continuous.
+    pub fn unite(&mut self, field: Field, boundaries: &[BoundaryId]) {
+        let data = self.data(field);
+        assert!(data.element.is_nodal(), "the field has no values at points");
+        let nodes = boundaries.iter().map(|&id| self.boundary_nodes(data, id));
+        let nodes: Vec<usize> = nodes.flatten().collect();
+        let pairs = nodes.windows(2).map(|pair| [pair[0], pair[1]]).collect();
+        self.unite_nodes(field, pairs);
+    }
+
+    /// Continues a field periodically: it has the same values on two boundaries that
+    /// only differ by their position.
+    ///
+    /// Returns `false` without any effect if the nodes on both do not match.
+    ///
+    /// # Panics
+    /// If the field is not continuous.
+    pub fn repeat(&mut self, field: Field, first: BoundaryId, second: BoundaryId) -> bool {
+        let data = self.data(field);
+        assert!(data.element.is_nodal(), "the field has no values at points");
+        let [first, second] = [first, second].map(|id| self.boundary_nodes(data, id));
+        let place = |&node: &usize| self.node_position(data, node);
+        let corner = |nodes: &[usize], pick: fn(f64, f64) -> f64, start: f64| -> Point {
+            let positions = nodes.iter().map(place);
+            positions.fold([start; 3], |a, b| std::array::from_fn(|i| pick(a[i], b[i])))
+        };
+        let [low, other_low] = [&first, &second].map(|n| corner(n, f64::min, f64::INFINITY));
+        let high = corner(&first, f64::max, f64::NEG_INFINITY);
+        let length = |a: Point, b: Point| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+        let tolerance = 1e-6 * length(low, high).max(length(low, other_low));
+        // Nodes in small boxes, of which the adjacent ones have to be searched as well.
+        let key = |position: Point, origin: Point| -> [i64; 3] {
+            std::array::from_fn(|i| ((position[i] - origin[i]) / (4.0 * tolerance)).round() as i64)
+        };
+        let mut boxes: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+        for node in &second {
+            let key = key(place(node), other_low);
+            boxes.entry(key).or_default().push(*node);
+        }
+        let mut pairs = Vec::with_capacity(first.len());
+        for node in &first {
+            let position = place(node);
+            let expected: Point = std::array::from_fn(|i| position[i] - low[i] + other_low[i]);
+            let center = key(position, low);
+            let steps = (0..27).map(|i| [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1]);
+            let near = steps.filter_map(|step: [i64; 3]| {
+                boxes.get(&std::array::from_fn::<i64, 3, _>(|i| center[i] + step[i]))
+            });
+            let mut near = near.flatten();
+            let partner = near.find(|other| length(place(other), expected) <= tolerance);
+            match partner {
+                Some(&partner) => pairs.push([*node, partner]),
+                None => return false,
+            }
+        }
+        if first.len() != second.len() {
+            return false;
+        }
+        self.unite_nodes(field, pairs);
+        true
+    }
+
+    fn unite_nodes(&mut self, field: Field, pairs: Vec<[usize; 2]>) {
+        let count = self.node_count(self.data(field));
+        let united = &mut self.fields[field.id.0].united;
+        if united.is_empty() {
+            united.extend(0..count);
+        }
+        let find = |united: &[usize], mut node: usize| {
+            while united[node] != node {
+                node = united[node];
+            }
+            node
+        };
+        for pair in pairs {
+            let [a, b] = pair.map(|node| find(united, node));
+            united[a.max(b)] = a.min(b);
+        }
+        for node in 0..count {
+            // Smaller nodes are final already.
+            united[node] = united[united[node]];
+        }
+    }
+
     pub(crate) fn node(&self, field: &FieldData, cell: usize, local: usize) -> usize {
-        match field.moved.get(&cell) {
+        let node = match field.moved.get(&cell) {
             Some(nodes) => nodes[local],
             None => field.element.node(&self.mesh, cell, local),
-        }
+        };
+        field.united.get(node).copied().unwrap_or(node)
     }
 
     pub(crate) fn node_count(&self, field: &FieldData) -> usize {
@@ -433,21 +529,41 @@ impl Problem {
         field.element.node_position(&self.mesh, node)
     }
 
-    /// Whether each node of a field belongs to a domain in which the field exists.
+    /// Whether each node of a field carries values of its own and belongs to a domain
+    /// in which the field exists.
     fn active_nodes(&self, field: &FieldData) -> Vec<bool> {
         let count = self.node_count(field);
-        let Some(domains) = &field.domains else {
+        if field.domains.is_none() && field.united.is_empty() {
             return vec![true; count];
-        };
+        }
+        let domains = field.domains.as_ref();
         let mut active = vec![false; count];
         for cell in 0..self.mesh.cell_count() {
-            if domains.contains(&self.mesh.cell_domain(cell)) {
+            let domain = self.mesh.cell_domain(cell);
+            if domains.is_none_or(|domains| domains.contains(&domain)) {
                 for local in 0..field.element.local_count(self.dimension()) {
                     active[self.node(field, cell, local)] = true;
                 }
             }
         }
         active
+    }
+
+    /// All fields in the order in which they were added.
+    pub fn fields(&self) -> Vec<Field> {
+        let fields = self.fields.iter().enumerate();
+        fields
+            .map(|(index, data)| Field::from_index(index, data.components))
+            .collect()
+    }
+
+    pub fn field_name(&self, field: Field) -> &str {
+        &self.data(field).name
+    }
+
+    /// Whether a field has the same values on both sides of a facet between cells.
+    pub fn is_continuous(&self, field: Field) -> bool {
+        self.data(field).element.is_nodal()
     }
 
     /// Number of terms so far, see [`Problem::replace_terms`].
@@ -708,7 +824,8 @@ impl Problem {
                 }
             }
         }
-        for data in self.fields.iter().filter(|data| data.domains.is_some()) {
+        let is_partial = |data: &&FieldData| data.domains.is_some() || !data.united.is_empty();
+        for data in self.fields.iter().filter(is_partial) {
             for (node, active) in self.active_nodes(data).into_iter().enumerate() {
                 if !active {
                     let first = data.offset + node * data.stride;

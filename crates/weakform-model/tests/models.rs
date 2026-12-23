@@ -2760,3 +2760,164 @@ fn heat_and_substances_in_a_growing_region() {
     check(&results, "coldest", 1.0, 1e-6);
     check(&results, "inflow", 0.1, 1e-4);
 }
+
+#[test]
+fn electrodes_belong_to_circuits() {
+    // A conductor of 0.2 ohms with a source, and a pickup on its side.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 2, 1
+        [mesh]
+        divisions = 8, 4
+        [material.a]
+        electrical_conductivity = 10
+        [electric]
+        kind = currents
+        [electric.x_min]
+        circuit = 12, 0.3
+        [electric.x_max]
+        potential = 0
+        [results]
+        v = average(x_min): V
+        i = reaction(x_min): V
+        ",
+    );
+    check(&results, "i", 24.0, 1e-9);
+    check(&results, "v", 4.8, 1e-9);
+
+    // A metal disc in the middle that is not connected.
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        a = point 0, 0
+        b = point 2, 0
+        c = point 2, 1
+        d = point 0, 1
+        bottom = line a, b
+        right = line b, c
+        top = line c, d
+        left = line d, a
+        disc = circle 1, 0.5, 0.3
+        plate = domain bottom, right, top, left; disc
+        [mesh]
+        size = 0.1
+        [material.a]
+        electrical_conductivity = 10
+        [electric]
+        kind = currents
+        [electric.left]
+        current = 15
+        [electric.right]
+        potential = 1
+        [electric.disc]
+        floating
+        [results]
+        v = average(left): V
+        i = reaction(right): V
+        low = at(0.7, 0.5): V
+        high = at(1.3, 0.5): V
+        ",
+    );
+    check(&results, "i", -15.0, 1e-9);
+    let [voltage, low, high] =
+        ["v", "low", "high"].map(|name| results.iter().find(|(n, _)| n == name).unwrap().1);
+    // The curved cells follow the disc closely, but not exactly.
+    assert!((high - low).abs() < 1e-5, "{low} {high}");
+    assert!(
+        (low - (voltage + 1.0) / 2.0).abs() < 1e-3,
+        "{low} {voltage}"
+    );
+    // Metal conducts better than the plate, whose resistance would be 0.2.
+    assert!(voltage > 2.0 && voltage < 4.0, "{voltage}");
+}
+
+#[test]
+fn charged_cylinders_have_a_potential() {
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        outer = circle 0, 0, 0.03
+        inner = circle 0, 0, 0.01
+        gap = domain outer; inner
+        [mesh]
+        size = 0.003
+        [material.a]
+        relative_permittivity = 2
+        [electric]
+        kind = static
+        [electric.inner]
+        charge = 1e-9
+        [electric.outer]
+        potential = 0
+        [results]
+        v = average(inner): V
+        q = reaction(outer): V
+        ",
+    );
+    let permittivity = 2.0 * 8.854_187_8e-12;
+    let expected = 1e-9 * 3f64.ln() / (2.0 * std::f64::consts::PI * permittivity);
+    check(&results, "v", expected, 1e-4);
+    check(&results, "q", -1e-9, 1e-6);
+}
+
+#[test]
+fn slow_flow_through_an_array_of_cylinders() {
+    // By Sangani and Acrivos, the drag is 51.53 times viscosity and mean velocity if the cylinders
+    // fill 20 % of the space.
+    let model = |geometry: &str, force: &str, size: f64, more: &str| {
+        format!(
+            "
+            [geometry]
+            {geometry}
+            [sketch]
+            a = point -0.5, -0.5
+            b = point 0.5, -0.5
+            c = point 0.5, 0.5
+            d = point -0.5, 0.5
+            south = line a, b
+            east = line b, c
+            north = line c, d
+            west = line d, a
+            cylinder = circle 0, 0, sqrt(0.2/pi)
+            fluid = domain south, east, north, west; cylinder
+            [mesh]
+            size = {size}
+            [material.f]
+            density = 1e-3
+            viscosity = 1
+            [flow]
+            force = {force}
+            zero_pressure_at = {more}
+            [flow.cylinder]
+            wall
+            [periodic.x]
+            boundaries = west, east
+            [periodic.y]
+            boundaries = south, north
+            "
+        )
+    };
+    let results = solve(&format!(
+        "{}
+        [results]
+        flux = integral: vx
+        ",
+        model("", "1, 0", 0.05, "0.5, 0.5")
+    ));
+    check(&results, "flux", 1.0 / 51.53, 1e-3);
+
+    // The same in three dimensions, repeated in all of them.
+    let results = solve(&format!(
+        "{}
+        [periodic.z]
+        boundaries = bottom, top
+        [results]
+        flux = integral: vx/0.2
+        ",
+        model("extrude = 0.2", "1, 0, 0", 0.1, "0.5, 0.5, 0")
+    ));
+    check(&results, "flux", 1.0 / 51.53, 1e-2);
+}

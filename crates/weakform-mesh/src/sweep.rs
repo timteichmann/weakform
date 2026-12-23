@@ -136,6 +136,11 @@ impl Sweep<'_> {
         let base = self.base;
         let fixed: Vec<bool> = (0..base.vertices().len()).map(is_fixed).collect();
         let level_count = self.steps.len();
+        // Diagonals of the sides go from low to high along this direction, which makes
+        // them the same on sides that are moved copies of each other.
+        let height = |v: usize| base.vertices()[v][0] + 0.7391 * base.vertices()[v][1];
+        let is_ordered = |a: usize, b: usize| (height(a), a) <= (height(b), b);
+        let ordered = |[a, b]: [usize; 2]| if is_ordered(a, b) { [a, b] } else { [b, a] };
         // Each vertex of the result belongs to a vertex of the base and a level.
         let mut indices: HashMap<(usize, usize), usize> = HashMap::new();
         let mut origins: Vec<(usize, usize)> = Vec::new();
@@ -166,8 +171,9 @@ impl Sweep<'_> {
 
         for cell in 0..base.cell_count() {
             let corners = base.cell_vertices(cell);
-            // Neighbors agree on the diagonals if the order is that of the mesh.
-            let corners = sorted([corners[0], corners[1], corners[2]]);
+            let mut corners = [corners[0], corners[1], corners[2]];
+            // Neighbors agree on the diagonals because of the common order.
+            corners.sort_by(|&a, &b| height(a).total_cmp(&height(b)).then(a.cmp(&b)));
             for step in 0..level_count {
                 let Some(name) = domain_at(cell, Some(step)) else {
                     continue;
@@ -211,7 +217,7 @@ impl Sweep<'_> {
         // Faces at the sides.
         for facet in base.boundary_facets() {
             let ends = facet_vertices(2, facet.facet);
-            let ends = sorted([0, 1].map(|i| base.cell_vertices(facet.cell)[ends[i]]));
+            let ends = ordered([0, 1].map(|i| base.cell_vertices(facet.cell)[ends[i]]));
             let name = &base.boundary_names()[facet.boundary.0];
             for step in 0..level_count {
                 let sides = base.facet_sides(facet);
@@ -235,7 +241,8 @@ impl Sweep<'_> {
         }
 
         if is_curved {
-            for (edge, &[a, b]) in base.edges().iter().enumerate() {
+            for (edge, &ends) in base.edges().iter().enumerate() {
+                let [a, b] = ordered(ends);
                 let middle = base.edge_middle(edge);
                 for level in 0..=level_count {
                     let ends = [a, b].map(|v| vertex(v, level));

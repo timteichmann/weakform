@@ -14,7 +14,7 @@ use crate::{Mesh, MeshError, MeshOptions, Point};
 pub fn mesh_sketch(sketch: &Sketch, options: &MeshOptions) -> Result<Mesh, MeshError> {
     options.validate()?;
     let geometry = sketch.geometry();
-    let mut surface = SurfaceMesh::new(geometry, options)?;
+    let mut surface = SurfaceMesh::new(geometry, sketch.repeated(), options)?;
     surface.improve_boundary_triangles()?;
 
     let mut boundary_names: Vec<String> = Vec::new();

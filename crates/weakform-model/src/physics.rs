@@ -16,6 +16,7 @@ use crate::document::{Entry, Section};
 use crate::equation::{add_equations, create_equations};
 use crate::gas::{GasFlow, add_gas, create_gas};
 use crate::moving_mesh::{add_moving_mesh, check_moving_mesh, convert_names, create_moving_mesh};
+use crate::periodic::{add_periodic_boundaries, total_area};
 use crate::phases::{add_phases, create_phases};
 use crate::plot::extent;
 use crate::porous::{add_porous, biot_coefficient, create_porous};
@@ -396,6 +397,14 @@ pub(crate) fn add_physics(
     if let (Some(solid), Some(body)) = (&solid, &body) {
         load_solid(setup, solid, body, study)?;
     }
+    // Now all fields have their nodes.
+    for (field, boundaries) in std::mem::take(&mut setup.conductors) {
+        setup.problem.unite(field, &boundaries);
+    }
+    for (region, field, supply) in std::mem::take(&mut setup.final_terms) {
+        add_source(&mut setup.problem, region, field, &supply);
+    }
+    add_periodic_boundaries(setup)?;
     Ok(initial)
 }
 
@@ -1678,6 +1687,7 @@ fn add_electric(
                 &[value],
             )?;
         }
+        any |= add_electrode(setup, electric, section, &target)?;
         if let Some(entry) = section.get("contact_conductance") {
             any = true;
             if !electric.is_conducting {
@@ -1702,11 +1712,72 @@ fn add_electric(
             }
         }
         if !any {
-            let known = format!("potential, contact_conductance and {key}");
+            let known = format!("potential, floating, circuit, contact_conductance and {key}");
             return Err(no_condition(section, &known));
         }
     }
     Ok(contacts)
+}
+
+/// Adds a conductor whose potential is not known, but the same everywhere.
+fn add_electrode(
+    setup: &mut Setup<'_>,
+    electric: &Electric<'_>,
+    section: &Section,
+    target: &Target,
+) -> Result<bool, ModelError> {
+    let (key, wrong_key) = if electric.is_conducting {
+        ("current", "charge")
+    } else {
+        ("charge", "current")
+    };
+    if let Some(entry) = section.get(wrong_key) {
+        return Err(entry.error(format!("this kind of model uses \"{key}\"")));
+    }
+    let entries = [key, "floating", "circuit"].map(|key| section.get(key));
+    let mut given = entries.iter().flatten();
+    let Some(entry) = given.next() else {
+        return Ok(false);
+    };
+    if let Some(other) = given.next().copied().or(section.get("potential")) {
+        return Err(other.error(format!("cannot be combined with \"{}\"", entry.key)));
+    }
+    let active = &electric.potential;
+    let targets = boundaries(entry, target)?;
+    let mut regions = Vec::new();
+    for &boundary in targets {
+        regions.extend(setup.sides(section.line, boundary, &active.domains)?);
+    }
+    let area = total_area(setup, &regions)?;
+    let supply = match entry.key.as_str() {
+        "floating" => {
+            entry.switch()?;
+            None
+        }
+        "circuit" => {
+            if !electric.is_conducting {
+                return Err(entry.error("needs \"kind = currents\""));
+            }
+            let values = entry.formulas(&setup.given, 2)?;
+            Some((&values[0] - active.field.value(0)) / &values[1])
+        }
+        _ => Some(entry.formula(&setup.given)?),
+    };
+    setup.conductors.push((active.field, targets.to_vec()));
+    if let Some(supply) = supply {
+        let density = supply / area;
+        for region in regions {
+            let (Region::Boundary(boundary) | Region::Side(boundary, _)) = region else {
+                continue;
+            };
+            let field = active.field;
+            setup.final_terms.push((region, field, density.clone()));
+            setup
+                .supplies
+                .push((field, boundary, region, density.clone()));
+        }
+    }
+    Ok(true)
 }
 
 fn create_magnetic<'a>(

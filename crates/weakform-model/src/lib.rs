@@ -11,6 +11,7 @@ mod gas;
 mod geometry;
 mod materials;
 mod moving_mesh;
+mod periodic;
 mod phases;
 mod physics;
 mod plot;

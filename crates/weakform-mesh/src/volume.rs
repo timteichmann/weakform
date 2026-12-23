@@ -85,7 +85,7 @@ impl std::error::Error for MeshError {}
 pub fn mesh_solid(solid: &Solid, options: &MeshOptions) -> Result<Mesh, MeshError> {
     options.validate()?;
     solid.validate().map_err(MeshError::InvalidSolid)?;
-    let mut surface = SurfaceMesh::new(solid, options)?;
+    let mut surface = SurfaceMesh::new(solid, &[], options)?;
     let mut body_of = vec![0; solid.faces.len()];
     for (index, body) in solid.bodies.iter().enumerate() {
         body.faces.iter().for_each(|&face| body_of[face] = index);

@@ -551,9 +551,14 @@ impl Problem {
                     node_cells[self.node(data, cell, local)].push(cell);
                 }
             }
-            for cells in &node_cells {
+            for (node, cells) in node_cells.iter().enumerate() {
                 // All unknowns of a node couple to the same columns.
                 dofs.clear();
+                if cells.is_empty() {
+                    // Another node takes its place, see `Problem::unite`.
+                    let first = data.offset + node * data.stride;
+                    dofs.extend(first..first + data.stride);
+                }
                 for &cell in cells {
                     for (column_field, column_data) in self.fields.iter().enumerate() {
                         // The diagonal block is always present to hold constraint rows.

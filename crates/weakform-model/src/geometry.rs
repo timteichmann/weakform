@@ -492,5 +492,16 @@ fn build_sketch(
             }
         }
     }
+    for section in document.subsections("periodic") {
+        let boundaries = section.get("boundaries");
+        let list = boundaries.map(|entry| crate::formula::split_list(&entry.value));
+        // Other names are boundaries of a solid or reported later.
+        if let Some([first, second]) = list.as_deref()
+            && let Some(first) = drawing.chains.get(*first)
+            && let Some(second) = drawing.chains.get(*second)
+        {
+            drawing.sketch.repeat(&first.edges, &second.edges);
+        }
+    }
     Ok(drawing.sketch)
 }

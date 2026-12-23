@@ -96,6 +96,10 @@ pub(crate) struct Setup<'a> {
     pub supplies: Vec<(Field, BoundaryId, Region, Expr)>,
     /// Stresses of electric and magnetic fields.
     pub field_stresses: Vec<(DomainId, Tensor)>,
+    /// Boundaries on which a field has a single value, which is not known.
+    pub conductors: Vec<(Field, Vec<BoundaryId>)>,
+    /// Terms for the initial shape that are added last.
+    pub final_terms: Vec<(Region, Field, Expr)>,
     /// Domains whose shape changes.
     pub shapes: MovingDomains,
     /// The fraction of the first one of two fluids.
@@ -211,6 +215,8 @@ impl<'a> Setup<'a> {
             turbulence: None,
             supplies: Vec::new(),
             field_stresses: Vec::new(),
+            conductors: Vec::new(),
+            final_terms: Vec::new(),
             shapes: MovingDomains::default(),
             phase: None,
         };

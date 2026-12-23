@@ -209,6 +209,13 @@ domain with that name. Any other name can be used together with an entry
 `boundaries = a, b` or `domains = a, b`. Where boundaries with prescribed values
 meet, the last one counts.
 
+Structures that repeat need only one period of them. A section such as
+`[periodic.x]` with `boundaries = left, right` continues all fields from one
+boundary to the other, which must be its moved copy. Several sections make the
+model repeat in several directions. This is not possible together with
+`[refinement]` or for electric and magnetic fields in three-dimensional space with
+edge elements so far.
+
 ### Heat
 
 Unknown: temperature `T`. Derived: heat flux `qx`, ...
@@ -285,6 +292,19 @@ Conditions are `potential` on boundaries, and `current_density` or
 `charge_density`, which are per area on boundaries and per volume in domains.
 `contact_conductance` between two domains with currents lets the potential jump.
 The heat generated there goes to both sides in equal parts.
+
+Electrodes are boundaries with the same potential everywhere, which follows from one
+of these entries:
+
+| Entry | Where | Meaning |
+|---|---|---|
+| `current = 2` | boundary, `currents` | Total current that enters |
+| `charge = 1e-9` | boundary, `static` | Total charge |
+| `circuit = 12, 0.3` | boundary, `currents` | Source with a voltage and a resistance in series |
+| `floating` | boundary | A conductor that is not connected |
+
+In planar models, currents and charges are those per depth.
+`average(NAME): V` and `reaction(NAME): V` give the potential and what flows in.
 
 Piezoelectric materials deform in an electric field and generate one if they are
 deformed. This couples `[solid]` with `[electric]` of `kind = static`, also for

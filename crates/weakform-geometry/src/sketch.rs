@@ -1,4 +1,4 @@
-use crate::vector::{Point, norm, sub};
+use crate::vector::{Point, add, distance, norm, scale, sub};
 use crate::{Curve, Edge, EdgeUse, Face, Frame, Solid, Surface};
 
 /// A drawing in the xy plane that divides a region into named domains.
@@ -9,6 +9,7 @@ use crate::{Curve, Edge, EdgeUse, Face, Frame, Solid, Surface};
 pub struct Sketch {
     geometry: Solid,
     edge_names: Vec<String>,
+    repeated: Vec<([usize; 2], bool)>,
 }
 
 impl Sketch {
@@ -80,6 +81,41 @@ impl Sketch {
     /// Asks for smaller mesh edges along an edge.
     pub fn refine(&mut self, edge: usize, mesh_size: f64) {
         self.geometry.edges[edge].mesh_size = Some(mesh_size);
+    }
+
+    /// Asks for the same division of edges and others that are their moved copies.
+    ///
+    /// Returns whether every edge has a copy.
+    pub fn repeat(&mut self, first: &[usize], second: &[usize]) -> bool {
+        let edges = &self.geometry.edges;
+        let middle = |list: &[usize]| {
+            let points = list.iter().map(|&edge| edges[edge].curve.point(0.5));
+            scale(points.fold([0.0; 3], add), 1.0 / list.len().max(1) as f64)
+        };
+        let shift = sub(middle(second), middle(first));
+        let tolerance = 1e-6 * self.geometry.diagonal();
+        let is_copy = |edge: usize, other: usize, opposite: bool| {
+            (0..=4).map(|i| f64::from(i) / 4.0).all(|t| {
+                let point = add(edges[edge].curve.point(t), shift);
+                let copy = edges[other].curve.point(if opposite { 1.0 - t } else { t });
+                distance(point, copy) < tolerance
+            })
+        };
+        let mut pairs = Vec::with_capacity(first.len());
+        for &edge in first {
+            let mut candidates = second.iter().flat_map(|&e| [(e, false), (e, true)]);
+            if let Some((copy, opposite)) = candidates.find(|&(e, o)| is_copy(edge, e, o)) {
+                pairs.push(([edge, copy], opposite));
+            }
+        }
+        self.repeated.extend(&pairs);
+        first.len() == second.len() && pairs.len() == first.len()
+    }
+
+    /// Pairs of edges with the same division, and whether their directions are
+    /// opposite.
+    pub fn repeated(&self) -> &[([usize; 2], bool)] {
+        &self.repeated
     }
 
     /// Adds a domain enclosed by loops of consecutive edges in any direction.

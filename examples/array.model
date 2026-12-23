@@ -1,0 +1,48 @@
+# Slow flow through a square array of long cylinders, of which one is enough because
+# the flow repeats. The force that drives the flow stands for a drop in pressure.
+# The drag divided by viscosity and mean velocity should be 51.53, the value of
+# Sangani and Acrivos.
+
+[parameters]
+filled = 0.2
+
+[geometry]
+
+[sketch]
+a = point -0.5, -0.5
+b = point 0.5, -0.5
+c = point 0.5, 0.5
+d = point -0.5, 0.5
+bottom = line a, b
+right = line b, c
+top = line c, d
+left = line d, a
+cylinder = circle 0, 0, sqrt(filled/pi)
+fluid = domain bottom, right, top, left; cylinder
+
+[mesh]
+size = 0.05
+
+[material.syrup]
+density = 1e-3
+viscosity = 1
+
+[flow]
+force = 1, 0
+zero_pressure_at = 0.5, 0.5
+
+[flow.cylinder]
+wall
+
+[periodic.x]
+boundaries = left, right
+
+[periodic.y]
+boundaries = bottom, top
+
+[results]
+mean_velocity = integral: vx
+
+[plot.array]
+color = speed
+arrows = vx, vy

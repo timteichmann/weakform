@@ -22,6 +22,8 @@ struct EdgeMesh {
     floor: f64,
     parameters: Vec<f64>,
     vertices: Vec<usize>,
+    /// An edge with the same division, and whether its direction is opposite.
+    twin: Option<(usize, bool)>,
 }
 
 /// Limits the size of elements on a curved surface.
@@ -221,7 +223,13 @@ fn sphere_chart(center: Point, radius: f64, loops: &[Vec<Point>]) -> Option<Char
 }
 
 impl SurfaceMesh {
-    pub fn new(solid: &Solid, options: &MeshOptions) -> Result<Self, MeshError> {
+    /// Pairs of edges in `repeated` get the same division, with the second one
+    /// in the opposite direction if the flag is set.
+    pub fn new(
+        solid: &Solid,
+        repeated: &[([usize; 2], bool)],
+        options: &MeshOptions,
+    ) -> Result<Self, MeshError> {
         let solid_faces = &solid.faces;
         let solid = prepare(solid).map_err(MeshError::InvalidSolid)?;
         let mut mesh = SurfaceMesh {
@@ -267,6 +275,12 @@ impl SurfaceMesh {
         for (edge, limits) in solid.edges.iter().zip(edge_limits) {
             let size = edge.mesh_size.unwrap_or(f64::INFINITY).min(options.size);
             mesh.add_edge(&edge.curve, edge.vertices, size, limits, options);
+        }
+        for &(pair, opposite) in repeated {
+            let find = |edge| mesh.origins.iter().position(|&origin| origin == Some(edge));
+            if let [Some(first), Some(second)] = pair.map(find) {
+                mesh.repeat(first.min(second), first.max(second), opposite);
+            }
         }
         mesh.grade_edges(options.max_angle);
         mesh.minimum_length = 1e-3
@@ -356,6 +370,7 @@ impl SurfaceMesh {
             },
             parameters: Vec::new(),
             vertices: Vec::new(),
+            twin: None,
         };
         // Places with lower limits than the average are divided later.
         let average = match curve {
@@ -387,6 +402,54 @@ impl SurfaceMesh {
         self.edges.push(edge);
     }
 
+    /// Gives an edge the division of a previous one, now and later.
+    fn repeat(&mut self, first: usize, second: usize, opposite: bool) {
+        if first == second
+            || [first, second]
+                .iter()
+                .any(|&e| self.edges[e].twin.is_some())
+        {
+            return;
+        }
+        // The finer division is right for both.
+        let [a, b] = [first, second].map(|edge| self.edges[edge].vertices.len());
+        let (from, to) = if a >= b {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let mut parameters = self.edges[from].parameters.clone();
+        if opposite {
+            parameters.reverse();
+            parameters.iter_mut().for_each(|t| *t = 1.0 - *t);
+        }
+        let old = &self.edges[to].vertices;
+        let ends = [old[0], old[old.len() - 1]];
+        let mut vertices = vec![ends[0]];
+        // Points that are no longer used belong to no triangle.
+        for &t in &parameters[1..parameters.len() - 1] {
+            vertices.push(self.points.len());
+            self.points.push(self.edges[to].curve.point(t));
+        }
+        vertices.push(ends[1]);
+        self.edges[to].parameters = parameters;
+        self.edges[to].vertices = vertices;
+        self.edges[first].twin = Some((second, opposite));
+        self.edges[second].twin = Some((first, opposite));
+    }
+
+    /// The segment that is divided together with another one.
+    fn twin(&self, edge: usize, segment: usize) -> Option<(usize, usize)> {
+        let (twin, opposite) = self.edges[edge].twin?;
+        let count = self.edges[edge].vertices.len() - 1;
+        let segment = if opposite {
+            count - 1 - segment
+        } else {
+            segment
+        };
+        Some((twin, segment))
+    }
+
     /// Subdivides edges near places with small elements.
     fn grade_edges(&mut self, max_angle: f64) {
         loop {
@@ -401,19 +464,28 @@ impl SurfaceMesh {
                 .collect();
             let mut changed = false;
             for edge in 0..self.edges.len() {
-                for segment in (0..self.edges[edge].vertices.len() - 1).rev() {
-                    let [a, b] =
-                        [0, 1].map(|i| self.points[self.edges[edge].vertices[segment + i]]);
-                    let middle = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
+                if self.edges[edge].twin.is_some_and(|(twin, _)| twin < edge) {
+                    continue;
+                }
+                let is_long = |edge: usize, segment: usize| {
                     let current = &self.edges[edge];
+                    let [a, b] = [0, 1].map(|i| self.points[current.vertices[segment + i]]);
+                    let middle = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
                     let t = (current.parameters[segment] + current.parameters[segment + 1]) / 2.0;
                     let length = distance(a, b);
-                    if length > 1.5 * self.sizes.at(middle)
+                    length > 1.5 * self.sizes.at(middle)
                         || length > 1.5 * current.limit(t, max_angle)
-                    {
-                        self.divide(edge, segment);
-                        changed = true;
-                    }
+                };
+                let long: Vec<usize> = (0..self.edges[edge].vertices.len() - 1)
+                    .rev()
+                    .filter(|&segment| {
+                        let twin = self.twin(edge, segment);
+                        is_long(edge, segment) || twin.is_some_and(|(e, s)| is_long(e, s))
+                    })
+                    .collect();
+                for segment in long {
+                    self.divide(edge, segment);
+                    changed = true;
                 }
             }
             if !changed {
@@ -422,16 +494,26 @@ impl SurfaceMesh {
         }
     }
 
-    /// Adds a vertex near the middle of a segment.
-    fn divide(&mut self, edge: usize, segment: usize) -> usize {
-        let vertex = self.points.len();
-        let edge = &mut self.edges[edge];
-        let [a, b] = [edge.parameters[segment], edge.parameters[segment + 1]];
-        let t = a + (0.5 + 0.1 * noise(vertex)) * (b - a);
-        edge.parameters.insert(segment + 1, t);
-        edge.vertices.insert(segment + 1, vertex);
-        self.points.push(edge.curve.point(t));
-        vertex
+    /// Adds a vertex near the middle of a segment, and of its twin if there is any.
+    ///
+    /// Returns the edges and segments with their new vertices.
+    fn divide(&mut self, edge: usize, segment: usize) -> Vec<(usize, usize, usize)> {
+        let twin = self.twin(edge, segment);
+        let opposite = self.edges[edge].twin.is_some_and(|(_, opposite)| opposite);
+        let parameters = &self.edges[edge].parameters;
+        let [a, b] = [parameters[segment], parameters[segment + 1]];
+        let t = a + (0.5 + 0.1 * noise(self.points.len())) * (b - a);
+        let twin = twin.map(|(edge, segment)| (edge, segment, if opposite { 1.0 - t } else { t }));
+        let mut added = Vec::with_capacity(2);
+        for (index, segment, t) in std::iter::once((edge, segment, t)).chain(twin) {
+            let vertex = self.points.len();
+            let edge = &mut self.edges[index];
+            edge.parameters.insert(segment + 1, t);
+            edge.vertices.insert(segment + 1, vertex);
+            self.points.push(edge.curve.point(t));
+            added.push((index, segment, vertex));
+        }
+        added
     }
 
     /// Finds chart coordinates for the boundary of a face.
@@ -777,12 +859,24 @@ impl SurfaceMesh {
     }
 
     /// Divides a segment and updates all faces that contain it.
-    pub fn split_segment(&mut self, edge: usize, segment: usize) -> Result<(), MeshError> {
+    fn split_segment(&mut self, edge: usize, segment: usize) -> Result<(), MeshError> {
         let ends = [0, 1].map(|i| self.points[self.edges[edge].vertices[segment + i]]);
         if distance(ends[0], ends[1]) < self.minimum_length {
             return Err(MeshError::NoTermination);
         }
-        let vertex = self.divide(edge, segment);
+        for (edge, segment, vertex) in self.divide(edge, segment) {
+            self.add_to_faces(edge, segment, vertex)?;
+        }
+        Ok(())
+    }
+
+    /// Adds the new vertex of a divided segment to the faces along the edge.
+    fn add_to_faces(
+        &mut self,
+        edge: usize,
+        segment: usize,
+        vertex: usize,
+    ) -> Result<(), MeshError> {
         let point = self.points[vertex];
         for face in &mut self.faces {
             for chart_edge in face.edges.iter_mut().filter(|e| e.edge == edge) {
@@ -834,8 +928,17 @@ impl SurfaceMesh {
     }
 
     pub fn split_segments(&mut self, mut segments: Vec<(usize, usize)>) -> Result<(), MeshError> {
+        for entry in &mut segments {
+            // Twins are divided together.
+            if let Some(twin) = self.twin(entry.0, entry.1)
+                && twin.0 < entry.0
+            {
+                *entry = twin;
+            }
+        }
         // From back to front, so that the remaining indices stay valid.
         segments.sort_unstable_by(|a, b| b.cmp(a));
+        segments.dedup();
         segments
             .into_iter()
             .try_for_each(|(edge, segment)| self.split_segment(edge, segment))
