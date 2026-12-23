@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use weakform_symbolic::Expr;
+use weakform_symbolic::{Expr, Symbol};
 
 use crate::ModelError;
 use crate::document::Entry;
@@ -304,12 +304,39 @@ impl Parser<'_> {
             ("max", [y]) => Ok(x.max(y)),
             // Rises from 0 to 1 around zero, over a distance given by the second value.
             ("step", [width]) => Ok(1.0 - 1.0 / ((4.0 * x / width).exp() + 1.0)),
+            ("derivative", [by]) => derivative(x, by),
             _ => Err(format!(
                 "there is no function {name} with {} values",
                 arguments.len()
             )),
         }
     }
+}
+
+/// The derivative of a known formula by a coordinate or the time.
+fn derivative(value: &Expr, by: &Expr) -> Result<Expr, String> {
+    let symbols = |expr: &Expr| {
+        let found = std::cell::RefCell::new(Vec::new());
+        expr.substitute(&|symbol| {
+            found.borrow_mut().push(symbol);
+            None
+        });
+        found.into_inner()
+    };
+    let is_known = |symbol: &Symbol| matches!(symbol, Symbol::Coordinate(_) | Symbol::Time);
+    let is_plain = |symbol| {
+        let start = by.substitute(&|_| Some(0.0.into()));
+        constant(&start) == Some(0.0) && constant(&by.derivative(symbol)) == Some(1.0)
+    };
+    let symbol = match symbols(by).as_slice() {
+        &[symbol] if is_known(&symbol) && is_plain(symbol) => symbol,
+        _ => return Err("derivatives are possible by a coordinate or by t".to_owned()),
+    };
+    if !symbols(value).iter().all(is_known) {
+        // Its dependence on the place is not part of the formula.
+        return Err("only formulas without unknowns have a derivative".to_owned());
+    }
+    Ok(value.derivative(symbol))
 }
 
 #[cfg(test)]
@@ -339,6 +366,25 @@ mod tests {
             let result = value(text).unwrap();
             assert!((result - expected).abs() < 1e-12, "{text}: {result}");
         }
+    }
+
+    #[test]
+    fn derivatives_of_formulas() {
+        let names = Names::from([
+            ("x".to_owned(), Expr::coordinate(0)),
+            ("t".to_owned(), Expr::symbol(Symbol::Time)),
+        ]);
+        let value = |text: &str| {
+            let at = |symbol| match symbol {
+                Symbol::Time => Some(3.0.into()),
+                _ => Some(2.0.into()),
+            };
+            parse(text, &names).map(|e| constant(&e.substitute(&at)).unwrap())
+        };
+        assert_eq!(value("derivative(t*x^3, x)"), Ok(36.0));
+        assert_eq!(value("derivative(derivative(t^2*x, t), x)"), Ok(6.0));
+        assert!(value("derivative(x, 2*x)").is_err());
+        assert!(value("derivative(x, 1)").is_err());
     }
 
     #[test]

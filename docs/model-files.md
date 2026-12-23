@@ -34,7 +34,8 @@ is an error, except for unused properties of materials.
 ## Formulas
 
 Every number may be a formula with `+ - * / ^`, parentheses, `pi` and the
-functions `sin cos tan tanh exp log sqrt abs min max`. `step(a, w)` rises
+functions `sin cos tan tanh exp log sqrt abs min max`. `derivative(f, x)` is the exact
+derivative of a formula of the coordinates and `t` by one of them. `step(a, w)` rises
 smoothly from 0 to 1 around `a = 0` over a distance of about `w`.
 
 Formulas may refer to
@@ -791,7 +792,8 @@ follow a solid that closes a gap.
 
 In these regions and in solids with `large_deformation`, integrals and mean values refer
 to the current shape, as do fluxes and fields. `at` expects the initial position, and
-in results `x`, `y` and `z` are initial coordinates.
+in results `x`, `y` and `z` are initial coordinates. `mesh_x` and so on tell how far the
+mesh of a region that is not a solid has moved.
 
 ### Two fluids
 
