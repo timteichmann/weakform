@@ -746,6 +746,143 @@ fn plastic_work_heats_a_bar() {
     check(&results, "temperature", 0.9 * work / 10.0, 6e-3);
 }
 
+/// A current in the surface of a thick conductor penetrates to a depth `d`.
+#[test]
+fn oscillating_field_heats_a_conductor() {
+    let model = |geometry: &str, current: &str, magnetic: &str| {
+        format!(
+            "
+            [parameters]
+            f = 1000
+            sigma = 1e6
+            d = 1/sqrt(pi*f*4e-7*pi*sigma)
+            current = 1e4
+            [geometry]
+            {geometry}
+            [material.metal]
+            electrical_conductivity = sigma
+            conductivity = 20
+            [magnetic]
+            frequency = f
+            [magnetic.x_min]
+            current_density = {current}
+            phase = 30
+            {magnetic}
+            [heat]
+            [heat.x_max]
+            temperature = 0
+            [results]
+            power = reaction(x_max): T
+            surface = at(0, 0.0001{}): Hz_im
+            field = average(x_min): B",
+            if geometry.contains("box") {
+                ", 0.0001"
+            } else {
+                ""
+            },
+        )
+    };
+    let flat = model(
+        "rectangle = 0, 0, 10*d, 0.001\n[mesh]\ndivisions = 40, 1",
+        "current",
+        "[magnetic.x_max]\ninsulated",
+    );
+    let solid = model(
+        "box = 0, 0, 0, 8*d, 0.001, 0.001\n[mesh]\ndivisions = 40, 1, 1",
+        "0, current, 0",
+        "[magnetic.ends]\nboundaries = x_max, y_min, y_max\ninsulated",
+    );
+    let depth = 1.0 / (PI * 1000.0 * 4e-7 * PI * 1e6_f64).sqrt();
+    let power = 1e8 / (2.0 * 1e6 * depth);
+    let results = solve(&flat.replace("Hz_im", "A_im"));
+    check(&results, "power", -power * 0.001, 1e-3);
+    // The field is 45 degrees ahead of the electric field, which is 90 degrees
+    // behind the potential.
+    let potential = 4e-7 * PI * 1e4 * depth / 2.0_f64.sqrt();
+    let phase = f64::to_radians(30.0 - 45.0);
+    check(&results, "surface", potential * phase.sin(), 1e-3);
+    check(&results, "field", 4e-7 * PI * 1e4, 1e-3);
+    let results = solve(&solid.replace("Hz_im", "Ay_im"));
+    check(&results, "power", -power * 1e-6, 1e-2);
+    check(&results, "surface", potential * phase.sin(), 5e-2);
+}
+
+/// A steadily rising current induces an electric field that no longer changes.
+#[test]
+fn changing_field_heats_a_conductor() {
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 0.1, 0.02
+        [mesh]
+        divisions = 10, 1
+        [material.metal]
+        electrical_conductivity = 1e6
+        conductivity = 20
+        density = 1
+        heat_capacity = 1
+        [magnetic]
+        [magnetic.x_min]
+        current_density = 1e6*t
+        [magnetic.x_max]
+        insulated
+        [heat]
+        [heat.x_max]
+        temperature = 0
+        [study]
+        end = 1
+        [results]
+        power = integral: induction_heating
+        flow = reaction(x_max): T",
+    );
+    let power = 1e6 * (4e-7 * PI * 1e6_f64).powi(2) * 0.1_f64.powi(3) / 3.0 * 0.02;
+    check(&results, "power", power, 1e-3);
+    check(&results, "flow", -power, 1e-2);
+}
+
+/// Unknowns outside of the domains of a physics must keep their initial value
+/// exactly, or the solver never accepts a solution.
+#[test]
+fn a_field_heats_only_the_domain_with_heat() {
+    let results = solve(
+        "
+        [geometry]
+        axisymmetric
+        rectangle = 0, 0, 0.1, 0.1
+        [domains]
+        rod = 0, 0, 0.02, 0.06
+        coil = 0.026, 0, 0.032, 0.05
+        [mesh]
+        divisions = 50, 10
+        [material.steel]
+        domains = rod
+        electrical_conductivity = 5e6
+        conductivity = 40
+        density = 7800
+        heat_capacity = 600
+        [magnetic]
+        frequency = 500
+        [magnetic.outside]
+        boundaries = x_max, y_max
+        insulated
+        [magnetic.coil]
+        current_density = 25e6
+        [heat]
+        domains = rod
+        initial = 293
+        [study]
+        end = 10
+        step = 1
+        [results]
+        power = integral(rod): induction_heating
+        heat = integral(rod): 7800*600*(T - 293)",
+    );
+    // The power is constant, and nothing cools the rod.
+    let power = results[0].1;
+    assert!(power > 100.0);
+    check(&results, "heat", 10.0 * power, 1e-6);
+}
+
 #[test]
 fn mistakes_in_sketches_are_errors() {
     let model = |sketch: &str| {

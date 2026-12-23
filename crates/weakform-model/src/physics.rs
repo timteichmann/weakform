@@ -1,9 +1,11 @@
 //! The physics that sections of a model file add to a problem.
 
+use std::f64::consts::{PI, TAU};
+
 use weakform_fem::{Coordinates, Element, Field, Region, cell_size, imaginary_unit};
 use weakform_mesh::{BoundaryId, DomainId};
 use weakform_physics::*;
-use weakform_symbolic::{Expr, Symbol};
+use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
@@ -31,6 +33,13 @@ struct Electric<'a> {
 }
 
 struct Magnetic<'a> {
+    /// The field, or its real and imaginary part if it oscillates.
+    parts: Vec<MagneticPart<'a>>,
+    /// Set if the field oscillates fast compared to everything else.
+    angular_frequency: Option<f64>,
+}
+
+struct MagneticPart<'a> {
     potential: Active<'a>,
     gauge: Option<Field>,
 }
@@ -86,7 +95,7 @@ pub(crate) fn add_physics(
         }
     }
     let electric = create_electric(setup)?;
-    let magnetic = create_magnetic(setup)?;
+    let magnetic = create_magnetic(setup, study)?;
     let flow = create_flow(setup)?;
     let sound = create(setup, "sound", "sound_pressure", |_| 1)?;
     if let Some(sound) = &sound {
@@ -117,14 +126,20 @@ pub(crate) fn add_physics(
     if let Some(electric) = &electric {
         add_electric(setup, electric, study, &mut initial)?;
     }
+    let mut heating = Vec::new();
     if let Some(magnetic) = &magnetic {
-        add_magnetic(setup, magnetic, has_rates, &mut initial)?;
+        heating = add_magnetic(setup, magnetic, has_rates, &mut initial)?;
+        if matches!(study, StudyKind::Harmonic(_)) {
+            // Heat has no single frequency, as it depends on squares.
+            heating.clear();
+        }
     }
     if let Some(heat) = &heat {
         add_heat(
             setup,
             heat,
             electric.as_ref(),
+            &heating,
             flow.as_ref(),
             has_rates,
             &mut initial,
@@ -484,6 +499,7 @@ fn add_heat(
     setup: &mut Setup<'_>,
     heat: &Active<'_>,
     electric: Option<&Electric<'_>>,
+    induction: &[(DomainId, Expr)],
     flow: Option<&Flow<'_>>,
     has_rates: bool,
     initial: &mut Vec<Initial>,
@@ -518,6 +534,9 @@ fn add_heat(
             let conductivity = setup.property(domain, "electrical_conductivity")?;
             let power = joule_heating(&setup.problem, electric.potential.field, &conductivity);
             add_heat_source(&mut setup.problem, region, temperature, &power);
+        }
+        for (_, power) in induction.iter().filter(|(id, _)| *id == domain) {
+            add_heat_source(&mut setup.problem, region, temperature, power);
         }
     }
     let flux = setup.piecewise_vector(&fluxes);
@@ -1061,61 +1080,151 @@ fn add_electric(
     Ok(())
 }
 
-fn create_magnetic<'a>(setup: &mut Setup<'a>) -> Result<Option<Magnetic<'a>>, ModelError> {
-    const NAME: &str = "magnetic_potential";
+fn create_magnetic<'a>(
+    setup: &mut Setup<'a>,
+    study: StudyKind,
+) -> Result<Option<Magnetic<'a>>, ModelError> {
     let Some(section) = setup.document.section("magnetic") else {
         return Ok(None);
     };
-    let (potential, gauge) = match setup.problem.dimension() {
+    let angular_frequency = match section.get("frequency") {
+        Some(entry) if matches!(study, StudyKind::Harmonic(_)) => {
+            return Err(entry.error("[study] already has a frequency"));
+        }
+        Some(entry) => Some(TAU * entry.positive(&setup.given)?),
+        None => None,
+    };
+    let mut parts = vec![create_magnetic_part(setup, section, "")?];
+    if angular_frequency.is_some() {
+        parts.push(create_magnetic_part(setup, section, "_im")?);
+    }
+    let mut components = Vec::new();
+    for (part, suffix) in parts.iter().zip(["", "_im"]) {
+        let flux_density = flux_density(&setup.problem, part.potential.field);
+        for (axis, value) in setup.axes().iter().zip(&flux_density) {
+            setup.define(&format!("B{axis}{suffix}"), value.clone())?;
+        }
+        components.extend(flux_density.iter().cloned());
+        setup.output(&format!("magnetic_flux_density{suffix}"), flux_density);
+    }
+    setup.define("B", magnitude(&components))?;
+    Ok(Some(Magnetic {
+        parts,
+        angular_frequency,
+    }))
+}
+
+/// Creates the unknowns for a magnetic field, or for one part of a complex one.
+fn create_magnetic_part<'a>(
+    setup: &mut Setup<'a>,
+    section: &'a Section,
+    suffix: &str,
+) -> Result<MagneticPart<'a>, ModelError> {
+    let name = format!("magnetic_potential{suffix}");
+    match setup.problem.dimension() {
         1 => {
             let message = "[magnetic] needs a model in two or three dimensions";
-            return Err(ModelError::new(section.line, message));
+            Err(ModelError::new(section.line, message))
         }
         2 => {
-            let potential = create(setup, "magnetic", NAME, |_| 1)?;
+            let potential = create(setup, "magnetic", &name, |_| 1)?;
             let potential = potential.expect("the section exists");
-            setup.define_unknown("A", potential.field, 0)?;
-            (potential, None)
+            setup.define_unknown(&format!("A{suffix}"), potential.field, 0)?;
+            Ok(MagneticPart {
+                potential,
+                gauge: None,
+            })
         }
         _ => {
-            let potential = create_field(setup, section, NAME, 3, Element::Edge)?;
+            let potential = create_field(setup, section, &name, 3, Element::Edge)?;
             for (i, axis) in setup.axes().iter().enumerate() {
-                setup.define(&format!("A{axis}"), potential.field.value(i))?;
+                setup.define(&format!("A{axis}{suffix}"), potential.field.value(i))?;
             }
-            let gauge = setup.problem.add_field("gauge", 1, Element::Linear);
+            let name = format!("gauge{suffix}");
+            let gauge = setup.problem.add_field(&name, 1, Element::Linear);
             if potential.domains.len() < setup.all_domains().len() {
                 setup.problem.restrict(gauge, &potential.domains);
             }
-            (potential, Some(gauge))
+            Ok(MagneticPart {
+                potential,
+                gauge: Some(gauge),
+            })
         }
-    };
-    let flux_density = flux_density(&setup.problem, potential.field);
-    setup.define_vector("B", &flux_density)?;
-    setup.define("B", magnitude(&flux_density))?;
-    setup.output("magnetic_flux_density", flux_density);
-    Ok(Some(Magnetic { potential, gauge }))
+    }
 }
 
+/// Adds the magnetic field and returns the heat that induced currents generate.
 fn add_magnetic(
     setup: &mut Setup<'_>,
     magnetic: &Magnetic<'_>,
     has_rates: bool,
     initial: &mut Vec<Initial>,
-) -> Result<(), ModelError> {
-    let active = &magnetic.potential;
-    let dimension = setup.problem.dimension();
+) -> Result<Vec<(DomainId, Expr)>, ModelError> {
+    let domains = &magnetic.parts[0].potential.domains;
+    let has_induction = has_rates || magnetic.angular_frequency.is_some();
     // Where currents are induced, they make the potential unique, and the gauge
     // would contradict them.
     let mut insulators = Vec::new();
-    for &domain in &active.domains {
+    let mut heating = Vec::new();
+    for &domain in domains {
         let conductivity = setup.optional_property(domain, "electrical_conductivity")?;
-        if !has_rates || conductivity.is_none() {
+        let Some(conductivity) = conductivity.filter(|_| has_induction) else {
             insulators.push(domain);
-        }
+            continue;
+        };
+        heating.push((
+            domain,
+            add_induction(setup, magnetic, domain, &conductivity),
+        ));
     }
-    let gauge = magnetic.gauge;
+    if has_induction {
+        let power = setup.piecewise(&heating);
+        setup.define("induction_heating", power.clone())?;
+        setup.output("induction_heating", vec![power]);
+    }
+    for (part, suffix) in magnetic.parts.iter().zip(["", "_im"]) {
+        add_magnetic_part(setup, magnetic, part, suffix, &insulators, initial)?;
+    }
+    Ok(heating)
+}
+
+/// Adds the induced currents in a domain and returns the heat they generate.
+fn add_induction(
+    setup: &mut Setup<'_>,
+    magnetic: &Magnetic<'_>,
+    domain: DomainId,
+    conductivity: &Expr,
+) -> Expr {
+    let region = Region::Domain(domain);
+    let field = magnetic.parts[0].potential.field;
+    let Some(angular_frequency) = magnetic.angular_frequency else {
+        add_eddy_currents(&mut setup.problem, region, field, conductivity);
+        let rates = (0..field.components()).map(|i| field.rate(i).pow(2.0));
+        return conductivity * sum(rates);
+    };
+    let potential = Harmonic {
+        real: field,
+        imaginary: magnetic.parts[1].potential.field,
+    };
+    let induced = angular_frequency * conductivity;
+    potential.add_mass(&mut setup.problem, region, &0.0.into(), &induced);
+    // The mean of the square of an oscillation is half of that of its amplitude.
+    0.5 * angular_frequency * induced * potential.squared_amplitude()
+}
+
+fn add_magnetic_part(
+    setup: &mut Setup<'_>,
+    magnetic: &Magnetic<'_>,
+    part: &MagneticPart<'_>,
+    suffix: &str,
+    insulators: &[DomainId],
+    initial: &mut Vec<Initial>,
+) -> Result<(), ModelError> {
+    let active = &part.potential;
+    let gauge = part.gauge;
+    let dimension = setup.problem.dimension();
     if let Some(gauge) = gauge {
-        setup.problem.restrict(gauge, &insulators);
+        setup.problem.restrict(gauge, insulators);
     }
     let flux_density = flux_density(&setup.problem, active.field);
     let mut strengths = Vec::new();
@@ -1127,6 +1236,11 @@ fn add_magnetic(
         let permeability = VACUUM_PERMEABILITY * relative;
         let mut strength: Vec<Expr> = flux_density.iter().map(|b| b / &permeability).collect();
         if let Some(magnetization) = setup.vector_property(domain, "magnetization", dimension)? {
+            if magnetic.angular_frequency.is_some() {
+                let message = "a material with a magnetization cannot be combined with a \
+                               \"frequency\", because its field does not oscillate";
+                return Err(ModelError::new(active.section.line, message));
+            }
             // The magnetization is that without a field, so it adds to the flux
             // density as the permeability of vacuum does.
             for (h, m) in strength.iter_mut().zip(magnetization) {
@@ -1138,19 +1252,17 @@ fn add_magnetic(
         if let Some(gauge) = gauge.filter(|_| insulators.contains(&domain)) {
             add_gauge_terms(&mut setup.problem, region, active.field, gauge);
         }
-        if has_rates
-            && let Some(conductivity) =
-                setup.optional_property(domain, "electrical_conductivity")?
-        {
-            add_eddy_currents(&mut setup.problem, region, active.field, &conductivity);
-        }
     }
     let strength = setup.piecewise_vector(&strengths);
-    setup.define_vector("H", &strength)?;
-    setup.output("magnetic_field", strength);
+    for (axis, value) in setup.axes().iter().zip(&strength) {
+        setup.define(&format!("H{axis}{suffix}"), value.clone())?;
+    }
+    setup.output(&format!("magnetic_field{suffix}"), strength);
     if dimension == 2 {
         constrain_axis(setup, active);
-        read_initial(setup, active, initial)?;
+        if suffix.is_empty() {
+            read_initial(setup, active, initial)?;
+        }
     }
 
     let mut has_insulation = false;
@@ -1177,7 +1289,19 @@ fn add_magnetic(
             any = true;
             let count = active.field.components();
             let (regions, names) = setup.load_regions(section, &target, &active.domains)?;
-            let density = entry.formulas(&names, count)?;
+            let mut density = entry.formulas(&names, count)?;
+            if magnetic.angular_frequency.is_some() {
+                let phase = match section.get("phase") {
+                    Some(entry) => entry.formula(&names)? * (PI / 180.0),
+                    None => 0.0.into(),
+                };
+                let factor = if suffix.is_empty() {
+                    phase.cos()
+                } else {
+                    phase.sin()
+                };
+                density = density.iter().map(|value| value * &factor).collect();
+            }
             for region in regions {
                 add_current(&mut setup.problem, region, active.field, &density);
             }
@@ -1187,15 +1311,13 @@ fn add_magnetic(
         }
     }
     if let Some(gauge) = gauge {
-        for (id, _) in domain_contacts(setup, &insulators, &active.domains) {
+        for (id, _) in domain_contacts(setup, insulators, &active.domains) {
             has_insulation = true;
             setup.problem.constrain(gauge, 0, id, 0.0);
         }
-    }
-    if let Some(gauge) = gauge
-        && !has_insulation
-    {
-        setup.problem.constrain_point(gauge, 0, [0.0; 3], 0.0);
+        if !has_insulation {
+            setup.problem.constrain_point(gauge, 0, [0.0; 3], 0.0);
+        }
     }
     Ok(())
 }

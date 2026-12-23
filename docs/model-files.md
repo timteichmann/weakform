@@ -198,8 +198,16 @@ dimensions: the components are `Ax`, `Ay`, `Az`. Derived: flux density `Bx`, ...
 and its strength `B`, field strength `Hx`, ...
 
 Conditions are `insulated` on boundaries that no flux passes, and
-`current_density` in domains, with one or three components. In two dimensions,
-changing fields induce currents in materials with an `electrical_conductivity`.
+`current_density` in domains or on boundaries, with one or three components.
+Changing fields induce currents in materials with an `electrical_conductivity`.
+The heat of these currents, `induction_heating`, acts on `[heat]`.
+
+`frequency` in `[magnetic]` lets the field oscillate while everything else is
+steady or changes slowly, as in induction heating. Currents are then amplitudes,
+with a `phase` in degrees. `A`, `Bx`, `Hx`, ... are the real parts and `A_im`,
+`Bx_im`, `Hx_im`, ... the imaginary parts, `B` is the amplitude and
+`induction_heating` the mean over time. Materials may depend on `T` and `B`; one
+that depends on `B` is taken to be linear with the permeability for the amplitude.
 
 ### Sound
 

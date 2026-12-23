@@ -284,9 +284,10 @@ impl Problem {
                 residual = self.residual(system, state, &rates.factors, &fixed);
             }
             if damping == 1.0 {
-                // Without rounding errors, so that the gap vanishes exactly.
+                // Without rounding errors, so that the gap vanishes exactly. This
+                // includes unknowns without an equation, which must not drift.
                 for (i, value) in state.values.iter_mut().enumerate() {
-                    if fixed[i] && gap[i] != 0.0 {
+                    if fixed[i] {
                         *value = target[i];
                     }
                 }

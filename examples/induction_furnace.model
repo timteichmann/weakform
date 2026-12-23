@@ -1,0 +1,65 @@
+# A coil heats a steel rod. The heat arises in a thin layer of the rod until this
+# layer is too hot to be magnetic. Then the field reaches deeper.
+
+[parameters]
+f = 2000
+density = 25e6          # amplitude of the current density in the coil
+hot = 1043              # steel is not magnetic above this temperature
+
+[geometry]
+axisymmetric
+rectangle = 0, 0, 0.1, 0.1
+
+[domains]
+rod = 0, 0, 0.02, 0.06
+coil = 0.026, 0, 0.032, 0.05
+
+[mesh]
+divisions = 50, 20
+
+[material.steel]
+domains = rod
+electrical_conductivity = 5e6/(1 + 0.004*(T - 293))
+relative_permeability = 1 + 40*step(hot - T, 40)
+conductivity = 40
+density = 7800
+heat_capacity = 600
+
+[material.copper]
+# Thin wires, in which no other currents are induced.
+domains = coil
+
+[material.air]
+domains = rest
+
+[magnetic]
+frequency = f
+
+[magnetic.outside]
+boundaries = x_max, y_max
+insulated
+
+[magnetic.coil]
+current_density = density
+
+[heat]
+domains = rod
+initial = 293
+
+[heat.surface]
+boundaries = rest/rod
+convection = 10, 293
+radiation = 0.8, 293
+
+[study]
+end = 60
+
+[results]
+power = integral(rod): induction_heating
+surface = at(0.0199, 0.001): T
+middle = at(0.0001, 0.001): T
+
+[output]
+file = induction_furnace.vtu
+interval = 10
+table = induction_furnace.csv

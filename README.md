@@ -16,6 +16,7 @@ Early development. Implemented so far:
   - Linear elasticity, thermal expansion and vibrations
   - Large deformations of rubber-like solids, natural frequencies and buckling
   - Metals that yield and harden, and the stresses that remain afterwards
+  - Induction heating
   - Electrostatics, electric currents and Joule heating
   - Magnetic fields, eddy currents and electromagnetic waves
   - Sound, also coupled to vibrating solids
