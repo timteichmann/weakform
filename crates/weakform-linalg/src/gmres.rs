@@ -1,4 +1,11 @@
-use crate::{CsrMatrix, Preconditioner, dot, norm};
+use std::thread;
+
+use crate::{CsrMatrix, Preconditioner, dot, norm, thread_count};
+
+/// Fewer values than this are handled by a single thread.
+const PARALLEL_VALUES: usize = 500_000;
+/// Length of vectors that are combined at a time.
+const PIECE: usize = 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub struct GmresOptions {
@@ -87,14 +94,7 @@ pub fn gmres(
             preconditioner.apply(&mut scratch);
             let mut next = vec![0.0; size];
             matrix.multiply(&scratch, &mut next);
-            let mut column = Vec::with_capacity(basis.len() + 1);
-            for vector in &basis {
-                let projection = dot(&next, vector);
-                for (n, v) in next.iter_mut().zip(vector) {
-                    *n -= projection * v;
-                }
-                column.push(projection);
-            }
+            let mut column = remove_projections(&mut next, &basis);
             let next_norm = norm(&next);
             for (row, &(c, s)) in rotations.iter().enumerate() {
                 let (upper, lower) = (column[row], column[row + 1]);
@@ -138,6 +138,73 @@ pub fn gmres(
             *x += s;
         }
     }
+}
+
+/// Makes a vector orthogonal to an orthonormal basis and returns the projections.
+fn remove_projections(vector: &mut [f64], basis: &[Vec<f64>]) -> Vec<f64> {
+    let mut sums = vec![0.0; basis.len()];
+    let threads = match vector.len() * basis.len() {
+        PARALLEL_VALUES.. => thread_count(),
+        _ => 1,
+    };
+    let length = vector.len().div_ceil(threads);
+    // The second pass removes the rounding errors of the first.
+    for _ in 0..2 {
+        let project = |first: usize, part: &[f64]| -> Vec<f64> {
+            let mut sums = vec![0.0; basis.len()];
+            // Short pieces stay in the cache for all vectors of the basis.
+            for (index, piece) in part.chunks(PIECE).enumerate() {
+                let first = first + index * PIECE;
+                for (sum, vector) in sums.iter_mut().zip(basis) {
+                    *sum += dot(&vector[first..first + piece.len()], piece);
+                }
+            }
+            sums
+        };
+        let mut projections = vec![0.0; basis.len()];
+        thread::scope(|scope| {
+            let mut parts = vector.chunks(length).enumerate();
+            let own = parts.next();
+            let others: Vec<_> = parts
+                .map(|(index, part)| scope.spawn(move || project(index * length, part)))
+                .collect();
+            let results = own.map(|(_, part)| project(0, part)).into_iter();
+            let others = others
+                .into_iter()
+                .map(|handle| handle.join().expect("projections do not panic"));
+            for result in results.chain(others) {
+                for (sum, value) in projections.iter_mut().zip(result) {
+                    *sum += value;
+                }
+            }
+        });
+        let subtract = |first: usize, part: &mut [f64]| {
+            for (index, piece) in part.chunks_mut(PIECE).enumerate() {
+                let first = first + index * PIECE;
+                for (vector, projection) in basis.iter().zip(&projections) {
+                    let values = &vector[first..first + piece.len()];
+                    for (x, v) in piece.iter_mut().zip(values) {
+                        *x -= projection * v;
+                    }
+                }
+            }
+        };
+        thread::scope(|scope| {
+            let mut parts = vector.chunks_mut(length).enumerate();
+            let own = parts.next();
+            for (index, part) in parts {
+                let subtract = &subtract;
+                scope.spawn(move || subtract(index * length, part));
+            }
+            if let Some((_, part)) = own {
+                subtract(0, part);
+            }
+        });
+        for (sum, projection) in sums.iter_mut().zip(projections) {
+            *sum += projection;
+        }
+    }
+    sums
 }
 
 #[cfg(test)]
@@ -246,7 +313,7 @@ mod tests {
         let mut x = vec![0.0; n];
         matrix.multiply(&exact, &mut x);
         Ilu0::new(&matrix).unwrap().apply(&mut x);
-        assert!(x.iter().zip(&exact).all(|(a, b)| (a - b).abs() < 1e-10));
+        assert!(x.iter().zip(&exact).all(|(a, b)| (a - b).abs() < 1e-4));
     }
 
     #[test]

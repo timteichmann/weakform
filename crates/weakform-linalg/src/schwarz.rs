@@ -2,13 +2,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use crate::{CsrMatrix, Preconditioner, SparseLu, thread_count};
+use crate::{CsrMatrix, Ilu0, Preconditioner, SparseLu, ZeroPivot, thread_count};
 
-/// Approximates the inverse of a matrix by exact solutions on overlapping parts.
+/// Approximates the inverse of a matrix by solutions on parts, which may overlap.
 ///
 /// Many small factorizations need much less time and memory than a single large
-/// one, and they are independent of each other. In contrast to an incomplete
-/// factorization, this also works for systems with zeros on the diagonal.
+/// one, and they are independent of each other.
 pub struct Schwarz {
     parts: Vec<Part>,
 }
@@ -17,13 +16,41 @@ struct Part {
     /// All unknowns of the part. The first `owned` ones belong to no other part.
     unknowns: Vec<u32>,
     owned: usize,
-    factors: SparseLu,
+    factors: Box<dyn Preconditioner + Send + Sync>,
 }
 
 impl Schwarz {
+    /// Solves exactly on each part. In contrast to incomplete factorizations, this
+    /// also works for systems with zeros on the diagonal.
+    ///
     /// Every unknown must be in exactly one of the parts, which are then extended
     /// by `overlap` layers of unknowns that are coupled to them.
     pub fn new(matrix: &CsrMatrix, parts: &[Vec<usize>], overlap: usize) -> Self {
+        let factorize = |part: &CsrMatrix| -> Result<Box<dyn Preconditioner + Send + Sync>, _> {
+            Ok::<_, ZeroPivot>(Box::new(SparseLu::with_threads(part, 1)))
+        };
+        Self::with_factors(matrix, parts, overlap, factorize)
+            .unwrap_or_else(|_| unreachable!("direct factorizations do not fail"))
+    }
+
+    /// Uses incomplete factorizations of the parts, like [`Schwarz::new`].
+    pub fn incomplete(
+        matrix: &CsrMatrix,
+        parts: &[Vec<usize>],
+        overlap: usize,
+    ) -> Result<Self, ZeroPivot> {
+        Self::with_factors(matrix, parts, overlap, |part| {
+            Ok(Box::new(Ilu0::new(part)?))
+        })
+    }
+
+    fn with_factors(
+        matrix: &CsrMatrix,
+        parts: &[Vec<usize>],
+        overlap: usize,
+        factorize: impl Fn(&CsrMatrix) -> Result<Box<dyn Preconditioner + Send + Sync>, ZeroPivot>
+        + Sync,
+    ) -> Result<Self, ZeroPivot> {
         let count: usize = parts.iter().map(Vec::len).sum();
         assert_eq!(count, matrix.size(), "the parts must cover all unknowns");
         let parts = in_parallel(
@@ -51,23 +78,19 @@ impl Schwarz {
                     }
                     start = end;
                 }
-                let factors = SparseLu::with_threads(&extract(matrix, &unknowns, local), 1);
+                let factors = factorize(&extract(matrix, &unknowns, local));
                 for &unknown in &unknowns {
                     local[unknown as usize] = 0;
                 }
-                Part {
+                Ok(Part {
                     unknowns,
                     owned,
-                    factors,
-                }
+                    factors: factors?,
+                })
             },
         );
-        Schwarz { parts }
-    }
-
-    /// Number of stored values.
-    pub fn entry_count(&self) -> usize {
-        self.parts.iter().map(|p| p.factors.entry_count()).sum()
+        let parts = parts.into_iter().collect::<Result<_, _>>()?;
+        Ok(Schwarz { parts })
     }
 }
 
@@ -95,7 +118,7 @@ fn extract(matrix: &CsrMatrix, unknowns: &[u32], local: &[u32]) -> CsrMatrix {
 }
 
 /// Computes `count` results with all threads. Every thread has its own workspace.
-fn in_parallel<T: Send, W>(
+pub(crate) fn in_parallel<T: Send, W>(
     count: usize,
     workspace: impl Fn() -> W + Sync,
     compute: impl Fn(&mut W, usize) -> T + Sync,

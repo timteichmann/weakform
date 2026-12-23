@@ -8,8 +8,6 @@ use crate::basis::Element;
 use crate::problem::FieldData;
 
 const NODES_PER_PART: usize = 50;
-/// Bounds the size of the coarse system, which is solved densely.
-const MAX_COARSE_SIZE: usize = 1200;
 
 impl Problem {
     /// Groups nearby unknowns and describes the shapes of smooth errors on each group.
@@ -27,13 +25,10 @@ impl Problem {
             let is_vector = field.components == self.dimension() && field.element.is_nodal();
             field.components + if is_vector { axes.len() } else { 0 }
         };
-        let modes_per_part: usize = self.fields.iter().map(mode_count).sum();
         let positions: Vec<Point> = (0..Element::Quadratic.node_count(&self.mesh))
             .map(|node| Element::Quadratic.node_position(&self.mesh, node))
             .collect();
-        let count = (positions.len() / NODES_PER_PART)
-            .min(MAX_COARSE_SIZE / modes_per_part)
-            .max(1);
+        let count = (positions.len() / NODES_PER_PART).max(1);
         let mut nodes: Vec<usize> = (0..positions.len()).collect();
         let mut parts = Vec::with_capacity(count);
         bisect(&mut nodes, &positions, count, &mut parts);

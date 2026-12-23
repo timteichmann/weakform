@@ -1,6 +1,5 @@
 use weakform_linalg::{
-    Analysis, CsrMatrix, GmresOptions, Ilu0, Preconditioner, Schwarz, SparseLu, TwoLevel, gmres,
-    norm,
+    Analysis, CsrMatrix, GmresOptions, Preconditioner, Schwarz, SparseLu, TwoLevel, gmres, norm,
 };
 
 use crate::assembly::{Kernel, Residual};
@@ -15,6 +14,8 @@ const NEGLIGIBLE_STEP: f64 = 1e-12;
 const DIRECT_LIMIT: usize = 60_000;
 /// Number of unknowns of the parts that are solved exactly by the iterative solver.
 const PART_SIZE: usize = 5000;
+/// The same for parts with incomplete factorizations, which are cheaper.
+const INCOMPLETE_SIZE: usize = 20_000;
 /// Smaller diagonal entries of gradients, relative to those of other functions on
 /// the same edge, are rounding errors.
 const ROUNDED_DIAGONAL: f64 = 1e-12;
@@ -472,7 +473,9 @@ impl Problem {
         let is_simple = self.fields.iter().all(|f| f.element.is_nodal())
             && self.terms.iter().all(|t| !t.region.is_inner())
             && (0..matrix.size()).all(|row| matrix.get(row, row) != 0.0);
-        let incomplete = is_simple.then(|| Ilu0::new(matrix).ok()).flatten();
+        let incomplete =
+            || Schwarz::incomplete(matrix, &self.compact_parts(INCOMPLETE_SIZE), 0).ok();
+        let incomplete = is_simple.then(incomplete).flatten();
         let smoother: Box<dyn Preconditioner> = match incomplete {
             Some(factors) => Box::new(factors),
             None => Box::new(Schwarz::new(matrix, &self.compact_parts(PART_SIZE), 1)),

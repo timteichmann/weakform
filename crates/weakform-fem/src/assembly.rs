@@ -1054,11 +1054,28 @@ impl Problem {
         region: Region,
         expr: &Expr,
     ) -> Result<Vec<f64>, Error> {
+        let mut results = self.nodal_averages(state, region, std::slice::from_ref(expr))?;
+        Ok(results.pop().expect("there is one result per expression"))
+    }
+
+    /// Computes several quantities at once, see [`Problem::nodal_average`].
+    ///
+    /// # Panics
+    /// If the region does not consist of cells.
+    pub fn nodal_averages(
+        &self,
+        state: &State,
+        region: Region,
+        exprs: &[Expr],
+    ) -> Result<Vec<Vec<f64>>, Error> {
         assert!(
             matches!(region, Region::Volume | Region::Domain(_)),
             "values are averaged over cells"
         );
-        let program = self.compile_single(expr, region)?;
+        let mut graph = Graph::default();
+        let roots: Vec<NodeId> = exprs.iter().map(|expr| graph.insert(expr)).collect();
+        let program = graph.compile(&roots);
+        self.check_symbols(&program, region)?;
         let layout = self.layout();
         let dimension = self.dimension();
         // Expressions may contain a division by the distance from the axis, so
@@ -1077,36 +1094,65 @@ impl Problem {
                 (point, Tables::reference(dimension, point))
             })
             .collect();
+        let compute = |pieces: &[Piece]| -> Vec<f64> {
+            let mut results = Vec::with_capacity(pieces.len() * points.len() * exprs.len());
+            let mut values = vec![0.0; exprs.len()];
+            let (mut inputs, mut registers) = (Vec::new(), Vec::new());
+            for piece in pieces {
+                let mut side = self.side(piece.cell);
+                for (point, tables) in &points {
+                    let (position, geometry) = side.shape.at(*point, tables);
+                    let location = Location {
+                        position,
+                        normal: [f64::NAN; 3],
+                        cell_size: side.shape.size(),
+                    };
+                    side.tables = geometry.physical_tables(tables);
+                    let sides = (&side, None);
+                    self.gather_inputs(&program, &layout, &location, sides, state, &mut inputs);
+                    program.evaluate(&inputs, &mut registers, &mut values);
+                    results.extend_from_slice(&values);
+                }
+            }
+            results
+        };
         let count = Element::Quadratic.node_count(&self.mesh);
-        let (mut sums, mut weights) = (vec![0.0; count], vec![0.0; count]);
-        let (mut inputs, mut registers) = (Vec::new(), Vec::new());
-        for Piece { cell, .. } in self.pieces(region, false) {
-            let mut side = self.side(cell);
-            let size = side.shape.straight.determinant;
-            for (local, (point, tables)) in points.iter().enumerate() {
-                let (position, geometry) = side.shape.at(*point, tables);
-                let location = Location {
-                    position,
-                    normal: [f64::NAN; 3],
-                    cell_size: side.shape.size(),
-                };
-                side.tables = geometry.physical_tables(tables);
-                self.gather_inputs(
-                    &program,
-                    &layout,
-                    &location,
-                    (&side, None),
-                    state,
-                    &mut inputs,
-                );
-                let mut value = [0.0];
-                program.evaluate(&inputs, &mut registers, &mut value);
-                let node = Element::Quadratic.node(&self.mesh, cell, local);
-                sums[node] += size * value[0];
-                weights[node] += size;
+        let mut sums = vec![vec![0.0; count]; exprs.len()];
+        let mut weights = vec![0.0; count];
+        let pieces = self.pieces(region, false);
+        let threads = if pieces.len() < BATCH {
+            1
+        } else {
+            thread_count()
+        };
+        let length = pieces.len().div_ceil(threads).max(1);
+        thread::scope(|scope| {
+            let parts: Vec<_> = pieces
+                .chunks(length)
+                .map(|part| (part, scope.spawn(|| compute(part))))
+                .collect();
+            for (part, handle) in parts {
+                let values = handle.join().expect("evaluations do not panic");
+                let mut values = values.chunks_exact(exprs.len().max(1));
+                for piece in part {
+                    let size = Shape::new(&self.mesh, piece.cell).straight.determinant;
+                    for local in 0..points.len() {
+                        let node = Element::Quadratic.node(&self.mesh, piece.cell, local);
+                        weights[node] += size;
+                        let values = values.next().unwrap_or_default();
+                        for (sum, value) in sums.iter_mut().zip(values) {
+                            sum[node] += size * value;
+                        }
+                    }
+                }
+            }
+        });
+        for sum in &mut sums {
+            for (sum, weight) in sum.iter_mut().zip(&weights) {
+                *sum /= weight;
             }
         }
-        Ok(sums.iter().zip(&weights).map(|(s, w)| s / w).collect())
+        Ok(sums)
     }
 
     /// Evaluates an expression at a position, or returns `None` outside the mesh.

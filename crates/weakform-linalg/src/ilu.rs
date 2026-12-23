@@ -17,11 +17,15 @@ impl std::error::Error for ZeroPivot {}
 /// Incomplete LU factorization without fill-in, used as a preconditioner.
 ///
 /// The unknowns are reordered internally to keep neighbors close together,
-/// which makes the factorization considerably more accurate.
+/// which makes the factorization considerably more accurate. Factors are stored in
+/// single precision, which is enough for an approximation.
 pub struct Ilu0 {
     /// Original index of each row of the factors.
     order: Vec<usize>,
-    factors: CsrMatrix,
+    row_starts: Vec<usize>,
+    columns: Vec<u32>,
+    values: Vec<f32>,
+    /// Position of the diagonal entry of each row.
     diagonal: Vec<usize>,
 }
 
@@ -66,9 +70,12 @@ impl Ilu0 {
                 positions[factors.columns()[position] as usize] = usize::MAX;
             }
         }
+        let row_starts = (0..size).map(|row| factors.row_range(row).start);
         Ok(Ilu0 {
             order,
-            factors,
+            row_starts: row_starts.chain([factors.entry_count()]).collect(),
+            columns: factors.columns().to_vec(),
+            values: factors.values().iter().map(|&value| value as f32).collect(),
             diagonal,
         })
     }
@@ -78,23 +85,20 @@ impl Preconditioner for Ilu0 {
     fn apply(&self, x: &mut [f64]) {
         let original = x;
         let mut x: Vec<f64> = self.order.iter().map(|&i| original[i]).collect();
-        let columns = self.factors.columns();
-        let values = self.factors.values();
+        let product = |positions: std::ops::Range<usize>, x: &[f64]| -> f64 {
+            let entries = self.columns[positions.clone()].iter();
+            let entries = entries.zip(&self.values[positions]);
+            entries
+                .map(|(&column, &value)| f64::from(value) * x[column as usize])
+                .sum()
+        };
         for row in 0..x.len() {
-            let start = self.factors.row_range(row).start;
-            let mut sum = x[row];
-            for position in start..self.diagonal[row] {
-                sum -= values[position] * x[columns[position] as usize];
-            }
-            x[row] = sum;
+            x[row] -= product(self.row_starts[row]..self.diagonal[row], &x);
         }
         for row in (0..x.len()).rev() {
-            let end = self.factors.row_range(row).end;
-            let mut sum = x[row];
-            for position in self.diagonal[row] + 1..end {
-                sum -= values[position] * x[columns[position] as usize];
-            }
-            x[row] = sum / values[self.diagonal[row]];
+            let diagonal = self.diagonal[row];
+            let rest = x[row] - product(diagonal + 1..self.row_starts[row + 1], &x);
+            x[row] = rest / f64::from(self.values[diagonal]);
         }
         for (value, &i) in x.iter().zip(&self.order) {
             original[i] = *value;

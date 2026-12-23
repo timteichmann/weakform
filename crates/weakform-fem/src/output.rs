@@ -80,18 +80,18 @@ pub fn write_vtu(
     write_integers(writer, "UInt8", "types", types)?;
     writeln!(writer, "</Cells>\n<PointData>")?;
     let mut write = |name: &str, components: &[Expr]| -> io::Result<()> {
-        let mut values = components
-            .iter()
-            .map(|expr| {
-                let mut parts = Vec::with_capacity(domain_count);
-                for domain in (0..domain_count).map(DomainId) {
-                    parts.push(problem.nodal_average(state, Region::Domain(domain), expr)?);
-                }
-                let values = points.iter().map(|&(domain, node)| parts[domain][node]);
-                Ok(values.collect::<Vec<f64>>())
+        let parts = (0..domain_count)
+            .map(|domain| {
+                let region = Region::Domain(DomainId(domain));
+                problem.nodal_averages(state, region, components)
             })
             .collect::<Result<Vec<_>, Error>>()
             .map_err(io::Error::other)?;
+        let component = |i: usize| {
+            let values = points.iter().map(|&(domain, node)| parts[domain][i][node]);
+            values.collect::<Vec<f64>>()
+        };
+        let mut values: Vec<Vec<f64>> = (0..components.len()).map(component).collect();
         if values.len() == 2 {
             // Programs that read the file expect vectors to have three components.
             values.push(vec![0.0; values[0].len()]);
