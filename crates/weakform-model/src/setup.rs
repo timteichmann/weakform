@@ -4,7 +4,7 @@ use std::path::Path;
 
 use weakform_fem::{Field, Problem, Region, imaginary_unit, time};
 use weakform_mesh::{BoundaryId, DomainId};
-use weakform_physics::{diagonal, turned};
+use weakform_physics::{Tensor, diagonal, turned};
 use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
@@ -82,6 +82,8 @@ pub(crate) struct Setup<'a> {
     pub can_approach: bool,
     /// What the turbulence needs before the solution starts.
     pub turbulence: Option<TurbulenceStart>,
+    /// Stresses of electric and magnetic fields.
+    pub field_stresses: Vec<(DomainId, Tensor)>,
     /// The fraction of the first one of two fluids.
     pub phase: Option<Field>,
 }
@@ -188,6 +190,7 @@ impl<'a> Setup<'a> {
             vibrating: Vec::new(),
             can_approach: false,
             turbulence: None,
+            field_stresses: Vec::new(),
             phase: None,
         };
         setup.check_materials()?;

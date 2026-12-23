@@ -1,0 +1,66 @@
+# An iron plunger that a coil pulls inside, as in valves and door locks, for several
+# positions. The model is symmetric around the axis r = 0.
+
+[parameters]
+position = 10e-3
+current_density = 4e6
+
+[geometry]
+axisymmetric
+
+[sketch]
+a = point 0, -0.08
+b = point 0.06, -0.08
+c = point 0.06, 0.08
+d = point 0, 0.08
+e = point 0, position + 0.03
+f = point 5e-3, position + 0.03
+g = point 5e-3, position
+h = point 0, position
+outside = line a, b, c, d
+axis_top = line d, e
+top = line e, f, g, h
+axis_middle = line h, e
+axis_bottom = line h, a
+i = point 6e-3, -0.015
+j = point 0.014, -0.015
+k = point 0.014, 0.015
+l = point 6e-3, 0.015
+winding = line i, j, k, l, i
+air = domain outside, axis_top, top, axis_bottom; winding
+plunger = domain top, axis_middle
+coil = domain winding
+
+[mesh]
+size = 6e-3
+
+[mesh.curves]
+top = 1e-3
+winding = 2e-3
+
+[material.air]
+domains = air, coil
+relative_permeability = 1
+
+[material.iron]
+domains = plunger
+relative_permeability = 1 + 2000/(1 + (B/1.2)^8)
+
+[magnetic]
+
+[magnetic.outside]
+insulated
+
+[magnetic.coil]
+current_density = current_density
+
+[sweep]
+position = 0, 5e-3, 10e-3, 15e-3, 20e-3
+
+[results]
+force = force(plunger): z
+largest field = max(plunger): B
+
+[plot.plunger]
+color = B
+arrows = Br, Bz

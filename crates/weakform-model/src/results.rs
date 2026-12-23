@@ -2,7 +2,7 @@
 
 use std::f64::consts::TAU;
 
-use weakform_fem::{Field, Oscillation, Problem, Region, State};
+use weakform_fem::{Coordinates, Field, Oscillation, Problem, Region, State};
 use weakform_mesh::{BoundaryId, DomainId, Point};
 use weakform_symbolic::{Expr, Symbol};
 
@@ -21,6 +21,8 @@ enum Operation {
     Average(Vec<Region>, Expr),
     At(Point, Expr),
     Reaction(Vec<BoundaryId>, Field, usize),
+    /// A flux of momentum into domains.
+    Around(Vec<DomainId>, Vec<Expr>),
 }
 
 /// A named result.
@@ -79,6 +81,24 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             return Err(entry.error(unknown("unknown", formula, &names)));
         };
         return Ok(Operation::Reaction(boundaries, *field, *component));
+    }
+
+    if matches!(kind, "force" | "torque") {
+        let domains = arguments
+            .iter()
+            .map(|name| {
+                let id = mesh.domain(name);
+                id.ok_or_else(|| entry.error(unknown("domain", name, mesh.domain_names())))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if domains.is_empty() {
+            return Err(entry.error(format!("expected domains, as in \"{kind}(magnet): x\"")));
+        }
+        let flux = field_force(setup, kind == "torque", formula);
+        return Ok(Operation::Around(
+            domains,
+            flux.map_err(|message| entry.error(message))?,
+        ));
     }
 
     let mut names = setup.names.clone();
@@ -140,12 +160,51 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
         "integral" => Ok(Operation::Integral(regions, expr)),
         "average" => Ok(Operation::Average(regions, expr)),
         _ => {
-            let known = "max, min, integral, average, at and reaction";
+            let known = "max, min, integral, average, at, reaction, force and torque";
             Err(entry.error(format!(
                 "there is no operation \"{kind}\"; there are {known}"
             )))
         }
     }
+}
+
+/// The stress of electric and magnetic fields along an axis, or its moment around it.
+fn field_force(setup: &Setup<'_>, is_torque: bool, axis: &str) -> Result<Vec<Expr>, String> {
+    if setup.field_stresses.is_empty() {
+        return Err("needs [magnetic] or [electric] of \"kind = static\"".to_owned());
+    }
+    let dimension = setup.problem.dimension();
+    let is_axisymmetric = setup.problem.coordinates() == Coordinates::Axisymmetric;
+    let known: &[&str] = match (is_torque, dimension, is_axisymmetric) {
+        (false, _, true) => &["z"],
+        (false, ..) => setup.axes(),
+        (true, 2, false) => &["z"],
+        (true, 3, _) => &["x", "y", "z"],
+        (true, ..) => return Err("needs a model in x and y or in three dimensions".to_owned()),
+    };
+    if !known.contains(&axis) {
+        return Err(format!("expected {}", known.join(", ")));
+    }
+    let rows: Vec<(DomainId, Vec<Expr>)> = setup
+        .field_stresses
+        .iter()
+        .map(|(domain, stress)| {
+            let index = "xyz".find(axis).expect("checked before");
+            let row = |i: usize| stress[i][..dimension].to_vec();
+            let flux = if is_torque {
+                let (i, j) = ((index + 1) % 3, (index + 2) % 3);
+                let parts = row(j).into_iter().zip(row(i));
+                let (x, y) = (Expr::coordinate(i), Expr::coordinate(j));
+                parts.map(|(b, a)| &x * b - &y * a).collect()
+            } else if is_axisymmetric {
+                row(1)
+            } else {
+                row(index)
+            };
+            (*domain, flux)
+        })
+        .collect();
+    Ok(setup.piecewise_vector(&rows))
 }
 
 /// Domains in which all fields of a formula exist, unless this is not clear.
@@ -262,6 +321,9 @@ impl Quantity {
                 Ok(Some(integrate(regions, expr)? / size))
             }
             Operation::At(position, expr) => problem.evaluate(state, expr, *position),
+            Operation::Around(domains, flux) => problem
+                .integrate_around(state, domains, flux, DEGREE)
+                .map(Some),
             Operation::Reaction(boundaries, field, component) => boundaries
                 .iter()
                 .map(|&id| problem.reaction(state, *field, *component, id))

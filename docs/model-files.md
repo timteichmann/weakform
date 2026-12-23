@@ -237,6 +237,10 @@ against the movement in a study in time, and otherwise as if all loads had grown
 steadily from zero. The name `contact_pressure` can be used on boundaries. Contact
 is not available with `large_deformation`.
 
+With `field_forces`, magnetic fields and those of `[electric]` with `kind = static` pull
+at the solid: at iron and magnets, at conductors with currents, at electrodes and at
+insulators. The deformation is taken to be too small to change the field.
+
 With `plasticity`, materials with a `yield_stress` keep part of their deformation
 once the equivalent stress reaches it. This needs a study in time, since the order
 of the loads matters, but not how fast they change. The name `ep` stands for the
@@ -555,9 +559,14 @@ Entries of `[results]` are printed at the end.
 | `at(0.1, 0.2): T` | Value at a point |
 | `reaction(left): T` | What a prescribed value supplies: heat, force, current |
 
+| `force(magnet): x` | Force of magnetic and static electric fields on domains |
+| `torque(rotor): z` | Torque of these fields around an axis through the origin |
+
 At boundaries between domains, derivatives are taken from the first domain. A
 domain after the boundary selects a side: `integral(a/b, b): qx*nx`.
-`reaction` is much more accurate than an integral of fluxes or stresses. With
+`force` and `torque` need cells without currents and charges, usually air, around the
+domains. If the field oscillates with the `frequency` in `[magnetic]`, they are the
+mean over time. `reaction` is much more accurate than an integral of fluxes or stresses. With
 axial symmetry, integrals and reactions are those of the full circumference.
 
 `[fields]` defines names for formulas that are also written to result files.

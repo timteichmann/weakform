@@ -22,6 +22,7 @@ Early development. Implemented so far:
   - Induction heating
   - Electrostatics, electric currents and Joule heating
   - Magnetic fields and eddy currents
+  - Forces and torques of electric and magnetic fields, also on deformable solids
   - Microwaves, antennas and light, with absorbing layers and heating
   - Sound, also coupled to vibrating solids
   - Incompressible flow, also carrying heat and moving solids

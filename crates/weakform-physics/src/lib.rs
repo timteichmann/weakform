@@ -10,6 +10,7 @@ mod compressible;
 mod contact;
 mod elasticity;
 mod electric;
+mod field_stress;
 mod flow;
 mod heat;
 mod large_strain;
@@ -39,6 +40,7 @@ pub use electric::{
     VACUUM_PERMITTIVITY, add_charge, add_displacement_current, add_electric_currents,
     add_electrostatics, electric_field, joule_heating,
 };
+pub use field_stress::{add_field_forces, add_outer_field_forces, field_stress};
 pub use flow::{
     add_advection, add_incompressible_flow, add_momentum_storage, add_transport_stabilization,
     flow_stress, material_rate,

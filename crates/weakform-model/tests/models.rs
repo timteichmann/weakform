@@ -2217,3 +2217,91 @@ fn gravity_acts_on_the_density() {
     );
     check(&results, "pressure", 1.5 * 9810.0, 1e-9);
 }
+
+#[test]
+fn magnetic_fields_pull_at_wires() {
+    // Without iron, the forces are those on the currents.
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        outer = circle 0, 0, 1
+        one = circle -0.1, 0.03, 0.03
+        two = circle 0.1, 0, 0.05
+        air = domain outer; one; two
+        wire = domain one
+        iron = domain two
+        [mesh]
+        size = 0.1
+        [mesh.curves]
+        one = S
+        two = S
+        [parameters]
+        S = 0.01
+        mu = 1
+        [material.a]
+        domains = air, wire
+        relative_permeability = 1
+        [material.i]
+        domains = iron
+        relative_permeability = mu
+        [magnetic]
+        [magnetic.outer]
+        insulated
+        [magnetic.wire]
+        current_density = 1e6
+        [magnetic.iron]
+        current_density = 2e6*(1+20*y)
+        [results]
+        fx = force(wire): x
+        lx = integral(wire): -1e6*By
+        gx = force(iron): x
+        kx = integral(iron): -2e6*(1+20*y)*By
+        t = torque(iron): z
+        s = integral(iron): 2e6*(1+20*y)*(x*Bx+y*By)
+        ",
+    );
+    let value = |name: &str| results.iter().find(|(n, _)| n == name).unwrap().1;
+    for (force, expected) in [("fx", "lx"), ("gx", "kx"), ("t", "s")] {
+        check(&results, force, value(expected), 0.01);
+    }
+}
+
+#[test]
+fn electric_fields_pull_at_electrodes() {
+    // An elastic block above a grounded plate.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1e-3, 3e-3
+        [mesh]
+        divisions = 4, 12
+        [domains]
+        gap = 0, 0, 1e-3, 1e-3
+        block = 0, 1e-3, 1e-3, 3e-3
+        [material.m]
+        youngs_modulus = 1e6
+        poisson_ratio = 0
+        [electric]
+        kind = static
+        domains = gap
+        [electric.y_min]
+        potential = 0
+        [electric.gap/block]
+        potential = 3000
+        [solid]
+        domains = block
+        field_forces
+        [solid.y_max]
+        fixed
+        [results]
+        f = force(block): y
+        r = reaction(y_max): uy
+        u = at(0.5e-3, 1e-3): uy
+        ",
+    );
+    let pressure = 0.5 * 8.854_187_8e-12 * 3e6_f64.powi(2);
+    check(&results, "f", -pressure * 1e-3, 1e-6);
+    check(&results, "r", pressure * 1e-3, 1e-6);
+    check(&results, "u", -pressure * 2e-3 / 1e6, 1e-6);
+}

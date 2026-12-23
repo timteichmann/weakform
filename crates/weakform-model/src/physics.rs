@@ -349,6 +349,7 @@ pub(crate) fn add_physics(
     add_equations(setup, &equations, has_rates, &mut initial)?;
     if let (Some(solid), Some(body)) = (&solid, &body) {
         load_solid(setup, solid, body, study)?;
+        add_forces_of_fields(setup, solid, body)?;
     }
     Ok(initial)
 }
@@ -1026,6 +1027,46 @@ fn add_solid(
     })
 }
 
+/// Lets electric and magnetic fields pull at a solid.
+fn add_forces_of_fields(
+    setup: &mut Setup<'_>,
+    solid: &Active<'_>,
+    body: &Body,
+) -> Result<(), ModelError> {
+    let Some(entry) = solid.section.get("field_forces") else {
+        return Ok(());
+    };
+    entry.switch()?;
+    if body.deformation.is_some() {
+        return Err(entry.error("cannot be combined with \"large_deformation\" so far"));
+    }
+    if setup.field_stresses.is_empty() {
+        return Err(entry.error("needs [magnetic] or [electric] of \"kind = static\""));
+    }
+    let stresses = setup.field_stresses.clone();
+    let outside: Vec<DomainId> = stresses.iter().map(|(domain, _)| *domain).collect();
+    let contacts = touching_domains(setup, &solid.domains, &outside);
+    for (domain, stress) in &stresses {
+        if solid.domains.contains(domain) {
+            let region = Region::Domain(*domain);
+            add_field_forces(&mut setup.problem, region, solid.field, stress);
+            continue;
+        }
+        // A boundary can touch several domains of the solid.
+        let mut boundaries: Vec<BoundaryId> = Vec::new();
+        for &(boundary, _, outer) in &contacts {
+            if outer == *domain && !boundaries.contains(&boundary) {
+                boundaries.push(boundary);
+            }
+        }
+        for boundary in boundaries {
+            let side = Region::Side(boundary, *domain);
+            add_outer_field_forces(&mut setup.problem, side, solid.field, stress);
+        }
+    }
+    Ok(())
+}
+
 /// What a material whose properties depend on the direction adds to a solid.
 struct Directional {
     stress: Tensor,
@@ -1482,6 +1523,8 @@ fn add_electric(
                 }
             }
             add_outflow(setup, region, active.field, &flux);
+            let stress = field_stress(&field, &flux);
+            setup.field_stresses.push((domain, stress));
         }
         fluxes.push((domain, flux));
     }
@@ -1724,6 +1767,12 @@ fn add_magnetic_part(
             }
         }
         add_magnetic_field(&mut setup.problem, region, active.field, &strength);
+        let mut stress = field_stress(&strength, &flux_density);
+        if magnetic.angular_frequency.is_some() {
+            // The mean over time.
+            stress = stress.map(|row| row.map(|value| 0.5 * value));
+        }
+        setup.field_stresses.push((domain, stress));
         strengths.push((domain, strength));
         if let Some(gauge) = gauge.filter(|_| insulators.contains(&domain)) {
             add_gauge_terms(&mut setup.problem, region, active.field, gauge);

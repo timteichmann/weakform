@@ -965,6 +965,67 @@ impl Problem {
         Ok(total)
     }
 
+    /// Integrates a flux through a closed surface around some domains, from outside to
+    /// inside.
+    ///
+    /// The flux must have no sources next to the domains. It is averaged over the layer
+    /// of cells that surrounds them, which is much more accurate than its values at
+    /// the surface. `flux` has one component per axis and `degree` is as for
+    /// [`Problem::integrate`].
+    pub fn integrate_around(
+        &self,
+        state: &State,
+        domains: &[weakform_mesh::DomainId],
+        flux: &[Expr],
+        degree: usize,
+    ) -> Result<f64, Error> {
+        let region = Region::Volume;
+        let mut graph = Graph::default();
+        let outputs: Vec<NodeId> = flux.iter().map(|expr| graph.insert(expr)).collect();
+        let program = graph.compile(&outputs);
+        self.check_symbols(&program, region)?;
+        let layout = self.layout();
+        let points = self.rules(region, degree, 2 * degree + self.dimension());
+        let is_inside = |cell: usize| domains.contains(&self.mesh.cell_domain(cell));
+        let mut is_touched = vec![false; self.mesh.vertices().len()];
+        for cell in (0..self.mesh.cell_count()).filter(|&cell| is_inside(cell)) {
+            for &vertex in self.mesh.cell_vertices(cell) {
+                is_touched[vertex] = true;
+            }
+        }
+        let (mut inputs, mut registers) = (Vec::new(), Vec::new());
+        let mut values = vec![0.0; flux.len()];
+        let mut total = 0.0;
+        for piece in self.pieces(region, false) {
+            let vertices = self.mesh.cell_vertices(piece.cell);
+            if is_inside(piece.cell) || vertices.iter().all(|&vertex| !is_touched[vertex]) {
+                continue;
+            }
+            let mut side = self.side(piece.cell);
+            self.visit_points(
+                piece,
+                false,
+                &points,
+                &mut side,
+                &mut None,
+                |weight, location, side, neighbor| {
+                    // A function that falls from 1 to 0 across the layer.
+                    let slopes = |axis: usize| -> f64 {
+                        let touched = (0..vertices.len()).filter(|&v| is_touched[vertices[v]]);
+                        touched.map(|v| side.tables.linear[axis + 1][v]).sum()
+                    };
+                    let sides = (side, neighbor);
+                    self.gather_inputs(&program, &layout, location, sides, state, &mut inputs);
+                    program.evaluate(&inputs, &mut registers, &mut values);
+                    let along = values.iter().enumerate();
+                    let along: f64 = along.map(|(axis, value)| value * slopes(axis)).sum();
+                    total -= weight * along;
+                },
+            );
+        }
+        Ok(total)
+    }
+
     /// Evaluates an expression at all vertices and edge midpoints.
     ///
     /// Quantities that jump between cells are averaged over the adjacent cells,
