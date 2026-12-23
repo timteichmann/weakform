@@ -66,6 +66,83 @@ impl Deformation {
         })
     }
 
+    /// Stress in rubber that hardly changes its volume, per initial area.
+    ///
+    /// `energy` gives the energy per initial volume as a sum of its coefficients times
+    /// powers of `I1 - 3` and `I2 - 3`, where `I1` and `I2` are the invariants of the
+    /// stretch without the change of volume. `tension` is the mean stress that keeps the
+    /// volume, see [`add_volume_constraint`](Self::add_volume_constraint).
+    pub fn rubber_stress(
+        &self,
+        energy: &[(Expr, [i32; 2])],
+        tension: &Expr,
+        free_stretch: &Expr,
+    ) -> Tensor {
+        // Only the part of the deformation beyond the free stretch causes stress.
+        let f = self.gradient.each_ref();
+        let f: Tensor = f.map(|row| row.each_ref().map(|value| value / free_stretch));
+        let cofactor = self.cofactor.each_ref();
+        let area = free_stretch.pow(2.0);
+        let cofactor: Tensor = cofactor.map(|row| row.each_ref().map(|value| value / &area));
+        let volume = &self.volume / free_stretch.pow(3.0);
+        let square = |tensor: &Tensor| sum(tensor.iter().flatten().map(|value| value.pow(2.0)));
+        let first = square(&f);
+        let second = square(&cofactor);
+        let scale = volume.pow(-2.0 / 3.0);
+        let (own_first, own_second) = (&scale * &first, scale.pow(2.0) * &second);
+        let invariants = [&own_first - 3.0, &own_second - 3.0];
+        // Derivatives of the energy by both invariants.
+        let slopes: [Expr; 2] = std::array::from_fn(|k| {
+            sum(energy
+                .iter()
+                .filter(|(_, powers)| powers[k] > 0)
+                .map(|(coefficient, powers)| {
+                    let mut term = coefficient * f64::from(powers[k]);
+                    for (i, invariant) in invariants.iter().enumerate() {
+                        let power = powers[i] - i32::from(i == k);
+                        if power > 0 {
+                            term = term * invariant.pow(f64::from(power));
+                        }
+                    }
+                    term
+                }))
+        });
+        // The mean part is left to the tension.
+        let mean = (&slopes[0] * &own_first * (-2.0 / 3.0)
+            + &slopes[1] * &own_second * (-4.0 / 3.0))
+            / &volume;
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                // The product of the gradient, its transpose and itself.
+                let triple = sum((0..3).flat_map(|k| {
+                    let f = &f;
+                    (0..3).map(move |l| &f[i][k] * &f[l][k] * &f[l][j])
+                }));
+                let from_first = 2.0 * &slopes[0] * &scale * &f[i][j];
+                let from_second = 2.0 * &slopes[1] * scale.pow(2.0) * (&first * &f[i][j] - triple);
+                let spherical = (&mean + tension) * &cofactor[i][j];
+                &area * (from_first + from_second + spherical)
+            })
+        })
+    }
+
+    /// Adds the equation for the tension that keeps the volume of rubber.
+    ///
+    /// `tension` is a scalar field of a lower degree than the displacement, and
+    /// `compliance` the inverse of the bulk modulus, which may be zero.
+    pub fn add_volume_constraint(
+        &self,
+        problem: &mut Problem,
+        region: Region,
+        tension: Field,
+        compliance: &Expr,
+        free_stretch: &Expr,
+    ) {
+        let change = &self.volume / free_stretch.pow(3.0) - 1.0;
+        let term = free_stretch.pow(3.0) * (change - compliance * tension.value(0));
+        problem.add_term(region, tension.value_slot(0), term);
+    }
+
     /// Converts stress per initial area to the actual one.
     pub fn true_stress(&self, stress: &Tensor) -> Tensor {
         std::array::from_fn(|i| {

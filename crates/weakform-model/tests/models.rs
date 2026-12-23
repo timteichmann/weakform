@@ -2582,6 +2582,79 @@ fn fluid_turns_between_cylinders_and_above_a_disc() {
 }
 
 #[test]
+fn rubber_stretches_without_a_change_of_volume() {
+    let bar = |law: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            box = 0, 0, 0, 1, 1, 1
+            [mesh]
+            divisions = 1, 1, 1
+            [material.rubber]
+            {law}
+            [solid]
+            large_deformation
+            [solid.x_min]
+            displacement = 0, free, free
+            [solid.y_min]
+            displacement = free, 0, free
+            [solid.z_min]
+            displacement = free, free, 0
+            [solid.x_max]
+            displacement = 1.5, free, free
+            [results]
+            force = reaction(x_max): ux
+            width = average(y_max): uy
+            "
+        ))
+    };
+    let stretch = 2.5_f64;
+    let factor = 2.0 * (stretch - stretch.powi(-2));
+    let results = bar("mooney_rivlin = 0.3, 0.1");
+    check(&results, "force", factor * (0.3 + 0.1 / stretch), 1e-8);
+    check(&results, "width", stretch.powf(-0.5) - 1.0, 1e-8);
+    let excess = stretch.powi(2) + 2.0 / stretch - 3.0;
+    let results = bar("yeoh = 0.3, -0.01, 0.002");
+    let slope = 0.3 - 0.02 * excess + 0.006 * excess.powi(2);
+    check(&results, "force", factor * slope, 1e-8);
+
+    // A thick tube under pressure, compared with an integral over its wall.
+    let results = solve(
+        "
+        [geometry]
+        axisymmetric
+        rectangle = 1, 0, 2, 0.25
+        [mesh]
+        divisions = 8, 1
+        [material.rubber]
+        mooney_rivlin = 0.3, 0.1
+        [solid]
+        large_deformation
+        [solid.ends]
+        boundaries = y_min, y_max
+        displacement = free, 0
+        [solid.x_min]
+        pressure = 0.45
+        [results]
+        inner = at(1, 0.1): ur
+        ",
+    );
+    let inner = 1.0 + results[0].1;
+    let gain = inner * inner - 1.0;
+    let outer = (4.0 + gain).sqrt();
+    let count = 1000;
+    let step = (outer - inner) / f64::from(count);
+    let pressure: f64 = (0..count)
+        .map(|i| {
+            let radius = inner + (f64::from(i) + 0.5) * step;
+            let ratio = radius * radius / (radius * radius - gain);
+            2.0 * 0.4 * (ratio - 1.0 / ratio) / radius * step
+        })
+        .sum();
+    assert!((pressure / 0.45 - 1.0).abs() < 2e-3, "{pressure}");
+}
+
+#[test]
 fn ice_melts_from_a_warm_wall() {
     let model = |study: &str| {
         format!(

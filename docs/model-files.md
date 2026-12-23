@@ -377,6 +377,17 @@ material that may stretch and turn by any amount. In that case stresses are
 those in the deformed shape, a `force` refers to the initial area, and a
 `pressure` follows the surface.
 
+Rubber under large strains is described by one of these laws instead of `youngs_modulus`
+and `poisson_ratio`, with `large_deformation`:
+
+| Property | Energy per volume |
+|---|---|
+| `mooney_rivlin = C10, C01` | `C10*(I1 - 3) + C01*(I2 - 3)` |
+| `yeoh = C1, C2, C3` | `C1*(I1 - 3) + C2*(I1 - 3)^2 + C3*(I1 - 3)^3` |
+
+`I1` and `I2` are the invariants of the stretch. A `bulk_modulus` allows small changes of
+the volume; without it the material is incompressible.
+
 Materials that vibrate may lose energy. `loss_factor`, the fraction of the elastic energy
 lost in a radian, is for studies with a `frequency`. `mass_damping` (in 1/s) and
 `stiffness_damping` (in s) also work in time: they resist with a force of

@@ -1237,9 +1237,16 @@ fn add_solid(
             equivalent.push((domain, von_mises(&stress)));
             continue;
         }
-        let youngs_modulus = setup.property(domain, "youngs_modulus")?;
+        let rubber = read_rubber(setup, solid, domain, deformation.is_some())?;
+        let (youngs_modulus, poisson_ratio) = match &rubber {
+            // Those for small strains, from which the stiffness of contacts follows.
+            Some(rubber) => (rubber.youngs_modulus(), 0.5.into()),
+            None => (
+                setup.property(domain, "youngs_modulus")?,
+                setup.property(domain, "poisson_ratio")?,
+            ),
+        };
         let stiffness = youngs_modulus.clone();
-        let poisson_ratio = setup.property(domain, "poisson_ratio")?;
         let mut free_strain = Expr::constant(0.0);
         if let Some(heat) = heat.filter(|heat| heat.domains.contains(&domain))
             && let Some(expansion) = setup.optional_property(domain, "expansion")?
@@ -1262,7 +1269,11 @@ fn add_solid(
         }
         let mut stress = if let Some(deformation) = &deformation {
             let free_stretch = 1.0 + free_strain;
-            deformation.neo_hookean_stress(&youngs_modulus, &poisson_ratio, &free_stretch)
+            if let Some(rubber) = &rubber {
+                rubber.add(setup, domain, deformation, &free_stretch)
+            } else {
+                deformation.neo_hookean_stress(&youngs_modulus, &poisson_ratio, &free_stretch)
+            }
         } else {
             let material = Elasticity::new(youngs_modulus, poisson_ratio)
                 .with_free_strain(free_strain)
@@ -1319,6 +1330,84 @@ fn add_solid(
         materials,
         deformation,
     })
+}
+
+/// A material that may stretch several times its length.
+struct Rubber {
+    /// Coefficients of the energy with powers of both invariants.
+    energy: Vec<(Expr, [i32; 2])>,
+    /// Without it, the volume does not change at all.
+    bulk_modulus: Option<Expr>,
+}
+
+fn read_rubber(
+    setup: &Setup<'_>,
+    solid: &Active<'_>,
+    domain: DomainId,
+    is_large: bool,
+) -> Result<Option<Rubber>, ModelError> {
+    let laws: [(&str, &[[i32; 2]]); 2] = [
+        ("mooney_rivlin", &[[1, 0], [0, 1]]),
+        ("yeoh", &[[1, 0], [2, 0], [3, 0]]),
+    ];
+    let mut energy = Vec::new();
+    for (name, powers) in laws {
+        if !setup.has_property(domain, name)? {
+            continue;
+        }
+        if !energy.is_empty() {
+            let message = "a material is described by either \"mooney_rivlin\" or \"yeoh\"";
+            return Err(ModelError::new(solid.section.line, message));
+        }
+        let values = setup.vector_property(domain, name, powers.len())?;
+        let values = values.into_iter().flatten();
+        energy = values.zip(powers.iter().copied()).collect();
+    }
+    if energy.is_empty() {
+        return Ok(None);
+    }
+    if !is_large {
+        let message = "materials such as rubber need the switch \"large_deformation\" in [solid]";
+        return Err(ModelError::new(solid.section.line, message));
+    }
+    Ok(Some(Rubber {
+        energy,
+        bulk_modulus: setup.optional_property(domain, "bulk_modulus")?,
+    }))
+}
+
+impl Rubber {
+    /// The stiffness at small strains.
+    fn youngs_modulus(&self) -> Expr {
+        let linear = self
+            .energy
+            .iter()
+            .filter(|(_, powers)| powers[0] + powers[1] == 1);
+        6.0 * sum(linear.map(|(coefficient, _)| coefficient.clone()))
+    }
+
+    /// Adds what keeps the volume and returns the stress per initial area.
+    fn add(
+        &self,
+        setup: &mut Setup<'_>,
+        domain: DomainId,
+        deformation: &Deformation,
+        free_stretch: &Expr,
+    ) -> Tensor {
+        // The mean stress jumps between materials.
+        let name = &setup.problem.mesh().domain_names()[domain.0];
+        let name = format!("tension_{name}");
+        let tension = setup.problem.add_field(&name, 1, Element::Linear);
+        setup.problem.restrict(tension, &[domain]);
+        let compliance = match &self.bulk_modulus {
+            Some(modulus) => 1.0 / modulus,
+            None => 0.0.into(),
+        };
+        let region = Region::Domain(domain);
+        let problem = &mut setup.problem;
+        deformation.add_volume_constraint(problem, region, tension, &compliance, free_stretch);
+        deformation.rubber_stress(&self.energy, &tension.value(0), free_stretch)
+    }
 }
 
 /// Adds the damping that belongs to a material, if there is any.

@@ -15,7 +15,7 @@ use crate::geometry::build_mesh;
 use crate::physics::TurbulenceStart;
 
 /// Properties that materials may have.
-pub(crate) const PROPERTIES: [&str; 34] = [
+pub(crate) const PROPERTIES: [&str; 37] = [
     "conductivity",
     "density",
     "heat_capacity",
@@ -26,6 +26,9 @@ pub(crate) const PROPERTIES: [&str; 34] = [
     "stiffness_damping",
     "youngs_modulus",
     "poisson_ratio",
+    "mooney_rivlin",
+    "yeoh",
+    "bulk_modulus",
     "shear_modulus",
     "angle",
     "piezoelectric",
