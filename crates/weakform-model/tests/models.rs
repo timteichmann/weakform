@@ -2320,6 +2320,145 @@ fn electric_fields_pull_at_electrodes() {
 }
 
 #[test]
+fn gases_carry_substances() {
+    // Where the two gases of a shock tube meet, the substances move with them.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 200
+        [gas]
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 0.125 + 0.875*step(0.5 - x, 1e-9), 0, 0.1 + 0.9*step(0.5 - x, 1e-9)
+        [species]
+        names = a, b
+        initial = step(0.5 - x, 1e-9), 0.125*step(x - 0.5, 1e-9)
+        [study]
+        end = 0.2
+        [results]
+        total = integral: a
+        before = at(0.6): a/rho
+        after = at(0.77): a/rho
+        largest = max: a/rho
+        sum = max: abs((a + b)/rho - 1)
+        ",
+    );
+    check(&results, "total", 0.5, 1e-9);
+    check(&results, "before", 1.0, 1e-3);
+    assert!(results[2].1 < 0.02, "{}", results[2].1);
+    assert!(results[3].1 < 1.0 + 1e-9, "{}", results[3].1);
+    assert!(results[4].1 < 1e-9, "{}", results[4].1);
+
+    // One substance turns into another one on the way through a tube.
+    let reactor = |divisions: usize, source: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            interval = 0, 1
+            [mesh]
+            divisions = {divisions}
+            [gas]
+            order = 1
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1, 0.2, 1
+            {source}
+            [gas.x_min]
+            state = 1, 0.2, 1
+            [gas.x_max]
+            state = rho, vx, 1
+            [species]
+            names = a, b
+            source = -a, a
+            [species.x_min]
+            concentration = 1, 0
+            [results]
+            left = average(x_max): a
+            first = at(0.21): rho*vx*(3.5*T + 0.5*vx^2) - 2*b*vx
+            second = at(0.81): rho*vx*(3.5*T + 0.5*vx^2) - 2*b*vx
+            "
+        ))
+    };
+    check(&reactor(20, ""), "left", (-5.0_f64).exp(), 2e-3);
+    // The heat of the reaction stays in the gas. Some of these meshes used to fail.
+    for divisions in [20, 60, 80] {
+        let results = reactor(divisions, "source = 2*a");
+        check(&results, "first", results[2].1, 2e-3);
+    }
+
+    // Diffusion through a resting gas between walls of 1 K and 2 K.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 20
+        [material.air]
+        diffusivity = 0.1
+        viscosity = 0.01
+        conductivity = 0.1
+        [gas]
+        order = 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1, 0, 1
+        [gas.x_min]
+        wall = 1
+        [gas.x_max]
+        wall = 2
+        [species]
+        names = a
+        [species.x_min]
+        concentration = 1
+        [species.x_max]
+        concentration = 0
+        [study]
+        end = 200
+        [results]
+        flux = integral: j_a_x
+        ",
+    );
+    // The density falls with 1/(1 + x).
+    check(&results, "flux", 0.1 / 1.5, 5e-3);
+}
+
+#[test]
+fn detonations_have_the_speed_of_chapman_and_jouguet() {
+    let unburnt = |end: f64| {
+        let results = solve(&format!(
+            "
+            [functions]
+            burning(a, T) = 20*a*step(T - 2, 0.2)
+            [geometry]
+            interval = 0, 9
+            [mesh]
+            divisions = 450
+            [gas]
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1, 0, 1 + 20*step(0.6 - x, 0.05)
+            source = 10*burning(a, T)
+            [species]
+            names = a
+            initial = 1
+            source = -burning(a, T)
+            [study]
+            end = {end}
+            [results]
+            unburnt = integral: a
+            "
+        ));
+        results[0].1
+    };
+    let speed = (unburnt(1.2) - unburnt(1.6)) / 0.4;
+    let heat = (1.4_f64.powi(2) - 1.0) * 10.0 / (2.0 * 1.4);
+    let expected = ((heat + 1.0).sqrt() + heat.sqrt()) * 1.4_f64.sqrt();
+    assert!((speed / expected - 1.0).abs() < 0.02, "{speed} {expected}");
+}
+
+#[test]
 fn gas_exchanges_heat_and_forces_with_walls() {
     // Resting gas between a hot wall and a solid.
     let results = solve(

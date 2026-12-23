@@ -838,6 +838,7 @@ density, velocity and pressure. Names in formulas: `rho`, `vx`, ..., `p`, `T`,
 | `wall = T` | boundary | Wall with friction at a temperature |
 | `wall = insulated` | boundary | Wall with friction that no heat passes |
 | `gravity = 0, -9.81` | `[gas]` | Weight |
+| `source` | `[gas]` | Heat generated per volume and time, for example by a flame |
 
 `order = 0` (default) captures shocks without oscillations. `order = 1` is more
 accurate for smooth flow and required for friction, which a material with
@@ -849,7 +850,15 @@ The gas can fill some of the domains, given by `domains`, and touch others. It p
 at those with a `[solid]`. With friction, it exchanges heat with those with `[heat]` and
 sticks to them. The temperature of the gas is then called `T_gas`. No conditions are
 needed for this. The movement of the solid is taken to be too small to change the flow.
-`[gas]` cannot be combined with `[flow]`, `[phases]`, `[porous]` and `[species]` yet.
+`[gas]` cannot be combined with `[flow]`, `[phases]` and `[porous]` yet.
+
+The gas carries the substances of `[species]` in the same domains. They move with the
+mass: `a/rho` never leaves the range of the values that start or enter. `concentration` at
+a boundary with a `state` is that of the gas that enters there, and at a wall it is kept
+by diffusion. A `diffusivity` is optional and needs `order = 1`; the flux follows from
+the fraction `a/rho`. The properties of the gas do not depend on its composition.
+Together with a `source` in `[gas]`, this describes flames and explosions, see
+`examples/detonation.model`.
 
 ## Study
 

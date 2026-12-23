@@ -38,7 +38,8 @@ Early development. Implemented so far:
   - Diffusion, transport and reactions of substances, also of ions
   - Equations written by the user, for fields and for single numbers such as those of
     controllers and electric circuits
-  - Compressible flow with shocks and friction, also pushing at solids and heating them
+  - Compressible flow with shocks and friction, also pushing at solids and heating them,
+    carrying substances that react and burn
 - Thin films on surfaces that conduct heat and currents or carry loads
 - Structures that repeat periodically
 - Optimization of parameters and fits to measured values

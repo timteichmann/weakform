@@ -1,6 +1,6 @@
 //! The section `[species]`: dissolved substances that spread and react.
 
-use weakform_fem::{Element, Region};
+use weakform_fem::{Element, Field, Region};
 use weakform_mesh::DomainId;
 use weakform_physics::*;
 use weakform_symbolic::Expr;
@@ -19,11 +19,11 @@ use crate::setup::{Setup, Target, components, is_name};
 const TURBULENT_SCHMIDT_NUMBER: f64 = 0.7;
 
 pub(crate) struct Species<'a> {
-    section: &'a Section,
+    pub section: &'a Section,
     pub domains: Vec<DomainId>,
-    names: Vec<String>,
+    pub names: Vec<String>,
     /// The concentration of each substance.
-    parts: Vec<Active<'a>>,
+    pub parts: Vec<Active<'a>>,
 }
 
 /// An electric field that moves ions.
@@ -32,11 +32,18 @@ pub(crate) struct Drift {
     pub field: Vec<Expr>,
 }
 
-pub(crate) fn create_species<'a>(setup: &mut Setup<'a>) -> Result<Option<Species<'a>>, ModelError> {
+/// The field of a gas is given if this carries the substances.
+pub(crate) fn create_species<'a>(
+    setup: &mut Setup<'a>,
+    gas: Option<Field>,
+) -> Result<Option<Species<'a>>, ModelError> {
     let Some(section) = setup.document.section("species") else {
         return Ok(None);
     };
-    let element = read_element(section, Element::Quadratic)?;
+    let element = match gas {
+        Some(gas) => setup.problem.element(gas),
+        None => read_element(section, Element::Quadratic)?,
+    };
     let entry = section.require("names")?;
     let names: Vec<String> = split_list(&entry.value)
         .into_iter()
@@ -61,12 +68,64 @@ pub(crate) fn create_species<'a>(setup: &mut Setup<'a>) -> Result<Option<Species
 
 impl Species<'_> {
     /// Reads one formula per substance, or one that applies to all of them.
-    fn values(&self, setup: &Setup<'_>, entry: &Entry) -> Result<Vec<Expr>, ModelError> {
+    pub fn values(&self, setup: &Setup<'_>, entry: &Entry) -> Result<Vec<Expr>, ModelError> {
         let count = self.parts.len();
         if split_list(&entry.value).len() == 1 {
             return Ok(vec![entry.formula(&setup.names)?; count]);
         }
         entry.formulas(&setup.names, count)
+    }
+
+    /// Reads the initial values, and adds sources in all domains.
+    pub fn start(
+        &self,
+        setup: &mut Setup<'_>,
+        initial: &mut Vec<Initial>,
+    ) -> Result<(), ModelError> {
+        if let Some(entry) = self.section.get("initial") {
+            let values = entry.formulas(&setup.given, self.parts.len())?;
+            for (part, value) in self.parts.iter().zip(values) {
+                initial.push((part.field, 0, value));
+            }
+        }
+        if let Some(entry) = self.section.get("source") {
+            let supplies = self.values(setup, entry)?;
+            for (part, supply) in self.parts.iter().zip(supplies) {
+                for &domain in &self.domains {
+                    let region = Region::Domain(domain);
+                    add_source(&mut setup.problem, region, part.field, &supply);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds what a section below `[species]` supplies, and returns whether it does so.
+    pub fn supply(
+        &self,
+        setup: &mut Setup<'_>,
+        section: &Section,
+        target: &Target,
+    ) -> Result<bool, ModelError> {
+        let mut any = false;
+        for (key, is_boundary) in [("inflow", true), ("source", false)] {
+            let Some(entry) = section.get(key) else {
+                continue;
+            };
+            any = true;
+            if is_boundary != matches!(target, Target::Boundaries(_)) {
+                let place = if is_boundary { "boundary" } else { "domain" };
+                return Err(entry.error(format!("is only possible in a {place}")));
+            }
+            let (regions, names) = setup.load_regions(section, target, &self.domains)?;
+            let supplies = entry.formulas(&names, self.parts.len())?;
+            for (part, supply) in self.parts.iter().zip(supplies) {
+                for &region in &regions {
+                    add_source(&mut setup.problem, region, part.field, &supply);
+                }
+            }
+        }
+        Ok(any)
     }
 }
 
@@ -141,25 +200,7 @@ pub(crate) fn add_species(
         setup.define_vector(&format!("j_{name}_"), &flux)?;
         setup.output(&format!("flux_{name}"), flux);
     }
-    if let Some(entry) = species.section.get("initial") {
-        let values = entry.formulas(&setup.given, count)?;
-        for (part, value) in species.parts.iter().zip(values) {
-            initial.push((part.field, 0, value));
-        }
-    }
-    if let Some(entry) = species.section.get("source") {
-        let supplies = species.values(setup, entry)?;
-        for (part, supply) in species.parts.iter().zip(supplies) {
-            for &domain in &species.domains {
-                add_source(
-                    &mut setup.problem,
-                    Region::Domain(domain),
-                    part.field,
-                    &supply,
-                );
-            }
-        }
-    }
+    species.start(setup, initial)?;
     for (section, target) in conditions(setup, "species")? {
         let mut any = false;
         if let Some(entry) = section.get("concentration") {
@@ -179,23 +220,7 @@ pub(crate) fn add_species(
                 add_barrier(setup, entry, &target, quantity, &permeance)?;
             }
         }
-        for (key, is_boundary) in [("inflow", true), ("source", false)] {
-            let Some(entry) = section.get(key) else {
-                continue;
-            };
-            any = true;
-            if is_boundary != matches!(target, Target::Boundaries(_)) {
-                let place = if is_boundary { "boundary" } else { "domain" };
-                return Err(entry.error(format!("is only possible in a {place}")));
-            }
-            let (regions, names) = setup.load_regions(section, &target, &species.domains)?;
-            let supplies = entry.formulas(&names, count)?;
-            for (part, supply) in species.parts.iter().zip(supplies) {
-                for &region in &regions {
-                    add_source(&mut setup.problem, region, part.field, &supply);
-                }
-            }
-        }
+        any |= species.supply(setup, section, &target)?;
         if !any {
             return Err(no_condition(
                 section,

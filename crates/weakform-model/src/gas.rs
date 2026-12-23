@@ -13,7 +13,24 @@ use crate::setup::{Setup, magnitude};
 
 pub(crate) struct GasFlow<'a> {
     pub active: Active<'a>,
-    gas: Gas,
+    pub gas: Gas,
+}
+
+/// Where the gas is and where it flows through boundaries.
+pub(crate) struct GasPlace {
+    pub regions: GasRegions,
+    pub openings: Vec<Opening>,
+    /// All other sides of boundaries at the edge of the gas.
+    pub walls: Vec<(BoundaryId, DomainId)>,
+}
+
+pub(crate) struct Opening {
+    pub boundary: BoundaryId,
+    pub domain: DomainId,
+    /// What leaves per area and time.
+    pub mass: Expr,
+    /// The density of what enters.
+    pub density: Expr,
 }
 
 /// Viscosity and conductivity.
@@ -114,7 +131,7 @@ pub(crate) fn add_gas(
     heat: Option<&Active<'_>>,
     solid: Option<&Active<'_>>,
     initial: &mut Vec<Initial>,
-) -> Result<(), ModelError> {
+) -> Result<GasPlace, ModelError> {
     let dimension = setup.problem.dimension();
     let (gas, field) = (&flow.gas, flow.active.field);
     let (section, domains) = (flow.active.section, &flow.active.domains);
@@ -151,6 +168,12 @@ pub(crate) fn add_gas(
             add_gas_weight(&mut setup.problem, region, field, gas, &gravity);
         }
     }
+    if let Some(entry) = section.get("source") {
+        let power = entry.formula(&setup.names)?;
+        for &region in &place.cells {
+            add_gas_heating(&mut setup.problem, region, field, gas, &power);
+        }
+    }
     let start = section.require("initial")?;
     let values = read_state(start, &setup.given, gas, dimension)?;
     let values = gas.stored(field, &values).into_iter().enumerate();
@@ -161,6 +184,7 @@ pub(crate) fn add_gas(
         .filter(|edge| matches!(edge.beyond, Beyond::Nothing | Beyond::Other(_)))
         .copied()
         .collect();
+    let mut openings: Vec<Opening> = Vec::new();
     let mut names = setup.names.clone();
     setup.define_normal(&mut names);
     for (section, target) in conditions(setup, "gas")? {
@@ -196,7 +220,14 @@ pub(crate) fn add_gas(
                 let force = match entry.key.as_str() {
                     "state" => {
                         let outside = read_state(entry, &names, gas, dimension)?;
-                        add_compressible_boundary(problem, region, field, gas, Some(&outside));
+                        let leaving =
+                            add_compressible_boundary(problem, region, field, gas, Some(&outside));
+                        openings.push(Opening {
+                            boundary: edge.boundary,
+                            domain: edge.domain,
+                            mass: leaving[0].clone(),
+                            density: outside[0].clone(),
+                        });
                         // The gas flows through, so there is nothing to push at.
                         continue;
                     }
@@ -240,7 +271,18 @@ pub(crate) fn add_gas(
         push(setup, solid, edge, &force);
     }
     setup.can_approach = true;
-    Ok(())
+    let is_open = |edge: &Edge| {
+        let mut openings = openings.iter();
+        openings.any(|opening| (opening.boundary, opening.domain) == (edge.boundary, edge.domain))
+    };
+    let walls = edges.iter().filter(|edge| !is_open(edge));
+    let walls = walls.filter(|edge| !matches!(edge.beyond, Beyond::Gas | Beyond::Same));
+    let walls = walls.map(|edge| (edge.boundary, edge.domain)).collect();
+    Ok(GasPlace {
+        regions: place,
+        openings,
+        walls,
+    })
 }
 
 /// Adds a resting wall with friction and returns what leaves the gas there.

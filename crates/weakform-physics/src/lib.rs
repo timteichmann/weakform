@@ -16,6 +16,7 @@ mod flow;
 mod heat;
 mod large_strain;
 mod magnetic;
+mod mixture;
 mod motion;
 mod moving;
 mod operators;
@@ -58,6 +59,7 @@ pub use magnetic::{
     Harmonic, VACUUM_PERMEABILITY, add_current, add_eddy_currents, add_gauge,
     add_harmonic_magnetic_field, add_magnetic_field, curl, flux_density, gauge_element,
 };
+pub use mixture::{Substance, add_gas_heating};
 pub use motion::Motion;
 pub use moving::{MovingDomains, MovingMesh, add_flow_contact};
 pub use operators::{

@@ -1,0 +1,44 @@
+# A detonation in a tube, in units in which the gas at rest has a density, pressure and
+# temperature of 1. Hot gas at the left end ignites the mixture. The shock heats it until
+# it burns, and the heat drives the shock.
+#
+# Theory gives a speed of 4.68 from the conservation of mass, momentum and energy alone.
+
+[parameters]
+heat = 10
+rate = 20
+
+[functions]
+burning(a, T) = rate*a*step(T - 2, 0.2)
+
+[geometry]
+interval = 0, 9
+
+[mesh]
+divisions = 450
+
+[gas]
+heat_capacity_ratio = 1.4
+gas_constant = 1
+initial = 1, 0, 1 + 20*step(0.6 - x, 0.05)
+source = heat*burning(fuel, T)
+
+[species]
+names = fuel
+initial = 1
+source = -burning(fuel, T)
+
+[study]
+end = 1.6
+
+[results]
+fuel_left = integral: fuel
+pressure_peak = max: p
+
+[output]
+table = detonation.csv
+
+[graph.pressure]
+title = Pressure along the tube
+values = p
+line = 0, 9

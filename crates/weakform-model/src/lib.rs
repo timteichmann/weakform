@@ -15,6 +15,7 @@ mod global;
 mod graph;
 mod inelastic;
 mod materials;
+mod mixture;
 mod moving_mesh;
 mod optimization;
 mod periodic;

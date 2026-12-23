@@ -139,6 +139,12 @@ impl Gas {
             .collect()
     }
 
+    /// The mass that flows through a facet inside the gas, per area and time.
+    pub(crate) fn mass_flux(&self, flow: Field) -> Expr {
+        let flux = self.facet_flux(&self.inside(flow), &self.outside(flow));
+        flux[0].clone()
+    }
+
     fn inside(&self, flow: Field) -> FlowState {
         self.state(
             (0..flow.components())
@@ -157,7 +163,7 @@ impl Gas {
 }
 
 /// Component of a vector along the outward normal.
-fn through(vector: &[Expr]) -> Expr {
+pub(crate) fn through(vector: &[Expr]) -> Expr {
     sum(vector
         .iter()
         .enumerate()

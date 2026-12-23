@@ -19,6 +19,7 @@ use crate::formula::{constant, split_list};
 use crate::gas::{GasFlow, add_gas, create_gas};
 use crate::global::{add_globals, create_globals};
 use crate::inelastic::create_inelastic;
+use crate::mixture::add_mixture;
 use crate::moving_mesh::{add_moving_mesh, check_moving_mesh, convert_names, create_moving_mesh};
 use crate::periodic::{add_periodic_boundaries, total_area};
 use crate::phases::{add_phases, create_phases};
@@ -184,7 +185,7 @@ pub(crate) fn add_physics(
         }
     }
     if setup.document.section("gas").is_some() {
-        for name in ["flow", "porous", "species", "phases"] {
+        for name in ["flow", "porous", "phases"] {
             if let Some(other) = setup.document.section(name) {
                 let message = format!("[{name}] cannot be combined with [gas] so far");
                 return Err(ModelError::new(other.line, message));
@@ -232,7 +233,7 @@ pub(crate) fn add_physics(
         setup.define_unknown(name, sound.field, 0)?;
     }
     let porous = create_porous(setup, solid.is_some())?;
-    let species = create_species(setup)?;
+    let species = create_species(setup, gas.as_ref().map(|gas| gas.active.field))?;
     let equations = create_equations(setup)?;
     let globals = create_globals(setup)?;
     if matches!(study, StudyKind::Modes) {
@@ -405,7 +406,7 @@ pub(crate) fn add_physics(
             &mut initial,
         )?;
     }
-    if let Some(species) = &species {
+    if let Some(species) = species.as_ref().filter(|_| gas.is_none()) {
         let drift = electric.as_ref().map(|electric| Drift {
             domains: electric.potential.domains.clone(),
             field: electric_field(&setup.problem, electric.potential.field),
@@ -430,7 +431,10 @@ pub(crate) fn add_physics(
         add_flow(setup, flow, solid.as_ref(), &mut initial)?;
     }
     if let Some(gas) = &gas {
-        add_gas(setup, gas, heat.as_ref(), solid.as_ref(), &mut initial)?;
+        let place = add_gas(setup, gas, heat.as_ref(), solid.as_ref(), &mut initial)?;
+        if let Some(species) = &species {
+            add_mixture(setup, species, gas, &place, &mut initial)?;
+        }
     }
     if let Some(phases) = &phases {
         let flow = flow.as_ref().map(|flow| &flow.velocity);
