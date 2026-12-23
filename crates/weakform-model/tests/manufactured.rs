@@ -543,3 +543,143 @@ fn solids_in_magnetic_fields_converge() {
     };
     solid.check();
 }
+
+/// A gas with a substance in a region that moves. The first entry is the strength of a
+/// vortex that drifts with the wind.
+fn windy(strength: f64, order: usize, n: usize) -> String {
+    let state = |x: &str, y: &str| {
+        let (x, y) = (
+            format!("({x} - 0.4 - 0.5*t)"),
+            format!("({y} - 0.5 - 0.2*t)"),
+        );
+        let radius = format!("(4*({x}^2 + {y}^2))");
+        let spin = format!("{strength}*exp((1 - {radius})/2)");
+        let warmth = format!("(1 - 0.4/(2*1.4)*({spin})^2)");
+        [
+            format!("{warmth}^2.5"),
+            format!("(0.5 - 2*{y}*{spin})"),
+            format!("(0.2 + 2*{x}*{spin})"),
+            format!("{warmth}^3.5"),
+            format!("{warmth}^2.5*(1 + 0.3*exp(-{radius}))"),
+        ]
+    };
+    let [density, vx, vy, pressure, amount] = state("x", "y");
+    let [
+        density_moved,
+        vx_moved,
+        vy_moved,
+        pressure_moved,
+        amount_moved,
+    ] = state("(x + mesh_x)", "(y + mesh_y)");
+    let step = 0.4 / n as f64;
+    format!(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = {n}, {n}
+        [material.air]
+        [moving_mesh]
+        [moving_mesh.all]
+        boundaries = x_min, x_max, y_min, y_max
+        displacement = 0.1*sin(4*t)*sin(3*y + x), 0.1*sin(5*t)*cos(2*x - y)
+        [gas]
+        order = {order}
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = {density}, {vx}, {vy}, {pressure}
+        [gas.all]
+        boundaries = x_min, x_max, y_min, y_max
+        state = {density}, {vx}, {vy}, {pressure}
+        [species]
+        names = c
+        initial = {amount}
+        [species.all]
+        boundaries = x_min, x_max, y_min, y_max
+        concentration = {amount}
+        [study]
+        end = 0.4
+        step = {step}
+        [results]
+        density = average: (rho - {density_moved})^2
+        velocity = average: (vx - {vx_moved})^2 + (vy - {vy_moved})^2
+        pressure = average: (p - {pressure_moved})^2
+        substance = average: (c - {amount_moved})^2
+        "
+    )
+}
+
+#[test]
+fn a_moving_mesh_does_not_disturb_wind() {
+    for order in [0, 1] {
+        for (name, error) in solve(&windy(0.0, order, 6)) {
+            println!("{name}: {error:.1e}");
+            // The substance is not uniform.
+            assert!(
+                name == "substance" || error.sqrt() < 1e-8,
+                "{name}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_vortex_drifts_through_a_moving_mesh() {
+    let orders = ["density", "velocity", "pressure", "substance"].map(|name| (name, 1.8));
+    check_orders(|n| windy(0.5, 1, n), 12, &orders);
+}
+
+/// The inside of a shock, where friction and conduction balance the compression, drifts
+/// through a moving mesh. For a Prandtl number of 3/4, Becker found the solution.
+#[test]
+fn a_shock_with_friction_drifts_through_a_moving_mesh() {
+    let model = |n: usize| {
+        // The velocity halves from 2 to 1 as seen from the shock, which moves with 0.3.
+        let state = |x: &str| {
+            let growth = format!("exp(3*2.4/(8*1.4*0.01)*({x} - 0.5 - 0.3*t))");
+            let speed = format!("((4 + {growth} - sqrt((4 + {growth})*{growth}))/2)");
+            let warmth = format!("(0.4/1.4*(6 - {speed}^2/2))");
+            [
+                format!("1/{speed}"),
+                format!("({speed} + 0.3)"),
+                format!("{warmth}/{speed}"),
+                warmth,
+            ]
+        };
+        let [density, speed, pressure, _] = state("x");
+        let [density_moved, speed_moved, _, warmth_moved] = state("(x + mesh_x)");
+        let (rows, step) = (n / 40, 0.4 / n as f64);
+        format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 0.05
+            [mesh]
+            divisions = {n}, {rows}
+            [material.air]
+            viscosity = 0.01
+            conductivity = 0.01*3.5/0.75
+            [moving_mesh]
+            [moving_mesh.all]
+            boundaries = x_min, x_max, y_min, y_max
+            displacement = 0.02*sin(20*t)*sin(6*x + 20*y), 0.01*sin(15*t)*sin(pi*y/0.05)*cos(20*x)
+            [gas]
+            order = 1
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = {density}, {speed}, 0, {pressure}
+            [gas.ends]
+            boundaries = x_min, x_max
+            state = {density}, {speed}, 0, {pressure}
+            [study]
+            end = 0.1
+            step = {step}
+            [results]
+            density = average: (rho - {density_moved})^2
+            velocity = average: (vx - {speed_moved})^2 + vy^2
+            temperature = average: (T - {warmth_moved})^2
+            "
+        )
+    };
+    let orders = ["density", "velocity", "temperature"].map(|name| (name, 1.8));
+    check_orders(model, 120, &orders);
+}

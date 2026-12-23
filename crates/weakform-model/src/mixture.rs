@@ -58,9 +58,7 @@ pub(crate) fn add_mixture(
     }
     for (index, (substance, name)) in substances.iter().zip(&species.names).enumerate() {
         substance.add_transport(&mut setup.problem, &place.regions);
-        for &region in &place.regions.cells {
-            substance.add_storage(&mut setup.problem, region);
-        }
+        substance.add_storage(&mut setup.problem, &place.regions);
         if let Some(diffusivity) = diffusivities.get(index) {
             substance.add_diffusion(&mut setup.problem, &place.regions, diffusivity);
             let flux = substance.diffusion();

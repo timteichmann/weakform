@@ -60,7 +60,7 @@ impl Region {
     }
 
     /// Whether the region consists of facets inside of domains.
-    pub(crate) fn is_inner(self) -> bool {
+    pub fn is_inner(self) -> bool {
         matches!(self, Region::InnerFacets | Region::InnerFacetsOf(_))
     }
 
@@ -781,6 +781,14 @@ impl Problem {
 
     pub(crate) fn data(&self, field: Field) -> &FieldData {
         &self.fields[field.id.0]
+    }
+
+    /// Whether a field may have different values on both sides of a facet between cells.
+    pub fn may_jump(&self, field: FieldId) -> bool {
+        matches!(
+            self.fields[field.0].element,
+            Element::Constant | Element::DiscontinuousLinear
+        )
     }
 
     /// Sets a size of values to which errors are relative as long as the field is smaller.

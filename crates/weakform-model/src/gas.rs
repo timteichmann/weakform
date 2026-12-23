@@ -1,9 +1,9 @@
 //! The section `[gas]`: compressible flow.
 
-use weakform_fem::{Element, Region};
+use weakform_fem::{Element, Region, approaching};
 use weakform_mesh::{BoundaryId, DomainId};
 use weakform_physics::*;
-use weakform_symbolic::{Expr, Symbol};
+use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
@@ -136,7 +136,17 @@ pub(crate) fn add_gas(
     let (gas, field) = (&flow.gas, flow.active.field);
     let (section, domains) = (flow.active.section, &flow.active.domains);
     let edges = find_edges(setup, section, domains)?;
+    let motions = domains
+        .iter()
+        .map(|&domain| setup.shapes.motion(&setup.problem, domain));
+    let motions: Vec<Option<MeshMotion>> = motions.collect();
+    let is_moving = motions.iter().any(Option::is_some);
+    if is_moving && motions.iter().any(Option::is_none) {
+        let message = "either all or no domains of [gas] can be part of [moving_mesh]";
+        return Err(ModelError::new(section.line, message));
+    }
     let place = GasRegions {
+        motion: motions.into_iter().flatten().next(),
         cells: domains.iter().map(|&id| Region::Domain(id)).collect(),
         facets: domains
             .iter()
@@ -153,9 +163,7 @@ pub(crate) fn add_gas(
     if setup.problem.element(field) != Element::Constant {
         add_shock_capturing(&mut setup.problem, &place, field, gas);
     }
-    for &region in &place.cells {
-        add_compressible_storage(&mut setup.problem, region, field);
-    }
+    add_compressible_storage(&mut setup.problem, &place, field);
     let friction = read_friction(setup, domains)?;
     if let Some((viscosity, conductivity)) = &friction {
         if setup.problem.element(field) == Element::Constant {
@@ -182,6 +190,7 @@ pub(crate) fn add_gas(
     let values = gas.stored(field, &values).into_iter().enumerate();
     initial.extend(values.map(|(component, value)| (field, component, value)));
 
+    let motion = place.motion.as_ref();
     let mut open: Vec<Edge> = edges
         .iter()
         .filter(|edge| matches!(edge.beyond, Beyond::Nothing | Beyond::Other(_)))
@@ -223,8 +232,10 @@ pub(crate) fn add_gas(
                 let force = match entry.key.as_str() {
                     "state" => {
                         let outside = read_state(entry, &names, gas, dimension)?;
-                        let leaving =
-                            add_compressible_boundary(problem, region, field, gas, Some(&outside));
+                        let outside_of = Some(outside.as_slice());
+                        let leaving = add_compressible_boundary(
+                            problem, region, field, gas, motion, outside_of,
+                        );
                         openings.push(Opening {
                             boundary: edge.boundary,
                             domain: edge.domain,
@@ -236,8 +247,7 @@ pub(crate) fn add_gas(
                     }
                     "slip" => {
                         entry.switch()?;
-                        let leaving = add_compressible_boundary(problem, region, field, gas, None);
-                        leaving[1..=dimension].to_vec()
+                        add_slip_wall(setup, flow, friction.as_ref(), motion, region)
                     }
                     _ => {
                         let Some(friction) = &friction else {
@@ -250,7 +260,12 @@ pub(crate) fn add_gas(
                         } else {
                             Some(entry.formula(&names)?)
                         };
-                        let leaving = add_wall(setup, flow, friction, region, temperature);
+                        let velocity = match section.get("velocity") {
+                            Some(entry) => entry.formulas(&names, dimension)?,
+                            None => wall_velocity(setup, motion, solid, edge),
+                        };
+                        let leaving =
+                            add_wall(setup, flow, friction, region, (temperature, velocity));
                         leaving[..dimension].to_vec()
                     }
                 };
@@ -264,12 +279,12 @@ pub(crate) fn add_gas(
         let warm = heat.filter(|heat| is_beyond(edge, heat));
         let force = if let (Some(heat), Some(friction)) = (warm, &friction) {
             let temperature = Some(heat.field.value(0));
-            let leaving = add_wall(setup, flow, friction, region, temperature);
+            let velocity = wall_velocity(setup, motion, solid, edge);
+            let leaving = add_wall(setup, flow, friction, region, (temperature, velocity));
             add_heat_source(&mut setup.problem, region, heat.field, &leaving[dimension]);
             leaving[..dimension].to_vec()
         } else {
-            let leaving = add_compressible_boundary(&mut setup.problem, region, field, gas, None);
-            leaving[1..=dimension].to_vec()
+            add_slip_wall(setup, flow, friction.as_ref(), motion, region)
         };
         push(setup, solid, edge, &force);
     }
@@ -288,22 +303,66 @@ pub(crate) fn add_gas(
     })
 }
 
-/// Adds a resting wall with friction and returns what leaves the gas there.
+/// Adds a wall along which the gas slides and returns the force on it per area.
+fn add_slip_wall(
+    setup: &mut Setup<'_>,
+    flow: &GasFlow<'_>,
+    friction: Option<&Friction>,
+    motion: Option<&MeshMotion>,
+    region: Region,
+) -> Vec<Expr> {
+    let (problem, field, gas) = (&mut setup.problem, flow.active.field, &flow.gas);
+    let leaving = add_compressible_boundary(problem, region, field, gas, motion, None);
+    let mut force = leaving[1..=problem.dimension()].to_vec();
+    if let Some((viscosity, _)) = friction {
+        let pushes = add_slip_friction(problem, region, (field, gas), motion, viscosity);
+        for (force, push) in force.iter_mut().zip(pushes) {
+            *force = &*force + push;
+        }
+    }
+    force
+}
+
+/// The velocity of a wall with friction.
+///
+/// Without a solid there, the mesh may slide along the wall, so only its velocity
+/// perpendicular to the wall is known.
+fn wall_velocity(
+    setup: &Setup<'_>,
+    motion: Option<&MeshMotion>,
+    solid: Option<&Active<'_>>,
+    edge: Edge,
+) -> Vec<Expr> {
+    let axes = 0..setup.problem.dimension();
+    let Some(motion) = motion else {
+        return axes.map(|_| Expr::constant(0.0)).collect();
+    };
+    if let Some(solid) = solid.filter(|solid| is_beyond(edge, solid)) {
+        // Steps towards a stationary solution do not describe a movement.
+        return axes
+            .map(|axis| (1.0 - approaching()) * solid.field.rate(axis))
+            .collect();
+    }
+    let velocity = motion.velocity.iter().enumerate();
+    let through = sum(velocity.map(|(axis, w)| w * Expr::normal(axis)));
+    axes.map(|axis| &through * Expr::normal(axis)).collect()
+}
+
+/// Adds a wall with friction and returns what leaves the gas there.
 fn add_wall(
     setup: &mut Setup<'_>,
     flow: &GasFlow<'_>,
     (viscosity, conductivity): &Friction,
     region: Region,
-    temperature: Option<Expr>,
+    (temperature, velocity): (Option<Expr>, Vec<Expr>),
 ) -> Vec<Expr> {
-    let rest = vec![Expr::constant(0.0); setup.problem.dimension()];
     add_no_slip_wall(
         &mut setup.problem,
         region,
         flow.active.field,
         &flow.gas,
         (viscosity, conductivity),
-        &rest,
+        &velocity,
         temperature.as_ref(),
     )
 }

@@ -3,7 +3,7 @@
 use weakform_fem::{Field, Problem, Region, cell_size};
 use weakform_symbolic::Expr;
 
-use crate::compressible::{Gas, GasRegions, through};
+use crate::compressible::{Gas, GasRegions, MeshMotion, through};
 
 /// A substance in a gas, given by its concentration on the same elements as the gas.
 ///
@@ -73,14 +73,20 @@ impl Substance<'_> {
 
     /// Adds the transport with the gas inside the regions.
     pub fn add_transport(&self, problem: &mut Problem, place: &GasRegions) {
-        let (_, velocity, _) = self.gas.primitive(self.flow);
+        let motion = place.motion.as_ref();
+        let (_, mut velocity, _) = self.gas.primitive(self.flow);
+        if let Some(motion) = motion {
+            for (u, w) in velocity.iter_mut().zip(&motion.velocity) {
+                *u = &*u - w;
+            }
+        }
         for &region in &place.cells {
             for (axis, u) in velocity.iter().enumerate() {
                 let test = self.concentration.derivative_slot(0, axis);
                 problem.add_term(region, test, -(u * self.concentration.value(0)));
             }
         }
-        let mass = self.gas.mass_flux(self.flow);
+        let mass = self.gas.mass_flux(self.flow, motion);
         let flux = carried(&mass, &self.inside().fraction, &self.outside().fraction);
         for &region in &place.facets {
             problem.add_term(region, self.concentration.value_slot(0), flux.clone());
@@ -88,9 +94,12 @@ impl Substance<'_> {
     }
 
     /// Adds the change in time.
-    pub fn add_storage(&self, problem: &mut Problem, region: Region) {
+    pub fn add_storage(&self, problem: &mut Problem, place: &GasRegions) {
         let slot = self.concentration.value_slot(0);
-        problem.add_term(region, slot, self.concentration.rate(0));
+        let change = MeshMotion::change(place.motion.as_ref(), self.concentration, 0);
+        for &region in &place.cells {
+            problem.add_term(region, slot, change.clone());
+        }
     }
 
     /// Adds diffusion, which needs linear elements.

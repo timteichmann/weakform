@@ -6126,3 +6126,102 @@ fn turned_ceramics_separate_the_same_charges() {
         }
     }
 }
+
+#[test]
+fn a_piston_drives_a_shock() {
+    // The gas behind the shock moves with the piston.
+    let (gamma, speed) = (1.4_f64, 1.0_f64);
+    let sound = gamma.sqrt();
+    let half = (gamma + 1.0) / 4.0 * speed;
+    let shock = half + (half * half + sound * sound).sqrt();
+    let pressure = 1.0 + shock * speed;
+    let density = shock / (shock - speed);
+    for order in [0, 1] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            interval = 0, 1
+            [mesh]
+            divisions = 400
+            [moving_mesh]
+            [moving_mesh.x_min]
+            displacement = t
+            [gas]
+            order = {order}
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1, 0, 1
+            [study]
+            end = 0.35
+            step = 0.0005
+            [results]
+            pressure = average(x_min): p
+            density = at(0.2): rho
+            speed = at(0.2): vx
+            mass = integral: rho
+            ahead = at(0.95): p
+            "
+        ));
+        check(&results, "pressure", pressure, 1e-3);
+        check(&results, "density", density, 1e-2);
+        check(&results, "speed", speed, 1e-2);
+        check(&results, "ahead", 1.0, 1e-3);
+        check(&results, "mass", 1.0, 1e-3);
+    }
+}
+
+#[test]
+fn a_heavy_block_bounces_on_a_gas() {
+    // The block is far heavier than the gas and moves slowly, so that the pressure is the
+    // same everywhere. For small movements it is a spring with the stiffness gamma*p/length.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1.1
+        [domains]
+        air = 0, 1
+        block = 1, 1.1
+        [mesh]
+        divisions = 22
+        [material.iron]
+        domains = block
+        youngs_modulus = 1e7
+        poisson_ratio = 0
+        density = 10000
+        [moving_mesh]
+        domains = air
+        [gas]
+        domains = air
+        order = 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1, 0, 1
+        [solid]
+        domains = block
+        inertia
+        [solid.x_max]
+        force = -1.01
+        [study]
+        end = 2*pi*sqrt(1000/1.4)/2
+        tolerance = 1e-4
+        [results]
+        lowest = at(1.05): ux
+        pressure = at(0.5): p
+        ",
+    );
+    // After half of a period, the block is as far beyond the balance as it was before it.
+    // The energy of the gas gives the lowest point exactly: work of the load = compression.
+    let excess = |depth: f64| ((1.0 - depth).powf(-0.4) - 1.0) / 0.4 - 1.01 * depth;
+    let (mut above, mut below) = (0.005, 0.05);
+    for _ in 0..60 {
+        let middle = 0.5 * (above + below);
+        if excess(middle) < 0.0 {
+            above = middle;
+        } else {
+            below = middle;
+        }
+    }
+    let depth = above;
+    check(&results, "lowest", -depth, 1e-2);
+    check(&results, "pressure", (1.0 - depth).powf(-1.4), 1e-3);
+}

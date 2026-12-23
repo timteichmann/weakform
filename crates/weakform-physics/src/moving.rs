@@ -3,6 +3,7 @@
 use weakform_fem::{DomainId, Field, Problem, Region, approaching, cell_size};
 use weakform_symbolic::{Expr, Part, Slot, Symbol, sum};
 
+use crate::compressible::MeshMotion;
 use crate::large_strain::Deformation;
 use crate::operators::{Tensor, add_tensor_flux, gradient};
 use crate::volumes::other_side;
@@ -132,13 +133,65 @@ impl MovingDomains {
         self.parts.iter().find(|part| part.domain == domain)
     }
 
+    /// How the mesh of a domain without a solid moves.
+    ///
+    /// Steps towards a stationary solution do not describe a movement.
+    pub fn motion(&self, problem: &Problem, domain: DomainId) -> Option<MeshMotion> {
+        let MovingMesh {
+            displacement,
+            deformation,
+        } = &self.find(domain).filter(|part| !part.is_solid)?.mesh;
+        let axes = 0..problem.dimension();
+        let growth = deformation.volume_rate(problem, *displacement) / &deformation.volume;
+        Some(MeshMotion {
+            velocity: axes
+                .map(|axis| (1.0 - approaching()) * displacement.rate(axis))
+                .collect(),
+            expansion: (1.0 - approaching()) * growth,
+        })
+    }
+
+    /// The moving domain on the other side of a boundary, if there is just one there.
+    fn beyond(&self, problem: &Problem, region: Region) -> Option<&MovingDomain> {
+        let Region::Side(boundary, own) = region else {
+            return None;
+        };
+        let mesh = problem.mesh();
+        let mut found = None;
+        for facet in mesh.boundary_facets() {
+            if facet.boundary != boundary {
+                continue;
+            }
+            let sides = mesh
+                .facet_sides(facet)
+                .map(|(cell, _)| mesh.cell_domain(cell));
+            let sides: Vec<DomainId> = sides.collect();
+            let &[first, second] = sides.as_slice() else {
+                continue;
+            };
+            let other = match (first == own, second == own) {
+                (true, _) => second,
+                (_, true) => first,
+                _ => continue,
+            };
+            if *found.get_or_insert(other) != other {
+                return None;
+            }
+        }
+        self.find(found?)
+    }
+
     /// Converts all terms of a problem from a certain number on.
     ///
-    /// Terms on facets between cells of the same domain stay as they are. They are
-    /// meant to vanish for smooth solutions.
+    /// Terms of continuous fields on facets between cells of the same domain stay as they
+    /// are. They are meant to vanish for smooth solutions.
     pub fn convert_terms(&self, problem: &mut Problem, first: usize) {
         problem.replace_terms(first, |problem, region, test, coefficient| {
-            let domains = domains_of(problem, region);
+            let domains = match region {
+                Region::InnerFacetsOf(domain) if problem.may_jump(test.field) => vec![domain],
+                _ => domains_of(problem, region),
+            };
+            let beyond = self.beyond(problem, region);
             if domains.iter().all(|&domain| self.find(domain).is_none()) {
                 return None;
             }
@@ -152,7 +205,8 @@ impl MovingDomains {
                     parts.push((test, share * coefficient));
                     continue;
                 };
-                let coefficient = share * moving.current_in(problem, region, coefficient);
+                let coefficient =
+                    share * moving.current_across(problem, region, coefficient, beyond);
                 match test.part {
                     Part::Derivative(axis) => {
                         let cofactor = &moving.mesh.deformation.cofactor[axis];
@@ -352,6 +406,20 @@ impl MovingDomain {
     }
 
     fn current_in(&self, problem: &Problem, region: Region, expr: &Expr) -> Expr {
+        self.current_across(problem, region, expr, None)
+    }
+
+    /// Also converts what belongs to the other side of a boundary, where another domain
+    /// may move.
+    fn current_across(
+        &self,
+        problem: &Problem,
+        region: Region,
+        expr: &Expr,
+        beyond: Option<&MovingDomain>,
+    ) -> Expr {
+        let has_neighbors = is_between(region) || region.is_inner();
+        let other = beyond.unwrap_or(self);
         let dimension = problem.dimension();
         let displacement = self.mesh.displacement;
         expr.substitute(&|symbol| match symbol {
@@ -369,13 +437,23 @@ impl MovingDomain {
             }
             Symbol::Field(slot) | Symbol::Neighbor(slot)
                 if slot.field != displacement.id()
-                    && problem.is_active(slot.field, self.domain)
-                    && (matches!(symbol, Symbol::Field(_)) || is_between(region)) =>
+                    && match symbol {
+                        Symbol::Field(_) => problem.is_active(slot.field, self.domain),
+                        _ if has_neighbors => problem.is_active(slot.field, self.domain),
+                        _ => beyond.is_some_and(|beyond| {
+                            slot.field != beyond.mesh.displacement.id()
+                                && problem.is_active(slot.field, beyond.domain)
+                        }),
+                    } =>
             {
+                let part = match symbol {
+                    Symbol::Neighbor(_) => other,
+                    _ => self,
+                };
                 let slope_of = |axis, derivative: fn(usize) -> Part| {
-                    let slope = self.derivative(dimension, axis, |k| {
-                        let part = derivative(k);
-                        Expr::symbol(Symbol::Field(Slot { part, ..slot }))
+                    let slope = part.derivative(dimension, axis, |k| {
+                        let by = derivative(k);
+                        Expr::symbol(Symbol::Field(Slot { part: by, ..slot }))
                     });
                     match symbol {
                         Symbol::Neighbor(_) => other_side(&slope),
@@ -383,9 +461,9 @@ impl MovingDomain {
                     }
                 };
                 let slope = |axis| slope_of(axis, Part::Derivative);
-                let stretch = self.distances.iter().find(|d| d.id() == slot.field);
+                let stretch = part.distances.iter().find(|d| d.id() == slot.field);
                 let stretch = stretch.map(|distance| {
-                    let stretch = self.stretch(dimension, *distance);
+                    let stretch = part.stretch(dimension, *distance);
                     match symbol {
                         Symbol::Neighbor(_) => other_side(&stretch),
                         _ => stretch,
@@ -395,12 +473,12 @@ impl MovingDomain {
                     Part::Derivative(axis) => Some(slope(axis)),
                     Part::DerivativeRate(axis) => Some(slope_of(axis, Part::DerivativeRate)),
                     // Flows through the faces of control volumes already refer to moving faces.
-                    Part::Rate if !self.is_solid && region.volumes_of().is_none() => {
+                    Part::Rate if !part.is_solid && region.volumes_of().is_none() => {
                         // Seen from the moving mesh, a field also changes because the
                         // mesh reaches other places.
                         let rate = |axis| match symbol {
-                            Symbol::Neighbor(_) => displacement.neighbor_rate(axis),
-                            _ => displacement.rate(axis),
+                            Symbol::Neighbor(_) => part.mesh.displacement.neighbor_rate(axis),
+                            _ => part.mesh.displacement.rate(axis),
                         };
                         let drift = (0..dimension).map(|axis| rate(axis) * slope(axis));
                         // How the mesh gets to its place for a stationary solution does

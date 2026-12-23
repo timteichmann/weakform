@@ -40,7 +40,7 @@ fn vortex_error(n: usize) -> f64 {
         rectangle_mesh([0.0; 2], [10.0; 2], [n, n]),
         Element::DiscontinuousLinear,
     );
-    add_compressible_storage(&mut problem, Region::Volume, flow);
+    add_compressible_storage(&mut problem, &GasRegions::everywhere(), flow);
     let (strength, gamma) = (3.0, AIR.heat_capacity_ratio);
     let x = Expr::coordinate(0) - 4.0 - time();
     let y = Expr::coordinate(1) - 5.0;
@@ -52,7 +52,7 @@ fn vortex_error(n: usize) -> f64 {
     let exact = AIR.conserved(&density, &velocity, &(&density * &temperature));
     for name in ["x_min", "x_max", "y_min", "y_max"] {
         let side = side(&problem, name);
-        add_compressible_boundary(&mut problem, side, flow, &AIR, Some(&exact));
+        add_compressible_boundary(&mut problem, side, flow, &AIR, None, Some(&exact));
     }
     let initial: Vec<Expr> = exact
         .iter()
@@ -81,7 +81,7 @@ fn moving_vortex_converges_with_second_order() {
 /// Mean error of the density in a shock tube (Sod) with a known solution.
 fn shock_tube_error(n: usize) -> f64 {
     let (mut problem, flow) = create(interval_mesh(0.0, 1.0, n), Element::Constant);
-    add_compressible_storage(&mut problem, Region::Volume, flow);
+    add_compressible_storage(&mut problem, &GasRegions::everywhere(), flow);
     let step = |left: f64, right: f64| {
         // The sign function makes a jump at the middle.
         let x = Expr::coordinate(0) - 0.5;
@@ -90,7 +90,7 @@ fn shock_tube_error(n: usize) -> f64 {
     let initial = AIR.conserved(&step(1.0, 0.125), &[0.0.into()], &step(1.0, 0.1));
     for name in ["x_min", "x_max"] {
         let side = side(&problem, name);
-        add_compressible_boundary(&mut problem, side, flow, &AIR, None);
+        add_compressible_boundary(&mut problem, side, flow, &AIR, None, None);
     }
     let mut state = initialize(&problem, flow, &initial);
     let options = TransientOptions::fixed(0.2, 0.2 / n as f64);
@@ -144,13 +144,13 @@ fn oblique_shock_has_exact_strength() {
     let stream = AIR.conserved(&1.0.into(), &velocity, &1.0.into());
     for name in ["x_min", "y_max"] {
         let side = side(&problem, name);
-        add_compressible_boundary(&mut problem, side, flow, &AIR, Some(&stream));
+        add_compressible_boundary(&mut problem, side, flow, &AIR, None, Some(&stream));
     }
     let wall = side(&problem, "y_min");
-    add_compressible_boundary(&mut problem, wall, flow, &AIR, None);
+    add_compressible_boundary(&mut problem, wall, flow, &AIR, None, None);
     let outlet = side(&problem, "x_max");
     let inner: Vec<Expr> = (0..4).map(|i| flow.value(i)).collect();
-    add_compressible_boundary(&mut problem, outlet, flow, &AIR, Some(&inner));
+    add_compressible_boundary(&mut problem, outlet, flow, &AIR, None, Some(&inner));
     let mut state = initialize(&problem, flow, &stream);
     let report = problem.solve(&mut state, &SolveOptions::default()).unwrap();
     // Pressure on the wall away from the tip, where the shock has formed.
@@ -220,7 +220,7 @@ fn friction_heats_gas_between_plates() {
     // The state is uniform along the plates; stress and heat work at the ends.
     for name in ["x_min", "x_max"] {
         let side = side(&problem, name);
-        add_compressible_boundary(&mut problem, side, flow, &AIR, Some(&exact));
+        add_compressible_boundary(&mut problem, side, flow, &AIR, None, Some(&exact));
         let shear = viscosity * speed * Expr::normal(0);
         problem.add_term(side, flow.value_slot(2), -&shear);
     }
@@ -248,10 +248,10 @@ fn resting_gas_stays_at_rest() {
         let mut problem = Problem::axisymmetric(mesh.clone());
         let flow = problem.add_field("flow", 4, element);
         add_compressible_flow(&mut problem, &GasRegions::everywhere(), flow, &AIR);
-        add_compressible_storage(&mut problem, Region::Volume, flow);
+        add_compressible_storage(&mut problem, &GasRegions::everywhere(), flow);
         for name in ["x_min", "x_max", "y_min", "y_max"] {
             let side = side(&problem, name);
-            add_compressible_boundary(&mut problem, side, flow, &AIR, None);
+            add_compressible_boundary(&mut problem, side, flow, &AIR, None, None);
         }
         let rest = AIR.conserved(&1.0.into(), &[0.0.into(), 0.0.into()], &1.0.into());
         let mut state = initialize(&problem, flow, &rest);
@@ -299,7 +299,7 @@ fn radial_flow_error(n: usize) -> f64 {
     }
     for name in ["x_min", "x_max", "y_min", "y_max"] {
         let side = side(&problem, name);
-        add_compressible_boundary(&mut problem, side, flow, &AIR, Some(&exact));
+        add_compressible_boundary(&mut problem, side, flow, &AIR, None, Some(&exact));
         // The stress is 2 μ r along the radius and the opposite along the axis.
         let stress = 2.0 * viscosity * &r;
         let radial = &stress * Expr::normal(0);

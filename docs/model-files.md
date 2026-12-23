@@ -780,7 +780,7 @@ a wall next to a piston.
 
 Fluids and gaps next to solids can follow their movement. `[moving_mesh]` lists such
 `domains`, which do not contain solids; for a flow, the switch `deforms` does the same.
-All other equations in these regions hold in their current shape: `[flow]`, `[phases]`,
+All other equations in these regions hold in their current shape: `[flow]`, `[gas]`, `[phases]`,
 `[heat]`, `[species]`, `[electric]`, `[equation.NAME]`, and `[magnetic]` in two dimensions.
 This describes valves and pumps, and actuators whose electrodes come closer.
 
@@ -947,7 +947,14 @@ describe how the pressure falls.
 The gas can fill some of the domains, given by `domains`, and touch others. It pushes
 at those with a `[solid]`. With friction, it exchanges heat with those with `[heat]` and
 sticks to them. The temperature of the gas is then called `T_gas`. No conditions are
-needed for this. The movement of the solid is taken to be too small to change the flow.
+needed for this. The movement of the solid only changes the flow if the domains of the gas
+are part of `[moving_mesh]`, all of them or none.
+
+There, walls move with the mesh: `slip` walls push the gas like a piston. At a `wall` with
+friction, the gas has the velocity of the solid. Without a solid, only the movement
+perpendicular to the wall is known, and `velocity = 1, 0` in the same section gives
+the whole velocity, also for a wall that slides without any movement of the mesh. Boundaries
+with a `state` are free of friction, so place them where the flow hardly changes.
 `[gas]` cannot be combined with `[flow]`, `[phases]` and `[porous]` yet.
 
 The gas carries the substances of `[species]` in the same domains. They move with the

@@ -30,7 +30,32 @@ pub struct Gas {
 struct FlowState {
     conserved: Vec<Expr>,
     velocity: Vec<Expr>,
+    /// Velocity relative to the mesh.
+    relative: Vec<Expr>,
     pressure: Expr,
+}
+
+/// The movement of a mesh through which a gas flows.
+#[derive(Clone, Debug)]
+pub struct MeshMotion {
+    pub velocity: Vec<Expr>,
+    /// How fast volumes grow, relative to their size.
+    pub expansion: Expr,
+}
+
+impl MeshMotion {
+    /// The change in time of what a moving volume contains, per volume, for a field that
+    /// belongs to a volume.
+    pub(crate) fn change(motion: Option<&Self>, field: Field, component: usize) -> Expr {
+        let rate = field.rate(component);
+        let Some(motion) = motion else {
+            return rate;
+        };
+        // The rate is that at a fixed place.
+        let along = motion.velocity.iter().enumerate();
+        let along = sum(along.map(|(axis, w)| w * field.derivative(component, axis)));
+        rate + along + &motion.expansion * field.value(component)
+    }
 }
 
 impl Gas {
@@ -72,6 +97,7 @@ impl Gas {
             (0..flow.components())
                 .map(|i| self.value(flow, i))
                 .collect(),
+            None,
         );
         (state.conserved[0].clone(), state.velocity, state.pressure)
     }
@@ -81,7 +107,7 @@ impl Gas {
         pressure / (density * self.gas_constant)
     }
 
-    fn state(&self, conserved: Vec<Expr>) -> FlowState {
+    fn state(&self, conserved: Vec<Expr>, motion: Option<&MeshMotion>) -> FlowState {
         let last = conserved.len() - 1;
         let velocity: Vec<Expr> = conserved[1..last]
             .iter()
@@ -90,14 +116,23 @@ impl Gas {
         let momentum = conserved[1..last].iter();
         let kinetic = 0.5 * sum(momentum.zip(&velocity).map(|(m, u)| m * u));
         let pressure = (self.heat_capacity_ratio - 1.0) * (&conserved[last] - kinetic);
+        let relative = match motion {
+            Some(motion) => velocity
+                .iter()
+                .zip(&motion.velocity)
+                .map(|(u, w)| u - w)
+                .collect(),
+            None => velocity.clone(),
+        };
         FlowState {
             conserved,
             velocity,
+            relative,
             pressure,
         }
     }
 
-    /// Flux of all conserved quantities along each axis.
+    /// Flux of all conserved quantities along each axis, relative to the mesh.
     fn flux(&self, state: &FlowState) -> Vec<Vec<Expr>> {
         let last = state.conserved.len() - 1;
         (0..=last)
@@ -107,7 +142,7 @@ impl Gas {
                     .iter()
                     .enumerate()
                     .map(|(axis, u)| {
-                        let transported = &state.conserved[quantity] * u;
+                        let transported = &state.conserved[quantity] * &state.relative[axis];
                         if quantity == axis + 1 {
                             transported + &state.pressure
                         } else if quantity == last {
@@ -124,7 +159,7 @@ impl Gas {
     /// Speed of the fastest wave through a facet.
     fn wave_speed(&self, state: &FlowState) -> Expr {
         let sound = (self.heat_capacity_ratio * &state.pressure / &state.conserved[0]).sqrt();
-        through(&state.velocity).abs() + sound
+        through(&state.relative).abs() + sound
     }
 
     /// Flux through a facet between two different states (Rusanov).
@@ -141,9 +176,9 @@ impl Gas {
 
     /// How much slopes on both sides of a facet are flattened, see
     /// [`add_shock_capturing`].
-    pub(crate) fn shock_strength(&self, flow: Field) -> Expr {
+    pub(crate) fn shock_strength(&self, flow: Field, motion: Option<&MeshMotion>) -> Expr {
         const STRENGTH: f64 = 1.0;
-        let (inside, outside) = (self.inside(flow), self.outside(flow));
+        let (inside, outside) = (self.inside(flow, motion), self.outside(flow, motion));
         let speed = self.wave_speed(&inside).max(&self.wave_speed(&outside));
         let jump = (&inside.pressure - &outside.pressure).abs();
         let lower = inside.pressure.min(&outside.pressure);
@@ -151,24 +186,26 @@ impl Gas {
     }
 
     /// The mass that flows through a facet inside the gas, per area and time.
-    pub(crate) fn mass_flux(&self, flow: Field) -> Expr {
-        let flux = self.facet_flux(&self.inside(flow), &self.outside(flow));
+    pub(crate) fn mass_flux(&self, flow: Field, motion: Option<&MeshMotion>) -> Expr {
+        let flux = self.facet_flux(&self.inside(flow, motion), &self.outside(flow, motion));
         flux[0].clone()
     }
 
-    fn inside(&self, flow: Field) -> FlowState {
+    fn inside(&self, flow: Field, motion: Option<&MeshMotion>) -> FlowState {
         self.state(
             (0..flow.components())
                 .map(|i| self.value(flow, i))
                 .collect(),
+            motion,
         )
     }
 
-    fn outside(&self, flow: Field) -> FlowState {
+    fn outside(&self, flow: Field, motion: Option<&MeshMotion>) -> FlowState {
         self.state(
             (0..flow.components())
                 .map(|i| self.unit(flow, i) * flow.neighbor(i))
                 .collect(),
+            motion,
         )
     }
 }
@@ -197,6 +234,9 @@ pub struct GasRegions {
     /// Regions that contain every facet between two of these cells, once from each
     /// side.
     pub facets: Vec<Region>,
+    /// How the mesh moves, if it does. The equations then need a conversion by
+    /// [`MovingDomains`](crate::MovingDomains).
+    pub motion: Option<MeshMotion>,
 }
 
 impl GasRegions {
@@ -205,6 +245,7 @@ impl GasRegions {
         GasRegions {
             cells: vec![Region::Volume],
             facets: vec![Region::InnerFacets],
+            motion: None,
         }
     }
 }
@@ -253,7 +294,8 @@ fn add_through_cells(
 /// [`add_compressible_boundary`] or [`add_no_slip_wall`].
 pub fn add_compressible_flow(problem: &mut Problem, place: &GasRegions, flow: Field, gas: &Gas) {
     check(problem, flow);
-    let inside = gas.inside(flow);
+    let motion = place.motion.as_ref();
+    let inside = gas.inside(flow, motion);
     add_through_cells(problem, &place.cells, (flow, gas), 0, &gas.flux(&inside));
     if problem.coordinates() == Coordinates::Axisymmetric {
         // The pressure on the sides of a ring sector pushes it outwards.
@@ -262,7 +304,7 @@ pub fn add_compressible_flow(problem: &mut Problem, place: &GasRegions, flow: Fi
             problem.add_term(region, flow.value_slot(1), &hoop / gas.unit(flow, 1));
         }
     }
-    let flux = gas.facet_flux(&inside, &gas.outside(flow));
+    let flux = gas.facet_flux(&inside, &gas.outside(flow, motion));
     add_through_facets(problem, &place.facets, (flow, gas), 0, &flux);
 }
 
@@ -273,7 +315,7 @@ pub fn add_compressible_flow(problem: &mut Problem, place: &GasRegions, flow: Fi
 /// much smaller than the slopes and change next to nothing. All quantities are conserved.
 pub fn add_shock_capturing(problem: &mut Problem, place: &GasRegions, flow: Field, gas: &Gas) {
     check(problem, flow);
-    let strength = gas.shock_strength(flow);
+    let strength = gas.shock_strength(flow, place.motion.as_ref());
     for &region in &place.facets {
         for i in 0..flow.components() {
             for axis in 0..problem.dimension() {
@@ -304,16 +346,20 @@ pub fn add_gas_weight(
 }
 
 /// Adds the change of the conserved quantities in time.
-pub fn add_compressible_storage(problem: &mut Problem, region: Region, flow: Field) {
-    for i in 0..flow.components() {
-        problem.add_term(region, flow.value_slot(i), flow.rate(i));
+pub fn add_compressible_storage(problem: &mut Problem, place: &GasRegions, flow: Field) {
+    for &region in &place.cells {
+        for i in 0..flow.components() {
+            let change = MeshMotion::change(place.motion.as_ref(), flow, i);
+            problem.add_term(region, flow.value_slot(i), change);
+        }
     }
 }
 
 /// Adds a boundary beyond which the gas has the given conserved quantities.
 ///
 /// Waves leave through it according to their direction, so it serves for
-/// inflow and outflow. `None` makes it a wall along which the gas slides.
+/// inflow and outflow. `None` makes it a wall along which the gas slides, and which moves
+/// with the mesh.
 ///
 /// Returns what leaves the gas: mass, momentum and energy per area.
 pub fn add_compressible_boundary(
@@ -321,27 +367,40 @@ pub fn add_compressible_boundary(
     region: Region,
     flow: Field,
     gas: &Gas,
+    motion: Option<&MeshMotion>,
     outside: Option<&[Expr]>,
 ) -> Vec<Expr> {
     check(problem, flow);
-    let inside = gas.inside(flow);
+    let inside = gas.inside(flow, motion);
     let outside = match outside {
         Some(conserved) => conserved.to_vec(),
         None => {
             // A mirror image of the flow, with the opposite velocity through the wall.
             let last = flow.components() - 1;
-            let normal = through(&inside.conserved[1..last]);
+            let normal = &inside.conserved[0] * through(&inside.relative);
             let mut mirrored = inside.conserved.clone();
             for (axis, momentum) in mirrored[1..last].iter_mut().enumerate() {
                 *momentum = &*momentum - 2.0 * &normal * Expr::normal(axis);
             }
+            if motion.is_some() {
+                // The energy of the movement is only the same as seen from the wall.
+                let kinetic = |conserved: &[Expr]| {
+                    let squares = conserved[1..last].iter().map(|m| m.pow(2.0));
+                    0.5 * sum(squares) / &conserved[0]
+                };
+                let change = kinetic(&mirrored) - kinetic(&inside.conserved);
+                mirrored[last] = &mirrored[last] + change;
+            }
             mirrored
         }
     };
-    let flux = gas.facet_flux(&inside, &gas.state(outside));
+    let flux = gas.facet_flux(&inside, &gas.state(outside, motion));
     add_through_facets(problem, &[region], (flow, gas), 0, &flux);
     flux
 }
+
+/// Strength of the penalty for jumps, large enough for linear elements in any dimension.
+const PENALTY: f64 = 20.0;
 
 /// Friction and heat conduction in a gas.
 struct Viscous {
@@ -443,9 +502,7 @@ impl Viscous {
 
     /// Penalty that ties two states with different velocity and temperature together.
     fn penalty(&self, inside: &ViscousState, outside: &ViscousState) -> Vec<Expr> {
-        // Large enough for linear elements in any dimension.
-        const STRENGTH: f64 = 20.0;
-        let factor = STRENGTH / cell_size();
+        let factor = PENALTY / cell_size();
         let pairs = inside.velocity.iter().zip(&outside.velocity);
         let mut result: Vec<Expr> = pairs
             .map(|(a, b)| &factor * &self.viscosity * (a - b))
@@ -464,7 +521,8 @@ impl Viscous {
 /// Adds friction and heat conduction, completing the Navier-Stokes equations.
 ///
 /// The flow must use linear discontinuous elements. Boundaries added with
-/// [`add_compressible_boundary`] are free of friction and thermally insulated.
+/// [`add_compressible_boundary`] are free of friction and thermally insulated. Walls along
+/// which the gas slides also need [`add_slip_friction`].
 pub fn add_viscous_flow(
     problem: &mut Problem,
     place: &GasRegions,
@@ -478,10 +536,10 @@ pub fn add_viscous_flow(
         viscosity: viscosity.clone(),
         conductivity: conductivity.clone(),
     };
-    let inside = ViscousState::new(problem, gas, &gas.inside(flow), &|i, j| {
+    let inside = ViscousState::new(problem, gas, &gas.inside(flow, None), &|i, j| {
         gas.unit(flow, i) * flow.derivative(i, j)
     });
-    let outside = ViscousState::new(problem, gas, &gas.outside(flow), &|i, j| {
+    let outside = ViscousState::new(problem, gas, &gas.outside(flow, None), &|i, j| {
         gas.unit(flow, i) * flow.neighbor_derivative(i, j)
     });
     let (near, far) = (viscous.flux(&inside), viscous.flux(&outside));
@@ -499,6 +557,47 @@ pub fn add_viscous_flow(
         .map(|((near, far), penalty)| 0.5 * (through(near) + through(far)) + penalty)
         .collect();
     add_through_facets(problem, &place.facets, (flow, gas), 1, &mean);
+}
+
+/// Adds what friction does at a wall along which the gas slides, besides
+/// [`add_compressible_boundary`].
+///
+/// A gas that is compressed or stretched along the wall also pushes at it by friction. No
+/// force acts along the wall, and no heat passes it. Planes of symmetry are such walls.
+///
+/// Returns the momentum that leaves the gas per area.
+pub fn add_slip_friction(
+    problem: &mut Problem,
+    region: Region,
+    (flow, gas): (Field, &Gas),
+    motion: Option<&MeshMotion>,
+    viscosity: &Expr,
+) -> Vec<Expr> {
+    check(problem, flow);
+    let viscous = Viscous {
+        viscosity: viscosity.clone(),
+        conductivity: 0.0.into(),
+    };
+    let state = gas.inside(flow, motion);
+    let inside = ViscousState::new(problem, gas, &state, &|i, j| {
+        gas.unit(flow, i) * flow.derivative(i, j)
+    });
+    let dimension = problem.dimension();
+    let fluxes = viscous.flux(&inside);
+    let pushes: Vec<Expr> = fluxes[..dimension].iter().map(|f| through(f)).collect();
+    // The same resistance against flow through the wall as at a wall with friction.
+    let resistance = 2.0 * PENALTY / cell_size() * viscosity * through(&state.relative);
+    let push = through(&pushes) + resistance;
+    let mut leaving: Vec<Expr> = (0..dimension)
+        .map(|axis| &push * Expr::normal(axis))
+        .collect();
+    if let Some(motion) = motion {
+        // It does work if the wall moves.
+        leaving.push(&push * through(&motion.velocity));
+    }
+    add_through_facets(problem, &[region], (flow, gas), 1, &leaving);
+    leaving.truncate(dimension);
+    leaving
 }
 
 /// Adds a wall to which the gas sticks, with a given velocity and temperature.
@@ -520,7 +619,7 @@ pub fn add_no_slip_wall(
         viscosity: viscosity.clone(),
         conductivity: conductivity.clone(),
     };
-    let state = gas.inside(flow);
+    let state = gas.inside(flow, None);
     let inside = ViscousState::new(problem, gas, &state, &|i, j| {
         gas.unit(flow, i) * flow.derivative(i, j)
     });
