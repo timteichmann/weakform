@@ -181,6 +181,8 @@ fn remove_projections(vector: &mut [f64], basis: &[Vec<f64>]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
     use crate::{Aggregate, Ilu0, TwoLevel, ZeroPivot};
 
     /// Upwinded convection-diffusion on a square grid: nonsymmetric and sparse.
@@ -251,7 +253,7 @@ mod tests {
         let ilu = Ilu0::new(&matrix).unwrap();
         let mut x = vec![0.0; n * n];
         let single = gmres(&matrix, &ilu, &b, &mut x, &GmresOptions::default());
-        let two_level = TwoLevel::new(&matrix, Box::new(ilu), aggregates);
+        let two_level = TwoLevel::new(Arc::new(matrix.clone()), Box::new(ilu), aggregates);
         x.fill(0.0);
         let double = gmres(&matrix, &two_level, &b, &mut x, &GmresOptions::default());
         assert!(single.converged && double.converged);

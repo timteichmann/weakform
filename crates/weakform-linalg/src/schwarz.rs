@@ -16,7 +16,7 @@ struct Part {
     /// All unknowns of the part. The first `owned` ones belong to no other part.
     unknowns: Vec<u32>,
     owned: usize,
-    factors: Box<dyn Preconditioner + Send + Sync>,
+    factors: Box<dyn Preconditioner>,
 }
 
 impl Schwarz {
@@ -26,7 +26,7 @@ impl Schwarz {
     /// Every unknown must be in exactly one of the parts, which are then extended
     /// by `overlap` layers of unknowns that are coupled to them.
     pub fn new(matrix: &CsrMatrix, parts: &[Vec<usize>], overlap: usize) -> Self {
-        let factorize = |part: &CsrMatrix| -> Result<Box<dyn Preconditioner + Send + Sync>, _> {
+        let factorize = |part: &CsrMatrix| -> Result<Box<dyn Preconditioner>, _> {
             Ok::<_, ZeroPivot>(Box::new(SparseLu::new(part)))
         };
         Self::with_factors(matrix, parts, overlap, factorize)
@@ -48,8 +48,7 @@ impl Schwarz {
         matrix: &CsrMatrix,
         parts: &[Vec<usize>],
         overlap: usize,
-        factorize: impl Fn(&CsrMatrix) -> Result<Box<dyn Preconditioner + Send + Sync>, ZeroPivot>
-        + Sync,
+        factorize: impl Fn(&CsrMatrix) -> Result<Box<dyn Preconditioner>, ZeroPivot> + Sync,
     ) -> Result<Self, ZeroPivot> {
         let count: usize = parts.iter().map(Vec::len).sum();
         assert_eq!(count, matrix.size(), "the parts must cover all unknowns");

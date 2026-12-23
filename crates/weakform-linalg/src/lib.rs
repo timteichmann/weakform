@@ -1,5 +1,6 @@
 //! Sparse matrices and linear solvers.
 
+mod block_ilu;
 mod csr;
 mod dense;
 mod direct;
@@ -11,6 +12,7 @@ mod symmetric;
 mod timing;
 mod two_level;
 
+pub use block_ilu::BlockIlu0;
 pub use csr::{CsrMatrix, RowBlock};
 pub use direct::{Analysis, SparseLu};
 pub use gmres::{GmresOptions, GmresOutcome, gmres};
@@ -22,7 +24,7 @@ pub use two_level::{Aggregate, TwoLevel};
 pub use weakform_kernels::{dot, thread_count};
 
 /// An approximate inverse of a matrix.
-pub trait Preconditioner {
+pub trait Preconditioner: Send + Sync {
     /// Replaces `x` by the approximate solution of `A y = x`.
     fn apply(&self, x: &mut [f64]);
 }

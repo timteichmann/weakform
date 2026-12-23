@@ -278,13 +278,12 @@ impl Problem {
                 fixed[self.dof_range(data)].fill(true);
             }
         }
-        let mut system = System::new(self)?;
-        let mut assemble = |factor: f64| {
-            system.matrix.set_zero();
-            let matrix = Some(&mut system.matrix);
+        let system = System::new(self)?;
+        let assemble = |factor: f64| {
+            let mut matrix = CsrMatrix::clone(&system.matrix);
             let factors = vec![factor; self.fields.len()];
-            self.assemble(&system.kernels, &state, &factors, matrix);
-            system.matrix.clone()
+            self.assemble(&system.kernels, &state, &factors, Some(&mut matrix));
+            matrix
         };
         let stiffness = assemble(0.0);
         // The rates enter linearly, so any factor will do. This one makes both

@@ -567,6 +567,9 @@ impl Factorization<'_> {
     /// Eliminates all fronts, several at a time if they do not depend on each other.
     fn process_all(&self) -> (Vec<Subtree>, Vec<Front>) {
         let symbolic = self.symbolic;
+        if symbolic.fronts.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
         let workspace = || Workspace {
             local: vec![0; self.matrix.size()],
             front: Vec::new(),

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use weakform_kernels::map;
+use weakform_kernels::{add_scaled, map, thread_count};
 
 use crate::{CsrMatrix, Preconditioner, SparseLu, dot, norm};
 
@@ -16,8 +17,8 @@ pub struct Aggregate {
 /// Most preconditioners remove local errors quickly but hardly affect
 /// smooth ones that span the whole domain. Those are nearly combinations of the
 /// modes of the aggregates, for which the system is solved directly.
-pub struct TwoLevel<'a> {
-    matrix: &'a CsrMatrix,
+pub struct TwoLevel {
+    matrix: Arc<CsrMatrix>,
     smoother: Box<dyn Preconditioner>,
     aggregates: Vec<Aggregate>,
     /// Index of the first mode of each aggregate.
@@ -25,10 +26,10 @@ pub struct TwoLevel<'a> {
     coarse: SparseLu,
 }
 
-impl<'a> TwoLevel<'a> {
+impl TwoLevel {
     /// Every unknown may be part of at most one aggregate.
     pub fn new(
-        matrix: &'a CsrMatrix,
+        matrix: Arc<CsrMatrix>,
         smoother: Box<dyn Preconditioner>,
         mut aggregates: Vec<Aggregate>,
     ) -> Self {
@@ -45,7 +46,7 @@ impl<'a> TwoLevel<'a> {
                 assert!(previous.is_none(), "unknown {dof} is in two aggregates");
             }
         }
-        let coarse = coarse_matrix(matrix, &aggregates, &offsets, &locations);
+        let coarse = coarse_matrix(&matrix, &aggregates, &offsets, &locations);
         TwoLevel {
             matrix,
             smoother,
@@ -56,39 +57,51 @@ impl<'a> TwoLevel<'a> {
     }
 }
 
-impl Preconditioner for TwoLevel<'_> {
+impl Preconditioner for TwoLevel {
     fn apply(&self, x: &mut [f64]) {
-        let mut coarse = Vec::new();
-        for aggregate in &self.aggregates {
-            for mode in &aggregate.modes {
-                coarse.push(
-                    aggregate
-                        .dofs
-                        .iter()
-                        .zip(mode)
-                        .map(|(&d, m)| x[d] * m)
-                        .sum(),
-                );
+        let source: &[f64] = x;
+        // Aggregates are small, so each task handles several of them.
+        let count = self.aggregates.len();
+        let tasks = (4 * thread_count()).min(count).max(1);
+        let size = count.div_ceil(tasks).max(1);
+        let range = |task: usize| task * size..((task + 1) * size).min(count);
+        let projections = map(count.div_ceil(size), |task| {
+            let mut coarse = Vec::new();
+            for aggregate in &self.aggregates[range(task)] {
+                coarse.extend(aggregate.modes.iter().map(|mode| {
+                    let entries = aggregate.dofs.iter().zip(mode);
+                    entries.map(|(&d, m)| source[d] * m).sum::<f64>()
+                }));
             }
-        }
+            coarse
+        });
+        let mut coarse = projections.concat();
         self.coarse.apply(&mut coarse);
-        let mut correction = vec![0.0; x.len()];
-        for (aggregate, &offset) in self.aggregates.iter().zip(&self.offsets) {
-            for (mode, coefficient) in aggregate.modes.iter().zip(&coarse[offset..]) {
-                for (&dof, m) in aggregate.dofs.iter().zip(mode) {
-                    correction[dof] += coefficient * m;
+        let corrections = map(count.div_ceil(size), |task| {
+            let mut corrections = Vec::new();
+            for index in range(task) {
+                let aggregate = &self.aggregates[index];
+                let start = corrections.len();
+                corrections.resize(start + aggregate.dofs.len(), 0.0);
+                let modes = aggregate.modes.iter().zip(&coarse[self.offsets[index]..]);
+                for (mode, coefficient) in modes {
+                    add_scaled(&mut corrections[start..], *coefficient, mode);
                 }
+            }
+            corrections
+        });
+        let mut correction = vec![0.0; x.len()];
+        for (task, corrections) in corrections.iter().enumerate() {
+            let dofs = self.aggregates[range(task)].iter().flat_map(|a| &a.dofs);
+            for (&dof, value) in dofs.zip(corrections) {
+                correction[dof] = *value;
             }
         }
         let mut product = vec![0.0; x.len()];
         self.matrix.multiply(&correction, &mut product);
-        for (x, p) in x.iter_mut().zip(&product) {
-            *x -= p;
-        }
+        add_scaled(x, -1.0, &product);
         self.smoother.apply(x);
-        for (x, c) in x.iter_mut().zip(&correction) {
-            *x += c;
-        }
+        add_scaled(x, 1.0, &correction);
     }
 }
 

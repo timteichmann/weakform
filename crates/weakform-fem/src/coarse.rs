@@ -127,6 +127,38 @@ impl Problem {
     }
 }
 
+impl Problem {
+    /// The unknowns of each cell, in compact parts with roughly `size` cells each. Only
+    /// for discontinuous fields.
+    pub(crate) fn compact_cells(&self, size: usize) -> Vec<Vec<Vec<usize>>> {
+        let count = self.mesh.cell_count();
+        let positions: Vec<Point> = (0..count)
+            .map(|cell| {
+                let vertices = self.mesh.cell_vertices(cell);
+                let scale = 1.0 / vertices.len() as f64;
+                std::array::from_fn(|axis| {
+                    let values = vertices.iter().map(|&v| self.mesh.vertices()[v][axis]);
+                    scale * values.sum::<f64>()
+                })
+            })
+            .collect();
+        let mut cells: Vec<usize> = (0..count).collect();
+        let mut parts = Vec::new();
+        bisect(&mut cells, &positions, count.div_ceil(size), &mut parts);
+        let unknowns = |&cell: &usize| {
+            let mut dofs = Vec::new();
+            for field in &self.fields {
+                self.cell_dofs(field, cell, &mut dofs);
+            }
+            dofs
+        };
+        parts
+            .iter()
+            .map(|part| part.iter().map(unknowns).collect())
+            .collect()
+    }
+}
+
 /// Splits nodes into `count` compact parts of similar size.
 fn bisect<'a>(
     nodes: &'a mut [usize],

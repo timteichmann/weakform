@@ -1,5 +1,7 @@
 //! Solutions that oscillate with a given frequency.
 
+use std::sync::Arc;
+
 use weakform_linalg::{CsrMatrix, GmresOptions, SparseLu, gmres, norm};
 use weakform_symbolic::{Expr, Symbol};
 
@@ -105,7 +107,10 @@ impl Problem {
     /// Sources, prescribed values and material properties are complex numbers,
     /// written with [`imaginary_unit`]. Time derivatives become factors `i ω`.
     pub fn solve_harmonic(&self, angular_frequency: f64) -> Result<Oscillation, Error> {
-        let mut system = System::new(self)?;
+        let System {
+            kernels, matrix, ..
+        } = System::new(self)?;
+        let mut pattern = Arc::unwrap_or_clone(matrix);
         let size = self.dof_count();
         let mut fixed = Vec::new();
         let mut prescribed = Vec::new();
@@ -119,15 +124,10 @@ impl Problem {
         }
         let prescribed = complex_parts(&prescribed)?;
         let mut assemble = |state: &State, factor: f64| {
-            system.matrix.set_zero();
-            let matrix = Some(&mut system.matrix);
-            let residual = self.assemble(
-                &system.kernels,
-                state,
-                &vec![factor; self.fields.len()],
-                matrix,
-            );
-            (system.matrix.values().to_vec(), residual.values)
+            pattern.set_zero();
+            let matrix = Some(&mut pattern);
+            let residual = self.assemble(&kernels, state, &vec![factor; self.fields.len()], matrix);
+            (pattern.values().to_vec(), residual.values)
         };
         let mut sample = |factor: f64| {
             let states = SAMPLES.map(|time| State {
@@ -142,8 +142,8 @@ impl Problem {
         // the difference to the matrices without them.
         let (stiffness, source) = sample(0.0)?;
         let (total, _) = sample(angular_frequency)?;
-        let mut real = system.matrix.clone();
-        let mut imaginary = system.matrix.clone();
+        let mut real = pattern.clone();
+        let mut imaginary = pattern.clone();
         for (index, value) in real.values_mut().iter_mut().enumerate() {
             *value = stiffness[0][index] - (total[1][index] - stiffness[1][index]);
         }
@@ -225,9 +225,9 @@ impl Problem {
         };
         // In a linear problem the matrices do not depend on the solution.
         let matrix_at = |state: &State| {
-            let mut matrix = system.matrix.clone();
+            let mut matrix = pattern.clone();
             matrix.set_zero();
-            self.assemble(&system.kernels, state, &self.no_rates(), Some(&mut matrix));
+            self.assemble(&kernels, state, &self.no_rates(), Some(&mut matrix));
             matrix.values().to_vec()
         };
         let reference = matrix_at(&self.zero_state());

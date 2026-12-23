@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use weakform_linalg::{
-    Analysis, CsrMatrix, GmresOptions, Phase, Preconditioner, Schwarz, SparseLu, TwoLevel, gmres,
-    norm, timed,
+    Analysis, BlockIlu0, CsrMatrix, GmresOptions, Phase, Preconditioner, Schwarz, SparseLu,
+    TwoLevel, gmres, norm, timed,
 };
 
 use crate::assembly::{Kernel, Residual};
@@ -17,6 +19,12 @@ const DIRECT_LIMIT: usize = 60_000;
 const PART_SIZE: usize = 5000;
 /// The same for parts with incomplete factorizations, which are cheaper.
 const INCOMPLETE_SIZE: usize = 20_000;
+/// Problems in time with discontinuous fields above this size are solved iteratively.
+const LOCAL_LIMIT: usize = 2000;
+/// Largest number of iterations for them, after which a direct solution is faster.
+const LOCAL_ITERATIONS: usize = 120;
+/// Number of cells of the parts for discontinuous fields.
+const CELLS_PER_PART: usize = 200;
 /// Smaller diagonal entries of gradients, relative to those of other functions on
 /// the same edge, are rounding errors.
 const ROUNDED_DIAGONAL: f64 = 1e-12;
@@ -25,6 +33,11 @@ const ROUNDED_DIAGONAL: f64 = 1e-12;
 const CANCELLED_DIAGONAL: f64 = 1e-6;
 /// Largest ratio of two steps with the same factors, above which new ones are faster.
 const SLOW_CONVERGENCE: f64 = 0.4;
+/// Accuracy of linear systems that are solved with an earlier Jacobian by iteration. The
+/// steps after it correct for the rest.
+const REUSED_TOLERANCE: f64 = 1e-3;
+/// The same for a new Jacobian.
+const ITERATIVE_TOLERANCE: f64 = 1e-4;
 /// Largest number of steps with the same factors.
 const LARGEST_REUSE: usize = 12;
 /// Largest relative change of the time step for which old factors may still be useful.
@@ -83,15 +96,33 @@ pub struct SolveReport {
 pub(crate) struct System {
     residual_kernels: Vec<Kernel>,
     pub kernels: Vec<Kernel>,
-    pub matrix: CsrMatrix,
+    pub matrix: Arc<CsrMatrix>,
     /// Factors of an earlier Jacobian, which may still be close to the current one.
     factors: Option<Factors>,
     analysis: Option<Analysis>,
+    /// Whether iterations for discontinuous fields took too long before.
+    needs_direct: bool,
+}
+
+/// Solves linear systems with an earlier Jacobian.
+enum Solver {
+    Direct(SparseLu),
+    /// Speeds up iterations with the matrix of the [`System`].
+    Iterative(Box<dyn Preconditioner>),
+}
+
+impl Solver {
+    fn preconditioner(&self) -> &dyn Preconditioner {
+        match self {
+            Solver::Direct(factors) => factors,
+            Solver::Iterative(preconditioner) => &**preconditioner,
+        }
+    }
 }
 
 /// A factorized Jacobian with everything that belongs to it.
 struct Factors {
-    lu: SparseLu,
+    solver: Solver,
     scale: Vec<f64>,
     /// Unknowns that are prescribed or have no equation.
     fixed: Vec<bool>,
@@ -109,8 +140,8 @@ impl Factors {
             .all(|(old, new)| (new - old).abs() <= SIMILAR_RATES * old.abs())
     }
 
-    /// The scaled step for a residual.
-    fn step(&self, residual: &Residual) -> Vec<f64> {
+    /// The scaled step for a residual, or `None` if iterations do not find it.
+    fn step(&self, matrix: &CsrMatrix, residual: &Residual) -> Option<Vec<f64>> {
         let mut step: Vec<f64> = (0..self.scale.len())
             .map(|i| {
                 if self.fixed[i] {
@@ -120,8 +151,23 @@ impl Factors {
                 }
             })
             .collect();
-        timed(Phase::Solution, || self.lu.apply(&mut step));
-        step
+        timed(Phase::Solution, || match &self.solver {
+            Solver::Direct(factors) => {
+                factors.apply(&mut step);
+                Some(step)
+            }
+            Solver::Iterative(preconditioner) => {
+                let rhs = step;
+                let mut step = vec![0.0; rhs.len()];
+                let options = GmresOptions {
+                    tolerance: REUSED_TOLERANCE,
+                    max_iterations: 200,
+                    ..GmresOptions::default()
+                };
+                let outcome = gmres(matrix, &**preconditioner, &rhs, &mut step, &options);
+                outcome.converged.then_some(step)
+            }
+        })
     }
 }
 
@@ -156,10 +202,11 @@ impl System {
         let kernels = problem.compile_kernels(true)?;
         Ok(System {
             residual_kernels: problem.compile_kernels(false)?,
-            matrix: problem.create_matrix(&kernels),
+            matrix: Arc::new(problem.create_matrix(&kernels)),
             kernels,
             factors: None,
             analysis: None,
+            needs_direct: false,
         })
     }
 }
@@ -249,15 +296,27 @@ impl Problem {
         let mut residual = self.residual(system, state, &rates.factors, &fixed);
         // Relative size of the last step if its linear system was solved accurately.
         let mut last_step = f64::INFINITY;
+        // Changes in time are mostly local, so few iterations are needed for them.
+        let changes_locally = self.is_discontinuous()
+            && rates.factors.iter().any(|&factor| factor != 0.0)
+            && self.dof_count() > LOCAL_LIMIT;
+        let is_automatic = options.linear_solver == LinearSolver::Automatic;
         let mut is_direct = match options.linear_solver {
             LinearSolver::Direct => true,
             LinearSolver::Iterative => false,
+            LinearSolver::Automatic if changes_locally => system.needs_direct,
             LinearSolver::Automatic => {
+                // Without rates, changes spread over all cells, which takes many
+                // iterations for discontinuous fields.
+                let direct_limit = match self.is_discontinuous() {
+                    true => 2 * DIRECT_LIMIT,
+                    false => DIRECT_LIMIT,
+                };
                 // Fields on edges lead to sparse factors but slow iterations. Distant
                 // sources couple too much for incomplete factors.
                 self.dimension() < 3
                     || !self.distant.is_empty()
-                    || system.matrix.size() < DIRECT_LIMIT
+                    || system.matrix.size() < direct_limit
                     || self.fields.iter().any(|f| f.element.is_edge())
             }
         };
@@ -280,7 +339,8 @@ impl Problem {
                 });
             }
 
-            let matrix = &mut system.matrix;
+            // Usually no copy is needed, as nothing else refers to the matrix any more.
+            let matrix = Arc::make_mut(&mut system.matrix);
             matrix.set_zero();
             let mut inactive = Vec::new();
             timed(Phase::Assembly, || {
@@ -335,30 +395,36 @@ impl Problem {
             let position = old.iter().zip(&scale).map(|(x, s)| (x / s).powi(2));
             let position = position.sum::<f64>().sqrt();
             let mut damping = 1.0;
-            let factors = is_direct.then(|| {
+            let solver = if is_direct {
                 let analysis = timed(Phase::Analysis, || {
                     Analysis::new(matrix, system.analysis.as_ref())
                 });
                 let analysis = system.analysis.insert(analysis);
-                timed(Phase::Factorization, || {
+                Solver::Direct(timed(Phase::Factorization, || {
                     SparseLu::with_analysis(matrix, analysis)
-                })
-            });
-            let divided;
-            let preconditioner: &dyn Preconditioner = match &factors {
-                Some(factors) => factors,
-                None => {
-                    divided = timed(Phase::Factorization, || {
-                        self.divided_solver(matrix, &fixed, &scale)
-                    });
-                    &*divided
-                }
+                }))
+            } else {
+                Solver::Iterative(timed(Phase::Factorization, || {
+                    self.divided_solver(matrix, &fixed, &scale)
+                }))
             };
+            let preconditioner = solver.preconditioner();
             // Iterations also correct for rounding errors of the direct solver.
             let linear = if is_direct {
                 GmresOptions {
                     max_iterations: 60,
                     restart: 30,
+                    ..options.linear
+                }
+            } else if options.reuse {
+                // Further steps with the same Jacobian take care of the rest.
+                GmresOptions {
+                    tolerance: options.linear.tolerance.max(ITERATIVE_TOLERANCE),
+                    max_iterations: if changes_locally && is_automatic {
+                        LOCAL_ITERATIONS
+                    } else {
+                        options.linear.max_iterations
+                    },
                     ..options.linear
                 }
             } else {
@@ -368,7 +434,9 @@ impl Problem {
                 gmres(matrix, preconditioner, &rhs, &mut step, &linear)
             });
             linear_iterations += outcome.iterations;
-            if outcome.relative_residual.is_nan() || outcome.relative_residual > 1e-2 {
+            let is_slow = changes_locally && is_automatic && !is_direct && !outcome.converged;
+            system.needs_direct |= is_slow;
+            if is_slow || outcome.relative_residual.is_nan() || outcome.relative_residual > 1e-2 {
                 if is_direct || options.linear_solver == LinearSolver::Iterative {
                     return Err(Error::Singular);
                 }
@@ -411,17 +479,19 @@ impl Problem {
                 }
             }
             gap = gap_to_target(state, &fixed);
-            if let Some(lu) = factors.filter(|_| options.reuse)
-                && gap.iter().all(|&gap| gap == 0.0)
-            {
+            if options.reuse && gap.iter().all(|&gap| gap == 0.0) {
+                let last = match solver {
+                    Solver::Direct(_) => current,
+                    Solver::Iterative(_) => norm(&step),
+                };
                 system.factors = Some(Factors {
-                    lu,
+                    solver,
                     scale,
                     fixed: fixed.clone(),
                     cancelling: cancelling.clone(),
                     rates: rates.factors.clone(),
                 });
-                match self.reuse_factors(system, state, rates, options, Some(current))? {
+                match self.reuse_factors(system, state, rates, options, Some(last))? {
                     Reuse::Converged(report) => {
                         return Ok(SolveReport {
                             newton_iterations: iteration + 1,
@@ -463,7 +533,9 @@ impl Problem {
                     residual: size,
                 }));
             }
-            let step = factors.step(&residual);
+            let Some(step) = factors.step(&system.matrix, &residual) else {
+                return Ok(Reuse::Slow);
+            };
             let current = norm(&step);
             let is_worse = !current.is_finite() || last.is_some_and(|last| current >= last);
             if is_worse && iteration > 0 {
@@ -483,13 +555,28 @@ impl Problem {
         unreachable!("the iteration only ends by returning")
     }
 
+    /// Whether all unknowns belong to single cells.
+    fn is_discontinuous(&self) -> bool {
+        let is_discontinuous =
+            |element| matches!(element, Element::Constant | Element::DiscontinuousLinear);
+        self.fields.iter().all(|field| {
+            is_discontinuous(field.element) && field.united.is_empty() && field.copies.is_empty()
+        })
+    }
+
     /// Combines exact solutions on small parts with one for smooth changes.
-    fn divided_solver<'a>(
+    fn divided_solver(
         &self,
-        matrix: &'a CsrMatrix,
+        matrix: &Arc<CsrMatrix>,
         fixed: &[bool],
         scale: &[f64],
-    ) -> Box<dyn Preconditioner + 'a> {
+    ) -> Box<dyn Preconditioner> {
+        if self.is_discontinuous() {
+            let parts = self.compact_cells(CELLS_PER_PART);
+            if let Ok(factors) = BlockIlu0::new(matrix, &parts) {
+                return Box::new(factors);
+            }
+        }
         // Often sufficient, and it needs the least memory.
         let is_simple = self
             .fields
@@ -505,7 +592,7 @@ impl Problem {
             None => Box::new(Schwarz::new(matrix, &self.compact_parts(PART_SIZE), 1)),
         };
         Box::new(TwoLevel::new(
-            matrix,
+            matrix.clone(),
             smoother,
             self.aggregates(fixed, scale),
         ))
