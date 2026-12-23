@@ -412,6 +412,48 @@ fn natural_frequencies_and_sweeps() {
     assert!(frequencies[2] < 0.0, "{frequencies:?}");
 }
 
+#[test]
+fn fluid_compresses_a_spring() {
+    // The pressure at the inlet acts on a block through the fluid, which follows.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 2, 0.5
+        [mesh]
+        divisions = 16, 4
+        [domains]
+        water = 0, 0, 1, 0.5
+        spring = 1, 0, 2, 0.5
+        [material.water]
+        domains = water
+        density = 1000
+        viscosity = 0.1
+        [material.spring]
+        domains = spring
+        youngs_modulus = 1e4
+        poisson_ratio = 0
+        [flow]
+        domains = water
+        deforms
+        [flow.x_min]
+        pressure = 1000
+        [flow.sides]
+        boundaries = y_min, y_max
+        velocity = free, 0
+        mesh_displacement = free, 0
+        [solid]
+        domains = spring
+        [solid.x_max]
+        fixed
+        [results]
+        contact = at(1.0001, 0.2): ux
+        pressure = average(water): p
+        ",
+    );
+    check(&results, "contact", 0.1, 1e-3);
+    check(&results, "pressure", 1000.0, 1e-6);
+}
+
 /// Checks that a mistake is reported in the right line.
 #[test]
 fn mistakes_are_located() {

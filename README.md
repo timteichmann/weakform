@@ -16,7 +16,7 @@ Early development. Implemented so far:
   - Large deformations of rubber-like solids, natural frequencies and buckling
   - Electrostatics, electric currents and Joule heating
   - Magnetic fields, eddy currents and electromagnetic waves
-  - Incompressible flow, also carrying heat
+  - Incompressible flow, also carrying heat and moving solids
   - Compressible flow with shocks and friction (not coupled to others yet)
 - Import of STEP files with solids and assemblies, including spline surfaces
 - Sketches of planar geometry with several domains

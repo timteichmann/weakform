@@ -20,6 +20,8 @@ struct Active<'a> {
 struct Flow<'a> {
     velocity: Active<'a>,
     pressure: Field,
+    /// Movement of the mesh if the region of the fluid changes its shape.
+    mesh: Option<MovingMesh>,
 }
 
 struct Electric<'a> {
@@ -82,6 +84,10 @@ pub(crate) fn add_physics(
         return Err(ModelError::general(message));
     }
 
+    if let Some(flow) = &flow {
+        check_flow(setup, flow, solid.as_ref(), heat.as_ref(), study)?;
+    }
+
     let mut initial = Vec::new();
     // Physics whose results others depend on come first.
     if let Some(electric) = &electric {
@@ -104,9 +110,132 @@ pub(crate) fn add_physics(
         add_solid(setup, solid, heat.as_ref(), study, &mut initial)?;
     }
     if let Some(flow) = &flow {
-        add_flow(setup, flow, is_transient, &mut initial)?;
+        add_flow(setup, flow, solid.as_ref(), is_transient, &mut initial)?;
     }
     Ok(initial)
+}
+
+/// Rejects combinations of flow with other physics that are not possible.
+fn check_flow(
+    setup: &Setup<'_>,
+    flow: &Flow<'_>,
+    solid: Option<&Active<'_>>,
+    heat: Option<&Active<'_>>,
+    study: StudyKind,
+) -> Result<(), ModelError> {
+    let section = flow.velocity.section;
+    let shared = |other: &Active<'_>| {
+        let mut domains = flow.velocity.domains.iter();
+        let shared = domains.find(|domain| other.domains.contains(domain))?;
+        Some(setup.problem.mesh().domain_names()[shared.0].clone())
+    };
+    if let Some(domain) = solid.and_then(shared) {
+        let message = format!("[flow] and [solid] are both active in \"{domain}\"");
+        return Err(ModelError::new(section.line, message));
+    }
+    if study.has_modes {
+        let message = "natural frequencies are not available together with [flow]";
+        return Err(ModelError::new(section.line, message));
+    }
+    if let Some(entry) = section.get("deforms") {
+        if solid.is_none() {
+            return Err(entry.error("needs a section [solid] that moves the fluid"));
+        }
+        if let Some(domain) = heat.and_then(shared) {
+            let message =
+                format!("[heat] in the moving fluid \"{domain}\" is not available so far");
+            return Err(entry.error(message));
+        }
+    }
+    Ok(())
+}
+
+/// Boundaries at which a fluid touches a solid, with the domain of the fluid.
+fn flow_contacts(
+    setup: &Setup<'_>,
+    flow: &Active<'_>,
+    solid: &Active<'_>,
+) -> Result<Vec<(BoundaryId, DomainId)>, ModelError> {
+    let mesh = setup.problem.mesh();
+    let mut contacts: Vec<(BoundaryId, DomainId)> = Vec::new();
+    let mut others = Vec::new();
+    for facet in mesh.boundary_facets() {
+        let sides: Vec<DomainId> = mesh
+            .facet_sides(facet)
+            .map(|(cell, _)| mesh.cell_domain(cell))
+            .collect();
+        let fluid = sides.iter().find(|side| flow.domains.contains(side));
+        let Some(&fluid) = fluid else {
+            continue;
+        };
+        let pair = (facet.boundary, fluid);
+        if sides.iter().any(|side| solid.domains.contains(side)) {
+            if !contacts.contains(&pair) {
+                contacts.push(pair);
+            }
+        } else if !others.contains(&facet.boundary) {
+            others.push(facet.boundary);
+        }
+    }
+    if let Some((boundary, _)) = contacts.iter().find(|(id, _)| others.contains(id)) {
+        let name = &mesh.boundary_names()[boundary.0];
+        let message = format!(
+            "\"{name}\" is only partly a contact between the fluid and the solid; \
+             use different names for these parts"
+        );
+        return Err(ModelError::new(flow.section.line, message));
+    }
+    Ok(contacts)
+}
+
+/// Fixes the mesh of a moving fluid at boundaries that no solid moves.
+fn constrain_mesh(
+    setup: &mut Setup<'_>,
+    flow: &Active<'_>,
+    mesh: &MovingMesh,
+    contacts: &[(BoundaryId, DomainId)],
+) -> Result<(), ModelError> {
+    let dimension = setup.problem.dimension();
+    let fixed = vec![Some(Expr::constant(0.0)); dimension];
+    let mut outer: Vec<(BoundaryId, Vec<Option<Expr>>)> = Vec::new();
+    let geometry = setup.problem.mesh();
+    for facet in geometry.boundary_facets() {
+        let mut sides = geometry
+            .facet_sides(facet)
+            .map(|(cell, _)| flow.domains.contains(&geometry.cell_domain(cell)));
+        let (first, second) = (sides.next(), sides.next());
+        let is_edge = first != second && (first == Some(true) || second == Some(true));
+        let is_contact = contacts.iter().any(|&(id, _)| id == facet.boundary);
+        if is_edge && !is_contact && outer.iter().all(|(id, _)| *id != facet.boundary) {
+            outer.push((facet.boundary, fixed.clone()));
+        }
+    }
+    for (id, values) in &mut outer {
+        if setup.axis.contains(id) {
+            values[1..].fill(None);
+        }
+    }
+    for (section, target) in conditions(setup, "flow")? {
+        let Some(entry) = section.get("mesh_displacement") else {
+            continue;
+        };
+        for id in boundaries(entry, &target)? {
+            let Some((_, values)) = outer.iter_mut().find(|(other, _)| other == id) else {
+                return Err(entry.error("is only possible at the edge of the fluid"));
+            };
+            *values = components(entry, &setup.given, dimension)?;
+        }
+    }
+    for (id, values) in outer {
+        for (component, value) in values.into_iter().enumerate() {
+            if let Some(value) = value {
+                setup
+                    .problem
+                    .constrain(mesh.displacement, component, id, value);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Creates the field of a physics if the model has a section for it.
@@ -755,12 +884,26 @@ fn create_flow<'a>(setup: &mut Setup<'a>) -> Result<Option<Flow<'a>>, ModelError
     setup.define_unknown("p", pressure, 0)?;
     let components: Vec<Expr> = (0..dimension).map(|i| velocity.field.value(i)).collect();
     setup.define("speed", magnitude(&components))?;
-    Ok(Some(Flow { velocity, pressure }))
+    let mesh = match section.get("deforms") {
+        None => None,
+        Some(entry) => {
+            entry.switch()?;
+            let name = "mesh_displacement";
+            let field = create_field(setup, section, name, dimension, Element::Quadratic)?.field;
+            Some(MovingMesh::new(&setup.problem, field))
+        }
+    };
+    Ok(Some(Flow {
+        velocity,
+        pressure,
+        mesh,
+    }))
 }
 
 fn add_flow(
     setup: &mut Setup<'_>,
     flow: &Flow<'_>,
+    solid: Option<&Active<'_>>,
     is_transient: bool,
     initial: &mut Vec<Initial>,
 ) -> Result<(), ModelError> {
@@ -771,6 +914,13 @@ fn add_flow(
         let region = Region::Domain(domain);
         let density = setup.property(domain, "density")?;
         let viscosity = setup.property(domain, "viscosity")?;
+        if let Some(mesh) = &flow.mesh {
+            let (velocity, pressure) = (active.field, flow.pressure);
+            let problem = &mut setup.problem;
+            mesh.add_smoothing(problem, region);
+            mesh.add_flow(problem, region, velocity, pressure, &density, &viscosity);
+            continue;
+        }
         add_incompressible_flow(
             &mut setup.problem,
             region,
@@ -784,8 +934,33 @@ fn add_flow(
         }
     }
     read_initial(setup, active, initial)?;
+    let contacts = match solid {
+        Some(solid) => flow_contacts(setup, active, solid)?,
+        None => Vec::new(),
+    };
+    if let Some(solid) = solid {
+        for &(boundary, domain) in &contacts {
+            let viscosity = setup.property(domain, "viscosity")?;
+            add_flow_contact(
+                &mut setup.problem,
+                Region::Side(boundary, domain),
+                (active.field, flow.pressure, &viscosity),
+                solid.field,
+                flow.mesh.as_ref(),
+            );
+        }
+    }
+    if let Some(mesh) = &flow.mesh {
+        constrain_mesh(setup, active, mesh, &contacts)?;
+    }
+    let deformation = flow.mesh.as_ref().map(|mesh| &mesh.deformation);
     if let Some(entry) = active.section.get("force") {
-        let force = entry.formulas(&setup.names, dimension)?;
+        let mut force = entry.formulas(&setup.names, dimension)?;
+        if let Some(deformation) = deformation {
+            force
+                .iter_mut()
+                .for_each(|f| *f = &*f * &deformation.volume);
+        }
         let regions: Vec<Region> = active.domains.iter().map(|&d| Region::Domain(d)).collect();
         add_force_everywhere(setup, active, &regions, &force);
     }
@@ -797,7 +972,17 @@ fn add_flow(
             .constrain_point(flow.pressure, 0, position, 0.0);
     }
     for (section, target) in conditions(setup, "flow")? {
-        let mut any = false;
+        let mut any = section.get("mesh_displacement").is_some();
+        if any && flow.mesh.is_none() {
+            let message = "\"mesh_displacement\" needs an entry \"deforms\" in [flow]";
+            return Err(ModelError::new(section.line, message));
+        }
+        if let Target::Boundaries(ids) = &target
+            && contacts.iter().any(|(contact, _)| ids.contains(contact))
+        {
+            let message = "the fluid touches a solid here, to which it sticks without a condition";
+            return Err(ModelError::new(section.line, message));
+        }
         let mut values = None;
         if let Some(entry) = section.get("wall") {
             entry.switch()?;
@@ -813,7 +998,7 @@ fn add_flow(
             any = true;
             prescribe(setup, active, section, boundaries(entry, &target)?, &values)?;
         }
-        any |= read_forces(setup, active, section, &target, None)?;
+        any |= read_forces(setup, active, section, &target, deformation)?;
         if !any {
             let known = "wall, velocity, pressure and force";
             return Err(no_condition(section, known));

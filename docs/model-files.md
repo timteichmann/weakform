@@ -208,6 +208,12 @@ and `viscosity`.
 Boundaries without a condition are open. If the velocity is prescribed
 everywhere, `zero_pressure_at = x, y` in `[flow]` fixes the pressure.
 
+Where the fluid touches a domain with `[solid]`, it sticks to the solid and both
+act on each other, without any condition. With the switch `deforms` in `[flow]`,
+the region of the fluid also follows the solid. Its other boundaries keep their
+place, unless `mesh_displacement = free, 0` lets the mesh slide along them, as at
+a wall next to a piston. The mesh cannot follow a solid that closes a gap.
+
 ### Compressible flow
 
 `[gas]` needs `heat_capacity_ratio`, `gas_constant` and `initial`, which lists
