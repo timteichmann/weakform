@@ -2830,6 +2830,52 @@ fn glass_reflects_a_part_of_a_pulse() {
 }
 
 #[test]
+fn layers_absorb_pulses_of_all_directions() {
+    // A short current near one corner, with planes of symmetry on two sides and layers on
+    // the others. Its mean is zero, so it leaves no charges behind.
+    let energy = |geometry: &str, waves: &str, end: f64| {
+        let results = solve(&format!(
+            "
+            [geometry]
+            {geometry}
+            [material.air]
+            [functions]
+            pulse(x, y, t) = exp(-(x^2 + y^2)/0.15^2 - ((t - 2.5e-9)/1.2e-9)^2)*sin(2e9*(t - 2.5e-9))
+            [waves]
+            typical_size = 1
+            {waves}
+            [waves.rest]
+            absorbing
+            [study]
+            end = {end}
+            tolerance = 1e-3
+            [results]
+            energy = integral(air): wave_energy
+            "
+        ));
+        results[0].1
+    };
+    let line = "interval = 0, 0.9\n[domains]\nair = 0, 0.6\n[mesh]\n\
+                divisions = 12";
+    let square = "rectangle = 0, 0, 0.9, 0.9\n[domains]\nair = 0, 0, 0.6, 0.6\n\
+                  [mesh]\ndivisions = 9, 9";
+    let turned = square.replace("[domains]", "axisymmetric\n[domains]");
+    let across = "[waves.air]\ncurrent_density = pulse(x, y, t)";
+    let along = "polarization = in_plane\n[waves.air]\ncurrent_density = 0, pulse(x, y, t)";
+    let on_a_line = "[waves.air]\ncurrent_density = pulse(x, 0, t)";
+    for (geometry, waves, limit) in [
+        (line, on_a_line, 1e-6),
+        (square, across, 1e-3),
+        (square, along, 1e-3),
+        (&turned, &across.replace("(x, y", "(r - 0.3, z"), 1e-3),
+        (&turned, &along.replace("(x, y", "(r, z"), 1e-3),
+    ] {
+        let left = energy(geometry, waves, 1.6e-8) / energy(geometry, waves, 3.5e-9);
+        assert!(left < limit, "{geometry}: {left}");
+    }
+}
+
+#[test]
 fn pulses_cross_a_plane_at_an_angle() {
     let wave = "g(t - (0.8*x + 0.6*y)/299792458)";
     let results = solve(&format!(

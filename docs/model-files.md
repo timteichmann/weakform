@@ -594,7 +594,8 @@ Materials may have a `relative_permittivity`, a `relative_permeability`, a
 Other boundaries reflect like planes of symmetry with the electric field along them.
 
 An `absorbing` layer surrounds the box that contains all other domains. Half a
-wavelength of thickness and five cells across are sufficient.
+wavelength of thickness and five cells across are sufficient. Where it consists of several
+materials, continue those of the inside.
 
 In a waveguide the impedance differs from that of the material. If the electric
 field is perpendicular to the waveguide, it is `377/sqrt(1 - (fc/f)^2)` in air,
@@ -603,8 +604,8 @@ where `fc` is the cut-off frequency.
 In a study with an `end` and without a `frequency`, the waves have any shape in time,
 such as the pulses of a radar. `incoming`, `electric_field` and `current_density` are
 then formulas with `t`. All names have their values at the moment, and `wave_energy` is
-the energy per volume. `absorbing`, `metal`, `phase` and `loss_tangent` belong to a single
-frequency and are not available. Materials must not change with time. An `initial`
+the energy per volume. `metal`, `phase` and `loss_tangent` belong to a single frequency
+and are not available, and `absorbing` layers must not conduct a current. Materials must not change with time. An `initial`
 electric field is possible if it has one component. Steps in time dampen the waves
 slightly, which a smaller `tolerance` of the study reduces.
 

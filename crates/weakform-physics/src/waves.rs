@@ -196,6 +196,24 @@ pub struct Pulse {
     pub potential: Field,
 }
 
+/// Fields of absorbing layers that remember the past, see [`Pulse::add_absorption`].
+#[derive(Clone, Debug)]
+pub struct Memory {
+    /// With a component for each one of the magnetic field, on discontinuous elements.
+    pub magnetic: Vec<Field>,
+    /// Like the electric field.
+    pub electric: Option<Field>,
+}
+
+/// The number of axes along which absorbing layers stretch lengths, including the
+/// angle around an axis.
+fn stretched_axes(problem: &Problem) -> usize {
+    match problem.coordinates() {
+        Coordinates::Cartesian => problem.dimension(),
+        Coordinates::Axisymmetric => 3,
+    }
+}
+
 impl Pulse {
     fn components(&self) -> Vec<Expr> {
         let components = 0..self.field.components();
@@ -224,6 +242,78 @@ impl Pulse {
             // In the units of the other equation.
             problem.add_term(region, self.potential.value_slot(i), permittivity * rate);
         }
+    }
+
+    /// Adds Maxwell's equations in a layer that absorbs waves without a reflection.
+    ///
+    /// Lengths along each axis are stretched by `1 + rate / (i ω)`, where the rates per
+    /// time grow smoothly from zero. All fields start from zero there.
+    pub fn add_absorption(
+        &self,
+        problem: &mut Problem,
+        region: Region,
+        permeability: &Expr,
+        permittivity: &Expr,
+        rates: &[Expr; 3],
+        memory: &Memory,
+    ) {
+        let count = self.field.components();
+        let stretched = stretched_axes(problem);
+        let others = |i: usize| [(i + 1) % 3, (i + 2) % 3];
+        // Each division by a stretch is a difference that follows with a delay.
+        let mut strengths = self.magnetic_field(problem, permeability);
+        let axes = curl_axes(problem.dimension(), count);
+        for (row, (strength, &axis)) in strengths.iter_mut().zip(axes).enumerate() {
+            let mut numerator = rates[axis].clone();
+            let divisors = others(axis).into_iter().filter(|&j| j < stretched);
+            for (field, j) in memory.magnetic.iter().zip(divisors) {
+                let unit = SPEED_OF_LIGHT * permeability;
+                let value = &unit * &*strength;
+                let change = field.rate(row) + &rates[j] * field.value(row);
+                let change = change - (&rates[j] - &numerator) * value;
+                problem.add_term(region, field.value_slot(row), permittivity * change);
+                *strength = &*strength - field.value(row) / unit;
+                numerator = 0.0.into();
+            }
+        }
+        for (combination, strength) in curl(problem, self.field).iter().zip(&strengths) {
+            for (test, factor) in combination {
+                problem.add_term(region, *test, -(factor * strength));
+            }
+        }
+        for (i, &axis) in electric_axes(problem.dimension(), count).iter().enumerate() {
+            let [j, k] = others(axis);
+            let [own, first, second] = [axis, j, k].map(|axis| &rates[axis]);
+            let value = self.field.value(i);
+            // The integral of the field, which fades with the rate of its own axis.
+            let past = match memory.electric {
+                Some(field) => {
+                    let change = field.rate(i) + own * field.value(i) - (second - own) * &value;
+                    problem.add_term(region, field.value_slot(i), permittivity * change);
+                    field.value(i)
+                }
+                None => -(second / SPEED_OF_LIGHT) * self.potential.value(i),
+            };
+            let current = self.field.rate(i) + (first + second - own) * &value;
+            let current = current + (first - own) * past;
+            problem.add_term(region, self.field.value_slot(i), permittivity * current);
+            let rate = self.potential.rate(i) + SPEED_OF_LIGHT * value;
+            problem.add_term(region, self.potential.value_slot(i), permittivity * rate);
+        }
+    }
+
+    /// How many fields [`Memory::magnetic`] needs, and whether [`Memory::electric`] is
+    /// necessary.
+    pub fn memory(&self, problem: &Problem) -> (usize, bool) {
+        let stretched = stretched_axes(problem);
+        let count = self.field.components();
+        let axes = curl_axes(problem.dimension(), count).iter();
+        let divisors = axes.map(|axis| (0..stretched).filter(|j| j != axis).count());
+        let mut electric = electric_axes(problem.dimension(), count).iter();
+        (
+            divisors.max().unwrap_or(0),
+            electric.any(|&axis| axis < stretched),
+        )
     }
 
     /// Adds a current density in a volume, or a current per width on a surface.

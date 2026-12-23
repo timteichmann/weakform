@@ -1,8 +1,8 @@
 //! The section `[waves]` without a frequency: electromagnetic waves in time.
 
-use weakform_fem::Region;
+use weakform_fem::{Element, Region};
 use weakform_mesh::DomainId;
-use weakform_physics::Pulse;
+use weakform_physics::{Memory, Pulse};
 use weakform_symbolic::Expr;
 
 use crate::ModelError;
@@ -13,11 +13,14 @@ use crate::physics::{
     read_initial, touches,
 };
 use crate::setup::{Setup, Target, magnitude};
-use crate::waves::{Material, Shape, read_direction, read_shape};
+use crate::waves::{Material, Shape, absorption_rates, find_layers, read_direction, read_shape};
 
 pub(crate) struct Pulses<'a> {
     electric: Active<'a>,
     potential: Active<'a>,
+    /// Domains that absorb waves and the fields for them.
+    layers: Vec<(DomainId, &'a Entry)>,
+    memory: Memory,
     /// Names of the axes of the magnetic field.
     magnetic_axes: Vec<&'static str>,
 }
@@ -51,6 +54,40 @@ pub(crate) fn create_pulses<'a>(
     let electric = create_field(setup, section, "electric_field", count, element)?;
     let potential = create_field(setup, section, "vector_potential", count, element)?;
     let field = electric.field;
+    let layers = find_layers(setup, &electric.domains)?;
+    let mut memory = Memory {
+        magnetic: Vec::new(),
+        electric: None,
+    };
+    if !layers.is_empty() {
+        let pulse = Pulse {
+            field,
+            potential: potential.field,
+        };
+        let (magnetic, has_electric) = pulse.memory(&setup.problem);
+        // The curl has one order less than the field.
+        let curl = match element {
+            Element::Linear | Element::Edge => Element::Constant,
+            _ => Element::DiscontinuousLinear,
+        };
+        let domains: Vec<DomainId> = layers.iter().map(|(domain, _)| *domain).collect();
+        let rows = magnetic_axes.len();
+        let names = ["first_memory", "second_memory"];
+        for name in names.into_iter().take(magnetic) {
+            let field = setup.problem.add_field(name, rows, curl);
+            memory.magnetic.push(field);
+        }
+        if has_electric {
+            memory.electric = Some(setup.problem.add_field("third_memory", count, element));
+        }
+        for &field in memory.magnetic.iter().chain(&memory.electric) {
+            setup.problem.restrict(field, &domains);
+            if let Some(entry) = section.get("typical_size") {
+                let size = entry.positive(&setup.given)?;
+                setup.problem.set_typical_size(field, size);
+            }
+        }
+    }
     if let Some(entry) = section.get("typical_size") {
         // The potential changes by the electric field along the way of the wave, and
         // waves are longer than cells.
@@ -74,6 +111,8 @@ pub(crate) fn create_pulses<'a>(
     Ok(Some(Pulses {
         electric,
         potential,
+        layers,
+        memory,
         magnetic_axes,
     }))
 }
@@ -98,22 +137,40 @@ pub(crate) fn add_pulses(
                            time by an \"electrical_conductivity\"";
             return Err(ModelError::new(section.line, message));
         }
+        let layer = pulses.layers.iter().find(|(id, _)| *id == domain);
+        if let Some((_, entry)) = layer
+            && material.loses_energy()
+        {
+            let message = "is only possible without an \"electrical_conductivity\" in a study in \
+                           time";
+            return Err(entry.error(message));
+        }
+        materials.push((domain, material));
+    }
+    let rates = absorption_rates(setup, &pulses.layers, &materials);
+    for (domain, material) in &materials {
+        let domain = *domain;
         let Material {
             permeability,
             permittivity,
             conductivity,
             ..
-        } = &material;
+        } = material;
         let problem = &mut setup.problem;
         let region = Region::Domain(domain);
-        pulse.add_propagation(problem, region, permeability, permittivity, conductivity);
         strengths.push((domain, pulse.magnetic_field(problem, permeability)));
+        if let Some((_, rates)) = rates.iter().find(|(id, _)| *id == domain) {
+            // The energy there has no physical meaning.
+            let memory = &pulses.memory;
+            pulse.add_absorption(problem, region, permeability, permittivity, rates, memory);
+            continue;
+        }
+        pulse.add_propagation(problem, region, permeability, permittivity, conductivity);
         fluxes.push((domain, pulse.energy_flux(problem, permeability)));
         energies.push((domain, pulse.energy(problem, permeability, permittivity)));
         if material.loses_energy() {
             heating.push((domain, conductivity * &square));
         }
-        materials.push((domain, material));
     }
     let strength = setup.piecewise_vector(&strengths);
     for (axis, value) in pulses.magnetic_axes.iter().zip(&strength) {
@@ -149,8 +206,8 @@ fn add_conditions(
     let pulse = pulses.pulse();
     let count = pulse.field.components();
     for (section, target) in &conditions(setup, "waves")? {
-        let mut any = false;
-        for key in ["absorbing", "metal", "phase"] {
+        let mut any = section.get("absorbing").is_some();
+        for key in ["metal", "phase"] {
             if let Some(entry) = section.get(key) {
                 return Err(entry.error("is only possible for waves of a single frequency"));
             }
@@ -196,7 +253,7 @@ fn add_conditions(
             }
         }
         if !any {
-            let known = "conductor, open, impedance, electric_field and current_density";
+            let known = "conductor, open, impedance, electric_field, current_density and absorbing";
             return Err(no_condition(section, known));
         }
     }

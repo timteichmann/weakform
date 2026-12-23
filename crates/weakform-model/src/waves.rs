@@ -30,8 +30,6 @@ pub(crate) struct Waves<'a> {
     wave: Option<Wave>,
     /// Names of the axes of the magnetic field.
     magnetic_axes: Vec<&'static str>,
-    /// Domains that absorb waves, with complex factors by which they are stretched.
-    layers: Vec<(DomainId, [Complex; 3])>,
 }
 
 pub(crate) fn create_waves<'a>(
@@ -95,7 +93,6 @@ pub(crate) fn create_waves<'a>(
         active,
         wave,
         magnetic_axes,
-        layers: Vec::new(),
     }))
 }
 
@@ -145,7 +142,7 @@ pub(crate) fn read_shape(setup: &Setup<'_>, section: &Section) -> Result<Shape, 
 /// Adds the waves and returns the heat they generate, if this can be used.
 pub(crate) fn add_waves(
     setup: &mut Setup<'_>,
-    waves: &mut Waves<'_>,
+    waves: &Waves<'_>,
 ) -> Result<Vec<(DomainId, Expr)>, ModelError> {
     let section = waves.active.section;
     let mut heating = Vec::new();
@@ -153,7 +150,11 @@ pub(crate) fn add_waves(
     for &domain in &waves.active.domains {
         materials.push((domain, Material::read(setup, section, domain)?));
     }
-    find_layers(setup, waves, &materials)?;
+    let layers = find_layers(setup, &waves.active.domains)?;
+    if let (Some((_, entry)), None) = (layers.first(), &waves.wave) {
+        return Err(entry.error("is not available for natural frequencies"));
+    }
+    let layers = absorption_rates(setup, &layers, &materials);
     let Some(wave) = waves.wave else {
         for (domain, material) in &materials {
             if material.loses_energy() {
@@ -188,9 +189,13 @@ pub(crate) fn add_waves(
         let loss = &material.conductivity / omega + &material.permittivity * &material.loss_tangent;
         let permittivity = Complex::new(material.permittivity.clone(), -&loss);
         let permeability: Complex = material.permeability.clone().into();
-        let layer = waves.layers.iter().find(|(id, _)| id == domain);
+        let layer = layers.iter().find(|(id, _)| id == domain);
         let factors = match layer {
-            Some((_, stretch)) => absorbing_factors(stretch),
+            Some((_, rates)) => absorbing_factors(
+                &rates
+                    .each_ref()
+                    .map(|rate| Complex::new(1.0, -rate / omega)),
+            ),
             None => std::array::from_fn(|_| Complex::new(1.0, 0.0)),
         };
         let scaled = |value: &Complex, axes: &[usize]| -> Vec<Complex> {
@@ -333,15 +338,11 @@ fn extent(setup: &Setup<'_>, domains: &[DomainId]) -> [Point; 2] {
     result
 }
 
-/// Finds domains with the condition `absorbing`.
-///
-/// Lengths in them become complex, more so with the depth in each direction
-/// beyond the box around all other domains.
-fn find_layers(
-    setup: &Setup<'_>,
-    waves: &mut Waves<'_>,
-    materials: &[(DomainId, Material)],
-) -> Result<(), ModelError> {
+/// Domains with the condition `absorbing`, with the entries.
+pub(crate) fn find_layers<'d>(
+    setup: &Setup<'d>,
+    active: &[DomainId],
+) -> Result<Vec<(DomainId, &'d Entry)>, ModelError> {
     let mut found = Vec::new();
     for (section, target) in conditions(setup, "waves")? {
         let Some(entry) = section.get("absorbing") else {
@@ -351,29 +352,52 @@ fn find_layers(
         let Target::Domains(domains) = &target else {
             return Err(entry.error("is only possible in a domain; boundaries can be \"open\""));
         };
+        if domains.iter().any(|domain| !active.contains(domain)) {
+            return Err(entry.error("[waves] is not active in this domain"));
+        }
         found.extend(domains.iter().map(|&domain| (domain, entry)));
     }
-    let Some(&(_, entry)) = found.first() else {
-        return Ok(());
-    };
-    let Some(wave) = &waves.wave else {
-        return Err(entry.error("is not available for natural frequencies"));
-    };
-    let is_layer = |id: &DomainId| found.iter().any(|(domain, _)| domain == id);
-    let others = waves.active.domains.iter().filter(|id| !is_layer(id));
-    let others: Vec<DomainId> = others.copied().collect();
-    if others.is_empty() {
+    if let Some((_, entry)) = found.first()
+        && active
+            .iter()
+            .all(|id| found.iter().any(|(domain, _)| domain == id))
+    {
         return Err(entry.error("at least one domain must not be absorbing"));
     }
+    Ok(found)
+}
+
+/// How fast waves decay in absorbing layers along each axis, per time.
+///
+/// Lengths in the layers are stretched by a factor `1 + rate / (i ω)`, more so with
+/// the depth in each direction beyond the box around all other domains.
+pub(crate) fn absorption_rates(
+    setup: &Setup<'_>,
+    layers: &[(DomainId, &Entry)],
+    materials: &[(DomainId, Material)],
+) -> Vec<(DomainId, [Expr; 3])> {
+    let is_layer = |id: DomainId| layers.iter().any(|(domain, _)| *domain == id);
+    let all: Vec<DomainId> = materials.iter().map(|(id, _)| *id).collect();
+    let others: Vec<DomainId> = all.iter().copied().filter(|id| !is_layer(*id)).collect();
     let [inner_low, inner_high] = extent(setup, &others);
-    let [low, high] = extent(setup, &waves.active.domains);
-    for (domain, entry) in &found {
-        let Some((_, material)) = materials.iter().find(|(id, _)| id == domain) else {
-            return Err(entry.error("[waves] is not active in this domain"));
-        };
-        let wave_number =
-            wave.angular_frequency * (&material.permittivity * &material.permeability).sqrt();
-        let mut stretch = std::array::from_fn(|_| Complex::new(1.0, 0.0));
+    let [low, high] = extent(setup, &all);
+    let speeds = materials.iter().filter(|(id, _)| is_layer(*id));
+    let speeds: Vec<(DomainId, Expr)> = speeds
+        .map(|(id, material)| {
+            let square = &material.permittivity * &material.permeability;
+            (*id, 1.0 / square.sqrt())
+        })
+        .collect();
+    // Waves along an interface of two layers would be reflected if the rate jumped.
+    let constants: Option<Vec<f64>> = speeds
+        .iter()
+        .map(|(_, speed)| crate::formula::constant(speed))
+        .collect();
+    let largest = constants.map(|speeds| speeds.into_iter().fold(0.0, f64::max));
+    let mut result = Vec::new();
+    for (domain, speed) in speeds {
+        let speed = largest.map_or(speed, Expr::constant);
+        let mut rates = [0.0, 0.0, 0.0].map(Expr::constant);
         for axis in 0..setup.problem.dimension() {
             let x = Expr::coordinate(axis);
             let sides = [
@@ -386,19 +410,17 @@ fn find_layers(
                 }
                 let depth = depth.max(&0.0.into());
                 // The integral over the thickness, passed twice, gives the decay.
-                let strength = 1.5 * ABSORPTION / (&wave_number * thickness.powi(3));
-                let imaginary = -&strength * depth.pow(2.0);
-                stretch[axis].imaginary = &stretch[axis].imaginary + imaginary;
+                let strength = 1.5 * ABSORPTION / thickness.powi(3) * &speed;
+                rates[axis] = &rates[axis] + &strength * depth.pow(2.0);
                 if axis == 0 && setup.axes()[0] == "r" {
                     // The circumference grows with the stretched radius.
-                    let added = strength * depth.pow(3.0) / 3.0;
-                    stretch[2] = Complex::new(1.0, -added / &x);
+                    rates[2] = strength * depth.pow(3.0) / (3.0 * &x);
                 }
             }
         }
-        waves.layers.push((*domain, stretch));
+        result.push((domain, rates));
     }
-    Ok(())
+    result
 }
 
 /// The factor for a phase in degrees.
