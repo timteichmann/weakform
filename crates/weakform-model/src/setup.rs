@@ -4,6 +4,7 @@ use std::path::Path;
 
 use weakform_fem::{Field, Problem, Region, imaginary_unit, time};
 use weakform_mesh::{BoundaryId, DomainId};
+use weakform_physics::{diagonal, turned};
 use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
@@ -13,12 +14,16 @@ use crate::geometry::build_mesh;
 use crate::physics::TurbulenceStart;
 
 /// Properties that materials may have.
-pub(crate) const PROPERTIES: [&str; 21] = [
+pub(crate) const PROPERTIES: [&str; 25] = [
     "conductivity",
     "density",
     "heat_capacity",
     "youngs_modulus",
     "poisson_ratio",
+    "shear_modulus",
+    "angle",
+    "piezoelectric",
+    "polarization",
     "yield_stress",
     "expansion",
     "relative_permittivity",
@@ -440,12 +445,15 @@ impl<'a> Setup<'a> {
 
     /// A property of the material in a domain that the model cannot do without.
     pub fn property(&self, domain: DomainId, name: &str) -> Result<Expr, ModelError> {
-        self.optional_property(domain, name)?.ok_or_else(|| {
-            let domain = &self.problem.mesh().domain_names()[domain.0];
-            ModelError::general(format!(
-                "the material of the domain \"{domain}\" needs an entry \"{name}\""
-            ))
-        })
+        self.optional_property(domain, name)?
+            .ok_or_else(|| self.missing_property(domain, name))
+    }
+
+    fn missing_property(&self, domain: DomainId, name: &str) -> ModelError {
+        let domain = &self.problem.mesh().domain_names()[domain.0];
+        ModelError::general(format!(
+            "the material of the domain \"{domain}\" needs an entry \"{name}\""
+        ))
     }
 
     /// A property with one component per axis.
@@ -458,6 +466,84 @@ impl<'a> Setup<'a> {
         self.property_entry(domain, name)?
             .map(|entry| entry.formulas(&self.names, count))
             .transpose()
+    }
+
+    /// Whether a property is given as a list of values.
+    pub fn is_list(&self, domain: DomainId, name: &str) -> Result<bool, ModelError> {
+        let entry = self.property_entry(domain, name)?;
+        Ok(entry.is_some_and(|entry| split_list(&entry.value).len() > 1))
+    }
+
+    /// The angle in radians by which the axes of a material are turned.
+    pub fn material_angle(&self, domain: DomainId) -> Result<Option<Expr>, ModelError> {
+        let Some(entry) = self.property_entry(domain, "angle")? else {
+            return Ok(None);
+        };
+        if self.problem.dimension() == 1 {
+            return Err(entry.error("needs a model in two or three dimensions"));
+        }
+        Ok(Some(
+            entry.formula(&self.names)? * (std::f64::consts::PI / 180.0),
+        ))
+    }
+
+    /// A vector that is given with three components or those of the model.
+    pub fn direction(&self, domain: DomainId, name: &str) -> Result<[Expr; 3], ModelError> {
+        let entry = self.property_entry(domain, name)?;
+        let entry = entry.ok_or_else(|| self.missing_property(domain, name))?;
+        let count = split_list(&entry.value).len();
+        let count = if count == self.problem.dimension() {
+            count
+        } else {
+            3
+        };
+        let mut values = entry.formulas(&self.names, count)?;
+        values.resize(3, 0.0.into());
+        Ok(std::array::from_fn(|i| values[i].clone()))
+    }
+
+    /// A property, or that along the first axis if it depends on the direction.
+    pub fn first_value(&self, domain: DomainId, name: &str) -> Result<Expr, ModelError> {
+        match self.property_entry(domain, name)? {
+            Some(entry) => {
+                let count = split_list(&entry.value).len();
+                Ok(entry.formulas(&self.names, count)?[0].clone())
+            }
+            None => self.property(domain, name),
+        }
+    }
+
+    /// The product of a vector and a property that may depend on the direction.
+    ///
+    /// Three values belong to the axes of the material; the last one can be left
+    /// out in two dimensions.
+    pub fn directional_product(
+        &self,
+        domain: DomainId,
+        name: &str,
+        vector: &[Expr],
+    ) -> Result<Vec<Expr>, ModelError> {
+        let entry = self.property_entry(domain, name)?;
+        let count = entry.map_or(1, |entry| split_list(&entry.value).len());
+        if count == 1 {
+            let value = self.property(domain, name)?;
+            return Ok(vector.iter().map(|v| &value * v).collect());
+        }
+        let count = if count == self.problem.dimension() {
+            count
+        } else {
+            3
+        };
+        let mut values = self.list_property(domain, name, count)?;
+        values.resize(3, 0.0.into());
+        let mut tensor = diagonal(std::array::from_fn(|i| values[i].clone()));
+        if let Some(angle) = self.material_angle(domain)? {
+            tensor = turned(&tensor, &-angle);
+        }
+        let rows = tensor.iter().take(vector.len());
+        Ok(rows
+            .map(|row| sum(row.iter().zip(vector).map(|(a, b)| a * b)))
+            .collect())
     }
 
     /// A property with one value for each of several things, or one for all.

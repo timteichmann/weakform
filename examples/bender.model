@@ -1,0 +1,57 @@
+# A strip of two ceramic layers that bends if a voltage is applied, as in valves,
+# loudspeakers and positioning stages.
+#
+# Both layers are polarized upwards, but the field has opposite directions in them,
+# so that one becomes longer and the other one shorter. For thin strips, the tip
+# moves by 3 d31 V L^2 / (4 t^2) with the thickness t of a layer and the voltage V
+# across it, which is 20.5 um here. Charges that arise from bending make the strip
+# slightly stiffer.
+
+[parameters]
+voltage = 100
+length = 20e-3
+thickness = 0.5e-3
+
+[geometry]
+rectangle = 0, -thickness, length, thickness
+
+[mesh]
+divisions = 40, 4
+
+[domains]
+lower = 0, -thickness, length, 0
+upper = 0, 0, length, thickness
+
+[material.ceramic]
+youngs_modulus = 61e9, 48e9, 61e9
+poisson_ratio = 0.38, 0.29, 0.3
+shear_modulus = 21e9
+piezoelectric = -171e-12, 374e-12, 584e-12
+polarization = 0, 1
+relative_permittivity = 1730
+density = 7700
+
+[electric]
+kind = static
+
+[electric.lower/upper]
+potential = voltage
+
+[electric.outside]
+boundaries = y_min, y_max
+potential = 0
+
+[solid]
+out_of_plane = stress
+
+[solid.x_min]
+fixed
+
+[results]
+tip = at(length, 0): uy
+largest stress = max: von_mises
+charge per width = reaction(lower/upper): V
+
+[plot.bender]
+color = V
+deformation = auto

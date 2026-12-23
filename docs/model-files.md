@@ -153,6 +153,18 @@ coefficients that vary strongly within an element; the default is 1.
 (a vector), and
 those listed with the physics below. `domains = a, b` limits it to some domains.
 
+Some properties can depend on the direction, as in wood, composites and crystals.
+They then have one value for each axis: `x`, `y`, `z`, or `r`, `z` and the
+circumference with axial symmetry. `angle` turns the first two of these axes, in
+degrees.
+
+| Property | Values |
+|---|---|
+| `conductivity`, `electrical_conductivity`, `relative_permittivity` | Along each axis. The third one can be left out in two dimensions. The last two only for `[electric]` |
+| `youngs_modulus`, `expansion` | Along each axis |
+| `poisson_ratio` | `xy, xz, yz`: contraction along the second axis if the first is stretched |
+| `shear_modulus` | `xy, xz, yz`, required if one of the previous two has several values |
+
 `like = steel` takes all other properties from a library, which
 `weakform materials` lists:
 
@@ -233,6 +245,9 @@ hardening: `yield_stress = 250e6 + 2e9*ep`. `plastic_heating = 0.9` turns that
 fraction of the work into `[heat]`. Without hardening there is a largest load that
 the solid can carry, and no solution beyond it.
 
+Materials that depend on the direction cannot be used with `large_deformation`,
+`plasticity` or `[porous]` so far.
+
 ### Electric fields
 
 `[electric]` needs `kind = currents` or `kind = static`. Unknown: potential `V`.
@@ -243,6 +258,19 @@ Conditions are `potential` on boundaries, and `current_density` or
 `charge_density`, which are per area on boundaries and per volume in domains.
 `contact_conductance` between two domains with currents lets the potential jump.
 The heat generated there goes to both sides in equal parts.
+
+Piezoelectric materials deform in an electric field and generate one if they are
+deformed. This couples `[solid]` with `[electric]` of `kind = static`, also for
+oscillations and natural frequencies. They need two properties:
+
+| Property | Meaning |
+|---|---|
+| `piezoelectric = d31, d33, d15` | Strain per field in m/V: across the polarization, along it, and shear |
+| `polarization = 0, 1` | Direction along the axes of the model, of any length, not turned by `angle` |
+
+`youngs_modulus` and the other elastic properties are those without a field, and
+`relative_permittivity` is that without stress. A boundary without a condition
+carries no charge, as if it was not connected.
 
 ### Magnetic fields
 
@@ -476,7 +504,8 @@ multiplied, and derived quantities like stresses leave such losses out. Results
 have an amplitude and a phase; those that oscillate twice as fast, like a power,
 have a mean value. Files contain the real and the imaginary part.
 
-Natural frequencies are found for `[solid]`, `[sound]` or `[waves]`, but not for
+Natural frequencies are found for `[solid]`, also with piezoelectric materials,
+`[sound]` or `[waves]`, but not for
 several of them together.
 
 `[sweep]` solves the model for several values of a parameter: `load = 0, 5, 10`.

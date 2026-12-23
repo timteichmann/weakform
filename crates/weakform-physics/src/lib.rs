@@ -5,6 +5,7 @@
 //! All functions work in one, two and three dimensions and with axial symmetry
 //! unless they state otherwise.
 
+mod anisotropic;
 mod compressible;
 mod contact;
 mod elasticity;
@@ -23,6 +24,7 @@ mod species;
 mod turbulence;
 mod waves;
 
+pub use anisotropic::{Orthotropic, Piezoelectric, diagonal, turned};
 pub use compressible::{
     Gas, add_compressible_boundary, add_compressible_flow, add_compressible_storage,
     add_no_slip_wall, add_viscous_flow,

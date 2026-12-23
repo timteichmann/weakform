@@ -1841,3 +1841,240 @@ fn heat_passes_through_layers() {
     // Steel hardly resists compared to the wood.
     check(&results, "heat", 100.0 * area * 0.2 / 0.25, 0.02);
 }
+
+#[test]
+fn materials_depend_on_the_direction() {
+    // Uniform gradients in a material whose axes are turned by 30 degrees.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 2, 2
+        [material.wood]
+        conductivity = 5, 2
+        youngs_modulus = 12e9, 1e9, 0.5e9
+        poisson_ratio = 0.4, 0.3, 0.35
+        shear_modulus = 0.8e9
+        angle = 30
+        [heat]
+        [heat.edge]
+        boundaries = x_min, x_max, y_min, y_max
+        temperature = x
+        [solid]
+        out_of_plane = stress
+        [solid.edge]
+        boundaries = x_min, x_max, y_min, y_max
+        displacement = 1e-3*x, 0
+        [results]
+        qx = at(0.4, 0.3): qx
+        qy = at(0.4, 0.3): qy
+        sxx = at(0.4, 0.3): sxx
+        sxy = at(0.4, 0.3): sxy
+        ",
+    );
+    let (c, s) = (0.75_f64.sqrt(), 0.5_f64);
+    check(&results, "qx", -(5.0 * c * c + 2.0 * s * s), 1e-9);
+    check(&results, "qy", -3.0 * c * s, 1e-9);
+    let scale = 1.0 - 0.4 * 0.4 / 12.0;
+    let (q11, q22, q12, q66) = (12e9 / scale, 1e9 / scale, 0.4e9 / scale, 0.8e9);
+    let mixed = q12 + 2.0 * q66;
+    let direct = q11 * c.powi(4) + 2.0 * mixed * (c * s).powi(2) + q22 * s.powi(4);
+    let shear = (q11 - mixed) * c.powi(3) * s - (q22 - mixed) * c * s.powi(3);
+    check(&results, "sxx", 1e-3 * direct, 1e-9);
+    check(&results, "sxy", 1e-3 * shear, 1e-9);
+
+    // Tension along the third axis, and expansion.
+    let results = solve(
+        "
+        [geometry]
+        box = 0, 0, 0, 1, 1, 1
+        [mesh]
+        divisions = 1, 1, 1
+        [material.composite]
+        conductivity = 1
+        youngs_modulus = 100e9, 10e9, 5e9
+        poisson_ratio = 0.3, 0.2, 0.4
+        shear_modulus = 5e9, 4e9, 3e9
+        expansion = 1e-6, 2e-5, 3e-5
+        [heat]
+        [heat.x_min]
+        temperature = 310
+        [solid]
+        reference_temperature = 300
+        [solid.x_min]
+        displacement = 0, free, free
+        [solid.y_min]
+        displacement = free, 0, free
+        [solid.z_min]
+        displacement = free, free, 0
+        [solid.z_max]
+        force = 0, 0, 1e7
+        [results]
+        x = at(1, 1, 1): ux
+        y = at(1, 1, 1): uy
+        z = at(1, 1, 1): uz
+        ",
+    );
+    check(&results, "x", 1e-5 - 0.2 / 100e9 * 1e7, 1e-9);
+    check(&results, "y", 2e-4 - 0.4 / 10e9 * 1e7, 1e-9);
+    check(&results, "z", 3e-4 + 1e7 / 5e9, 1e-9);
+}
+
+#[test]
+fn single_values_are_the_same_in_all_directions() {
+    let model = |extra: &str, geometry: &str, name: &str| {
+        let text = format!(
+            "
+            [geometry]
+            {geometry}
+            [mesh]
+            divisions = 4, 2
+            [material.a]
+            youngs_modulus = 1e9
+            poisson_ratio = 0.3
+            {extra}
+            [solid]
+            [solid.y_min]
+            fixed
+            [solid.x_max]
+            force = 1e5, 2e5
+            [results]
+            top = max: {name}
+            stress = max: von_mises
+            "
+        );
+        solve(&text)
+    };
+    for (geometry, name) in [
+        ("rectangle = 0, 0, 2, 1", "ux"),
+        ("rectangle = 1, 0, 2, 1\naxisymmetric", "ur"),
+    ] {
+        let plain = model("", geometry, name);
+        let turned = model("shear_modulus = 1e9/2.6\nangle = 20", geometry, name);
+        for (name, value) in &plain {
+            check(&turned, name, *value, 1e-9);
+        }
+    }
+}
+
+const CERAMIC: &str = "
+    youngs_modulus = 60e9, 60e9, 50e9
+    poisson_ratio = 0.3, 0.4, 0.4
+    shear_modulus = 23e9
+    piezoelectric = -1.7e-10, 4e-10, 6e-10
+    relative_permittivity = 1700
+    density = 7500
+    ";
+
+#[test]
+fn electric_fields_deform_ceramics() {
+    let results = solve(&format!(
+        "
+        [geometry]
+        box = 0, 0, 0, 0.02, 0.01, 0.001
+        [mesh]
+        divisions = 2, 2, 1
+        [material.ceramic]
+        {CERAMIC}
+        polarization = 0, 0, 1
+        [electric]
+        kind = static
+        [electric.z_min]
+        potential = 100
+        [electric.z_max]
+        potential = 0
+        [solid]
+        [solid.x_min]
+        displacement = 0, free, free
+        [solid.y_min]
+        displacement = free, 0, free
+        [solid.z_min]
+        displacement = free, free, 0
+        [solid.z_max]
+        force = 0, 0, 1e6
+        [results]
+        x = at(0.02, 0.01, 0.001): ux
+        z = at(0.02, 0.01, 0.001): uz
+        charge = reaction(z_min): V
+        "
+    ));
+    let (field, stress) = (1e5, 1e6);
+    let strain = -1.7e-10 * field - 0.4 / 60e9 * stress;
+    check(&results, "x", 0.02 * strain, 1e-6);
+    check(&results, "z", 0.001 * (4e-10 * field + stress / 50e9), 1e-6);
+    let displacement = 4e-10 * stress + 1700.0 * 8.854_187_8e-12 * field;
+    check(&results, "charge", 2e-4 * displacement, 1e-6);
+
+    // A field across the polarization shears the material.
+    let results = solve(&format!(
+        "
+        [geometry]
+        rectangle = 0, 0, 0.01, 0.001
+        [mesh]
+        divisions = 4, 1
+        [material.ceramic]
+        {CERAMIC}
+        polarization = 1, 0
+        [electric]
+        kind = static
+        [electric.y_min]
+        potential = 100
+        [electric.y_max]
+        potential = 0
+        [solid]
+        out_of_plane = stress
+        [solid.y_min]
+        fixed
+        [results]
+        x = at(0.005, 0.001): ux
+        "
+    ));
+    check(&results, "x", 100.0 * 6e-10, 1e-6);
+}
+
+#[test]
+fn charges_stiffen_vibrating_ceramics() {
+    // A bar that vibrates along its polarization, with and without a wire that
+    // connects its ends.
+    let frequency = |potential: &str| {
+        let text = format!(
+            "
+            [geometry]
+            interval = 0, 0.02
+            [mesh]
+            divisions = 20
+            [material.ceramic]
+            youngs_modulus = 50e9
+            poisson_ratio = 0.3
+            piezoelectric = -1.7e-10, 4e-10, 6e-10
+            polarization = 1, 0, 0
+            relative_permittivity = 1700
+            density = 7500
+            [electric]
+            kind = static
+            [electric.x_min]
+            potential = 0
+            {potential}
+            [solid]
+            out_of_plane = stress
+            [solid.x_min]
+            fixed
+            [study]
+            modes = 1
+            "
+        );
+        let simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+        solutions[0].frequency.unwrap()
+    };
+    let coupling = 4e-10_f64.powi(2) * 50e9 / (1700.0 * 8.854_187_8e-12);
+    let stiffness = 50e9 / (1.0 - coupling);
+    let open = (stiffness / 7500.0_f64).sqrt() / 0.08;
+    assert!((frequency("") / open - 1.0).abs() < 1e-5);
+    // With the wire: tan(x)/x = 1/coupling for x = wave number times length.
+    let shorted = frequency("[electric.x_max]\npotential = 0");
+    let x = 2.0 * PI * shorted * 0.02 / (stiffness / 7500.0_f64).sqrt();
+    assert!((x.tan() / x * coupling - 1.0).abs() < 1e-3, "{shorted}");
+    assert!(shorted < open);
+}

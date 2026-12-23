@@ -240,13 +240,26 @@ pub(crate) fn add_physics(
         Some(solid) => {
             let porous = porous.as_ref();
             let heat = heat.as_ref();
-            Some(add_solid(setup, solid, heat, porous, study, &mut initial)?)
+            let electric = electric.as_ref();
+            let others = (heat, porous);
+            Some(add_solid(
+                setup,
+                solid,
+                others,
+                electric,
+                study,
+                &mut initial,
+            )?)
         }
         None => None,
     };
     let mut contacts = Vec::new();
     if let Some(electric) = &electric {
-        contacts = add_electric(setup, electric, study, &mut initial)?;
+        let charges = body.as_ref().map_or(&[][..], |body| &body.charges);
+        contacts = add_electric(setup, electric, charges, study, &mut initial)?;
+        if !charges.is_empty() && matches!(study, StudyKind::Modes) {
+            setup.vibrating.push(electric.potential.field);
+        }
     }
     let mut heating = Vec::new();
     if let Some(magnetic) = &magnetic {
@@ -694,19 +707,23 @@ fn add_heat(
     let mut fluxes = Vec::new();
     for &domain in &heat.domains {
         let region = Region::Domain(domain);
-        let mut conductivity = setup.property(domain, "conductivity")?;
+        let gradient: Vec<Expr> = (0..setup.problem.dimension())
+            .map(|axis| temperature.derivative(0, axis))
+            .collect();
+        let mut flow = setup.directional_product(domain, "conductivity", &gradient)?;
         let stream = fluids.stream(domain);
+        let mut turbulent = Expr::constant(0.0);
         if let Some(viscosity) = fluids.eddy_viscosity(domain) {
             // Turbulence spreads heat almost as fast as momentum.
             let capacity =
                 setup.property(domain, "density")? * setup.property(domain, "heat_capacity")?;
-            conductivity = conductivity + capacity * viscosity / TURBULENT_PRANDTL_NUMBER;
+            turbulent = capacity * viscosity / TURBULENT_PRANDTL_NUMBER;
+            for (flow, slope) in flow.iter_mut().zip(&gradient) {
+                *flow = &*flow + &turbulent * slope;
+            }
         }
-        add_heat_conduction(&mut setup.problem, region, temperature, &conductivity);
-        let flux: Vec<Expr> = (0..setup.problem.dimension())
-            .map(|axis| -&conductivity * temperature.derivative(0, axis))
-            .collect();
-        fluxes.push((domain, flux));
+        add_flux(&mut setup.problem, region, temperature, 0, &flow);
+        fluxes.push((domain, flow.iter().map(|value| -value).collect()));
         let is_seeping = stream.is_some_and(|stream| stream.is_seeping);
         if has_rates || (stream.is_some() && !is_seeping) {
             let capacity =
@@ -724,14 +741,16 @@ fn add_heat(
             let capacity = setup.property(domain, density)? * setup.property(domain, capacity)?;
             let velocity = &stream.velocity;
             add_advection(&mut setup.problem, region, velocity, temperature, &capacity);
+            let conductivity = setup.first_value(domain, "conductivity")? + turbulent;
             stabilize(setup, heat, domain, velocity, &capacity, &conductivity)?;
         }
         if let Some((electric, _)) = electric
             && electric.is_conducting
             && electric.potential.domains.contains(&domain)
         {
-            let conductivity = setup.property(domain, "electrical_conductivity")?;
-            let power = joule_heating(&setup.problem, electric.potential.field, &conductivity);
+            let field = electric_field(&setup.problem, electric.potential.field);
+            let current = setup.directional_product(domain, "electrical_conductivity", &field)?;
+            let power = sum(field.iter().zip(&current).map(|(e, j)| e * j));
             add_heat_source(&mut setup.problem, region, temperature, &power);
         }
         for (_, power) in induction.iter().filter(|(id, _)| *id == domain) {
@@ -830,6 +849,8 @@ fn add_heat(
 /// How the material of a solid behaves.
 struct Body {
     motion: Option<Motion>,
+    /// Electric displacement that stresses cause.
+    charges: Vec<(DomainId, [Expr; 3])>,
     materials: Vec<Stiff>,
     deformation: Option<Deformation>,
 }
@@ -837,8 +858,8 @@ struct Body {
 fn add_solid(
     setup: &mut Setup<'_>,
     solid: &Active<'_>,
-    heat: Option<&Active<'_>>,
-    porous: Option<&Active<'_>>,
+    (heat, porous): (Option<&Active<'_>>, Option<&Active<'_>>),
+    electric: Option<&Electric<'_>>,
     study: StudyKind,
     initial: &mut Vec<Initial>,
 ) -> Result<Body, ModelError> {
@@ -889,8 +910,33 @@ fn add_solid(
     let mut stresses: Vec<(DomainId, Vec<Expr>)> = Vec::new();
     let mut equivalent = Vec::new();
     let mut materials: Vec<Stiff> = Vec::new();
+    let mut charges = Vec::new();
     for &domain in &solid.domains {
         let region = Region::Domain(domain);
+        if is_directional(setup, domain)? {
+            let is_elastic = deformation.is_none()
+                && plasticity
+                    .as_ref()
+                    .is_none_or(|p| !p.domains.contains(&domain))
+                && porous.is_none_or(|porous| !porous.domains.contains(&domain));
+            if !is_elastic {
+                let message = "materials that depend on the direction cannot be combined with \
+                               large deformation, plasticity or [porous] so far";
+                return Err(ModelError::new(solid.section.line, message));
+            }
+            let directional = add_directional(setup, solid, domain, heat, electric, out_of_plane)?;
+            let stress = directional.stress;
+            add_elasticity(&mut setup.problem, region, displacement, &stress);
+            charges.extend(directional.charge.map(|charge| (domain, charge)));
+            materials.push((domain, stress.clone(), directional.stiffness));
+            if let Some(motion) = motion {
+                let density = setup.property(domain, "density")?;
+                motion.add_inertia(&mut setup.problem, region, displacement, &density);
+            }
+            stresses.push((domain, stress.iter().flatten().cloned().collect()));
+            equivalent.push((domain, von_mises(&stress)));
+            continue;
+        }
         let youngs_modulus = setup.property(domain, "youngs_modulus")?;
         let stiffness = youngs_modulus.clone();
         let poisson_ratio = setup.property(domain, "poisson_ratio")?;
@@ -964,8 +1010,107 @@ fn add_solid(
     read_initial(setup, solid, initial)?;
     Ok(Body {
         motion,
+        charges,
         materials,
         deformation,
+    })
+}
+
+/// What a material whose properties depend on the direction adds to a solid.
+struct Directional {
+    stress: Tensor,
+    /// Typical stiffness.
+    stiffness: Expr,
+    /// Electric displacement due to stress.
+    charge: Option<[Expr; 3]>,
+}
+
+fn is_directional(setup: &Setup<'_>, domain: DomainId) -> Result<bool, ModelError> {
+    for name in ["youngs_modulus", "poisson_ratio", "expansion"] {
+        if setup.is_list(domain, name)? {
+            return Ok(true);
+        }
+    }
+    Ok(setup.has_property(domain, "shear_modulus")?
+        || setup.has_property(domain, "piezoelectric")?)
+}
+
+fn add_directional(
+    setup: &Setup<'_>,
+    solid: &Active<'_>,
+    domain: DomainId,
+    heat: Option<&Active<'_>>,
+    electric: Option<&Electric<'_>>,
+    out_of_plane: OutOfPlane,
+) -> Result<Directional, ModelError> {
+    let triple = |name: &str| -> Result<[Expr; 3], ModelError> {
+        let values = setup.list_property(domain, name, 3)?;
+        Ok(std::array::from_fn(|i| values[i].clone()))
+    };
+    let youngs_moduli = triple("youngs_modulus")?;
+    let poisson_ratios = triple("poisson_ratio")?;
+    let is_uniform =
+        !setup.is_list(domain, "youngs_modulus")? && !setup.is_list(domain, "poisson_ratio")?;
+    let shear_moduli = if is_uniform && !setup.has_property(domain, "shear_modulus")? {
+        std::array::from_fn(|_| &youngs_moduli[0] / (2.0 * (1.0 + &poisson_ratios[0])))
+    } else {
+        triple("shear_modulus")?
+    };
+    let angle = setup.material_angle(domain)?;
+    let mut free_strain = diagonal([0.0, 0.0, 0.0].map(Expr::constant));
+    if let Some(heat) = heat.filter(|heat| heat.domains.contains(&domain))
+        && setup.has_property(domain, "expansion")?
+    {
+        let reference = solid.section.require("reference_temperature")?;
+        let reference = reference.formula(&setup.given)?;
+        let temperature = heat.field.value(0);
+        let strains = triple("expansion")?;
+        let strains = strains.map(|value| thermal_strain(&value, &temperature, &reference));
+        free_strain = diagonal(strains);
+        if let Some(angle) = &angle {
+            free_strain = turned(&free_strain, &-angle);
+        }
+    }
+    let electric = electric.filter(|electric| electric.potential.domains.contains(&domain));
+    let mut piezoelectric = None;
+    if setup.has_property(domain, "piezoelectric")?
+        && let Some(electric) = electric
+    {
+        if electric.is_conducting {
+            let message = "a piezoelectric material needs \"kind = static\"";
+            return Err(ModelError::new(electric.potential.section.line, message));
+        }
+        let direction = setup.direction(domain, "polarization")?;
+        let length = magnitude(&direction);
+        let material = Piezoelectric {
+            coefficients: triple("piezoelectric")?,
+            polarization: direction.map(|value| value / &length),
+        };
+        let known = electric_field(&setup.problem, electric.potential.field);
+        let field = std::array::from_fn(|i| known.get(i).cloned().unwrap_or_else(|| 0.0.into()));
+        let strain = material.free_strain(&field);
+        for (row, other) in free_strain.iter_mut().zip(&strain) {
+            for (value, other) in row.iter_mut().zip(other) {
+                *value = &*value + other;
+            }
+        }
+        piezoelectric = Some(material);
+    }
+    let stiffness = sum(youngs_moduli.iter().cloned()) / 3.0;
+    let material = Orthotropic {
+        youngs_moduli,
+        poisson_ratios,
+        shear_moduli,
+        free_strain,
+        angle,
+        out_of_plane,
+    };
+    let stress = material.stress(&setup.problem, solid.field);
+    let charge = piezoelectric.map(|material| material.displacement(&stress));
+    Ok(Directional {
+        stress,
+        stiffness,
+        charge,
     })
 }
 
@@ -1275,10 +1420,17 @@ fn create_electric<'a>(setup: &mut Setup<'a>) -> Result<Option<Electric<'a>>, Mo
     }))
 }
 
+/// Adds the divergence of a flux to the equation of a potential.
+fn add_outflow(setup: &mut Setup<'_>, region: Region, field: Field, flux: &[Expr]) {
+    let flux: Vec<Expr> = flux.iter().map(|value| -value).collect();
+    add_flux(&mut setup.problem, region, field, 0, &flux);
+}
+
 /// Returns the interfaces that resist the current, with their conductance.
 fn add_electric(
     setup: &mut Setup<'_>,
     electric: &Electric<'_>,
+    charges: &[(DomainId, [Expr; 3])],
     study: StudyKind,
     initial: &mut Vec<Initial>,
 ) -> Result<Vec<(Interface, Expr)>, ModelError> {
@@ -1288,32 +1440,40 @@ fn add_electric(
     let mut powers = Vec::new();
     for &domain in &active.domains {
         let region = Region::Domain(domain);
-        let factor = if electric.is_conducting {
-            let conductivity = setup.property(domain, "electrical_conductivity")?;
+        let mut flux: Vec<Expr>;
+        if electric.is_conducting {
+            flux = setup.directional_product(domain, "electrical_conductivity", &field)?;
+            powers.push((domain, sum(field.iter().zip(&flux).map(|(e, j)| e * j))));
+            let mut total = flux.clone();
             // Changing fields also cause a displacement current.
-            let total = match (
-                study,
-                setup.optional_property(domain, "relative_permittivity")?,
-            ) {
-                (StudyKind::Harmonic(frequency), Some(relative)) => {
-                    let permittivity = VACUUM_PERMITTIVITY * relative;
-                    &conductivity + frequency * imaginary_unit() * permittivity
+            if let StudyKind::Harmonic(frequency) = study
+                && setup.has_property(domain, "relative_permittivity")?
+            {
+                let displaced =
+                    setup.directional_product(domain, "relative_permittivity", &field)?;
+                let factor = frequency * imaginary_unit() * VACUUM_PERMITTIVITY;
+                for (total, displaced) in total.iter_mut().zip(displaced) {
+                    *total = &*total + &factor * displaced;
                 }
-                _ => conductivity.clone(),
-            };
-            add_electric_currents(&mut setup.problem, region, active.field, &total);
-            let power = joule_heating(&setup.problem, active.field, &conductivity);
-            powers.push((domain, power));
-            conductivity
+            }
+            add_outflow(setup, region, active.field, &total);
         } else {
-            let relative = setup
-                .optional_property(domain, "relative_permittivity")?
-                .unwrap_or_else(|| 1.0.into());
-            let permittivity = VACUUM_PERMITTIVITY * relative;
-            add_electrostatics(&mut setup.problem, region, active.field, &permittivity);
-            permittivity
-        };
-        fluxes.push((domain, field.iter().map(|e| &factor * e).collect()));
+            flux = if setup.has_property(domain, "relative_permittivity")? {
+                setup.directional_product(domain, "relative_permittivity", &field)?
+            } else {
+                field.clone()
+            };
+            for value in &mut flux {
+                *value = VACUUM_PERMITTIVITY * &*value;
+            }
+            for (_, charge) in charges.iter().filter(|(id, _)| *id == domain) {
+                for (value, charge) in flux.iter_mut().zip(charge) {
+                    *value = &*value + charge;
+                }
+            }
+            add_outflow(setup, region, active.field, &flux);
+        }
+        fluxes.push((domain, flux));
     }
     let flux = setup.piecewise_vector(&fluxes);
     if electric.is_conducting {
