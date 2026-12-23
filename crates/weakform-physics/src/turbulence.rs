@@ -12,7 +12,7 @@ use crate::operators::add_flux;
 use crate::volumes::{TINY, VolumeFlow};
 
 // Constants of the model of Spalart and Allmaras.
-const KARMAN: f64 = 0.41;
+pub(crate) const KARMAN: f64 = 0.41;
 const PRODUCTION: f64 = 0.1355;
 const DIFFUSION: f64 = 2.0 / 3.0;
 const GRADIENT: f64 = 0.622;

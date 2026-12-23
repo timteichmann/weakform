@@ -1,7 +1,7 @@
 //! The section `[phases]`: two fluids that do not mix.
 
 use weakform_fem::{Element, Field, Region, cell_size};
-use weakform_physics::{FlowMethod, PhaseField};
+use weakform_physics::{FlowMethod, PhaseField, add_source};
 use weakform_symbolic::{Expr, sum};
 
 use crate::ModelError;
@@ -70,6 +70,10 @@ pub(crate) fn add_phases(
         surface_tension,
         thickness: thickness.clone(),
     };
+    let source = section.get("source");
+    let source = source
+        .map(|entry| entry.formula(&setup.names))
+        .transpose()?;
     for &domain in &active.domains {
         let region = Region::Domain(domain);
         let velocity = flow.map(|flow| flow.field);
@@ -86,6 +90,9 @@ pub(crate) fn add_phases(
             (None, None) => (FlowMethod::Quadratic, region),
         };
         phase.add_separation(&mut setup.problem, region, stores);
+        if let Some(source) = &source {
+            add_source(&mut setup.problem, stores, active.field, source);
+        }
         if let Some(flow) = flow.filter(|flow| flow.domains.contains(&domain))
             && !phase.add_flow(&mut setup.problem, region, flow.field, method)
         {

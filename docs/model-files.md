@@ -809,6 +809,7 @@ fluids move, and drops and bubbles can merge and break up. Needs a study in time
 | `speed` | `[phases]` | Typical speed of the flow |
 | `distance` | `[phases]` | Initial distance from the interface, positive in the first fluid |
 | `initial` | `[phases]` | Initial value of `phase`, instead of `distance` |
+| `source` | `[phases]` | Rate at which the second fluid turns into the first one |
 | `contact_angle` | boundary | Angle in degrees at which the interface meets a wall, measured in the first fluid, 90 by default |
 | `phase` | boundary | Prescribed value, for an inlet |
 

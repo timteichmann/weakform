@@ -7,7 +7,7 @@ use weakform_symbolic::{Expr, Outside, Table, sum};
 
 use crate::flow::{flow_gradient, material_rate};
 use crate::operators::{Tensor, add_flux};
-use crate::turbulence::{Transported, distance_from};
+use crate::turbulence::{KARMAN, Transported, distance_from};
 use crate::volumes::VolumeFlow;
 
 /// Decay of the energy by the frequency.
@@ -29,7 +29,8 @@ struct Constants {
 const CONSTANTS: Constants = Constants {
     frequency: [0.5, 0.856],
     decay: [0.075, 0.0828],
-    growth: [0.5532, 0.44],
+    // The root of the decay of the energy is 0.3.
+    growth: [0.075 / DECAY - 0.5 * KARMAN * KARMAN / 0.3, 0.44],
 };
 
 /// Spreading of the energy next to walls and far from them.

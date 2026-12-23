@@ -683,3 +683,112 @@ fn a_shock_with_friction_drifts_through_a_moving_mesh() {
     let orders = ["density", "velocity", "temperature"].map(|name| (name, 1.8));
     check_orders(model, 120, &orders);
 }
+
+/// Two fluids with a tension that depends on the temperature, on a mesh that slides along
+/// the edges of the region.
+fn two_fluids(method: &str, n: usize) -> String {
+    let (x, y) = ("(x + mesh_x)", "(y + mesh_y)");
+    let u = |x: &str, y: &str| format!("(1 + 0.5*sin(3*t))*0.5*sin(pi*{x})*cos(pi*{y})");
+    let v = |x: &str, y: &str| format!("(-0.5)*(1 + 0.5*sin(3*t))*cos(pi*{x})*sin(pi*{y})");
+    let p = |x: &str, y: &str| format!("0.2*cos(2*t)*cos(pi*{x})*cos(pi*{y})");
+    let c = |x: &str, y: &str| {
+        format!("(0.5 + 0.2*cos(2*t)*cos(pi*{x})*cos(pi*{y}) + 0.1*sin(3*t)*cos(2*pi*{y}))")
+    };
+    // Nothing passes the edges, so no field has a slope there.
+    let w = |x: &str, y: &str| format!("(1 + 0.3*cos(3*t)*cos(pi*{x})*cos(2*pi*{y}))");
+    let step = 0.2 / n as f64;
+    let [ue, ve, pe, ce] = [u("x", "y"), v("x", "y"), p("x", "y"), c("x", "y")];
+    let [um, vm, cm, wm] = [u(x, y), v(x, y), c(x, y), w(x, y)];
+    let wall = w("(x + mx)", "(y + my)");
+    let now = w("x", "y");
+    format!(
+        "
+        [parameters]
+        mx = 0.1*sin(5*t)*sin(pi*x)*cos(3*y)
+        my = 0.1*sin(4*t)*sin(pi*y)*cos(2*x)
+        u = {ue}
+        v = {ve}
+        P = {pe}
+        C = {ce}
+        W = {now}
+        th = 0.8
+        h = log(3)
+        tension = 0.1*(1 + 0.3*W)
+        slope = 12*h/th*2*C*(1 - C)*(1 - 2*C)
+        cx = derivative(C, x)
+        cy = derivative(C, y)
+        stiff = 1.5/h*th*tension
+        potential = tension*slope - derivative(stiff*cx, x) - derivative(stiff*cy, y)
+        mobility = 0.5*th^2/(10*tension)
+        change = derivative(C, t) + u*cx + v*cy - derivative(mobility*derivative(potential, x), x) - derivative(mobility*derivative(potential, y), y)
+        energy = 0.75/h*th*(cx^2 + cy^2) + 12*h/th*C^2*(1 - C)^2
+        pullx = potential*cx + energy*derivative(tension, x)
+        pully = potential*cy + energy*derivative(tension, y)
+        mu = 0.1*(1 + C)
+        xx = 2*mu*derivative(u, x)
+        xy = mu*(derivative(u, y) + derivative(v, x))
+        yy = 2*mu*derivative(v, y)
+        fx = (1 + 2*C)*(derivative(u, t) + u*derivative(u, x) + v*derivative(u, y)) + derivative(P, x) - derivative(xx, x) - derivative(xy, y) - pullx
+        fy = (1 + 2*C)*(derivative(v, t) + u*derivative(v, x) + v*derivative(v, y)) + derivative(P, y) - derivative(xy, x) - derivative(yy, y) - pully
+        warmth = (1 + 2*C)*(derivative(W, t) + u*derivative(W, x) + v*derivative(W, y)) - derivative(0.1*derivative(W, x), x) - derivative(0.1*derivative(W, y), y)
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = {n}, {n}
+        [material.fluids]
+        density = 1 + 2*phase
+        viscosity = 0.1*(1 + phase)
+        heat_capacity = 1
+        conductivity = 0.1
+        [moving_mesh]
+        [moving_mesh.all]
+        boundaries = x_min, x_max, y_min, y_max
+        displacement = mx, my
+        [flow]
+        {method}
+        initial = u, v
+        force = fx, fy
+        zero_pressure_at = 0.5, 0
+        [flow.x]
+        boundaries = x_min, x_max
+        velocity = 0, {vb}
+        [flow.y]
+        boundaries = y_min, y_max
+        velocity = {ub}, 0
+        [heat]
+        initial = W
+        source = warmth
+        [heat.all]
+        boundaries = x_min, x_max, y_min, y_max
+        temperature = {wall}
+        [phases]
+        initial = C
+        thickness = 0.8
+        speed = 0.5
+        surface_tension = 0.1*(1 + 0.3*T)
+        source = change
+        [study]
+        end = 0.2
+        step = {step}
+        [results]
+        velocity = average: (vx - {um})^2 + (vy - {vm})^2
+        phase = average: (phase - {cm})^2
+        temperature = average: (T - {wm})^2
+        ",
+        ub = u("(x + mx)", "(y + my)"),
+        vb = v("(x + mx)", "(y + my)"),
+    )
+}
+
+#[test]
+fn two_fluids_with_varying_tension_converge() {
+    let orders = ["velocity", "phase", "temperature"].map(|name| (name, 1.8));
+    for (method, coarse) in [
+        ("order = 2", 8),
+        ("order = 1", 16),
+        ("method = volumes", 16),
+    ] {
+        println!("{method}");
+        check_orders(|n| two_fluids(method, n), coarse, &orders);
+    }
+}
