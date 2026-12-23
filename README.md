@@ -18,7 +18,7 @@ Early development. Implemented so far:
   - Magnetic fields, eddy currents and electromagnetic waves
   - Incompressible flow, also carrying heat
   - Compressible flow with shocks and friction (not coupled to others yet)
-- Import of STEP files with single solids, including spline surfaces
+- Import of STEP files with solids and assemblies, including spline surfaces
 - Sketches of planar geometry with several domains
 - Triangular and tetrahedral meshing, graded towards small features
 - Physics in weak form, with exact Jacobians derived automatically, including

@@ -121,10 +121,25 @@ impl MeshCommand {
             mesh.cell_count(),
             mesh.vertices().len()
         );
+        let domains = mesh.domain_names();
+        if domains.len() > 1 {
+            let mut volumes = vec![0.0; domains.len()];
+            for cell in 0..mesh.cell_count() {
+                volumes[mesh.cell_domain(cell).0] += mesh.cell_measure(cell);
+            }
+            println!("{:<36}Volume in m^3", "Body");
+            for (name, volume) in domains.iter().zip(volumes) {
+                println!("{name:<36}{volume:.4e}");
+            }
+        }
         println!("{:<24}{:<12}Area in m^2", "Face", "Shape");
-        for (index, face) in solid.faces.iter().enumerate() {
+        for (index, name) in mesh.boundary_names().iter().enumerate() {
             let area = mesh.boundary_measure(BoundaryId(index));
-            println!("{:<24}{:<12}{area:.4e}", face.name, face.surface.kind());
+            let kind = solid.faces.get(index).map(|face| face.surface.kind());
+            // Faces that touch another body everywhere have no area left.
+            if area > 0.0 {
+                println!("{name:<24}{:<12}{area:.4e}", kind.unwrap_or("contact"));
+            }
         }
         if let Some(path) = &self.output {
             let in_file = |error| format!("{path}: {error}");

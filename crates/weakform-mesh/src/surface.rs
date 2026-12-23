@@ -71,8 +71,8 @@ struct ChartEdge {
 }
 
 struct FaceMesh {
-    /// Index of the face in the solid.
-    face: usize,
+    /// Indices of the faces in the solid, of which there are two where bodies touch.
+    faces: Vec<usize>,
     chart: Chart,
     triangulation: Delaunay2,
     /// Mesh vertex of each chart vertex. A closed surface is cut open in its
@@ -131,7 +131,7 @@ fn distance2(a: Point2, b: Point2) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-fn polygon_contains(polygon: &[Point2], point: Point2) -> bool {
+pub(crate) fn polygon_contains(polygon: &[Point2], point: Point2) -> bool {
     let mut inside = false;
     for (i, a) in polygon.iter().enumerate() {
         let b = polygon[(i + 1) % polygon.len()];
@@ -144,7 +144,7 @@ fn polygon_contains(polygon: &[Point2], point: Point2) -> bool {
     inside
 }
 
-fn polygon_area(polygon: &[Point2]) -> f64 {
+pub(crate) fn polygon_area(polygon: &[Point2]) -> f64 {
     (0..polygon.len())
         .map(|i| {
             let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
@@ -207,7 +207,7 @@ fn sphere_chart(center: Point, radius: f64, loops: &[Vec<Point>]) -> Option<Char
 impl SurfaceMesh {
     pub fn new(solid: &Solid, options: &MeshOptions) -> Result<Self, MeshError> {
         let solid_faces = &solid.faces;
-        let solid = prepare(solid);
+        let solid = prepare(solid).map_err(MeshError::InvalidSolid)?;
         let mut mesh = SurfaceMesh {
             points: solid.vertices.clone(),
             sizes: SizeField {
@@ -259,7 +259,7 @@ impl SurfaceMesh {
                 .map(|(a, b)| distance(mesh.points[a], mesh.points[b]))
                 .fold(options.size, f64::min);
         for (part, limit) in solid.parts.iter().zip(limits) {
-            let name = &solid_faces[part.face].name;
+            let name = &solid_faces[part.faces[0]].name;
             mesh.add_face(part, limit, options)
                 .map_err(|reason| MeshError::Face {
                     face: name.clone(),
@@ -421,6 +421,15 @@ impl SurfaceMesh {
     /// Finds chart coordinates for the boundary of a face.
     fn trace(&self, part: &Part, chart: &Chart) -> Result<Outline, &'static str> {
         let mut outline = Outline::default();
+        // There, rings at the same place are moved apart later.
+        let is_torus = chart.periods()[1].is_some();
+        let mut used = HashSet::new();
+        let mut uses = part.loops.iter().flatten();
+        if !is_torus && !uses.all(|edge| used.insert(edge.edge)) {
+            return Err("its boundary touches itself");
+        }
+        let turn = chart.periods().into_iter().flatten().fold(0.0, f64::max);
+        let same = 1e-9 * if turn > 0.0 { turn } else { self.sizes.maximum };
         for boundary in &part.loops {
             let mut path: Vec<usize> = Vec::new();
             for (position, edge_use) in boundary.iter().enumerate() {
@@ -455,10 +464,20 @@ impl SurfaceMesh {
                         charts.push(path[0]);
                         continue;
                     }
-                    outline.charts.push(coordinates);
-                    outline.vertices.push(vertex);
-                    path.push(outline.charts.len() - 1);
-                    charts.push(outline.charts.len() - 1);
+                    // Loops may touch themselves or each other at a vertex.
+                    let is_known = |&index: &usize| {
+                        let [u, v] = outline.charts[index];
+                        outline.vertices[index] == vertex
+                            && (u - coordinates[0]).hypot(v - coordinates[1]) <= same
+                    };
+                    let known = (0..outline.charts.len()).find(|v| !is_torus && is_known(v));
+                    let index = known.unwrap_or(outline.charts.len());
+                    if known.is_none() {
+                        outline.charts.push(coordinates);
+                        outline.vertices.push(vertex);
+                    }
+                    path.push(index);
+                    charts.push(index);
                     if is_last {
                         if turns[0].abs() + turns[1].abs() != 1.0 {
                             return Err("its boundary winds around it several times");
@@ -667,7 +686,7 @@ impl SurfaceMesh {
             edge.vertices.iter_mut().for_each(|v| *v += offset);
         }
         self.faces.push(FaceMesh {
-            face: part.face,
+            faces: part.faces.clone(),
             chart,
             triangulation,
             vertices,
@@ -909,11 +928,11 @@ impl SurfaceMesh {
         Ok(changed)
     }
 
-    /// Mesh vertices of all triangles together with the index of their face.
-    pub fn triangles(&self) -> impl Iterator<Item = ([usize; 3], usize)> + '_ {
+    /// Mesh vertices of all triangles together with the indices of their faces.
+    pub fn triangles(&self) -> impl Iterator<Item = ([usize; 3], &[usize])> + '_ {
         self.faces.iter().flat_map(|face| {
             face.inside_triangles()
-                .map(move |(_, vertices)| (vertices.map(|v| face.vertices[v]), face.face))
+                .map(move |(_, vertices)| (vertices.map(|v| face.vertices[v]), &face.faces[..]))
         })
     }
 }

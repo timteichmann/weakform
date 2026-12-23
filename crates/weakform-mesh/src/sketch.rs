@@ -30,7 +30,10 @@ pub fn mesh_sketch(sketch: &Sketch, options: &MeshOptions) -> Result<Mesh, MeshE
         .edge_segments()
         .map(|(edge, segment)| (sorted2(segment), boundary_of[edge]))
         .collect();
-    let (mut cells, domains): (Vec<[usize; 3]>, Vec<usize>) = surface.triangles().unzip();
+    let (mut cells, domains): (Vec<[usize; 3]>, Vec<usize>) = surface
+        .triangles()
+        .map(|(cell, faces)| (cell, faces[0]))
+        .unzip();
     // Edges that belong to no domain leave unused points behind.
     let mut indices = vec![usize::MAX; surface.points.len()];
     let mut points: Vec<Point> = Vec::new();

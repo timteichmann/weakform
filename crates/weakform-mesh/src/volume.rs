@@ -65,7 +65,10 @@ impl std::fmt::Display for MeshError {
                 "mesh refinement does not end; \
                  the geometry may intersect itself or have very sharp angles"
             ),
-            MeshError::Inconsistent => write!(f, "the surface mesh does not enclose a volume"),
+            MeshError::Inconsistent => write!(
+                f,
+                "the surface mesh does not enclose a volume, or bodies overlap"
+            ),
         }
     }
 }
@@ -73,14 +76,24 @@ impl std::fmt::Display for MeshError {
 impl std::error::Error for MeshError {}
 
 /// Meshes a solid with tetrahedra. Boundaries get the names of its faces.
+///
+/// If it has several bodies, each becomes a domain. Areas where two of them touch
+/// form a boundary with a name like `a/b` instead of those of their faces.
 pub fn mesh_solid(solid: &Solid, options: &MeshOptions) -> Result<Mesh, MeshError> {
     options.validate()?;
     solid.validate().map_err(MeshError::InvalidSolid)?;
     let mut surface = SurfaceMesh::new(solid, options)?;
-    let mut volume = embed(&mut surface)?;
-    let faces: HashMap<[usize; 3], usize> = surface
+    let mut body_of = vec![0; solid.faces.len()];
+    for (index, body) in solid.bodies.iter().enumerate() {
+        body.faces.iter().for_each(|&face| body_of[face] = index);
+    }
+    let mut volume = embed(&mut surface, &body_of)?;
+    let faces: HashMap<[usize; 3], Option<usize>> = surface
         .triangles()
-        .map(|(vertices, face)| (sorted3(vertices), face))
+        .map(|(vertices, faces)| {
+            let single = (faces.len() == 1).then_some(faces[0]);
+            (sorted3(vertices), single)
+        })
         .collect();
     let fixed = surface.points.len();
     fill(&mut volume, &surface);
@@ -88,25 +101,34 @@ pub fn mesh_solid(solid: &Solid, options: &MeshOptions) -> Result<Mesh, MeshErro
     let cells = volume
         .cells()
         .filter(|&cell| volume.is_inside(cell))
-        .map(|cell| volume.vertices(cell).map(|v| v - ENCLOSING))
+        .map(|cell| {
+            let vertices = volume.vertices(cell).map(|v| v - ENCLOSING);
+            (vertices, volume.body(cell))
+        })
         .collect();
     let points = volume.points()[ENCLOSING..].to_vec();
-    let mut optimizer = Optimizer::new(points, cells, fixed, faces.keys().copied().collect());
+    let surface_faces = faces.keys().copied().collect();
+    let mut optimizer = Optimizer::new(points, cells, fixed, surface_faces);
     optimizer.run();
-    let (points, cells) = optimizer.finish();
+    let (points, cells, bodies) = optimizer.finish();
     let positive = |cell: &[usize; 4]| signed_volume(cell.map(|v| points[v])) > 0.0;
     if cells.is_empty() || !cells.iter().all(positive) {
         return Err(MeshError::Inconsistent);
     }
     let names = solid.faces.iter().map(|face| face.name.clone()).collect();
-    Ok(Mesh::new(points, cells, names, |face| {
-        faces.get(face).copied()
-    }))
+    let mesh = Mesh::new(points, cells, names, |face| {
+        faces.get(face).copied().flatten()
+    });
+    if solid.bodies.is_empty() {
+        return Ok(mesh);
+    }
+    let names = solid.bodies.iter().map(|body| body.name.clone()).collect();
+    Ok(mesh.with_domains(names, &bodies).with_interfaces())
 }
 
 /// Connects the vertices of the surface with tetrahedra, refining it until all
 /// its triangles are among their faces.
-fn embed(surface: &mut SurfaceMesh) -> Result<Delaunay3, MeshError> {
+fn embed(surface: &mut SurfaceMesh, body_of: &[usize]) -> Result<Delaunay3, MeshError> {
     let bound = |start: f64, choose: fn(f64, f64) -> f64| {
         std::array::from_fn(|i| surface.points.iter().map(|p| p[i]).fold(start, choose))
     };
@@ -142,7 +164,10 @@ fn embed(surface: &mut SurfaceMesh) -> Result<Delaunay3, MeshError> {
     }
     volume.walls = surface
         .triangles()
-        .map(|(vertices, _)| sorted3(vertices.map(|v| v + ENCLOSING)))
+        .map(|(vertices, faces)| {
+            let bodies = faces.iter().map(|&face| body_of[face]).collect();
+            (sorted3(vertices.map(|v| v + ENCLOSING)), bodies)
+        })
         .collect();
     if volume.classify() {
         Ok(volume)
@@ -192,7 +217,8 @@ fn fill(volume: &mut Delaunay3, surface: &SurfaceMesh) {
         };
         // Points close to the surface would create flat elements.
         let clearance = 0.4 * surface.sizes.at(center).min(radius);
-        if !cavity.is_inside() || volume.wall_distance(&cavity) < clearance {
+        // Beyond a wall, a point would not remove the cell.
+        if !cavity.replaces(cell) || volume.wall_distance(&cavity) < clearance {
             continue;
         }
         let created = volume.fill(cavity);

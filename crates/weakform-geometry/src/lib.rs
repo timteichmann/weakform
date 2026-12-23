@@ -283,12 +283,22 @@ pub struct Face {
     pub loops: Vec<Vec<EdgeUse>>,
 }
 
-/// A connected solid; every edge is used exactly twice.
+/// One of several bodies, given by the indices of all faces around it.
+#[derive(Clone, Debug)]
+pub struct Body {
+    pub name: String,
+    pub faces: Vec<usize>,
+}
+
+/// One or more bodies; within each body every edge is used exactly twice.
 #[derive(Clone, Debug, Default)]
 pub struct Solid {
     pub vertices: Vec<Point>,
     pub edges: Vec<Edge>,
     pub faces: Vec<Face>,
+    /// The bodies of an assembly, which have separate faces even where they
+    /// touch. Without any, all faces belong to a single body.
+    pub bodies: Vec<Body>,
 }
 
 impl Solid {
@@ -331,8 +341,29 @@ impl Solid {
         if self.faces.is_empty() {
             return Err("the solid has no faces".to_owned());
         }
+        if self.bodies.is_empty() {
+            return self.validate_body(self.faces.iter());
+        }
+        let mut owned = vec![false; self.faces.len()];
+        for body in &self.bodies {
+            for &face in &body.faces {
+                if std::mem::replace(&mut owned[face], true) {
+                    let name = &self.faces[face].name;
+                    return Err(format!("{name} belongs to two bodies"));
+                }
+            }
+            self.validate_body(body.faces.iter().map(|&face| &self.faces[face]))
+                .map_err(|message| format!("{}: {message}", body.name))?;
+        }
+        match owned.iter().position(|&owned| !owned) {
+            Some(face) => Err(format!("{} belongs to no body", self.faces[face].name)),
+            None => Ok(()),
+        }
+    }
+
+    fn validate_body<'a>(&self, faces: impl Iterator<Item = &'a Face>) -> Result<(), String> {
         let mut uses = vec![0; self.edges.len()];
-        for face in &self.faces {
+        for face in faces {
             for boundary in &face.loops {
                 if boundary.is_empty() {
                     return Err(format!("{} has an empty boundary loop", face.name));
@@ -346,7 +377,7 @@ impl Solid {
                 }
             }
         }
-        match uses.iter().find(|&&count| count != 2) {
+        match uses.iter().find(|&&count| count != 0 && count != 2) {
             Some(count) => Err(format!(
                 "the boundary is not watertight: an edge is used {count} times instead of twice"
             )),
@@ -381,6 +412,7 @@ mod tests {
                 mesh_size: None,
             }],
             faces: Vec::new(),
+            bodies: Vec::new(),
         };
         assert!((solid.diagonal() - 8.0_f64.sqrt()).abs() < 1e-12);
     }

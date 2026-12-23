@@ -6,10 +6,13 @@ use std::f64::consts::TAU;
 use weakform_geometry::vector::{Point, scale};
 use weakform_geometry::{Curve, Edge, EdgeUse, Solid, Surface};
 
-/// A face, or half of a closed one.
+use crate::join::{join, same_closed_surface};
+
+/// A face, or a part of one or of several that touch.
+#[derive(Clone)]
 pub(crate) struct Part {
-    /// Index of the face in the solid.
-    pub face: usize,
+    /// Indices of the faces in the solid.
+    pub faces: Vec<usize>,
     pub surface: Surface,
     pub loops: Vec<Vec<EdgeUse>>,
 }
@@ -44,7 +47,7 @@ fn remove_seams(edges: Vec<EdgeUse>) -> Vec<Vec<EdgeUse>> {
         .collect()
 }
 
-pub(crate) fn prepare(solid: &Solid) -> Prepared {
+pub(crate) fn prepare(solid: &Solid) -> Result<Prepared, String> {
     let mut result = Prepared {
         vertices: solid.vertices.clone(),
         edges: solid.edges.clone(),
@@ -57,19 +60,32 @@ pub(crate) fn prepare(solid: &Solid) -> Prepared {
             result.add_closed(index, face.surface.clone());
         } else {
             result.parts.push(Part {
-                face: index,
+                faces: vec![index],
                 surface: face.surface.clone(),
                 loops,
             });
         }
     }
     result.remove_unused();
-    result
+    if solid.bodies.len() < 2 {
+        return Ok(result);
+    }
+    let mut body_of = vec![0; solid.faces.len()];
+    for (index, body) in solid.bodies.iter().enumerate() {
+        body.faces.iter().for_each(|&face| body_of[face] = index);
+    }
+    join(result, &body_of, solid.diagonal())
 }
 
 impl Prepared {
     /// Divides a closed surface by an additional circle.
     fn add_closed(&mut self, face: usize, surface: Surface) {
+        // Touching surfaces are divided at the same place.
+        let mut known = self.parts.iter().map(|part| &part.surface);
+        let same = known
+            .find(|known| same_closed_surface(known, &surface))
+            .cloned();
+        let surface = same.unwrap_or(surface);
         let (center, x, y) = match surface {
             Surface::Sphere { frame, radius } => {
                 // The equator, between two halves.
@@ -88,7 +104,7 @@ impl Prepared {
             _ => {
                 let loops = Vec::new();
                 self.parts.push(Part {
-                    face,
+                    faces: vec![face],
                     surface,
                     loops,
                 });
@@ -121,13 +137,13 @@ impl Prepared {
             _ => vec![vec![forward, backward]],
         };
         self.parts.extend(loops.into_iter().map(|loops| Part {
-            face,
+            faces: vec![face],
             surface: surface.clone(),
             loops,
         }));
     }
 
-    fn remove_unused(&mut self) {
+    pub fn remove_unused(&mut self) {
         let (mut edges, mut origins) = (Vec::new(), Vec::new());
         let mut edge_indices = HashMap::new();
         let uses = self.parts.iter_mut().flat_map(|part| &mut part.loops);

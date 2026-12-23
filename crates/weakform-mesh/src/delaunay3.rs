@@ -9,6 +9,9 @@ use crate::predicates::{in_sphere, orient3};
 
 const NONE: usize = usize::MAX;
 
+/// The region of cells that belong to no body.
+const OUTSIDE: usize = usize::MAX;
+
 /// Number of auxiliary vertices that enclose all others and come before them.
 pub(crate) const ENCLOSING: usize = 4;
 
@@ -17,7 +20,7 @@ struct Cell {
     vertices: [usize; 4],
     /// Neighbor `i` is opposite vertex `i`.
     neighbors: [usize; 4],
-    inside: bool,
+    region: usize,
     alive: bool,
 }
 
@@ -27,21 +30,23 @@ pub(crate) struct Delaunay3 {
     free: Vec<usize>,
     recent: usize,
     /// Faces that insertions must not remove, with sorted vertices.
-    pub walls: HashSet<[usize; 3]>,
+    /// Each comes with the bodies that it bounds, which are one or two.
+    pub walls: HashMap<[usize; 3], Vec<usize>>,
 }
 
 /// The space that a new point would be connected to.
 pub(crate) struct Cavity {
     point: Point,
-    inside: bool,
+    region: usize,
     cells: Vec<usize>,
     /// Outward facing faces and the cells beyond them.
     faces: Vec<([usize; 3], usize)>,
 }
 
 impl Cavity {
-    pub fn is_inside(&self) -> bool {
-        self.inside
+    /// Whether a cell disappears when the point is connected.
+    pub fn replaces(&self, cell: usize) -> bool {
+        self.cells.contains(&cell)
     }
 }
 
@@ -69,12 +74,12 @@ impl Delaunay3 {
             cells: vec![Cell {
                 vertices: if positive { [0, 1, 2, 3] } else { [0, 2, 1, 3] },
                 neighbors: [NONE; 4],
-                inside: false,
+                region: OUTSIDE,
                 alive: true,
             }],
             free: Vec::new(),
             recent: 0,
-            walls: HashSet::new(),
+            walls: HashMap::new(),
         }
     }
 
@@ -101,7 +106,12 @@ impl Delaunay3 {
     }
 
     pub fn is_inside(&self, cell: usize) -> bool {
-        self.cells[cell].inside
+        self.cells[cell].region != OUTSIDE
+    }
+
+    /// The body around a cell, which must be inside of one.
+    pub fn body(&self, cell: usize) -> usize {
+        self.cells[cell].region
     }
 
     fn locate(&self, point: Point) -> Option<usize> {
@@ -165,14 +175,14 @@ impl Delaunay3 {
         });
         valid.then(|| Cavity {
             point,
-            inside: self.cells[start].inside,
+            region: self.cells[start].region,
             cells,
             faces,
         })
     }
 
     pub fn is_wall(&self, face: [usize; 3]) -> bool {
-        !self.walls.is_empty() && self.walls.contains(&sorted3(face))
+        !self.walls.is_empty() && self.walls.contains_key(&sorted3(face))
     }
 
     /// Smallest distance between the point of a cavity and the planes of its walls.
@@ -205,7 +215,7 @@ impl Delaunay3 {
             let cell = Cell {
                 vertices: [a, c, b, vertex],
                 neighbors: [NONE, NONE, NONE, neighbor],
-                inside: cavity.inside,
+                region: cavity.region,
                 alive: true,
             };
             let index = match self.free.pop() {
@@ -262,9 +272,9 @@ impl Delaunay3 {
             .collect()
     }
 
-    /// Marks cells as inside if an odd number of walls separates them from the outside.
+    /// Finds the body around each cell from the walls that separate them.
     ///
-    /// Returns whether the walls form a closed surface.
+    /// Returns whether the walls form closed surfaces that do not overlap.
     pub fn classify(&mut self) -> bool {
         let start = self
             .cells()
@@ -272,7 +282,7 @@ impl Delaunay3 {
             .expect("the enclosing corners are always connected");
         let mut visited = vec![false; self.cells.len()];
         visited[start] = true;
-        self.cells[start].inside = false;
+        self.cells[start].region = OUTSIDE;
         let mut stack = vec![start];
         let mut closed = true;
         while let Some(current) = stack.pop() {
@@ -282,12 +292,19 @@ impl Delaunay3 {
                 if neighbor == NONE {
                     continue;
                 }
-                let crosses = self.is_wall(FACE_VERTICES[i].map(|v| cell.vertices[v]));
-                let inside = cell.inside != crosses;
+                let face = sorted3(FACE_VERTICES[i].map(|v| cell.vertices[v]));
+                let region = match self.walls.get(&face).map(Vec::as_slice) {
+                    None => cell.region,
+                    Some(&[body]) if cell.region == OUTSIDE => body,
+                    Some(&[body]) if cell.region == body => OUTSIDE,
+                    Some(&[a, b]) if cell.region == a => b,
+                    Some(&[a, b]) if cell.region == b => a,
+                    Some(_) => return false,
+                };
                 if std::mem::replace(&mut visited[neighbor], true) {
-                    closed &= self.cells[neighbor].inside == inside;
+                    closed &= self.cells[neighbor].region == region;
                 } else {
-                    self.cells[neighbor].inside = inside;
+                    self.cells[neighbor].region = region;
                     stack.push(neighbor);
                 }
             }

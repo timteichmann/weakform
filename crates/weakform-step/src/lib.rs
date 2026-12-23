@@ -1,9 +1,10 @@
 //! Import of solids from STEP files.
 //!
-//! Supported are single solids bounded by planes, cylinders, cones, spheres,
+//! Supported are solids and assemblies of them, bounded by planes, cylinders, cones, spheres,
 //! tori, spline surfaces and swept curves, with lines, circles, ellipses and
 //! splines as edges. Everything else is reported as an error.
 
+mod assembly;
 mod parser;
 
 use std::collections::{HashMap, HashSet};
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use parser::{Instances, Record, Value};
 use weakform_geometry::vector::{Point, add, distance, scale, sub, unit};
 use weakform_geometry::{
-    Cone, Curve, Edge, EdgeUse, Face, Frame, Patch, Shape, Solid, SplineCurve, SplineSurface,
+    Body, Cone, Curve, Edge, EdgeUse, Face, Frame, Patch, Shape, Solid, SplineCurve, SplineSurface,
     Surface,
 };
 
@@ -49,7 +50,7 @@ fn unsupported<T>(message: impl Into<String>) -> Result<T> {
     Err(StepError::Unsupported(message.into()))
 }
 
-/// Reads the solid in a STEP file. Lengths are converted to meters.
+/// Reads the solids in a STEP file, each with its place in the assembly. Lengths are converted to meters.
 pub fn read_step(text: &[u8]) -> Result<Solid> {
     let instances = parser::parse(text)?;
     let mut reader = Reader {
@@ -57,6 +58,7 @@ pub fn read_step(text: &[u8]) -> Result<Solid> {
         unit: 1.0,
         angle_unit: 1.0,
         extent: 1.0,
+        placement: assembly::IDENTITY,
         solid: Solid::default(),
         vertices: HashMap::new(),
         edges: HashMap::new(),
@@ -67,7 +69,7 @@ pub fn read_step(text: &[u8]) -> Result<Solid> {
     };
     reader.angle_unit = reader.assigned_unit("PLANE_ANGLE_UNIT")?.unwrap_or(1.0);
     reader.extent = reader.largest_distance()?;
-    reader.read_solid()?;
+    reader.read_solids()?;
     reader.solid.validate().map_err(StepError::Invalid)?;
     Ok(reader.solid)
 }
@@ -80,6 +82,8 @@ struct Reader<'a> {
     angle_unit: f64,
     /// A length beyond the size of the solid, for surfaces without an end.
     extent: f64,
+    /// Moves points of the solid that is being read to their place.
+    placement: Frame,
     solid: Solid,
     /// Indices into the solid by instance number.
     vertices: HashMap<u64, usize>,
@@ -344,18 +348,73 @@ impl<'a> Reader<'a> {
         invalid(format!("unit #{id} is not defined"))
     }
 
-    fn read_solid(&mut self) -> Result<()> {
+    fn read_solids(&mut self) -> Result<()> {
         let mut solids = self.find_all("MANIFOLD_SOLID_BREP");
-        let with_voids = self.find_all("BREP_WITH_VOIDS");
-        solids.extend(&with_voids);
-        let id = match solids[..] {
-            [id] => id,
-            [] => return invalid("the file contains no solid"),
-            _ => return unsupported(format!("files with several solids ({})", solids.len())),
-        };
+        solids.extend(self.find_all("BREP_WITH_VOIDS"));
+        let instances = assembly::instances(self, &solids)?;
+        match instances.len() {
+            0 => return invalid("the file contains no solid"),
+            1 => {
+                self.placement = instances[0].placement;
+                self.read_solid(instances[0].solid)?;
+                let mut known = HashSet::new();
+                for (index, face) in self.solid.faces.iter_mut().enumerate() {
+                    if !known.insert(face.name.clone()) {
+                        face.name = format!("face_{}", index + 1);
+                        known.insert(face.name.clone());
+                    }
+                }
+            }
+            _ => {
+                for instance in &instances {
+                    let first = self.solid.faces.len();
+                    self.placement = instance.placement;
+                    self.vertices.clear();
+                    self.edges.clear();
+                    self.read_solid(instance.solid)?;
+                    self.solid.bodies.push(Body {
+                        name: instance.name.clone(),
+                        faces: (first..self.solid.faces.len()).collect(),
+                    });
+                }
+                self.make_names_unique();
+            }
+        }
+        let mut names = HashSet::new();
+        for face in &self.solid.faces {
+            if !names.insert(&face.name) {
+                return invalid(format!("the name {} is used twice", face.name));
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds the name of the body to those of faces that several faces have.
+    fn make_names_unique(&mut self) {
+        for with_body in [true, false] {
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            for face in &self.solid.faces {
+                *counts.entry(face.name.clone()).or_default() += 1;
+            }
+            for body in &self.solid.bodies {
+                for &index in &body.faces {
+                    let face = &mut self.solid.faces[index];
+                    if counts[&face.name] > 1 {
+                        face.name = if with_body {
+                            format!("{}_{}", body.name, face.name)
+                        } else {
+                            format!("face_{}", index + 1)
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    fn read_solid(&mut self, id: u64) -> Result<()> {
         let entity = self.entity(id)?;
         let mut shells = vec![entity.reference(1)?];
-        if with_voids.contains(&id) {
+        if entity.record.name == "BREP_WITH_VOIDS" {
             for void in entity.references(2)? {
                 // Loop orientations are not used, so neither is that of the shell.
                 shells.push(
@@ -364,21 +423,21 @@ impl<'a> Reader<'a> {
                 );
             }
         }
-        let mut names = HashSet::new();
         for shell in shells {
             for face in self.typed_entity(shell, "CLOSED_SHELL")?.references(1)? {
                 let default_name = format!("face_{}", self.solid.faces.len() + 1);
-                let mut face = self.read_face(face, &default_name)?;
-                if !names.insert(face.name.clone()) {
-                    face.name = default_name;
-                    if !names.insert(face.name.clone()) {
-                        return invalid(format!("the name {} is used twice", face.name));
-                    }
-                }
+                let face = self.read_face(face, &default_name)?;
                 self.solid.faces.push(face);
             }
         }
         Ok(())
+    }
+
+    /// The direction given by an instance, after the placement of the solid.
+    fn read_direction(&self, id: u64) -> Result<Point> {
+        let direction = self.typed_entity(id, "DIRECTION")?.point(1)?;
+        let origin = self.placement.origin;
+        Ok(sub(self.placement.global(direction), origin))
     }
 
     fn read_face(&mut self, id: u64, default_name: &str) -> Result<Face> {
@@ -440,19 +499,14 @@ impl<'a> Reader<'a> {
         let curve = self.read_whole_curve(entity.reference(1)?)?;
         let shape = if entity.record.name == "SURFACE_OF_LINEAR_EXTRUSION" {
             let vector = self.typed_entity(entity.reference(2)?, "VECTOR")?;
-            let direction = self.typed_entity(vector.reference(1)?, "DIRECTION")?;
-            Shape::Extrusion {
-                curve,
-                direction: direction.point(1)?,
-            }
+            let direction = self.read_direction(vector.reference(1)?)?;
+            Shape::Extrusion { curve, direction }
         } else {
             let axis = self.typed_entity(entity.reference(2)?, "AXIS1_PLACEMENT")?;
             let origin = self.read_point(axis.reference(1)?)?;
             let direction = match axis.value(2)? {
-                Value::Unset => [0.0, 0.0, 1.0],
-                _ => self
-                    .typed_entity(axis.reference(2)?, "DIRECTION")?
-                    .point(1)?,
+                Value::Unset => self.placement.z,
+                _ => self.read_direction(axis.reference(2)?)?,
             };
             match Frame::new(origin, direction, None) {
                 Some(frame) => Shape::Revolution { curve, frame },
@@ -481,9 +535,7 @@ impl<'a> Reader<'a> {
             "LINE" => {
                 let point = self.read_point(entity.reference(1)?)?;
                 let vector = self.typed_entity(entity.reference(2)?, "VECTOR")?;
-                let direction = self
-                    .typed_entity(vector.reference(1)?, "DIRECTION")?
-                    .point(1)?;
+                let direction = self.read_direction(vector.reference(1)?)?;
                 let Some(direction) = unit(direction) else {
                     return invalid(format!("line #{id} has no direction"));
                 };
@@ -692,14 +744,11 @@ impl<'a> Reader<'a> {
         let entity = self.typed_entity(id, "AXIS2_PLACEMENT_3D")?;
         let direction = |index| match entity.value(index)? {
             Value::Unset => Ok(None),
-            _ => self
-                .typed_entity(entity.reference(index)?, "DIRECTION")?
-                .point(1)
-                .map(Some),
+            _ => self.read_direction(entity.reference(index)?).map(Some),
         };
         let origin = self.read_point(entity.reference(1)?)?;
-        let z = direction(2)?.unwrap_or([0.0, 0.0, 1.0]);
-        let x = direction(3)?.unwrap_or([1.0, 0.0, 0.0]);
+        let z = direction(2)?.unwrap_or(self.placement.z);
+        let x = direction(3)?.unwrap_or(self.placement.x);
         match Frame::new(origin, z, Some(x)) {
             Some(frame) => Ok(frame),
             None => invalid(format!("the axis of #{id} has no direction")),
@@ -708,7 +757,7 @@ impl<'a> Reader<'a> {
 
     fn read_point(&self, id: u64) -> Result<Point> {
         let point = self.typed_entity(id, "CARTESIAN_POINT")?.point(1)?;
-        Ok(scale(point, self.unit))
+        Ok(self.placement.global(scale(point, self.unit)))
     }
 
     fn read_vertex(&mut self, id: u64) -> Result<usize> {

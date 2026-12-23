@@ -109,3 +109,50 @@ fn damaged_and_unsupported_files_are_reported() {
         assert!(matches!(result, Err(StepError::Invalid(_))), "{new}");
     }
 }
+
+#[test]
+fn solids_of_assemblies_are_named_and_placed() {
+    let stack = read(include_str!("data/stack.step"));
+    let names: Vec<&str> = stack.bodies.iter().map(|body| &body.name[..]).collect();
+    assert_eq!(names, ["plate", "block", "step", "pin", "disc"]);
+    // Two solids have a face with the same name.
+    let face = |name: &str| stack.faces.iter().position(|face| face.name == name);
+    assert!(
+        stack.bodies[0]
+            .faces
+            .contains(&face("plate_right").unwrap())
+    );
+    assert!(
+        stack.bodies[1]
+            .faces
+            .contains(&face("block_right").unwrap())
+    );
+    assert!(face("left").is_some() && face("right").is_none());
+
+    let pegs = read(include_str!("data/pegs.step"));
+    let names: Vec<&str> = pegs.bodies.iter().map(|body| &body.name[..]).collect();
+    assert_eq!(names, ["base_plate", "peg_1", "peg_2"]);
+    let heights = |body: usize| {
+        let faces = pegs.bodies[body]
+            .faces
+            .iter()
+            .map(|&face| &pegs.faces[face]);
+        let edges = faces.flat_map(|face| face.loops.iter().flatten());
+        let values = edges.map(|edge| pegs.edges[edge.edge].curve.point(0.0)[2]);
+        let low = values.clone().fold(f64::INFINITY, f64::min);
+        [low, values.fold(f64::NEG_INFINITY, f64::max)]
+    };
+    for (body, expected) in [[0.0, 0.01], [0.0, 0.02], [-0.01, 0.01]].iter().enumerate() {
+        let found = heights(body);
+        for i in 0..2 {
+            assert!((found[i] - expected[i]).abs() < 1e-12, "{body}: {found:?}");
+        }
+    }
+    // Damaged assemblies must not cause a panic either.
+    let text = include_str!("data/pegs.step");
+    let lines: Vec<&str> = text.lines().collect();
+    for removed in 0..lines.len() {
+        let text: Vec<&str> = [&lines[..removed], &lines[removed + 1..]].concat();
+        let _ = read_step(text.join("\n").as_bytes());
+    }
+}

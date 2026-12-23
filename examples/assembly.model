@@ -1,0 +1,48 @@
+# Two steel pegs sit in an aluminium plate. One of them is heated from below.
+# "weakform mesh" lists the names of the bodies and faces.
+
+[geometry]
+step = ../crates/weakform-step/tests/data/pegs.step
+
+[mesh]
+size = 0.004
+
+[material.aluminium]
+domains = base_plate
+conductivity = 200
+youngs_modulus = 7e10
+poisson_ratio = 0.33
+expansion = 2.3e-5
+
+[material.steel]
+domains = peg_1, peg_2
+conductivity = 15
+youngs_modulus = 2e11
+poisson_ratio = 0.3
+expansion = 1.6e-5
+
+[heat]
+
+[heat.face_11]
+flux = 1e5
+
+[heat.air]
+boundaries = face_7, face_8
+convection = 50, 293
+
+[solid]
+reference_temperature = 293
+
+[solid.face_2]
+fixed
+
+[results]
+hottest = max: T
+hottest_in_plate = max(base_plate): T
+heat_through_contact = integral(base_plate/peg_1, peg_1): qx*nx + qy*ny + qz*nz
+heat_into_plate = integral(face_7, face_8): 50*(T - 293)
+heat_from_below = integral(face_11): 1e5
+stress_in_peg = max(peg_1): von_mises
+
+[output]
+file = assembly.vtu

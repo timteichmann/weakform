@@ -26,6 +26,8 @@ pub(crate) struct Optimizer {
     points: Vec<Point>,
     /// Removed cells are `None`.
     cells: Vec<Option<[usize; 4]>>,
+    /// The body that each cell belongs to.
+    bodies: Vec<usize>,
     /// Cells around each vertex.
     incident: Vec<Vec<usize>>,
     /// Vertices below this index are on the surface and do not move.
@@ -36,17 +38,18 @@ pub(crate) struct Optimizer {
 impl Optimizer {
     pub fn new(
         points: Vec<Point>,
-        cells: Vec<[usize; 4]>,
+        cells: Vec<([usize; 4], usize)>,
         fixed: usize,
         surface: HashSet<[usize; 3]>,
     ) -> Self {
         let mut incident = vec![Vec::new(); points.len()];
-        for (index, cell) in cells.iter().enumerate() {
+        for (index, (cell, _)) in cells.iter().enumerate() {
             cell.iter().for_each(|&v| incident[v].push(index));
         }
         Optimizer {
             points,
-            cells: cells.into_iter().map(Some).collect(),
+            bodies: cells.iter().map(|&(_, body)| body).collect(),
+            cells: cells.into_iter().map(|(cell, _)| Some(cell)).collect(),
             incident,
             fixed,
             surface,
@@ -71,8 +74,8 @@ impl Optimizer {
         }
     }
 
-    /// The points and cells without unused vertices.
-    pub fn finish(self) -> (Vec<Point>, Vec<[usize; 4]>) {
+    /// The points, cells and bodies of the cells, without unused vertices.
+    pub fn finish(self) -> (Vec<Point>, Vec<[usize; 4]>, Vec<usize>) {
         let mut indices = HashMap::new();
         let mut points = Vec::new();
         // Surface vertices keep their index because they identify boundary faces.
@@ -82,13 +85,13 @@ impl Optimizer {
                 points.push(point);
             }
         }
-        let cells = self
+        let (cells, bodies) = self
             .cells
             .iter()
-            .flatten()
-            .map(|cell| cell.map(|v| indices[&v]))
-            .collect();
-        (points, cells)
+            .zip(&self.bodies)
+            .filter_map(|(cell, &body)| Some((cell.as_ref()?.map(|v| indices[&v]), body)))
+            .unzip();
+        (points, cells, bodies)
     }
 
     fn quality_of(&self, cell: [usize; 4]) -> f64 {
@@ -107,6 +110,8 @@ impl Optimizer {
     }
 
     fn replace(&mut self, old: &[usize], new: &[[usize; 4]]) {
+        // Changes never reach across a surface.
+        let body = self.bodies[old[0]];
         for &index in old {
             for v in self.cell(index) {
                 self.incident[v].retain(|&other| other != index);
@@ -118,6 +123,7 @@ impl Optimizer {
                 Some(&index) => index,
                 None => {
                     self.cells.push(None);
+                    self.bodies.push(body);
                     self.cells.len() - 1
                 }
             };

@@ -1,5 +1,6 @@
 use std::f64::consts::PI;
 
+use weakform_geometry::{Body, Face, Frame, Solid, Surface};
 use weakform_mesh::{Mesh, MeshOptions, mesh_solid, quality};
 use weakform_step::read_step;
 
@@ -10,6 +11,10 @@ const BRACKET: &str = include_str!("../../weakform-step/tests/data/bracket.step"
 const LIGAMENT: &str = include_str!("../../weakform-step/tests/data/ligament.step");
 /// A wedge with an angle of 10 degrees.
 const WEDGE: &str = include_str!("../../weakform-step/tests/data/wedge.step");
+
+const STACK: &str = include_str!("../../weakform-step/tests/data/stack.step");
+const STACK_TILTED: &str = include_str!("../../weakform-step/tests/data/stack_tilted.step");
+const PEGS: &str = include_str!("../../weakform-step/tests/data/pegs.step");
 
 fn mesh(text: &str, size: f64) -> Mesh {
     let solid = read_step(text.as_bytes()).unwrap();
@@ -207,4 +212,114 @@ fn splines_and_swept_curves() {
     check_curved("wave", 14403.077220598045e-9, 0.05);
     check_curved("vase", 12608.37819e-9, 0.05);
     check_curved("cam", 4645.76097e-9, 0.05);
+}
+
+fn domain_volume(mesh: &Mesh, name: &str) -> f64 {
+    let domain = mesh.domain(name).unwrap();
+    (0..mesh.cell_count())
+        .filter(|&cell| mesh.cell_domain(cell) == domain)
+        .map(|cell| mesh.cell_measure(cell))
+        .sum()
+}
+
+#[test]
+fn touching_bodies_share_their_contact() {
+    // In millimeters: a plate with a block on it, a step over its side, a disc
+    // half over its edge, and a pin through its hole.
+    let disc = PI * 100.0;
+    let pin = PI * 64.0;
+    for (text, size) in [(STACK, 0.01), (STACK, 0.003), (STACK_TILTED, 0.005)] {
+        let mesh = mesh(text, size);
+        for (name, volume, tolerance) in [
+            ("plate", (6000.0 - pin) * 10.0, 2e-3),
+            ("block", 300.0 * 15.0, 1e-9),
+            ("step", 600.0 * 5.0, 1e-9),
+            ("pin", pin * 30.0, 4e-2),
+            ("disc", disc * 4.0, 4e-2),
+        ] {
+            let error = domain_volume(&mesh, name) / (volume * 1e-9) - 1.0;
+            assert!(error.abs() < tolerance, "{name}: {error:e}");
+        }
+        for (name, contact, tolerance) in [
+            ("plate/block", 300.0, 1e-9),
+            ("plate/step", 300.0, 1e-9),
+            ("plate/disc", disc / 2.0, 4e-2),
+            ("plate/pin", 2.0 * PI * 8.0 * 10.0, 1e-2),
+            // The hole is filled, but the other faces of the plate remain.
+            ("left", 600.0, 1e-9),
+            ("face_7", 6000.0 - pin - 600.0 - disc / 2.0, 3e-3),
+        ] {
+            let error = area(&mesh, name) / (contact * 1e-6) - 1.0;
+            assert!(error.abs() < tolerance, "{name}: {error:e}");
+        }
+        assert_eq!(area(&mesh, "face_5"), 0.0);
+        assert!(mesh.boundary("block/step").is_none());
+    }
+}
+
+#[test]
+fn parts_of_an_assembly_are_in_place() {
+    let mesh = mesh(PEGS, 0.004);
+    let peg = PI * 25.0 * 20.0 * 1e-9;
+    let mut centers = Vec::new();
+    for name in ["peg_1", "peg_2"] {
+        assert!((domain_volume(&mesh, name) / peg - 1.0).abs() < 0.03);
+        let contact = area(&mesh, &format!("base_plate/{name}"));
+        assert!((contact / (PI * 10.0 * 10.0 * 1e-6) - 1.0).abs() < 0.01);
+        let domain = mesh.domain(name).unwrap();
+        let mut center = [0.0; 3];
+        for cell in (0..mesh.cell_count()).filter(|&c| mesh.cell_domain(c) == domain) {
+            let weight = mesh.cell_measure(cell) / domain_volume(&mesh, name) / 4.0;
+            for point in mesh.cell_points(cell) {
+                (0..3).for_each(|i| center[i] += weight * point[i]);
+            }
+        }
+        centers.push(center);
+    }
+    // The second one stands on its head.
+    for (center, expected) in centers
+        .iter()
+        .zip([[0.025, 0.03, 0.01], [0.075, 0.03, 0.0]])
+    {
+        for i in 0..3 {
+            assert!((center[i] - expected[i]).abs() < 1e-4, "{center:?}");
+        }
+    }
+}
+
+#[test]
+fn ball_inside_of_a_shell() {
+    let sphere = |name: &str, radius, axis| Face {
+        name: name.to_owned(),
+        surface: Surface::Sphere {
+            frame: Frame::new([0.0; 3], axis, None).unwrap(),
+            radius,
+        },
+        loops: Vec::new(),
+    };
+    let up = [0.0, 0.0, 1.0];
+    let body = |name: &str, faces: &[usize]| Body {
+        name: name.to_owned(),
+        faces: faces.to_vec(),
+    };
+    let mut solid = Solid {
+        faces: vec![
+            sphere("outside", 2.0, up),
+            sphere("cavity", 1.0, up),
+            sphere("ball", 1.0, [1.0, 2.0, 0.5]),
+        ],
+        bodies: vec![body("shell", &[0, 1]), body("core", &[2])],
+        ..Solid::default()
+    };
+    let options = MeshOptions::with_size(0.3);
+    let mesh = mesh_solid(&solid, &options).unwrap();
+    let ball = 4.0 / 3.0 * PI;
+    assert!((domain_volume(&mesh, "core") / ball - 1.0).abs() < 0.04);
+    assert!((domain_volume(&mesh, "shell") / (7.0 * ball) - 1.0).abs() < 0.02);
+    assert!((area(&mesh, "shell/core") / (4.0 * PI) - 1.0).abs() < 0.03);
+
+    // Without the cavity both bodies fill the same space.
+    solid.faces.remove(1);
+    solid.bodies = vec![body("shell", &[0]), body("core", &[1])];
+    assert!(mesh_solid(&solid, &options).is_err());
 }

@@ -65,10 +65,16 @@ changes them for one run.
 | `interval = x0, x1` | One dimension |
 | `rectangle = x0, y0, x1, y1` | Two dimensions |
 | `box = 0, 0, 0, x1, y1, z1` | Three dimensions |
-| `step = part.step` | A solid from a STEP file, relative to the model file |
+| `step = part.step` | Solids from a STEP file, relative to the model file |
 
 or is followed by a `[sketch]`. With `axisymmetric`, a rectangle or sketch is
 rotated around the axis `x = 0`; formulas then use `r` and `z`.
+
+**STEP files** keep the names of their faces; `weakform mesh part.step` lists
+them. Each solid of an assembly becomes a domain with its name, and the contact
+of two solids is a boundary like `plate/pin`, across which temperature,
+displacement and other fields are continuous. The names of faces then refer to
+what remains uncovered. Solids must not overlap, and small gaps are not closed.
 
 **Simple shapes** need `divisions` in `[mesh]`, one number per dimension. Their
 boundaries are `x_min`, `x_max`, `y_min` and so on, also with axial symmetry.

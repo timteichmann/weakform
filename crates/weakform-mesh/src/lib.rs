@@ -7,6 +7,7 @@ use weakform_geometry::vector::{add, cross, dot, norm, scale, sub};
 mod delaunay2;
 mod delaunay3;
 mod generate;
+mod join;
 mod optimize;
 mod predicates;
 mod prepare;
