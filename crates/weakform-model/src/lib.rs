@@ -9,6 +9,7 @@ mod equation;
 mod formula;
 mod geometry;
 mod materials;
+mod phases;
 mod physics;
 mod plot;
 mod porous;

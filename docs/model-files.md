@@ -362,6 +362,7 @@ and `viscosity`.
 | `velocity = 1, free` | boundary | Prescribed components |
 | `pressure` | boundary | Pressure from outside, for inlets and outlets |
 | `force` | anywhere | Force per volume or area |
+| `gravity = 0, -9.81` | `[flow]` | Weight, which follows from the `density` |
 
 Boundaries without a condition are open. If the velocity is prescribed
 everywhere, `zero_pressure_at = x, y` in `[flow]` fixes the pressure.
@@ -388,6 +389,36 @@ act on each other, without any condition. With the switch `deforms` in `[flow]`,
 the region of the fluid also follows the solid. Its other boundaries keep their
 place, unless `mesh_displacement = free, 0` lets the mesh slide along them, as at
 a wall next to a piston. The mesh cannot follow a solid that closes a gap.
+
+### Two fluids
+
+`[phases]` describes two fluids that do not mix, such as air and water. Unknown:
+`phase`, which is 1 in the first fluid and 0 in the second one. The properties of
+the material depend on it: `density = 1.2 + 997*phase`. Together with `[flow]`, the
+fluids move, and drops and bubbles can merge and break up. Needs a study in time.
+
+| Entry | Where | Meaning |
+|---|---|---|
+| `surface_tension` | `[phases]` | Force per length, or energy per area of the interface |
+| `thickness` | `[phases]` | Distance over which `phase` rises from 0.1 to 0.9 |
+| `speed` | `[phases]` | Typical speed of the flow |
+| `distance` | `[phases]` | Initial distance from the interface, positive in the first fluid |
+| `initial` | `[phases]` | Initial value of `phase`, instead of `distance` |
+| `contact_angle` | boundary | Angle in degrees at which the interface meets a wall, measured in the first fluid, 90 by default |
+| `phase` | boundary | Prescribed value, for an inlet |
+
+`distance = 0.01 - sqrt(x^2 + y^2)` is a round drop, `distance = 0.1 - y` a layer at
+the bottom.
+
+A real interface is much thinner than any cell. The `thickness` is a compromise: it
+should be a fraction of the size of the drops, and the cells must not be larger than
+two thirds of it. Results approach those of a sharp interface as it decreases. The
+`speed` sets how quickly the interface returns to its shape. If it is much too
+small, the flow distorts the interface, and if it is much too large, small drops
+dissolve and feed large ones. The amount of each fluid remains the same.
+
+`surface_tension` may depend on `T` or on a concentration. The flow is then also
+pulled along the interface.
 
 ### Flow through pores
 

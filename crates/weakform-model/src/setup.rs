@@ -82,6 +82,8 @@ pub(crate) struct Setup<'a> {
     pub can_approach: bool,
     /// What the turbulence needs before the solution starts.
     pub turbulence: Option<TurbulenceStart>,
+    /// The fraction of the first one of two fluids.
+    pub phase: Option<Field>,
 }
 
 /// Names of the coordinates.
@@ -186,6 +188,7 @@ impl<'a> Setup<'a> {
             vibrating: Vec::new(),
             can_approach: false,
             turbulence: None,
+            phase: None,
         };
         setup.check_materials()?;
         Ok(setup)
@@ -439,7 +442,7 @@ impl<'a> Setup<'a> {
         name: &str,
     ) -> Result<Option<Expr>, ModelError> {
         self.property_entry(domain, name)?
-            .map(|entry| entry.formula(&self.names))
+            .map(|entry| Ok(self.limited(&entry.formula(&self.names)?)))
             .transpose()
     }
 
@@ -447,6 +450,26 @@ impl<'a> Setup<'a> {
     pub fn property(&self, domain: DomainId, name: &str) -> Result<Expr, ModelError> {
         self.optional_property(domain, name)?
             .ok_or_else(|| self.missing_property(domain, name))
+    }
+
+    fn values(&self, entry: &Entry, count: usize) -> Result<Vec<Expr>, ModelError> {
+        let values = entry.formulas(&self.names, count)?;
+        Ok(values.iter().map(|value| self.limited(value)).collect())
+    }
+
+    /// A property for a fraction of the phases that is between 0 and 1.
+    ///
+    /// The fraction exceeds these limits slightly, which must not lead to a negative
+    /// density or viscosity.
+    fn limited(&self, value: &Expr) -> Expr {
+        let Some(phase) = self.phase else {
+            return value.clone();
+        };
+        let symbol = Symbol::Field(phase.value_slot(0));
+        value.substitute(&|other| {
+            let limited = || phase.value(0).max(&0.0.into()).min(&1.0.into());
+            (other == symbol).then(limited)
+        })
     }
 
     fn missing_property(&self, domain: DomainId, name: &str) -> ModelError {
@@ -464,7 +487,7 @@ impl<'a> Setup<'a> {
         count: usize,
     ) -> Result<Option<Vec<Expr>>, ModelError> {
         self.property_entry(domain, name)?
-            .map(|entry| entry.formulas(&self.names, count))
+            .map(|entry| self.values(entry, count))
             .transpose()
     }
 
@@ -497,7 +520,7 @@ impl<'a> Setup<'a> {
         } else {
             3
         };
-        let mut values = entry.formulas(&self.names, count)?;
+        let mut values = self.values(entry, count)?;
         values.resize(3, 0.0.into());
         Ok(std::array::from_fn(|i| values[i].clone()))
     }
@@ -507,7 +530,7 @@ impl<'a> Setup<'a> {
         match self.property_entry(domain, name)? {
             Some(entry) => {
                 let count = split_list(&entry.value).len();
-                Ok(entry.formulas(&self.names, count)?[0].clone())
+                Ok(self.values(entry, count)?.swap_remove(0))
             }
             None => self.property(domain, name),
         }
@@ -554,7 +577,7 @@ impl<'a> Setup<'a> {
         count: usize,
     ) -> Result<Vec<Expr>, ModelError> {
         match self.property_entry(domain, name)? {
-            Some(entry) if split_list(&entry.value).len() > 1 => entry.formulas(&self.names, count),
+            Some(entry) if split_list(&entry.value).len() > 1 => self.values(entry, count),
             _ => Ok(vec![self.property(domain, name)?; count]),
         }
     }

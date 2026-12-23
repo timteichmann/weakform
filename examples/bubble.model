@@ -1,0 +1,53 @@
+# A bubble that rises in a liquid and becomes flat, a common benchmark for codes
+# that describe two fluids. With a fine mesh and a thin interface, the bubble is
+# fastest at 0.92 s with 0.242 m/s, and its center is at 1.08 m after 3 s.
+#
+# The model is one half of a channel of 1 m by 2 m.
+
+[parameters]
+cells = 16
+thickness = 1/cells
+
+[geometry]
+rectangle = 0, 0, 0.5, 2
+
+[mesh]
+divisions = cells, 4*cells
+
+[material.fluids]
+density = 1000 - 900*phase
+viscosity = 10 - 9*phase
+
+[phases]
+surface_tension = 24.5
+thickness = thickness
+speed = 0.25
+distance = 0.25 - sqrt(x^2 + (y - 0.5)^2)
+
+[flow]
+gravity = 0, -0.98
+zero_pressure_at = 0.5, 2
+
+[flow.sides]
+boundaries = x_min, x_max
+velocity = 0, free
+
+[flow.walls]
+boundaries = y_min, y_max
+wall
+
+[study]
+end = 3
+tolerance = 5e-3
+
+[results]
+half area = integral: phase
+height = integral: phase*y/0.0988
+speed = integral: phase*vy/0.0988
+
+[output]
+table = bubble.csv
+
+[plot.bubble]
+color = phase
+arrows = vx, vy

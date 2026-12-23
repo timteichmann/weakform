@@ -14,6 +14,7 @@ use crate::contact::{Interface, Stiff, add_barrier, read_contact};
 use crate::document::{Entry, Section};
 use crate::equation::{add_equations, create_equations};
 use crate::formula::Names;
+use crate::phases::{add_phases, create_phases};
 use crate::plot::extent;
 use crate::porous::{add_porous, biot_coefficient, create_porous};
 use crate::setup::{Check, Setup, Target, components, magnitude};
@@ -186,6 +187,7 @@ pub(crate) fn add_physics(
     let magnetic = create_magnetic(setup, study)?;
     let mut waves = create_waves(setup, study)?;
     let flow = create_flow(setup, study)?;
+    let phases = create_phases(setup, study)?;
     let sound = create(setup, "sound", "sound_pressure", Element::Quadratic, |_| 1)?;
     if let Some(sound) = &sound {
         setup.define_unknown("p", sound.field, 0)?;
@@ -207,7 +209,7 @@ pub(crate) fn add_physics(
     if setup.unknowns.is_empty() && magnetic.is_none() && waves.is_none() {
         let message = "the model needs at least one of the sections [heat], [solid], \
                        [sound], [electric], [magnetic], [waves], [flow], [porous], \
-                       [species], [gas] and [equation.NAME]";
+                       [phases], [species], [gas] and [equation.NAME]";
         return Err(ModelError::general(message));
     }
 
@@ -217,6 +219,10 @@ pub(crate) fn add_physics(
             ("heat", heat.as_ref().map(|heat| &heat.domains)),
             ("species", species.as_ref().map(|species| &species.domains)),
         ];
+        let carried = carried.into_iter().chain([(
+            "phases",
+            phases.as_ref().map(|phases| &phases.active.domains),
+        )]);
         for (name, domains) in carried {
             if let Some(entry) = flow.velocity.section.get("deforms")
                 && let Some(domain) = domains.and_then(|d| shared(setup, &flow.velocity, d))
@@ -335,6 +341,10 @@ pub(crate) fn add_physics(
     }
     if let Some(flow) = &flow {
         add_flow(setup, flow, solid.as_ref(), &mut initial)?;
+    }
+    if let Some(phases) = &phases {
+        let flow = flow.as_ref().map(|flow| &flow.velocity);
+        add_phases(setup, phases, flow, &mut initial)?;
     }
     add_equations(setup, &equations, has_rates, &mut initial)?;
     if let (Some(solid), Some(body)) = (&solid, &body) {
@@ -1950,6 +1960,18 @@ fn add_flow(
         }
         let regions: Vec<Region> = active.domains.iter().map(|&d| Region::Domain(d)).collect();
         add_force_everywhere(setup, active, &regions, &force);
+    }
+    if let Some(entry) = active.section.get("gravity") {
+        let gravity = entry.formulas(&setup.given, dimension)?;
+        for &domain in &active.domains {
+            let mut density = setup.property(domain, "density")?;
+            if let Some(deformation) = deformation {
+                density = density * &deformation.volume;
+            }
+            let force: Vec<Expr> = gravity.iter().map(|g| g * &density).collect();
+            let region = Region::Domain(domain);
+            add_force(&mut setup.problem, region, active.field, &force);
+        }
     }
     if let Some(entry) = active.section.get("zero_pressure_at") {
         let values = entry.numbers(&setup.given, dimension)?;
