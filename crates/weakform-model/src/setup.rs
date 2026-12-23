@@ -55,6 +55,43 @@ pub(crate) const PROPERTIES: [&str; 37] = [
     "diffusivity",
 ];
 
+/// Properties that must be larger than zero.
+const POSITIVE: [&str; 3] = ["youngs_modulus", "bulk_modulus", "sound_speed"];
+
+/// Properties that may be zero, but not less.
+const NOT_NEGATIVE: [&str; 12] = [
+    "conductivity",
+    "density",
+    "heat_capacity",
+    "latent_heat",
+    "yield_stress",
+    "viscosity",
+    "permeability",
+    "porosity",
+    "storage",
+    "fluid_density",
+    "fluid_heat_capacity",
+    "diffusivity",
+];
+
+/// Complains about a constant value that a property cannot have.
+///
+/// The solution would otherwise grow without limits or not exist at all, which is hard
+/// to understand.
+fn check_property(entry: &Entry, value: &Expr) -> Result<(), ModelError> {
+    let key = entry.key.as_str();
+    let Some(value) = crate::formula::constant(value) else {
+        return Ok(());
+    };
+    if POSITIVE.contains(&key) && value <= 0.0 {
+        return Err(entry.error("must be larger than zero"));
+    }
+    if NOT_NEGATIVE.contains(&key) && value < 0.0 {
+        return Err(entry.error("must not be negative"));
+    }
+    Ok(())
+}
+
 /// A value that must not become too large anywhere in a domain.
 pub(crate) struct Check {
     /// What is wrong otherwise.
@@ -509,7 +546,11 @@ impl<'a> Setup<'a> {
         name: &str,
     ) -> Result<Option<Expr>, ModelError> {
         self.property_entry(domain, name)?
-            .map(|entry| Ok(self.limited(&entry.formula(&self.names)?)))
+            .map(|entry| {
+                let value = entry.formula(&self.names)?;
+                check_property(entry, &value)?;
+                Ok(self.limited(&value))
+            })
             .transpose()
     }
 
@@ -521,6 +562,9 @@ impl<'a> Setup<'a> {
 
     fn values(&self, entry: &Entry, count: usize) -> Result<Vec<Expr>, ModelError> {
         let values = entry.formulas(&self.names, count)?;
+        for value in &values {
+            check_property(entry, value)?;
+        }
         Ok(values.iter().map(|value| self.limited(value)).collect())
     }
 

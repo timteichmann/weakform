@@ -427,7 +427,7 @@ impl RunCommand {
             steps => format!("{steps} time steps and "),
         };
         println!(
-            "Solved in {:.2} s: {steps}{} Newton iterations",
+            "Solved in {:.2} s: {steps}{} updates of the Jacobian",
             start.elapsed().as_secs_f64(),
             report.newton_iterations
         );
