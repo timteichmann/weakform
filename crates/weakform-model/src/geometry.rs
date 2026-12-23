@@ -9,6 +9,7 @@ use weakform_mesh::{
     Layer, Mesh, MeshOptions, box_mesh, extrude, interval_mesh, mesh_sketch, mesh_solid,
     rectangle_mesh, revolve,
 };
+use weakform_msh::read_msh;
 use weakform_step::read_step;
 use weakform_stl::read_stl;
 
@@ -70,7 +71,7 @@ fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result
     let geometry = document
         .section("geometry")
         .ok_or_else(|| ModelError::general("the section [geometry] is missing"))?;
-    let kinds = ["interval", "rectangle", "box", "step", "stl", "dxf"];
+    let kinds = ["interval", "rectangle", "box", "step", "stl", "dxf", "msh"];
     let mut chosen = kinds.iter().filter_map(|kind| geometry.get(kind));
     let shape = chosen.next();
     if let Some(second) = chosen.next() {
@@ -81,7 +82,7 @@ fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result
     match (shape, sketch) {
         (None, None) => {
             let message = "[geometry] needs one of \"interval\", \"rectangle\", \"box\", \
-                           \"step\", \"stl\" and \"dxf\", or a section [sketch]";
+                           \"step\", \"stl\", \"dxf\" and \"msh\", or a section [sketch]";
             Err(ModelError::new(geometry.line, message))
         }
         (Some(_), Some(sketch)) => {
@@ -91,6 +92,22 @@ fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result
         (None, Some(section)) => {
             let sketch = build_sketch(section, document, names)?;
             mesh_drawing(&sketch, section.line, geometry, document, names)
+        }
+        (Some(entry), None) if entry.key == "msh" => {
+            let path = directory.join(&entry.value);
+            let data = std::fs::read(&path)
+                .map_err(|error| entry.error(format!("{}: {error}", path.display())))?;
+            // The files do not tell their unit.
+            let unit = geometry.require("unit")?.positive(names)?;
+            let mesh = read_msh(&data, unit).map_err(|error| entry.error(error))?;
+            if !is_swept(geometry, document) {
+                return Ok(mesh);
+            }
+            if mesh.dimension() != 2 {
+                return Err(entry.error("only planar meshes can be extruded or revolved"));
+            }
+            let options = mesh_options(options, names, mesh_diagonal(&mesh))?;
+            sweep(mesh, geometry, document, names, &options)
         }
         (Some(entry), None) if entry.key == "dxf" => {
             let sketch = import_drawing(entry, geometry, document, names, directory)?;
@@ -114,6 +131,21 @@ fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result
     }
 }
 
+/// Whether a planar shape becomes a solid.
+fn is_swept(geometry: &Section, document: &Document) -> bool {
+    let has_entry = ["extrude", "revolve"].map(|key| geometry.get(key).is_some());
+    has_entry.contains(&true) || document.subsections("layer").count() > 0
+}
+
+fn mesh_diagonal(mesh: &Mesh) -> f64 {
+    let squares = (0..3).map(|axis| {
+        let values = mesh.vertices().iter().map(|vertex| vertex[axis]);
+        let low = values.clone().fold(f64::INFINITY, f64::min);
+        (values.fold(f64::NEG_INFINITY, f64::max) - low).powi(2)
+    });
+    squares.sum::<f64>().sqrt()
+}
+
 /// Meshes a sketch and extrudes or revolves it if asked for.
 fn mesh_drawing(
     sketch: &Sketch,
@@ -122,8 +154,7 @@ fn mesh_drawing(
     document: &Document,
     names: &Names,
 ) -> Result<Mesh, ModelError> {
-    let is_swept = ["extrude", "revolve"].map(|key| geometry.get(key).is_some());
-    let is_swept = is_swept.contains(&true) || document.subsections("layer").count() > 0;
+    let is_swept = is_swept(geometry, document);
     let diagonal = sketch.geometry().diagonal() * if is_swept { 2.0 } else { 1.0 };
     let options = mesh_options(document.section("mesh"), names, diagonal)?;
     let mesh =

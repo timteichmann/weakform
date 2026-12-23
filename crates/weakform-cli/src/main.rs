@@ -18,6 +18,7 @@ use weakform_model::{
     MATERIAL_LIBRARY, Optimization, OscillatingResult, Progress, Simulation, draw_mesh,
     plain_results, read_mesh, read_optimization, read_sweep,
 };
+use weakform_msh::read_msh;
 use weakform_physics::{
     Elasticity, add_elasticity, add_heat_conduction, thermal_strain, von_mises,
 };
@@ -40,12 +41,12 @@ Solves the model described in a file, see docs/model-files.md.
 weakform mesh FILE [OPTIONS]
 
 Meshes the solid in a STEP or STL file, a DXF drawing, or the geometry of a model
-file (.model), and lists the faces or curves.
+file (.model), or reads a mesh (.msh), and lists the faces or curves.
 
   --mesh-size VALUE       Length of mesh edges, except for model files [default:
                           based on the size of the solid]
-  --unit VALUE            Unit of length of an STL file [default: 0.001], or of a
-                          drawing [default: from the file]
+  --unit VALUE            Unit of length of an STL file or a mesh [default: 0.001],
+                          or of a drawing [default: from the file]
   --layers NAME,...       Layers of a drawing to use [default: all]
   --output PATH           Mesh file in VTK format (.vtu), or an image with the names
                           of the faces (.png) [default: none]
@@ -91,6 +92,10 @@ fn mesh_file(
     let in_file = |error: &dyn Error| format!("{path}: {error}");
     let text = std::fs::read(path).map_err(|e| in_file(&e))?;
     let lowercase = path.to_ascii_lowercase();
+    if lowercase.ends_with(".msh") {
+        let mesh = read_msh(&text, unit.unwrap_or(1e-3)).map_err(|e| in_file(&e))?;
+        return Ok((Solid::default(), mesh));
+    }
     if lowercase.ends_with(".dxf") {
         let selection = Selection {
             unit,

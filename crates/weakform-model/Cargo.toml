@@ -14,6 +14,7 @@ weakform-geometry.workspace = true
 weakform-step.workspace = true
 weakform-stl.workspace = true
 weakform-dxf.workspace = true
+weakform-msh.workspace = true
 weakform-mesh.workspace = true
 weakform-fem.workspace = true
 weakform-physics.workspace = true

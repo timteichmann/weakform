@@ -100,6 +100,7 @@ changes them for one run.
 | `step = part.step` | Solids from a STEP file, relative to the model file |
 | `stl = part.stl` | Solids from an STL file, with `unit = 0.001` for millimeters |
 | `dxf = part.dxf` | A planar drawing from a DXF file |
+| `msh = part.msh` | A mesh from an MSH file, with `unit = 0.001` for millimeters |
 
 or is followed by a `[sketch]`. Sketches and drawings can also be turned into solids. With
 `axisymmetric`, a rectangle, sketch or drawing is rotated around the axis `x = 0`; formulas then use `r` and `z`.
@@ -142,6 +143,12 @@ A name in `[drawing.boundaries]` applies to one curve between two places where i
 others. Without `[drawing.domains]`, curves that enclose nothing are reported, as
 outlines often have small gaps; ends closer than 1e-5 of the size of the drawing are
 connected. `weakform mesh part.dxf` lists what was found.
+
+**MSH files** contain a finished mesh of segments, triangles or tetrahedra, straight or
+curved, as text in version 2 or 4.1 of the format. Physical groups give the domains and
+boundaries their names; without them they are `domain_1` and `face_1` with the numbers
+in the file. What belongs to no group is the boundary `outside`. A planar mesh can be
+used with `axisymmetric`, `extrude`, `revolve` and layers.
 
 **Simple shapes** need `divisions` in `[mesh]`, one number per dimension. Their
 boundaries are `x_min`, `x_max`, `y_min` and so on, also with axial symmetry.

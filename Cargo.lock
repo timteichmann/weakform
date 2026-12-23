@@ -11,6 +11,7 @@ dependencies = [
  "weakform-geometry",
  "weakform-mesh",
  "weakform-model",
+ "weakform-msh",
  "weakform-physics",
  "weakform-render",
  "weakform-step",
@@ -59,12 +60,21 @@ dependencies = [
  "weakform-fem",
  "weakform-geometry",
  "weakform-mesh",
+ "weakform-msh",
  "weakform-optimize",
  "weakform-physics",
  "weakform-render",
  "weakform-step",
  "weakform-stl",
  "weakform-symbolic",
+]
+
+[[package]]
+name = "weakform-msh"
+version = "0.1.0"
+dependencies = [
+ "weakform-geometry",
+ "weakform-mesh",
 ]
 
 [[package]]

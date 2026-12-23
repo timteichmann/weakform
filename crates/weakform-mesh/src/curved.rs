@@ -119,7 +119,7 @@ impl Mesh {
     /// Bends edges, given by their sorted vertices, so that they run through points.
     ///
     /// Edges are bent less, or not at all, where cells would be squeezed too much.
-    pub(crate) fn bend_edges(&mut self, middles: &HashMap<[usize; 2], Point>) {
+    pub fn bend_edges(&mut self, middles: &HashMap<[usize; 2], Point>) {
         const ATTEMPTS: usize = 4;
         let bends: Vec<Point> = self
             .edges()

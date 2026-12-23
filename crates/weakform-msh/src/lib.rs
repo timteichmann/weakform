@@ -1,0 +1,450 @@
+//! Import of meshes from text files in the MSH format, versions 2 and 4.
+//!
+//! Physical groups of volumes, or of surfaces in planar meshes, become domains, and
+//! those one dimension below become boundaries.
+
+use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
+
+use weakform_mesh::{Mesh, Point, facet_vertices};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MshError {
+    /// The file does not follow the format.
+    Syntax(String),
+    /// The mesh cannot be used.
+    Invalid(String),
+}
+
+impl std::fmt::Display for MshError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MshError::Syntax(message) => write!(f, "not an MSH file: {message}"),
+            MshError::Invalid(message) => write!(f, "{message}"),
+        }
+    }
+}
+
+impl std::error::Error for MshError {}
+
+fn syntax<T>(message: impl Into<String>) -> Result<T, MshError> {
+    Err(MshError::Syntax(message.into()))
+}
+
+/// A cell of any dimension.
+struct Element {
+    dimension: usize,
+    /// Corners, followed by the middles of the edges for curved ones.
+    nodes: Vec<usize>,
+    /// Which group it belongs to, or else which part of the geometry.
+    group: Group,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Group {
+    Physical(i64),
+    Entity(i64),
+}
+
+/// Words of a section, read one after another.
+struct Words<'a> {
+    section: &'a str,
+    words: std::str::SplitWhitespace<'a>,
+}
+
+impl Words<'_> {
+    fn next<T: FromStr>(&mut self) -> Result<T, MshError> {
+        let word = self.words.next();
+        let value = word.and_then(|word| word.parse().ok());
+        value.ok_or_else(|| {
+            let found = word.map_or("its end".to_owned(), |word| format!("\"{word:.40}\""));
+            let message = format!("${} contains {found} in place of a number", self.section);
+            MshError::Syntax(message)
+        })
+    }
+
+    fn skip(&mut self, count: usize) -> Result<(), MshError> {
+        (0..count).try_for_each(|_| self.next::<f64>().map(drop))
+    }
+}
+
+/// The dimension, corners and all nodes of the types of elements that are supported.
+fn shape(kind: usize) -> Result<(usize, usize, usize), MshError> {
+    Ok(match kind {
+        15 => (0, 1, 1),
+        1 => (1, 2, 2),
+        8 => (1, 2, 3),
+        2 => (2, 3, 3),
+        9 => (2, 3, 6),
+        4 => (3, 4, 4),
+        11 => (3, 4, 10),
+        _ => {
+            let message = format!(
+                "elements of type {kind} are not supported, only segments, triangles and \
+                 tetrahedra, straight or with one more node on each edge"
+            );
+            return Err(MshError::Invalid(message));
+        }
+    })
+}
+
+/// The edges of a cell as pairs of corners; the first ones are those of smaller cells.
+const EDGES: [[usize; 2]; 6] = [[0, 1], [1, 2], [0, 2], [0, 3], [1, 3], [2, 3]];
+
+struct File {
+    names: HashMap<(usize, i64), String>,
+    nodes: HashMap<usize, Point>,
+    elements: Vec<Element>,
+}
+
+fn read(text: &str) -> Result<File, MshError> {
+    let mut sections: HashMap<&str, &str> = HashMap::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('$') {
+        rest = &rest[start + 1..];
+        let length = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let name = &rest[..length];
+        let end = format!("$End{name}");
+        let Some(position) = rest.find(&end) else {
+            return syntax(format!("the end of ${name:.40} is missing"));
+        };
+        sections.insert(name, &rest[length..position]);
+        rest = &rest[position + end.len()..];
+    }
+    let section = |name: &'static str| {
+        let words = sections.get(name).map(|text| text.split_whitespace());
+        let words = words.map(|words| Words {
+            section: name,
+            words,
+        });
+        words.ok_or_else(|| MshError::Syntax(format!("${name} is missing")))
+    };
+
+    let mut format = section("MeshFormat")?;
+    let version: f64 = format.next()?;
+    let is_binary = format.next::<usize>()? != 0;
+    if is_binary {
+        return syntax("the file is a binary one; save the mesh as text");
+    }
+    let is_old = (2.0..3.0).contains(&version);
+    if !is_old && !(4.1..5.0).contains(&version) {
+        return syntax(format!(
+            "version {version} is not supported, only 2 and 4.1"
+        ));
+    }
+
+    // Names are in quotation marks and may contain spaces.
+    let mut names = HashMap::new();
+    for line in sections.get("PhysicalNames").unwrap_or(&"").lines() {
+        let Some((numbers, name)) = line.split_once('"') else {
+            continue;
+        };
+        let mut numbers = numbers.split_whitespace();
+        let dimension = numbers.next().and_then(|word| word.parse().ok());
+        let tag = numbers.next().and_then(|word| word.parse().ok());
+        let (Some(dimension), Some(tag)) = (dimension, tag) else {
+            return syntax("$PhysicalNames contains a wrong line");
+        };
+        let name = name.trim_end().trim_end_matches('"').trim();
+        names.insert((dimension, tag), name.replace([' ', ',', ';'], "_"));
+    }
+
+    // The first group of each part of the geometry.
+    let mut groups: HashMap<(usize, i64), i64> = HashMap::new();
+    if !is_old && sections.contains_key("Entities") {
+        let mut words = section("Entities")?;
+        let counts: [usize; 4] = [words.next()?, words.next()?, words.next()?, words.next()?];
+        for (dimension, count) in counts.into_iter().enumerate() {
+            for _ in 0..count {
+                let tag = words.next()?;
+                words.skip(if dimension == 0 { 3 } else { 6 })?;
+                let physical: usize = words.next()?;
+                for index in 0..physical {
+                    let group: i64 = words.next()?;
+                    if index == 0 {
+                        groups.insert((dimension, tag), group);
+                    }
+                }
+                if dimension > 0 {
+                    let bounding = words.next()?;
+                    words.skip(bounding)?;
+                }
+            }
+        }
+    }
+
+    let mut nodes = HashMap::new();
+    let mut words = section("Nodes")?;
+    let mut point = |words: &mut Words, tag| -> Result<(), MshError> {
+        nodes.insert(tag, [words.next()?, words.next()?, words.next()?]);
+        Ok(())
+    };
+    if is_old {
+        for _ in 0..words.next::<usize>()? {
+            let tag = words.next()?;
+            point(&mut words, tag)?;
+        }
+    } else {
+        let blocks: usize = words.next()?;
+        words.skip(3)?;
+        for _ in 0..blocks {
+            let dimension: usize = words.next()?;
+            words.skip(1)?;
+            let is_parametric = words.next::<usize>()? != 0;
+            let count: usize = words.next()?;
+            let mut tags = Vec::new();
+            for _ in 0..count {
+                tags.push(words.next()?);
+            }
+            for tag in tags {
+                point(&mut words, tag)?;
+                words.skip(if is_parametric { dimension } else { 0 })?;
+            }
+        }
+    }
+
+    let mut elements = Vec::new();
+    let mut words = section("Elements")?;
+    let mut element = |words: &mut Words, kind, group| -> Result<(), MshError> {
+        let (dimension, _, count) = shape(kind)?;
+        let mut nodes = Vec::with_capacity(count);
+        for _ in 0..count {
+            nodes.push(words.next()?);
+        }
+        elements.push(Element {
+            dimension,
+            nodes,
+            group,
+        });
+        Ok(())
+    };
+    if is_old {
+        for _ in 0..words.next::<usize>()? {
+            words.skip(1)?;
+            let kind = words.next()?;
+            let count: usize = words.next()?;
+            let mut tags: Vec<i64> = Vec::new();
+            for _ in 0..count {
+                tags.push(words.next()?);
+            }
+            let group = match tags[..] {
+                [0, entity, ..] => Group::Entity(entity),
+                [physical, ..] => Group::Physical(physical),
+                [] => Group::Entity(0),
+            };
+            element(&mut words, kind, group)?;
+        }
+    } else {
+        let blocks: usize = words.next()?;
+        words.skip(3)?;
+        for _ in 0..blocks {
+            let dimension: usize = words.next()?;
+            let entity: i64 = words.next()?;
+            let kind = words.next()?;
+            let count: usize = words.next()?;
+            let group = match groups.get(&(dimension, entity)) {
+                Some(&physical) => Group::Physical(physical),
+                None => Group::Entity(entity),
+            };
+            for _ in 0..count {
+                words.skip(1)?;
+                element(&mut words, kind, group)?;
+            }
+        }
+    }
+    Ok(File {
+        names,
+        nodes,
+        elements,
+    })
+}
+
+/// Numbers for names in the order in which they appear.
+#[derive(Default)]
+struct Numbering {
+    names: Vec<String>,
+    numbers: HashMap<Group, usize>,
+}
+
+impl Numbering {
+    fn number(&mut self, group: Group, name: impl FnOnce() -> String) -> usize {
+        if let Some(&number) = self.numbers.get(&group) {
+            return number;
+        }
+        let name = name();
+        let known = self.names.iter().position(|other| *other == name);
+        let number = known.unwrap_or_else(|| {
+            self.names.push(name);
+            self.names.len() - 1
+        });
+        self.numbers.insert(group, number);
+        number
+    }
+}
+
+/// Reads a mesh whose lengths are in the given unit in meters.
+///
+/// Its dimension is that of the elements with the highest one.
+pub fn read_msh(data: &[u8], unit: f64) -> Result<Mesh, MshError> {
+    let file = read(&String::from_utf8_lossy(data))?;
+    let dimension = file.elements.iter().map(|e| e.dimension).max();
+    match dimension {
+        Some(1) => build::<2>(&file, unit),
+        Some(2) => build::<3>(&file, unit),
+        Some(3) => build::<4>(&file, unit),
+        _ => Err(MshError::Invalid("the mesh has no cells".to_owned())),
+    }
+}
+
+fn build<const N: usize>(file: &File, unit: f64) -> Result<Mesh, MshError> {
+    let dimension = N - 1;
+    let invalid = |message: String| Err(MshError::Invalid(message));
+    let mut indices: HashMap<usize, usize> = HashMap::new();
+    let mut vertices: Vec<Point> = Vec::new();
+    let position = |node: usize| match file.nodes.get(&node) {
+        Some(point) => Ok(point.map(|x| x * unit)),
+        None => syntax(format!("the node {node} is missing")),
+    };
+    let mut cells: Vec<[usize; N]> = Vec::new();
+    let mut domains = Numbering::default();
+    let mut domain_of = Vec::new();
+    let mut middles: HashMap<[usize; 2], Point> = HashMap::new();
+    // A cell in several groups may be listed several times.
+    let mut known = HashSet::new();
+    for element in file.elements.iter().filter(|e| e.dimension == dimension) {
+        let mut cell = [0; N];
+        for (target, &node) in cell.iter_mut().zip(&element.nodes) {
+            let point = position(node)?;
+            *target = *indices.entry(node).or_insert_with(|| {
+                vertices.push(point);
+                vertices.len() - 1
+            });
+        }
+        let mut sorted = cell;
+        sorted.sort_unstable();
+        if !known.insert(sorted) {
+            continue;
+        }
+        for &node in &element.nodes[N..] {
+            // Programs number these nodes in different ways, but each is close to the
+            // middle of its edge.
+            let point = position(node)?;
+            let gap = |[a, b]: [usize; 2]| -> f64 {
+                let [p, q] = [a, b].map(|corner| vertices[cell[corner]]);
+                let parts = (0..3).map(|i| (point[i] - (p[i] + q[i]) / 2.0).powi(2));
+                parts.sum()
+            };
+            let edges = EDGES[..N * dimension / 2].iter().copied();
+            let nearest = edges.min_by(|&a, &b| gap(a).total_cmp(&gap(b)));
+            if let Some([a, b]) = nearest {
+                let [a, b] = [cell[a], cell[b]];
+                middles.insert([a.min(b), a.max(b)], point);
+            }
+        }
+        let measure = measure(&cell.map(|v| vertices[v]));
+        if measure == 0.0 || !measure.is_finite() {
+            return invalid(format!(
+                "the cell with the nodes {:?} is flat",
+                element.nodes
+            ));
+        }
+        if measure < 0.0 {
+            cell.swap(0, 1);
+        }
+        cells.push(cell);
+        let group = element.group;
+        domain_of.push(domains.number(group, || name(file, group, dimension, "domain")));
+    }
+    for axis in dimension..3 {
+        let values = vertices.iter().map(|vertex| vertex[axis]);
+        let (low, high) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), x| {
+            (low.min(x), high.max(x))
+        });
+        let extent = vertices
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |a, x| a.max(x.abs()));
+        if high - low > 1e-9 * extent {
+            let axes = ["y and z", "z"][dimension - 1];
+            return invalid(format!("the cells must have the same {axes} everywhere"));
+        }
+        vertices.iter_mut().for_each(|vertex| vertex[axis] = 0.0);
+        middles.values_mut().for_each(|middle| middle[axis] = 0.0);
+    }
+
+    let mut boundaries = Numbering::default();
+    let mut facets: HashMap<Vec<usize>, usize> = HashMap::new();
+    for element in file
+        .elements
+        .iter()
+        .filter(|e| e.dimension + 1 == dimension)
+    {
+        // Those without a cell next to them are of no use.
+        let corners = element.nodes[..dimension].iter();
+        let corners: Option<Vec<usize>> = corners.map(|v| indices.get(v).copied()).collect();
+        let Some(mut corners) = corners else {
+            continue;
+        };
+        corners.sort_unstable();
+        // Parts of the geometry within a volume are only interesting with a name.
+        let group = element.group;
+        let number = boundaries.number(group, || name(file, group, dimension - 1, "face"));
+        facets.entry(corners).or_insert(number);
+    }
+    let mut counts: HashMap<Vec<usize>, usize> = HashMap::new();
+    for cell in &cells {
+        for facet in 0..N {
+            *counts.entry(key(cell, facet)).or_default() += 1;
+        }
+    }
+    if let Some((corners, _)) = counts.iter().find(|(_, count)| **count > 2) {
+        let place = vertices[corners[0]];
+        return invalid(format!("more than two cells share a facet at {place:?}"));
+    }
+    let mut rest = None;
+    for (corners, count) in &counts {
+        if *count == 1 && !facets.contains_key(corners) {
+            let number = *rest.get_or_insert_with(|| {
+                boundaries.names.push("outside".to_owned());
+                boundaries.names.len() - 1
+            });
+            facets.insert(corners.clone(), number);
+        }
+    }
+    let mut mesh = Mesh::new(vertices, cells, boundaries.names, |facet| {
+        facets.get(facet).copied()
+    });
+    if !middles.is_empty() {
+        mesh.bend_edges(&middles);
+    }
+    Ok(mesh
+        .with_domains(domains.names, &domain_of)
+        .with_interfaces())
+}
+
+fn key<const N: usize>(cell: &[usize; N], facet: usize) -> Vec<usize> {
+    let corners = facet_vertices(N - 1, facet).iter();
+    let mut corners: Vec<usize> = corners.map(|&v| cell[v]).collect();
+    corners.sort_unstable();
+    corners
+}
+
+/// The length, area or volume of a cell, negative if its corners have the wrong order.
+fn measure(corners: &[Point]) -> f64 {
+    let [mut u, mut v, mut w] = [[0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for (target, corner) in [&mut u, &mut v, &mut w].into_iter().zip(&corners[1..]) {
+        *target = [0, 1, 2].map(|i| corner[i] - corners[0][i]);
+    }
+    u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0])
+        + u[2] * (v[0] * w[1] - v[1] * w[0])
+}
+
+fn name(file: &File, group: Group, dimension: usize, kind: &str) -> String {
+    match group {
+        Group::Physical(tag) => match file.names.get(&(dimension, tag)) {
+            Some(name) if !name.is_empty() => name.clone(),
+            _ => format!("{kind}_{tag}"),
+        },
+        Group::Entity(tag) => format!("{kind}_{tag}"),
+    }
+}

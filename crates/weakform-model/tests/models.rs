@@ -3728,3 +3728,30 @@ fn plastics_relax() {
     let expected = initial * (0.2 + a.0 + b.0).hypot(a.1 + b.1);
     assert!((amplitude / expected - 1.0).abs() < 1e-6);
 }
+
+#[test]
+fn meshes_from_files_are_used() {
+    // A square of 10 mm from two triangles.
+    let content = "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$PhysicalNames\n3\n1 1 \"hot side\"\n\
+                   1 2 \"cold\"\n2 3 \"plate\"\n$EndPhysicalNames\n$Nodes\n4\n1 0 0 0\n\
+                   2 10 0 0\n3 10 10 0\n4 0 10 0\n$EndNodes\n$Elements\n4\n1 1 2 1 1 1 2\n\
+                   2 1 2 2 3 3 4\n3 2 2 3 1 1 2 3\n4 2 2 3 1 1 3 4\n$EndElements\n";
+    let directory = std::env::temp_dir().join(format!("weakform-msh-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("square.msh"), content).unwrap();
+    let run = |geometry: &str| {
+        let text = format!(
+            "[geometry]\nmsh = square.msh\nunit = 0.001\n{geometry}\n[material.plate]\n\
+             conductivity = 2\n[heat]\n[heat.hot_side]\ntemperature = 10\n[heat.cold]\n\
+             temperature = 0\n[results]\nq = reaction(hot_side): T"
+        );
+        let mut simulation = Simulation::new(&text, &directory, &[]).unwrap();
+        let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+        simulation.results(&solutions[0].state).unwrap()
+    };
+    let planar = run("");
+    let solid = run("extrude = 0.02");
+    std::fs::remove_dir_all(&directory).unwrap();
+    check(&planar, "q", 20.0, 1e-9);
+    check(&solid, "q", 0.4, 1e-9);
+}
