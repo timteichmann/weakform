@@ -578,8 +578,11 @@ surface act on each other.
 
 ### Incompressible flow
 
-Unknowns: velocity `vx`, ... and pressure `p`. Derived: `speed`. Needs `density`
-and `viscosity`.
+Unknowns: velocity `vx`, ... and pressure `p`. Derived: `speed` and `shear_rate`.
+Needs `density` and `viscosity`. The viscosity may depend on the shear rate, as in
+melts, paint or blood: `viscosity = 5 * max(shear_rate, 0.01)^-0.6` becomes thinner in
+fast flow. Friction heats the fluid with `source = 0.1 * shear_rate^2` in `[heat]`, where
+0.1 is the viscosity.
 
 | Entry | Where | Meaning |
 |---|---|---|
@@ -859,6 +862,22 @@ Instead of `minimize`, `[optimization.targets]` lists measured values of results
 is the uncertainty of the measurement. The parameters then get an uncertainty as well,
 if there are enough targets. Without uncertainties, differences relative to the targets
 count.
+
+To match a curve that was measured over time, let a global unknown sum up the squares of
+the differences and minimize it, with the curve as a table:
+
+```
+[table.measured]
+file = cooling.csv
+
+[global.difference]
+
+[global.difference.surface]
+average = (T - measured(t))^2
+
+[results]
+misfit = average: difference
+```
 
 Natural frequencies can be used by the names `frequency_1`, `frequency_2`, .... The mean
 value counts of what oscillates, or its amplitude if the mean value is zero.

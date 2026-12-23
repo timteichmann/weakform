@@ -2038,6 +2038,15 @@ fn add_magnetic_part(
     Ok(())
 }
 
+/// How fast a fluid deforms: the difference of velocity per distance in simple shear.
+fn shear_rate(problem: &Problem, velocity: Field) -> Expr {
+    let slopes = gradient(problem, velocity);
+    let pairs = (0..3).flat_map(|i| (0..3).map(move |j| [i, j]));
+    let square = sum(pairs.map(|[i, j]| 0.5 * (&slopes[i][j] + &slopes[j][i]).pow(2.0)));
+    // The addition keeps the derivative finite where the fluid rests.
+    (square + 1e-12).sqrt()
+}
+
 fn create_flow<'a>(
     setup: &mut Setup<'a>,
     study: StudyKind,
@@ -2063,6 +2072,8 @@ fn create_flow<'a>(
     }
     setup.define_unknown("p", pressure, 0)?;
     setup.define("speed", magnitude(&velocity_of(velocity.field)))?;
+    let shear_rate = shear_rate(&setup.problem, velocity.field);
+    setup.define("shear_rate", shear_rate)?;
     let turbulence = match section.get("turbulent") {
         None => None,
         Some(entry) => {

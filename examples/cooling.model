@@ -1,0 +1,46 @@
+# A hot sample cools in air. The heat transfer and the conductivity are not known and
+# follow from the temperature that was measured at its surface. "cooling.csv" was
+# computed for h = 35 and k = 0.4.
+
+[parameters]
+h = 15
+k = 1
+
+[geometry]
+interval = 0, 0.02
+
+[mesh]
+divisions = 20
+
+[material.sample]
+conductivity = k
+density = 1200
+heat_capacity = 1500
+
+[heat]
+initial = 80
+
+[heat.x_max]
+convection = h, 20
+
+[study]
+end = 1200
+
+[table.measured]
+file = cooling.csv
+
+# The square of the difference, summed up over time
+[global.difference]
+
+[global.difference.x_max]
+average = (T - measured(t))^2
+
+[results]
+misfit = average: difference
+
+[optimization]
+minimize = misfit
+
+[optimization.variables]
+h = 5, 100
+k = 0.1, 2
