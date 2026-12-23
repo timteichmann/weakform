@@ -2557,3 +2557,206 @@ fn refinement_works_for_oscillations_and_modes() {
         "{frequencies:?}"
     );
 }
+
+#[test]
+fn electrodes_attract_until_they_snap() {
+    // A block on a soft foundation above an electrode, just below the voltage at which
+    // no equilibrium exists any more.
+    let permittivity = 8.854_187_812_8e-12;
+    let (gap, stiffness): (f64, f64) = (2e-6, 1e6 / 2e-4);
+    let limit = (8.0 * stiffness * gap.powi(3) / (27.0 * permittivity)).sqrt();
+    let model = |voltage: f64| {
+        format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 2e-5, 2.02e-4
+            [domains]
+            air = 0, 0, 2e-5, 2e-6
+            block = 0, 2e-6, 2e-5, 2.02e-4
+            [mesh]
+            divisions = 2, 101
+            [material.air]
+            domains = air
+            relative_permittivity = 1
+            [material.block]
+            domains = block
+            youngs_modulus = 1e6
+            poisson_ratio = 0
+            [electric]
+            kind = static
+            domains = air
+            [electric.y_min]
+            potential = {voltage}
+            [electric.air/block]
+            potential = 0
+            [solid]
+            domains = block
+            field_forces
+            [solid.y_max]
+            fixed
+            [solid.sides]
+            boundaries = x_min, x_max
+            displacement = 0, free
+            [moving_mesh]
+            domains = air
+            [moving_mesh.sides]
+            boundaries = x_min, x_max
+            displacement = 0, free
+            [results]
+            movement = average(air/block): -uy
+            charge = reaction(y_min): V
+            field = max(air): E
+            area = integral(air): 1"
+        )
+    };
+    let voltage = 0.95 * limit;
+    let results = solve(&model(voltage));
+    let mut movement: f64 = 0.0;
+    for _ in 0..2000 {
+        let field = voltage / (gap - movement);
+        movement = 0.5 * permittivity * field.powi(2) / stiffness;
+    }
+    let left = gap - movement;
+    check(&results, "movement", movement, 1e-4);
+    check(&results, "field", voltage / left, 1e-4);
+    check(
+        &results,
+        "charge",
+        permittivity * voltage / left * 2e-5,
+        1e-4,
+    );
+    check(&results, "area", left * 2e-5, 1e-4);
+    let mut simulation = Simulation::new(&model(1.02 * limit), Path::new(""), &[]).unwrap();
+    assert!(simulation.run(None, |_| ()).is_err());
+}
+
+#[test]
+fn electric_fields_squeeze_soft_films() {
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1e-3, 1e-4
+        [mesh]
+        divisions = 5, 2
+        [material.film]
+        youngs_modulus = 1e6
+        poisson_ratio = 0.4
+        relative_permittivity = 3
+        [electric]
+        kind = static
+        [electric.y_min]
+        potential = 0
+        [electric.y_max]
+        potential = 4000
+        [solid]
+        large_deformation
+        field_forces
+        [solid.x_min]
+        displacement = 0, free
+        [solid.y_min]
+        displacement = free, 0
+        [results]
+        wider = max: ux/1e-3
+        thinner = min: uy/1e-4
+        field = average: E
+        charge = reaction(y_max): V
+        height = integral(x_max): 1",
+    );
+    let value = |name: &str| results.iter().find(|(n, _)| n == name).unwrap().1;
+    let (wide, thin) = (1.0 + value("wider"), 1.0 + value("thinner"));
+    // The stress of the material balances that of the field in both directions.
+    let field = 4000.0 / (thin * 1e-4);
+    let permittivity = 3.0 * 8.854_187_812_8e-12;
+    let squeeze = 0.5 * permittivity * field * field;
+    let (shear, lame) = (1e6 / 2.8, 0.4e6 / (1.4 * 0.2));
+    let volume = wide * thin;
+    let stress = |stretch: f64| (shear * stretch * stretch + lame * volume.ln() - shear) / volume;
+    assert!((stress(wide) / squeeze - 1.0).abs() < 1e-4);
+    assert!((stress(thin) / squeeze + 1.0).abs() < 1e-4);
+    check(&results, "field", field, 1e-6);
+    check(&results, "charge", permittivity * field * wide * 1e-3, 1e-6);
+    check(&results, "height", thin * 1e-4, 1e-6);
+}
+
+#[test]
+fn heat_and_substances_in_a_growing_region() {
+    // The exact solution does not care about the moving mesh.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 0.2
+        [mesh]
+        divisions = 5, 1
+        [material.a]
+        conductivity = 0.1
+        density = 1
+        heat_capacity = 1
+        diffusivity = 0.1
+        [heat]
+        initial = x^2
+        [heat.x_min]
+        temperature = 0.2*t
+        [heat.x_max]
+        flux = 0.2*x
+        [species]
+        names = c
+        initial = 1
+        [species.x_max]
+        inflow = 0.1
+        [moving_mesh]
+        [moving_mesh.x_max]
+        displacement = 0.5*t, 0
+        [moving_mesh.sides]
+        boundaries = y_min, y_max
+        displacement = free, 0
+        [study]
+        end = 1
+        [results]
+        right = at(1, 0.1): T
+        middle = at(0.6, 0.1): T
+        flux = at(0.6, 0.1): qx",
+    );
+    check(&results, "right", 1.5_f64.powi(2) + 0.2, 1e-6);
+    check(&results, "middle", 0.9_f64.powi(2) + 0.2, 1e-6);
+    check(&results, "flux", -0.2 * 0.9, 1e-6);
+
+    // A channel that opens draws in fluid, which brings its heat along.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 0.2
+        [mesh]
+        divisions = 10, 3
+        [material.a]
+        conductivity = 0.001
+        density = 1
+        viscosity = 0.1
+        heat_capacity = 1
+        [flow]
+        [flow.x_min]
+        velocity = 0, 0
+        [flow.y_min]
+        velocity = free, 0
+        [flow.y_max]
+        velocity = free, 0.1
+        [heat]
+        initial = 1
+        [moving_mesh]
+        [moving_mesh.y_max]
+        displacement = 0, 0.1*t
+        [moving_mesh.sides]
+        boundaries = x_min, x_max
+        displacement = 0, free
+        [study]
+        end = 1
+        [results]
+        heat = integral: T
+        hottest = max: T
+        coldest = min: T
+        inflow = integral(x_max): -vx",
+    );
+    check(&results, "heat", 0.3, 1e-6);
+    check(&results, "hottest", 1.0, 1e-6);
+    check(&results, "coldest", 1.0, 1e-6);
+    check(&results, "inflow", 0.1, 1e-4);
+}

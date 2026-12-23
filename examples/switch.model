@@ -1,0 +1,61 @@
+# A tiny silicon beam above an electrode. A voltage pulls it down. The force grows as
+# the gap closes, and at about 7.1 V the beam snaps to the electrode. No equilibrium
+# exists beyond that.
+
+[parameters]
+voltage = 1
+length = 100e-6
+thickness = 1e-6
+gap = 1e-6
+
+[geometry]
+rectangle = 0, 0, length, gap + thickness
+
+[domains]
+air = 0, 0, length, gap
+beam = 0, gap, length, gap + thickness
+
+[mesh]
+divisions = 100, 4
+
+[material.air]
+domains = air
+relative_permittivity = 1
+
+[material.silicon]
+domains = beam
+youngs_modulus = 160e9
+poisson_ratio = 0
+
+[electric]
+kind = static
+domains = air
+
+[electric.y_min]
+potential = 0
+
+[electric.air/beam]
+potential = voltage
+
+[solid]
+domains = beam
+field_forces
+
+[solid.x_min]
+fixed
+
+# The air follows the beam. At its ends, the mesh slides up and down.
+[moving_mesh]
+domains = air
+
+[moving_mesh.ends]
+boundaries = x_min, x_max
+displacement = 0, free
+
+[sweep]
+voltage = 2, 4, 6, 6.5, 7
+
+[results]
+tip = at(length, gap + thickness/2): uy
+largest_field = max: E
+charge = reaction(air/beam): V

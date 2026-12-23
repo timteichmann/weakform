@@ -26,6 +26,7 @@ Early development. Implemented so far:
   - Microwaves, antennas and light, with absorbing layers and heating
   - Sound, also coupled to vibrating solids
   - Incompressible flow, also carrying heat and moving solids
+  - Regions that change their shape: valves, pumps, electrostatic switches
   - Turbulence with wall functions
   - Two fluids with surface tension: drops, bubbles and contact angles
   - Flow through porous materials and settling ground

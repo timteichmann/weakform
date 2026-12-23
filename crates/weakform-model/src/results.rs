@@ -17,8 +17,9 @@ const DEGREE: usize = 5;
 enum Operation {
     Largest(Vec<Region>, Expr),
     Smallest(Vec<Region>, Expr),
-    Integral(Vec<Region>, Expr),
-    Average(Vec<Region>, Expr),
+    Integral(Vec<(Region, Expr)>),
+    /// The integrals of a quantity and of one.
+    Average(Vec<(Region, Expr)>, Vec<(Region, Expr)>),
     At(Point, Expr),
     /// Boundaries, a component of a field, and further supplies per area.
     Reaction(Vec<BoundaryId>, Field, usize, Vec<(Region, Expr)>),
@@ -147,8 +148,21 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
     match kind {
         "max" => Ok(Operation::Largest(regions, expr)),
         "min" => Ok(Operation::Smallest(regions, expr)),
-        "integral" => Ok(Operation::Integral(regions, expr)),
-        "average" => Ok(Operation::Average(regions, expr)),
+        "integral" | "average" => {
+            // Integrals extend over the current shape.
+            let integrand = |expr: &Expr| -> Vec<(Region, Expr)> {
+                let convert = |&region: &Region| {
+                    let shapes = &setup.shapes;
+                    (region, shapes.integrand(&setup.problem, region, expr))
+                };
+                regions.iter().map(convert).collect()
+            };
+            if kind == "integral" {
+                Ok(Operation::Integral(integrand(&expr)))
+            } else {
+                Ok(Operation::Average(integrand(&expr), integrand(&1.0.into())))
+            }
+        }
         _ => {
             let known = "max, min, integral, average, at, reaction, force and torque";
             Err(entry.error(format!(
@@ -191,7 +205,8 @@ fn field_force(setup: &Setup<'_>, is_torque: bool, axis: &str) -> Result<Vec<Exp
             } else {
                 row(index)
             };
-            (*domain, flux)
+            let shapes = &setup.shapes;
+            (*domain, shapes.initial_flux(&setup.problem, *domain, &flux))
         })
         .collect();
     Ok(setup.piecewise_vector(&rows))
@@ -322,20 +337,17 @@ impl Quantity {
             }
             Ok(result)
         };
-        let integrate = |regions: &[Region], expr: &Expr| -> Result<f64, weakform_fem::Error> {
-            regions
+        let integrate = |parts: &[(Region, Expr)]| -> Result<f64, weakform_fem::Error> {
+            parts
                 .iter()
-                .map(|&region| problem.integrate(state, region, expr, DEGREE))
+                .map(|(region, expr)| problem.integrate(state, *region, expr, DEGREE))
                 .sum()
         };
         match &self.operation {
             Operation::Largest(regions, expr) => extreme(regions, expr, f64::max).map(Some),
             Operation::Smallest(regions, expr) => extreme(regions, expr, f64::min).map(Some),
-            Operation::Integral(regions, expr) => integrate(regions, expr).map(Some),
-            Operation::Average(regions, expr) => {
-                let size = integrate(regions, &1.0.into())?;
-                Ok(Some(integrate(regions, expr)? / size))
-            }
+            Operation::Integral(parts) => integrate(parts).map(Some),
+            Operation::Average(parts, sizes) => Ok(Some(integrate(parts)? / integrate(sizes)?)),
             Operation::At(position, expr) => problem.evaluate(state, expr, *position),
             Operation::Around(domains, flux) => problem
                 .integrate_around(state, domains, flux, DEGREE)
@@ -345,10 +357,7 @@ impl Quantity {
                     .iter()
                     .map(|&id| problem.reaction(state, *field, *component, id))
                     .sum::<Result<f64, _>>()?;
-                let others: f64 = supplies
-                    .iter()
-                    .map(|(region, supply)| problem.integrate(state, *region, supply, DEGREE))
-                    .sum::<Result<f64, _>>()?;
+                let others = integrate(supplies)?;
                 Ok(Some(prescribed + others))
             }
         }

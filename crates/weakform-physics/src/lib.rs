@@ -55,7 +55,7 @@ pub use magnetic::{
     add_harmonic_magnetic_field, add_magnetic_field, curl, flux_density, gauge_element,
 };
 pub use motion::Motion;
-pub use moving::{MovingMesh, add_flow_contact};
+pub use moving::{MovingDomains, MovingMesh, add_flow_contact};
 pub use operators::{
     Tensor, add_flux, add_source, add_storage, add_tensor_flux, divergence, gradient, trace,
 };

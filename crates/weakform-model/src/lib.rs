@@ -10,6 +10,7 @@ mod formula;
 mod gas;
 mod geometry;
 mod materials;
+mod moving_mesh;
 mod phases;
 mod physics;
 mod plot;

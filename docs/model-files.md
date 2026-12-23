@@ -261,7 +261,8 @@ is not available with `large_deformation`.
 
 With `field_forces`, magnetic fields and those of `[electric]` with `kind = static` pull
 at the solid: at iron and magnets, at conductors with currents, at electrodes and at
-insulators. The deformation is taken to be too small to change the field.
+insulators. The deformation changes the field if the solid has `large_deformation` and
+if the region next to it is part of `[moving_mesh]`.
 
 With `plasticity`, materials with a `yield_stress` keep part of their deformation
 once the equivalent stress reaches it. This needs a study in time, since the order
@@ -416,7 +417,25 @@ Where the fluid touches a domain with `[solid]`, it sticks to the solid and both
 act on each other, without any condition. With the switch `deforms` in `[flow]`,
 the region of the fluid also follows the solid. Its other boundaries keep their
 place, unless `mesh_displacement = free, 0` lets the mesh slide along them, as at
-a wall next to a piston. The mesh cannot follow a solid that closes a gap.
+a wall next to a piston.
+
+### Regions that change their shape
+
+Fluids and gaps next to solids can follow their movement. `[moving_mesh]` lists such
+`domains`, which do not contain solids; for a flow, the switch `deforms` does the same.
+All other equations in these regions hold in their current shape: `[flow]`, `[phases]`,
+`[heat]`, `[species]`, `[electric]`, `[equation.NAME]`, and `[magnetic]` in two dimensions.
+This describes valves and pumps, and actuators whose electrodes come closer.
+
+The mesh follows solids at the edge of the region and keeps its place at other
+boundaries. `[moving_mesh.NAME]` changes that with `displacement`, for instance
+`free, 0` to slide along a wall, or `0, 0.01*sin(20*t)` for a piston that is not part of
+the model. The fluid at such a piston needs a matching `velocity`. The mesh cannot
+follow a solid that closes a gap.
+
+In these regions and in solids with `large_deformation`, integrals and mean values refer
+to the current shape, as do fluxes and fields. `at` expects the initial position, and
+in results `x`, `y` and `z` are initial coordinates.
 
 ### Two fluids
 

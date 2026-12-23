@@ -1,14 +1,12 @@
-//! Flow in a region whose shape changes, and its contact with solids.
+//! Regions whose shape changes, and the contact of flows with solids.
 
-use weakform_fem::{Field, Problem, Region, cell_size};
-use weakform_symbolic::{Expr, sum};
+use weakform_fem::{DomainId, Field, Problem, Region, cell_size};
+use weakform_symbolic::{Expr, Part, Slot, Symbol, sum};
 
 use crate::large_strain::Deformation;
 use crate::operators::{Tensor, add_tensor_flux, gradient};
 
-/// A mesh that moves with the boundary of a fluid, while the fluid moves through it.
-///
-/// All integrals are taken over the initial shape.
+/// A mesh that moves with a boundary, while a fluid may move through it.
 #[derive(Clone, Debug)]
 pub struct MovingMesh {
     /// How far the points of the mesh have moved.
@@ -17,8 +15,7 @@ pub struct MovingMesh {
 }
 
 impl MovingMesh {
-    /// Uses a vector field for the displacement of the mesh, which should have
-    /// the same element as the velocity.
+    /// Uses a vector field for the displacement of the mesh.
     pub fn new(problem: &Problem, displacement: Field) -> Self {
         MovingMesh {
             displacement,
@@ -42,105 +39,298 @@ impl MovingMesh {
         add_tensor_flux(problem, region, self.displacement, &flux);
     }
 
-    /// The gradient of a vector field with respect to the current position.
-    pub fn gradient(&self, problem: &Problem, field: Field) -> Tensor {
-        let initial = gradient(problem, field);
+    /// Moves the mesh with a solid at the boundary between both.
+    ///
+    /// `side` is the boundary as seen from the moving mesh.
+    pub fn follow(&self, problem: &mut Problem, side: Region, displacement: Field) {
+        const ADHESION: f64 = 1e6;
+        for i in 0..problem.dimension() {
+            let gap = self.displacement.value(i) - displacement.value(i);
+            let adhesion = ADHESION * cell_size().pow(-3.0) * gap;
+            problem.add_term(side, self.displacement.value_slot(i), adhesion);
+        }
+    }
+}
+
+/// A domain whose shape changes.
+#[derive(Clone, Debug)]
+struct MovingDomain {
+    domain: DomainId,
+    mesh: MovingMesh,
+    /// Whether the material moves together with the mesh, as in a solid.
+    is_solid: bool,
+}
+
+/// Domains whose shape changes, while integrals are taken over the initial one.
+///
+/// Equations are first added as if nothing moved. Then they are converted, so that
+/// they hold in the current shape: derivatives refer to current positions, normals
+/// turn with the surface, and volumes and areas change.
+#[derive(Clone, Debug, Default)]
+pub struct MovingDomains {
+    parts: Vec<MovingDomain>,
+}
+
+impl MovingDomains {
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    /// Adds a domain through which material can move. Time derivatives of fields are
+    /// meant at a fixed place.
+    pub fn add_space(&mut self, domain: DomainId, mesh: MovingMesh) {
+        let is_solid = false;
+        self.parts.push(MovingDomain {
+            domain,
+            mesh,
+            is_solid,
+        });
+    }
+
+    /// Adds a domain with a solid. Time derivatives of fields are meant at a fixed
+    /// place of the material.
+    pub fn add_solid(&mut self, domain: DomainId, mesh: MovingMesh) {
+        let is_solid = true;
+        self.parts.push(MovingDomain {
+            domain,
+            mesh,
+            is_solid,
+        });
+    }
+
+    /// The displacement of the mesh in each domain without a solid.
+    pub fn displacements(&self) -> impl Iterator<Item = (DomainId, Field)> {
+        let parts = self.parts.iter().filter(|part| !part.is_solid);
+        parts.map(|part| (part.domain, part.mesh.displacement))
+    }
+
+    fn find(&self, domain: DomainId) -> Option<&MovingDomain> {
+        self.parts.iter().find(|part| part.domain == domain)
+    }
+
+    /// Converts all terms of a problem from a certain number on.
+    ///
+    /// Terms on facets between cells of the same domain stay as they are. They are
+    /// meant to vanish for smooth solutions.
+    pub fn convert_terms(&self, problem: &mut Problem, first: usize) {
+        problem.replace_terms(first, |problem, region, test, coefficient| {
+            let domains = domains_of(problem, region);
+            if domains.iter().all(|&domain| self.find(domain).is_none()) {
+                return None;
+            }
+            let mut parts = Vec::new();
+            for &domain in &domains {
+                let share = match domains.len() {
+                    1 => Expr::constant(1.0),
+                    _ => Expr::symbol(Symbol::Domain(domain.0)),
+                };
+                let Some(moving) = self.find(domain) else {
+                    parts.push((test, share * coefficient));
+                    continue;
+                };
+                let coefficient = share * moving.current(problem, coefficient);
+                match test.part {
+                    Part::Derivative(axis) => {
+                        let cofactor = &moving.mesh.deformation.cofactor[axis];
+                        for (k, cofactor) in cofactor.iter().enumerate().take(problem.dimension()) {
+                            let part = Part::Derivative(k);
+                            parts.push((Slot { part, ..test }, &coefficient * cofactor));
+                        }
+                    }
+                    _ => parts.push((test, coefficient * moving.growth(problem, region))),
+                }
+            }
+            Some(parts)
+        });
+    }
+
+    /// A quantity in the current shape of a domain, for an expression that was
+    /// written as if nothing moved.
+    pub fn current(&self, problem: &Problem, domain: DomainId, expr: &Expr) -> Expr {
+        match self.find(domain) {
+            Some(moving) => moving.current(problem, expr),
+            None => expr.clone(),
+        }
+    }
+
+    /// Like [`MovingDomains::current`], but valid in all domains.
+    pub fn current_everywhere(&self, problem: &Problem, expr: &Expr) -> Expr {
+        let needs_conversion = std::cell::Cell::new(false);
+        expr.substitute(&|symbol| {
+            let is_affected = match symbol {
+                Symbol::Coordinate(_) => true,
+                Symbol::Field(slot) => slot.part != Part::Value,
+                _ => false,
+            };
+            needs_conversion.set(needs_conversion.get() || is_affected);
+            None
+        });
+        if !needs_conversion.get() {
+            return expr.clone();
+        }
+        let mut rest = Expr::constant(1.0);
+        let mut parts = Vec::new();
+        for moving in &self.parts {
+            let share = Expr::symbol(Symbol::Domain(moving.domain.0));
+            rest = rest - &share;
+            parts.push(share * moving.current(problem, expr));
+        }
+        if self.parts.len() < problem.mesh().domain_names().len() {
+            parts.push(rest * expr);
+        }
+        sum(parts)
+    }
+
+    /// The integrand over the initial region for an integral over the current one.
+    /// The expression must already refer to the current shape, apart from normals.
+    pub fn integrand(&self, problem: &Problem, region: Region, expr: &Expr) -> Expr {
+        let domains = domains_of(problem, region);
+        if domains.iter().all(|&domain| self.find(domain).is_none()) {
+            return expr.clone();
+        }
+        let dimension = problem.dimension();
+        sum(domains.iter().map(|&domain| {
+            let share = match domains.len() {
+                1 => Expr::constant(1.0),
+                _ => Expr::symbol(Symbol::Domain(domain.0)),
+            };
+            let Some(moving) = self.find(domain) else {
+                return share * expr;
+            };
+            let turned = expr.substitute(&|symbol| match symbol {
+                Symbol::Normal(axis) if axis < dimension => {
+                    Some(moving.surface_vector(dimension, axis) / moving.area_growth(dimension))
+                }
+                _ => None,
+            });
+            share * turned * moving.growth(problem, region)
+        }))
+    }
+
+    /// How much larger volumes or areas in a region of a domain are than initially.
+    pub fn growth(&self, problem: &Problem, region: Region, domain: DomainId) -> Expr {
+        match self.find(domain) {
+            Some(moving) => moving.growth(problem, region),
+            None => 1.0.into(),
+        }
+    }
+
+    /// Turns a flux per current area into one per initial area.
+    pub fn initial_flux(&self, problem: &Problem, domain: DomainId, flux: &[Expr]) -> Vec<Expr> {
+        let Some(moving) = self.find(domain) else {
+            return flux.to_vec();
+        };
+        let cofactor = &moving.mesh.deformation.cofactor;
+        let flux: Vec<Expr> = flux.iter().map(|f| moving.current(problem, f)).collect();
+        (0..flux.len())
+            .map(|k| sum((0..flux.len()).map(|j| &flux[j] * &cofactor[j][k])))
+            .collect()
+    }
+}
+
+/// The domains from which the fields in a region are taken, or none for facets
+/// inside of domains.
+fn domains_of(problem: &Problem, region: Region) -> Vec<DomainId> {
+    let mesh = problem.mesh();
+    match region {
+        Region::Volume => (0..mesh.domain_names().len()).map(DomainId).collect(),
+        Region::Domain(domain) | Region::Side(_, domain) => vec![domain],
+        Region::Boundary(boundary) => {
+            let mut domains = Vec::new();
+            for facet in mesh.boundary_facets() {
+                let domain = mesh.cell_domain(facet.cell);
+                if facet.boundary == boundary && !domains.contains(&domain) {
+                    domains.push(domain);
+                }
+            }
+            domains
+        }
+        Region::InnerFacets | Region::InnerFacetsOf(_) => Vec::new(),
+    }
+}
+
+impl MovingDomain {
+    /// The derivative of a quantity by a current coordinate.
+    fn derivative(
+        &self,
+        dimension: usize,
+        axis: usize,
+        by_initial: impl Fn(usize) -> Expr,
+    ) -> Expr {
         let Deformation {
             volume, cofactor, ..
-        } = &self.deformation;
-        std::array::from_fn(|i| {
-            std::array::from_fn(|j| sum((0..3).map(|k| &initial[i][k] * &cofactor[j][k])) / volume)
-        })
+        } = &self.mesh.deformation;
+        sum((0..dimension).map(|k| by_initial(k) * &cofactor[axis][k])) / volume
     }
 
-    /// Stress in the fluid per current area.
-    pub fn stress(
-        &self,
-        problem: &Problem,
-        velocity: Field,
-        pressure: Field,
-        viscosity: &Expr,
-    ) -> Tensor {
-        let gradient = self.gradient(problem, velocity);
-        std::array::from_fn(|i| {
-            std::array::from_fn(|j| {
-                let viscous = viscosity * (&gradient[i][j] + &gradient[j][i]);
-                if i == j {
-                    viscous - pressure.value(0)
-                } else {
-                    viscous
-                }
-            })
-        })
-    }
-
-    /// Stress in the fluid per initial area.
-    fn initial_stress(
-        &self,
-        problem: &Problem,
-        velocity: Field,
-        pressure: Field,
-        viscosity: &Expr,
-    ) -> Tensor {
-        let stress = self.stress(problem, velocity, pressure, viscosity);
-        let cofactor = &self.deformation.cofactor;
-        std::array::from_fn(|i| {
-            std::array::from_fn(|j| sum((0..3).map(|k| &stress[i][k] * &cofactor[k][j])))
-        })
-    }
-
-    /// Adds incompressible flow, including its inertia if it changes in time.
-    ///
-    /// This corresponds to [`add_incompressible_flow`](crate::add_incompressible_flow)
-    /// together with [`add_momentum_storage`](crate::add_momentum_storage).
-    pub fn add_flow(
-        &self,
-        problem: &mut Problem,
-        region: Region,
-        velocity: Field,
-        pressure: Field,
-        density: &Expr,
-        viscosity: &Expr,
-    ) {
-        let stress = self.initial_stress(problem, velocity, pressure, viscosity);
-        add_tensor_flux(problem, region, velocity, &stress);
-        let gradient = self.gradient(problem, velocity);
+    fn current(&self, problem: &Problem, expr: &Expr) -> Expr {
         let dimension = problem.dimension();
-        let mass = density * &self.deformation.volume;
-        for (i, row) in gradient.iter().enumerate().take(dimension) {
-            // The fluid carries momentum only as far as it moves through the mesh.
-            let transport = sum((0..dimension).map(|j| {
-                let relative = velocity.value(j) - self.displacement.rate(j);
-                &row[j] * relative
-            }));
-            let inertia = &mass * (velocity.rate(i) + transport);
-            problem.add_term(region, velocity.value_slot(i), inertia);
+        let displacement = self.mesh.displacement;
+        expr.substitute(&|symbol| match symbol {
+            Symbol::Coordinate(axis) if axis < dimension => {
+                Some(Expr::coordinate(axis) + displacement.value(axis))
+            }
+            Symbol::Normal(axis) if axis < dimension => {
+                Some(self.surface_vector(dimension, axis) / self.area_growth(dimension))
+            }
+            Symbol::Field(slot)
+                if slot.field != displacement.id()
+                    && problem.is_active(slot.field, self.domain) =>
+            {
+                let slope = |axis| {
+                    self.derivative(dimension, axis, |k| {
+                        let part = Part::Derivative(k);
+                        Expr::symbol(Symbol::Field(Slot { part, ..slot }))
+                    })
+                };
+                match slot.part {
+                    Part::Derivative(axis) => Some(slope(axis)),
+                    Part::Rate if !self.is_solid => {
+                        // Seen from the moving mesh, a field also changes because the
+                        // mesh reaches other places.
+                        let drift =
+                            (0..dimension).map(|axis| displacement.rate(axis) * slope(axis));
+                        Some(Expr::symbol(symbol) - sum(drift))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+    }
+
+    /// A component of the current surface vector for an initial area of one.
+    fn surface_vector(&self, dimension: usize, axis: usize) -> Expr {
+        let row = &self.mesh.deformation.cofactor[axis];
+        sum((0..dimension).map(|k| &row[k] * Expr::normal(k)))
+    }
+
+    fn area_growth(&self, dimension: usize) -> Expr {
+        let vector = (0..dimension).map(|axis| self.surface_vector(dimension, axis).pow(2.0));
+        sum(vector).sqrt()
+    }
+
+    fn growth(&self, problem: &Problem, region: Region) -> Expr {
+        match region {
+            Region::Volume | Region::Domain(_) => self.mesh.deformation.volume.clone(),
+            _ => self.area_growth(problem.dimension()),
         }
-        let expansion = sum((0..3).map(|i| gradient[i][i].clone()));
-        let continuity = -&self.deformation.volume * expansion;
-        problem.add_term(region, pressure.value_slot(0), continuity);
     }
 }
 
 /// Lets a fluid and a solid stick together and act on each other.
 ///
-/// `side` is their interface as seen from the fluid. If the mesh of the fluid
-/// moves, it follows the solid.
+/// `side` is their interface as seen from the fluid.
 pub fn add_flow_contact(
     problem: &mut Problem,
     side: Region,
     (velocity, pressure, viscosity): (Field, Field, &Expr),
     displacement: Field,
-    mesh: Option<&MovingMesh>,
 ) {
     // The stress of the fluid is the exact force. The additional resistance only
     // acts on what remains of a difference of the velocities.
     const RESISTANCE: f64 = 1e4;
-    const ADHESION: f64 = 1e6;
-    let stress = match mesh {
-        Some(mesh) => mesh.initial_stress(problem, velocity, pressure, viscosity),
-        None => crate::flow_stress(problem, velocity, pressure, viscosity),
-    };
+    let stress = crate::flow_stress(problem, velocity, pressure, viscosity);
     let dimension = problem.dimension();
     for (i, row) in stress.iter().enumerate().take(dimension) {
         let traction = sum((0..dimension).map(|j| &row[j] * Expr::normal(j)));
@@ -148,10 +338,5 @@ pub fn add_flow_contact(
         let force = RESISTANCE * viscosity / cell_size() * slip - traction;
         problem.add_term(side, displacement.value_slot(i), -&force);
         problem.add_term(side, velocity.value_slot(i), force);
-        if let Some(mesh) = mesh {
-            let gap = mesh.displacement.value(i) - displacement.value(i);
-            let adhesion = ADHESION * cell_size().pow(-3.0) * gap;
-            problem.add_term(side, mesh.displacement.value_slot(i), adhesion);
-        }
     }
 }

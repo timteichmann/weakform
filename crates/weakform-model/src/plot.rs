@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use weakform_fem::{Problem, Region, State};
 use weakform_mesh::{BoundaryId, DomainId, EDGE_VERTICES, Mesh, Point, facet_vertices};
 use weakform_render::{Arrow, Curve, Image, Scene, Side, Triangle, View};
-use weakform_symbolic::Expr;
+use weakform_symbolic::{Expr, Symbol};
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
@@ -87,8 +87,15 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
             let names = setup.axes().iter().map(|axis| format!("u{axis}"));
             let displacement: Option<Vec<Expr>> =
                 names.map(|name| setup.names.get(&name).cloned()).collect();
-            let displacement =
+            let mut displacement =
                 displacement.ok_or_else(|| entry.error("needs the section [solid]"))?;
+            // Regions between solids move along.
+            for (domain, field) in setup.shapes.displacements() {
+                for (i, component) in displacement.iter_mut().enumerate() {
+                    let share = Expr::symbol(Symbol::Domain(domain.0));
+                    *component = &*component + share * field.value(i);
+                }
+            }
             let factor = match entry.value.as_str() {
                 "auto" => None,
                 _ => Some(entry.number(&setup.given)?),

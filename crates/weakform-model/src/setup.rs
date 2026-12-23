@@ -4,7 +4,7 @@ use std::path::Path;
 
 use weakform_fem::{Field, Measure, Problem, Region, imaginary_unit, time};
 use weakform_mesh::{BoundaryId, DomainId, Mesh};
-use weakform_physics::{Tensor, diagonal, turned};
+use weakform_physics::{MovingDomains, Tensor, diagonal, turned};
 use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
@@ -96,6 +96,8 @@ pub(crate) struct Setup<'a> {
     pub supplies: Vec<(Field, BoundaryId, Region, Expr)>,
     /// Stresses of electric and magnetic fields.
     pub field_stresses: Vec<(DomainId, Tensor)>,
+    /// Domains whose shape changes.
+    pub shapes: MovingDomains,
     /// The fraction of the first one of two fluids.
     pub phase: Option<Field>,
 }
@@ -209,6 +211,7 @@ impl<'a> Setup<'a> {
             turbulence: None,
             supplies: Vec::new(),
             field_stresses: Vec::new(),
+            shapes: MovingDomains::default(),
             phase: None,
         };
         setup.check_materials()?;

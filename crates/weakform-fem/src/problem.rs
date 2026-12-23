@@ -450,6 +450,41 @@ impl Problem {
         active
     }
 
+    /// Number of terms so far, see [`Problem::replace_terms`].
+    pub fn term_count(&self) -> usize {
+        self.terms.len()
+    }
+
+    /// Replaces all terms from a certain number on.
+    ///
+    /// `replace` receives the arguments of [`Problem::add_term`]. It returns the
+    /// test functions and coefficients of the new terms in the same region, or
+    /// `None` to keep the term.
+    pub fn replace_terms(
+        &mut self,
+        first: usize,
+        replace: impl Fn(&Problem, Region, Slot, &Expr) -> Option<Vec<(Slot, Expr)>>,
+    ) {
+        let old = self.terms.split_off(first);
+        for term in old {
+            let Some(parts) = replace(self, term.region, term.test, &term.coefficient) else {
+                self.terms.push(term);
+                continue;
+            };
+            for (test, coefficient) in parts {
+                // Terms with the same test function are cheaper together.
+                let same = self.terms[first..]
+                    .iter_mut()
+                    .find(|other| other.region == term.region && other.test == test);
+                if let Some(same) = same {
+                    same.coefficient = &same.coefficient + coefficient;
+                } else {
+                    self.add_term(term.region, test, coefficient);
+                }
+            }
+        }
+    }
+
     /// Adds the integral of `coefficient * test` over `region` to the residual.
     ///
     /// The solution makes the sum of all such integrals vanish for every test

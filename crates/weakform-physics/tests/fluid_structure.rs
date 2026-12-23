@@ -37,7 +37,8 @@ fn couple(
     let viscosity = Expr::constant(viscosity);
     let density = Expr::constant(density);
     moving.add_smoothing(&mut problem, fluid);
-    moving.add_flow(
+    let first = problem.term_count();
+    add_incompressible_flow(
         &mut problem,
         fluid,
         velocity,
@@ -45,13 +46,18 @@ fn couple(
         &density,
         &viscosity,
     );
+    add_momentum_storage(&mut problem, fluid, velocity, &density);
+    let side = Region::Side(problem.mesh().boundary(interface).unwrap(), domains[0]);
+    let flow = (velocity, pressure, &viscosity);
+    add_flow_contact(&mut problem, side, flow, displacement);
+    let mut shapes = MovingDomains::default();
+    shapes.add_space(domains[0], moving.clone());
+    shapes.convert_terms(&mut problem, first);
+    moving.follow(&mut problem, side, displacement);
     let deformation = Deformation::new(&problem, displacement);
     let stress =
         deformation.neo_hookean_stress(&youngs_modulus.into(), &poisson_ratio.into(), &1.0.into());
     add_elasticity(&mut problem, solid, displacement, &stress);
-    let side = Region::Side(problem.mesh().boundary(interface).unwrap(), domains[0]);
-    let flow = (velocity, pressure, &viscosity);
-    add_flow_contact(&mut problem, side, flow, displacement, Some(&moving));
     Coupled {
         problem,
         velocity,
