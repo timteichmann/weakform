@@ -175,6 +175,14 @@ pub(crate) fn add_physics(
             }
         }
     }
+    if setup.document.section("gas").is_some() {
+        for name in ["flow", "porous", "species", "phases"] {
+            if let Some(other) = setup.document.section(name) {
+                let message = format!("[{name}] cannot be combined with [gas] so far");
+                return Err(ModelError::new(other.line, message));
+            }
+        }
+    }
     // All unknowns come first, because any formula may refer to any of them.
     let heat = create(setup, "heat", "temperature", Element::Quadratic, |_| 1)?;
     if let Some(heat) = &heat {
@@ -201,7 +209,13 @@ pub(crate) fn add_physics(
     let phases = create_phases(setup, study)?;
     let sound = create(setup, "sound", "sound_pressure", Element::Quadratic, |_| 1)?;
     if let Some(sound) = &sound {
-        setup.define_unknown("p", sound.field, 0)?;
+        let has_other = ["flow", "gas"].map(|name| setup.document.section(name).is_some());
+        let name = if has_other.contains(&true) {
+            "p_sound"
+        } else {
+            "p"
+        };
+        setup.define_unknown(name, sound.field, 0)?;
     }
     let porous = create_porous(setup, solid.is_some())?;
     let species = create_species(setup)?;
@@ -434,12 +448,6 @@ fn check_gas<'a>(
                 "[gas] and [{name}] are both active in \"{domain}\"; use entries \"domains\""
             );
             return Err(ModelError::new(section.line, message));
-        }
-    }
-    for name in ["flow", "porous", "species", "phases"] {
-        if let Some(other) = setup.document.section(name) {
-            let message = format!("[{name}] cannot be combined with [gas] so far");
-            return Err(ModelError::new(other.line, message));
         }
     }
     Ok(())
@@ -1834,7 +1842,7 @@ fn create_magnetic<'a>(
     let mut components = Vec::new();
     for (part, suffix) in parts.iter().zip(["", "_im"]) {
         let flux_density = flux_density(&setup.problem, part.potential.field);
-        for (axis, value) in setup.axes().iter().zip(&flux_density) {
+        for (axis, value) in magnetic_axes(setup).iter().zip(&flux_density) {
             setup.define(&format!("B{axis}{suffix}"), value.clone())?;
         }
         components.extend(flux_density.iter().cloned());
@@ -1847,6 +1855,14 @@ fn create_magnetic<'a>(
     }))
 }
 
+/// Directions of the components of a magnetic field.
+fn magnetic_axes(setup: &Setup<'_>) -> &'static [&'static str] {
+    match setup.problem.dimension() {
+        1 => &["y"],
+        _ => setup.axes(),
+    }
+}
+
 /// Creates the unknowns for a magnetic field, or for one part of a complex one.
 fn create_magnetic_part<'a>(
     setup: &mut Setup<'a>,
@@ -1855,11 +1871,7 @@ fn create_magnetic_part<'a>(
 ) -> Result<MagneticPart<'a>, ModelError> {
     let name = format!("magnetic_potential{suffix}");
     match setup.problem.dimension() {
-        1 => {
-            let message = "[magnetic] needs a model in two or three dimensions";
-            Err(ModelError::new(section.line, message))
-        }
-        2 => {
+        1 | 2 => {
             let potential = create(setup, "magnetic", &name, Element::Quadratic, |_| 1)?;
             let potential = potential.expect("the section exists");
             setup.define_unknown(&format!("A{suffix}"), potential.field, 0)?;
@@ -1989,7 +2001,13 @@ fn add_magnetic_part(
             }
         }
         add_magnetic_field(&mut setup.problem, region, active.field, &strength);
-        let mut stress = field_stress(&strength, &flux_density);
+        let mut stress = if dimension == 1 {
+            // The field is perpendicular to the axis.
+            let along_second = |value: &Expr| [0.0.into(), value.clone()];
+            field_stress(&along_second(&strength[0]), &along_second(&flux_density[0]))
+        } else {
+            field_stress(&strength, &flux_density)
+        };
         if magnetic.angular_frequency.is_some() {
             // The mean over time.
             stress = stress.map(|row| row.map(|value| 0.5 * value));
@@ -2001,11 +2019,11 @@ fn add_magnetic_part(
         }
     }
     let strength = setup.piecewise_vector(&strengths);
-    for (axis, value) in setup.axes().iter().zip(&strength) {
+    for (axis, value) in magnetic_axes(setup).iter().zip(&strength) {
         setup.define(&format!("H{axis}{suffix}"), value.clone())?;
     }
     setup.output(&format!("magnetic_field{suffix}"), strength);
-    if dimension == 2 {
+    if dimension < 3 {
         constrain_axis(setup, active);
         if suffix.is_empty() {
             read_initial(setup, active, initial)?;

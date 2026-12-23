@@ -351,7 +351,8 @@ carries no charge, as if it was not connected.
 
 Two dimensions: currents are perpendicular to the plane, or run around the axis,
 and the unknown `A` is the vector potential in the same direction. Three
-dimensions: the components are `Ax`, `Ay`, `Az`. Derived: flux density `Bx`, ...
+dimensions: the components are `Ax`, `Ay`, `Az`. One dimension: currents run along `z`,
+and the field is `By`. Derived: flux density `Bx`, ...
 and its strength `B`, field strength `Hx`, ...
 
 Conditions are `insulated` on boundaries that no flux passes, and
@@ -413,7 +414,7 @@ where `fc` is the cut-off frequency.
 
 ### Sound
 
-Unknown: the sound pressure `p`. Needs `density` and `sound_speed`, and a study in
+Unknown: the sound pressure `p`, or `p_sound` next to `[flow]` or `[gas]`. Needs `density` and `sound_speed`, and a study in
 time, of modes or with a frequency.
 
 | Entry | Where | Meaning |

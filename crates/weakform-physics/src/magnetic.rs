@@ -10,17 +10,20 @@ pub const VACUUM_PERMEABILITY: f64 = 4e-7 * PI;
 ///
 /// In three dimensions the potential is a vector field on edge elements. In
 /// planar and axisymmetric problems it is a single component perpendicular to
-/// the plane, and the result has two components in the plane.
+/// the plane, and the result has two components in the plane. In one dimension, both
+/// the potential and the flux density are perpendicular to the axis and to each other.
 pub fn flux_density(problem: &Problem, potential: Field) -> Vec<Expr> {
     let a = potential;
     if a.components() == 3 {
         return curl(a);
     }
-    assert_eq!(
-        problem.dimension(),
-        2,
+    assert!(
+        problem.dimension() < 3,
         "the potential needs three components"
     );
+    if problem.dimension() == 1 {
+        return vec![-a.derivative(0, 0)];
+    }
     match problem.coordinates() {
         Coordinates::Cartesian => vec![a.derivative(0, 1), -a.derivative(0, 0)],
         Coordinates::Axisymmetric => vec![
@@ -54,6 +57,10 @@ pub fn add_magnetic_field(
             problem.add_term(region, potential.derivative_slot(j, i), h[k].clone());
             problem.add_term(region, potential.derivative_slot(i, j), -&h[k]);
         }
+        return;
+    }
+    if problem.dimension() == 1 {
+        problem.add_term(region, potential.derivative_slot(0, 0), -&h[0]);
         return;
     }
     let (first, second) = (

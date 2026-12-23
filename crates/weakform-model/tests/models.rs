@@ -3240,3 +3240,41 @@ fn heat_radiates_into_the_surroundings() {
     let error = Simulation::new(text, Path::new(""), &[]).err().unwrap();
     assert!(error.to_string().contains("surroundings"), "{error}");
 }
+
+#[test]
+fn magnetic_fields_enter_plates_in_one_dimension() {
+    // Half of a plate between currents on its surfaces that oscillate.
+    let (conductivity, frequency) = (5e7, 50.0);
+    let results = solve(&format!(
+        "
+        [geometry]
+        interval = 0, 0.02
+        [mesh]
+        divisions = 40
+        [material.copper]
+        electrical_conductivity = {conductivity}
+        [magnetic]
+        frequency = {frequency}
+        [magnetic.x_min]
+        insulated
+        [magnetic.x_max]
+        current_density = 1000
+        [results]
+        surface = at(0.02): sqrt(Hy^2 + Hy_im^2)
+        middle = at(0): sqrt(Hy^2 + Hy_im^2)
+        heat = integral: induction_heating
+        "
+    ));
+    // The potential vanishes in the middle, so the field is H = 1000 cosh(kx)/cosh(kL)
+    // with k = (1 + i)/depth, and |cosh((1 + i)s)|^2 = cosh(s)^2 - sin(s)^2.
+    let permeability = 4e-7 * std::f64::consts::PI;
+    let depth = 1.0 / (std::f64::consts::PI * frequency * conductivity * permeability).sqrt();
+    let s = 0.02 / depth;
+    let size = (s.cosh().powi(2) - s.sin().powi(2)).sqrt();
+    check(&results, "surface", 1000.0, 1e-4);
+    check(&results, "middle", 1000.0 / size, 1e-4);
+    let losses = 1000f64.powi(2) / (2.0 * conductivity * depth)
+        * ((2.0 * s).sinh() - (2.0 * s).sin())
+        / ((2.0 * s).cosh() + (2.0 * s).cos());
+    check(&results, "heat", losses, 1e-4);
+}
