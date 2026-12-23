@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::thread;
 
+use weakform_geometry::vector::{cross, dot};
 use weakform_linalg::{CsrMatrix, thread_count};
 use weakform_mesh::{BoundaryId, Mesh, Point, facet_vertices};
 use weakform_symbolic::{Expr, Graph, NodeId, Program, Slot, Symbol};
@@ -45,18 +46,6 @@ pub(crate) struct Geometry {
     /// Row `d` is the physical gradient of reference coordinate `d`.
     inverse: [Point; 3],
     determinant: f64,
-}
-
-fn cross(a: Point, b: Point) -> Point {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn dot(a: Point, b: Point) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 impl Geometry {

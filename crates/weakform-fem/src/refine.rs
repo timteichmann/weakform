@@ -1,6 +1,7 @@
 //! Estimates of errors, and solutions on refined meshes.
 
-use weakform_mesh::{DomainId, Refinement};
+use weakform_geometry::vector::{add, cross, dot, scale, sub};
+use weakform_mesh::{DomainId, Point, Refinement};
 use weakform_symbolic::{Expr, Part, sum};
 
 use crate::basis::{MAX_FUNCTIONS, Tables};
@@ -28,6 +29,60 @@ pub struct ErrorEstimate {
     pub squares: Vec<f64>,
     /// The square of the size of the exact quantity in the whole mesh.
     pub scale: f64,
+}
+
+/// Corners of a part of a cell, of which only the first ones count in a plane.
+type Simplex = [Point; 4];
+
+/// A whole cell in its own coordinates.
+const CORNERS: Simplex = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+/// Barycentric coordinates.
+fn weights(place: Point, dimension: usize) -> [f64; 4] {
+    let mut result = [0.0; 4];
+    result[1..=dimension].copy_from_slice(&place[..dimension]);
+    result[0] = 1.0 - result[1..].iter().sum::<f64>();
+    result
+}
+
+/// The volume of a part of a cell relative to that of the cell.
+fn relative_volume(part: &Simplex, dimension: usize) -> f64 {
+    let edge = |i: usize| {
+        if i <= dimension {
+            sub(part[i], part[0])
+        } else {
+            CORNERS[i]
+        }
+    };
+    dot(edge(1), cross(edge(2), edge(3))).abs()
+}
+
+/// Collects the parts of a simplex where a linear function is positive.
+fn clip(
+    simplex: Simplex,
+    count: usize,
+    function: &impl Fn(Point) -> f64,
+    parts: &mut Vec<Simplex>,
+) {
+    const ZERO: f64 = 1e-12;
+    let values = simplex.map(function);
+    let values = &values[..count];
+    let is_positive = |value: &f64| *value > ZERO;
+    let Some(positive) = values.iter().position(is_positive) else {
+        return;
+    };
+    let Some(negative) = values.iter().position(|value| *value < -ZERO) else {
+        parts.push(simplex);
+        return;
+    };
+    let along = values[positive] / (values[positive] - values[negative]);
+    let [a, b] = [simplex[positive], simplex[negative]];
+    let cut = add(a, scale(sub(b, a), along));
+    for end in [positive, negative] {
+        let mut half = simplex;
+        half[end] = cut;
+        clip(half, count, function, parts);
+    }
 }
 
 impl Problem {
@@ -146,64 +201,261 @@ impl Problem {
     /// # Panics
     /// If the meshes or fields do not belong together.
     pub fn transfer(&self, coarse: &Problem, state: &State, refinement: &Refinement) -> State {
-        assert!(coarse.fits(state) && self.fields.len() == coarse.fields.len());
         assert_eq!(refinement.parents.len(), self.mesh.cell_count());
-        let mut result = State {
-            time: state.time,
-            time_step: state.time_step,
-            is_approaching: state.is_approaching,
-            ..self.zero_state()
-        };
+        let mut states = self.transfer_all(coarse, std::slice::from_ref(state), |cell, point| {
+            (refinement.parents[cell], refinement.place(cell, point))
+        });
+        states.swap_remove(0)
+    }
+
+    /// Transfers solutions between two refinements of the same mesh, of which `new`
+    /// belongs to this problem and `old` to the other one.
+    ///
+    /// Apart from that, this is the same as [`Problem::transfer`]. Where cells are united,
+    /// integrals of discontinuous fields remain the same.
+    ///
+    /// # Panics
+    /// If the meshes or fields do not belong together.
+    pub fn transfer_between(
+        &self,
+        other: &Problem,
+        states: &[State],
+        new: &Refinement,
+        old: &Refinement,
+    ) -> Vec<State> {
+        /// Finds the cell on the right side for values that jump.
+        const INWARDS: f64 = 1e-6;
+        assert_eq!(new.parents.len(), self.mesh.cell_count());
+        assert_eq!(old.parents.len(), other.mesh.cell_count());
+        let dimension = self.dimension();
+        let count = new.parents.iter().chain(&old.parents).max();
+        let children = old.children(count.map_or(0, |last| last + 1));
+        let center = 1.0 / (dimension as f64 + 1.0);
+        // Neighboring points are often in the same cell.
+        let mut last = 0;
+        let mut results = self.transfer_all(other, states, |cell, point| {
+            let place = new.place(cell, point);
+            let inner = std::array::from_fn(|axis| {
+                if axis < dimension {
+                    point[axis] + INWARDS * (center - point[axis])
+                } else {
+                    0.0
+                }
+            });
+            let inner = new.place(cell, inner);
+            let parent = new.parents[cell];
+            let depth = |candidate: usize| {
+                let place = old.place_within(candidate, inner);
+                let rest = 1.0 - place[..dimension].iter().sum::<f64>();
+                place[..dimension].iter().copied().fold(rest, f64::min)
+            };
+            if old.parents[last] != parent || depth(last) < 0.0 {
+                let mut best = f64::NEG_INFINITY;
+                for &candidate in &children[parent] {
+                    let depth = depth(candidate);
+                    if depth > best {
+                        (best, last) = (depth, candidate);
+                    }
+                    if best >= 0.0 {
+                        break;
+                    }
+                }
+            }
+            (last, old.place_within(last, place))
+        });
+        self.keep_integrals(other, states, &mut results, (new, old), &children);
+        results
+    }
+
+    /// Projects discontinuous fields onto cells that share volume with several cells of
+    /// another refinement, whose cells in each original one are `children`.
+    fn keep_integrals(
+        &self,
+        other: &Problem,
+        states: &[State],
+        results: &mut [State],
+        (new, old): (&Refinement, &Refinement),
+        children: &[Vec<usize>],
+    ) {
+        let is_projected =
+            |element: Element| matches!(element, Element::Constant | Element::DiscontinuousLinear);
+        if !self.fields.iter().any(|field| is_projected(field.element)) {
+            return;
+        }
+        let dimension = self.dimension();
+        let count = dimension + 1;
+        let (mut own, mut others) = (Vec::new(), Vec::new());
+        for cell in 0..self.mesh.cell_count() {
+            // Places are given in the coordinates of the new cell.
+            let weights_in = |part: usize, place: Point| {
+                weights(old.place_within(part, new.place(cell, place)), dimension)
+            };
+            let parts = &children[new.parents[cell]];
+            let is_whole = |&part: &usize| {
+                let mut corners = CORNERS[..count].iter();
+                corners.all(|&corner| weights_in(part, corner).iter().all(|&w| w >= -1e-12))
+            };
+            if parts.iter().any(is_whole) {
+                continue;
+            }
+            // The volumes that the new cell shares with others.
+            let mut pieces: Vec<(usize, Vec<Simplex>)> = Vec::new();
+            for &part in parts {
+                let mut common = vec![CORNERS];
+                for side in 0..count {
+                    let mut inside = Vec::new();
+                    for piece in common {
+                        clip(
+                            piece,
+                            count,
+                            &|place| weights_in(part, place)[side],
+                            &mut inside,
+                        );
+                    }
+                    common = inside;
+                }
+                if !common.is_empty() {
+                    pieces.push((part, common));
+                }
+            }
+            for (field, source) in self.fields.iter().zip(&other.fields) {
+                let domain = self.mesh.cell_domain(cell);
+                let is_active = field.domains.as_ref().is_none_or(|d| d.contains(&domain));
+                if !is_projected(field.element) || !is_active {
+                    continue;
+                }
+                // Integrals of the products with the functions of both cells, relative to
+                // the volume of the new one.
+                let is_constant = field.element == Element::Constant;
+                let functions = if is_constant { 1 } else { count };
+                let factor = 1.0 / (count * (count + 1)) as f64;
+                let mut products: Vec<(usize, [[f64; 4]; 4])> = Vec::new();
+                for (part, simplices) in &pieces {
+                    let mut product = [[0.0; 4]; 4];
+                    for piece in simplices {
+                        let volume = relative_volume(piece, dimension);
+                        if is_constant {
+                            product[0][0] += volume;
+                            continue;
+                        }
+                        let new = piece.map(|place| weights(place, dimension));
+                        let old = piece.map(|place| weights_in(*part, place));
+                        for (i, row) in product[..count].iter_mut().enumerate() {
+                            for (j, value) in row[..count].iter_mut().enumerate() {
+                                let corners = || 0..count;
+                                let same: f64 = corners().map(|c| new[c][i] * old[c][j]).sum();
+                                let first: f64 = corners().map(|c| new[c][i]).sum();
+                                let second: f64 = corners().map(|c| old[c][j]).sum();
+                                *value += volume * factor * (same + first * second);
+                            }
+                        }
+                    }
+                    products.push((*part, product));
+                }
+                own.clear();
+                self.cell_dofs(field, cell, &mut own);
+                for (state, result) in states.iter().zip(&mut *results) {
+                    for (from, to) in [
+                        (&state.values, &mut result.values),
+                        (&state.rates, &mut result.rates),
+                    ] {
+                        for k in 0..field.stride {
+                            let mut moments = [0.0; 4];
+                            for (part, product) in &products {
+                                others.clear();
+                                other.cell_dofs(source, *part, &mut others);
+                                for (moment, row) in moments.iter_mut().zip(product) {
+                                    *moment += (0..functions)
+                                        .map(|j| row[j] * from[others[j * source.stride + k]])
+                                        .sum::<f64>();
+                                }
+                            }
+                            if is_constant {
+                                to[own[k]] = moments[0];
+                                continue;
+                            }
+                            // The inverse of the mass matrix is known.
+                            let sum: f64 = moments.iter().sum();
+                            for (i, moment) in moments[..count].iter().enumerate() {
+                                to[own[i * field.stride + k]] =
+                                    (moment - sum / (count + 1) as f64) / factor;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Evaluates solutions of another problem at the nodes of this one. `locate` finds
+    /// the cell of the other mesh for reference coordinates in a cell of this one.
+    fn transfer_all(
+        &self,
+        other: &Problem,
+        states: &[State],
+        mut locate: impl FnMut(usize, Point) -> (usize, Point),
+    ) -> Vec<State> {
+        assert!(states.iter().all(|state| other.fits(state)));
+        assert_eq!(self.fields.len(), other.fields.len());
+        let mut results: Vec<State> = states
+            .iter()
+            .map(|state| State {
+                time: state.time,
+                time_step: state.time_step,
+                is_approaching: state.is_approaching,
+                ..self.zero_state()
+            })
+            .collect();
         let dimension = self.dimension();
         let nodes = crate::basis::reference_nodes(dimension);
         let (mut own, mut others) = (Vec::new(), Vec::new());
-        for (new, old) in self.fields.iter().zip(&coarse.fields) {
+        for (new, old) in self.fields.iter().zip(&other.fields) {
             assert!(new.element == old.element && new.stride == old.stride);
             if new.element.is_edge() {
                 continue;
             }
-            for (cell, &parent) in refinement.parents.iter().enumerate() {
+            let count = new.element.local_count(dimension);
+            for cell in 0..self.mesh.cell_count() {
                 let domain = self.mesh.cell_domain(cell);
                 if new.domains.as_ref().is_some_and(|d| !d.contains(&domain)) {
                     continue;
                 }
                 own.clear();
                 self.cell_dofs(new, cell, &mut own);
-                others.clear();
-                coarse.cell_dofs(old, parent, &mut others);
-                let corners = &refinement.corners[cell];
-                for local in 0..new.element.local_count(dimension) {
+                for local in 0..count {
                     let node = match new.element {
-                        Element::Constant | Element::Uniform => [1.0 / (dimension as f64 + 1.0); 3],
+                        Element::Constant | Element::Uniform => {
+                            let center = 1.0 / (dimension as f64 + 1.0);
+                            std::array::from_fn(|axis| if axis < dimension { center } else { 0.0 })
+                        }
                         _ => nodes[local],
                     };
-                    let place = std::array::from_fn(|i| {
-                        let along =
-                            (0..dimension).map(|d| node[d] * (corners[d + 1][i] - corners[0][i]));
-                        corners[0][i] + along.sum::<f64>()
-                    });
+                    let (source, place) = locate(cell, node);
+                    others.clear();
+                    other.cell_dofs(old, source, &mut others);
                     let functions: [f64; MAX_FUNCTIONS] = Tables::reference(dimension, place)
                         .functions(
                             old.element,
                             0,
                             Part::Value,
-                            coarse.mesh.cell_vertices(parent),
+                            other.mesh.cell_vertices(source),
                         );
                     for k in 0..new.stride {
                         let target = own[local * new.stride + k];
-                        for (source, result) in [
-                            (&state.values, &mut result.values),
-                            (&state.rates, &mut result.rates),
-                        ] {
-                            let count = old.element.local_count(dimension);
-                            result[target] = (0..count)
-                                .map(|i| functions[i] * source[others[i * old.stride + k]])
-                                .sum();
+                        let value = |values: &[f64]| {
+                            let terms = functions.iter().take(count).enumerate();
+                            terms
+                                .map(|(i, factor)| factor * values[others[i * old.stride + k]])
+                                .sum()
+                        };
+                        for (state, result) in states.iter().zip(&mut results) {
+                            result.values[target] = value(&state.values);
+                            result.rates[target] = value(&state.rates);
                         }
                     }
                 }
             }
         }
-        result
+        results
     }
 }

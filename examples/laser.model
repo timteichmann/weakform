@@ -1,0 +1,47 @@
+# A laser moves along a steel plate and heats a small spot below it. The mesh
+# is fine only around the spot and follows it.
+
+[parameters]
+speed = 0.02
+radius = 0.5e-3
+power_density = 1e10
+
+[functions]
+distance(x, y, t) = sqrt((x - 0.01 - speed*t)^2 + y^2)
+
+# One half of the plate; the lower edge is the plane of symmetry.
+[geometry]
+rectangle = 0, 0, 0.04, 0.01
+
+[mesh]
+divisions = 16, 4
+
+[material.steel]
+conductivity = 40
+density = 7800
+heat_capacity = 500
+
+[heat]
+initial = 20
+source = power_density*exp(-distance(x, y, t)^2/radius^2)
+
+[study]
+end = 1
+
+[refinement]
+steps = 10
+tolerance = 0.05
+
+[results]
+peak = max: T
+# All heat stays in the plate: pi*radius^2/2*power_density = 3927 W/m.
+heat = integral: 7800*500*(T - 20)
+
+[output]
+file = laser.vtu
+interval = 0.1
+table = laser.csv
+
+[plot.laser]
+color = T
+mesh

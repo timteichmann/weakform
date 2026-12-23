@@ -46,6 +46,51 @@ pub struct TransientReport {
     pub newton_iterations: usize,
 }
 
+/// What happens after a time step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Continue,
+    /// Returns with the solution so far.
+    Pause,
+    /// Returns with the solution before the step.
+    Reject,
+}
+
+/// A solution in time that may be continued, even on another mesh.
+#[derive(Clone, Debug)]
+pub struct Evolution {
+    /// Up to three previous solutions, latest first.
+    previous: Vec<State>,
+    /// The largest size of each field so far.
+    largest: Vec<f64>,
+    start: f64,
+    /// The length of the next step.
+    step: f64,
+    pub report: TransientReport,
+}
+
+impl Evolution {
+    /// The solution so far.
+    pub fn state(&self) -> &State {
+        &self.previous[0]
+    }
+
+    pub fn has_ended(&self, options: &TransientOptions) -> bool {
+        let remaining = options.end - self.previous[0].time;
+        remaining <= 1e-10 * (options.end - self.start).abs()
+    }
+
+    /// Replaces the previous solutions, for example by those on another mesh.
+    ///
+    /// # Panics
+    /// If `change` returns another number of states.
+    pub fn replace(&mut self, change: impl FnOnce(&[State]) -> Vec<State>) {
+        let states = change(&self.previous);
+        assert_eq!(states.len(), self.previous.len());
+        self.previous = states;
+    }
+}
+
 /// Steps may grow by at most this factor, which keeps the method stable.
 const LARGEST_GROWTH: f64 = 2.0;
 
@@ -60,34 +105,61 @@ impl Problem {
         options: &TransientOptions,
         mut observe: impl FnMut(&State),
     ) -> Result<TransientReport, Error> {
+        let mut evolution = self.evolution(state.clone(), options);
+        self.continue_transient(&mut evolution, options, |state| {
+            observe(state);
+            Decision::Continue
+        })?;
+        *state = evolution.previous.swap_remove(0);
+        Ok(evolution.report)
+    }
+
+    /// The start of a solution in time for [`Problem::continue_transient`].
+    pub fn evolution(&self, state: State, options: &TransientOptions) -> Evolution {
         assert!(options.first_step > 0.0);
+        Evolution {
+            largest: self.field_sizes(&state.values),
+            start: state.time,
+            previous: vec![state],
+            step: options.first_step,
+            report: TransientReport::default(),
+        }
+    }
+
+    /// Integrates the system in time until the end or until `decide` interrupts it.
+    ///
+    /// `decide` is called after every step that is accurate enough in time.
+    pub fn continue_transient(
+        &self,
+        evolution: &mut Evolution,
+        options: &TransientOptions,
+        mut decide: impl FnMut(&State) -> Decision,
+    ) -> Result<(), Error> {
         let mut system = System::new(self)?;
         let dynamic = self.dynamic_fields();
-        let mut report = TransientReport::default();
-        // Previous solutions, latest first.
-        let mut previous: Vec<State> = vec![state.clone()];
-        let mut largest: Vec<f64> = self.field_sizes(&state.values);
-        let start = state.time;
-        let mut step = options.first_step;
-        loop {
+        while !evolution.has_ended(options) {
+            let Evolution {
+                previous,
+                largest,
+                start,
+                step,
+                report,
+            } = evolution;
+            let start = *start;
             let now = previous[0].time;
             let remaining = options.end - now;
-            if remaining <= 1e-10 * (options.end - start).abs() {
-                *state = previous.swap_remove(0);
-                return Ok(report);
-            }
             // Two similar steps at the end are better than a tiny last one.
-            let current = if step >= remaining * (1.0 - 1e-9) {
+            let current = if *step >= remaining * (1.0 - 1e-9) {
                 remaining
-            } else if options.tolerance.is_some() && 2.0 * step > remaining {
+            } else if options.tolerance.is_some() && 2.0 * *step > remaining {
                 remaining / 2.0
             } else {
-                step
+                *step
             };
-            let mut next = extrapolate(&previous, now + current);
+            let mut next = extrapolate(previous, now + current);
             next.time_step = current;
             let predicted = next.values.clone();
-            let rates = self.rate_formula(&previous, current);
+            let rates = self.rate_formula(previous, current);
             match self.newton(&mut system, &mut next, &rates, &options.nonlinear) {
                 Ok(outcome) => report.newton_iterations += outcome.newton_iterations,
                 // A different step may help, but not with equations that have no solution.
@@ -95,8 +167,8 @@ impl Problem {
                     if options.tolerance.is_some() =>
                 {
                     report.rejected_steps += 1;
-                    step = current / 4.0;
-                    if step < 1e-12 * (options.end - start) {
+                    *step = current / 4.0;
+                    if *step < 1e-12 * (options.end - start) {
                         return Err(Error::StepTooSmall { time: now });
                     }
                     continue;
@@ -106,7 +178,7 @@ impl Problem {
             if let Some(tolerance) = options.tolerance
                 && previous.len() > 1
             {
-                let (factor, order) = error_factor(&previous, current);
+                let (factor, order) = error_factor(previous, current);
                 let sizes = self.field_sizes(&next.values);
                 let difference: Vec<f64> = next
                     .values
@@ -123,22 +195,68 @@ impl Problem {
                 let growth = 0.85 * error.max(1e-10).powf(-1.0 / (order + 1.0));
                 if error > 1.5 {
                     report.rejected_steps += 1;
-                    step = current * growth.clamp(0.1, 0.8);
-                    if step < 1e-12 * (options.end - start) {
+                    *step = current * growth.clamp(0.1, 0.8);
+                    if *step < 1e-12 * (options.end - start) {
                         return Err(Error::StepTooSmall { time: now });
                     }
                     continue;
                 }
-                step = (current * growth.clamp(0.2, LARGEST_GROWTH)).min(options.largest_step);
+                *step = (current * growth.clamp(0.2, LARGEST_GROWTH)).min(options.largest_step);
+            }
+            let decision = decide(&next);
+            if decision == Decision::Reject {
+                // The step was accurate in time, so the same one is tried again.
+                *step = current;
+                return Ok(());
             }
             for (largest, size) in largest.iter_mut().zip(self.field_sizes(&next.values)) {
                 *largest = size.max(*largest);
             }
             report.steps += 1;
-            observe(&next);
             previous.insert(0, next);
             previous.truncate(3);
+            if decision == Decision::Pause {
+                return Ok(());
+            }
         }
+        Ok(())
+    }
+
+    /// Makes the previous solutions of an evolution fit to the mesh of this problem.
+    ///
+    /// Solutions from another mesh do not exactly satisfy equations without a time
+    /// derivative, such as the conservation of volume. A sudden correction in the next
+    /// step would look like an error in time and demand tiny steps. All previous
+    /// solutions get this correction here, which a very short step yields.
+    pub fn settle(
+        &self,
+        evolution: &mut Evolution,
+        options: &TransientOptions,
+    ) -> Result<(), Error> {
+        const SHORT: f64 = 1e-3;
+        let step = SHORT * evolution.step;
+        let last = &evolution.previous[0];
+        let mut next = last.clone();
+        next.time += step;
+        next.time_step = step;
+        let rates = self.rate_formula(std::slice::from_ref(last), step);
+        let mut system = System::new(self)?;
+        match self.newton(&mut system, &mut next, &rates, &options.nonlinear) {
+            Ok(outcome) => evolution.report.newton_iterations += outcome.newton_iterations,
+            // The steps to come may still work without the correction.
+            Err(Error::NotConverged { .. } | Error::Singular) => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        let values = last.values.clone();
+        for field in self.dynamic_fields() {
+            for dof in self.dof_range(&self.fields[field]) {
+                let correction = next.values[dof] - values[dof];
+                for state in &mut evolution.previous {
+                    state.values[dof] += correction;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Solves the stationary system by following how the state develops in time.

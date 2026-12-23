@@ -8,22 +8,24 @@ use crate::formula::split_list;
 use crate::setup::{MainField, Setup, unknown};
 
 /// How the mesh is refined.
+#[derive(Clone)]
 pub(crate) struct Refinement {
     /// Number of times.
     pub steps: usize,
     /// The part of the squared error that the refined cells have together.
     fraction: f64,
     /// No refinement takes place beyond this number of cells.
-    limit: usize,
+    pub limit: usize,
     /// The relative error that is accurate enough.
-    tolerance: f64,
+    pub tolerance: f64,
     fields: Vec<MainField>,
+    is_transient: bool,
 }
 
 /// The errors of a solution, relative to its size.
 pub(crate) struct Errors {
     /// Squares in each cell.
-    squares: Vec<f64>,
+    pub squares: Vec<f64>,
 }
 
 impl Errors {
@@ -35,16 +37,25 @@ impl Errors {
 pub(crate) fn read_refinement(
     setup: &mut Setup<'_>,
     section: &Section,
+    is_transient: bool,
 ) -> Result<Refinement, ModelError> {
     let names = &setup.given;
     let mut refinement = Refinement {
         steps: section.require("steps")?.count(names)?,
         fraction: 0.5,
-        limit: 200_000,
+        limit: if is_transient { 50_000 } else { 200_000 },
         tolerance: 0.0,
         fields: Vec::new(),
+        is_transient,
     };
+    if is_transient {
+        // Without it, the mesh would be as fine as possible at all times.
+        section.require("tolerance")?;
+    }
     if let Some(entry) = section.get("fraction") {
+        if is_transient {
+            return Err(entry.error("has no effect in studies with an \"end\""));
+        }
         refinement.fraction = entry.positive(names)?;
         if refinement.fraction > 1.0 {
             return Err(entry.error("must not be larger than 1"));
@@ -87,9 +98,21 @@ impl Refinement {
     /// Estimates the errors of solutions that count equally. Each one is given by
     /// states whose errors count together.
     pub fn estimate(&self, problem: &Problem, solutions: &[Vec<State>]) -> Result<Errors, Error> {
+        self.estimate_with(problem, solutions, &mut Vec::new())
+    }
+
+    /// Like [`Refinement::estimate`], but relative to the largest size of each field so
+    /// far, which `largest` holds.
+    pub fn estimate_with(
+        &self,
+        problem: &Problem,
+        solutions: &[Vec<State>],
+        largest: &mut Vec<f64>,
+    ) -> Result<Errors, Error> {
+        largest.resize(self.fields.len(), 0.0);
         let mut squares = vec![0.0; problem.mesh().cell_count()];
         for states in solutions {
-            for field in &self.fields {
+            for (field, largest) in self.fields.iter().zip(&mut *largest) {
                 let mut parts = Vec::new();
                 for state in states {
                     for &part in &field.parts {
@@ -97,6 +120,12 @@ impl Refinement {
                     }
                 }
                 let scale: f64 = parts.iter().map(|part| part.scale).sum();
+                let scale = if self.is_transient {
+                    *largest = scale.max(*largest);
+                    *largest
+                } else {
+                    scale
+                };
                 if scale == 0.0 {
                     continue;
                 }

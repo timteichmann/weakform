@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use weakform_geometry::vector::{add, norm, scale, sub};
+use weakform_geometry::vector::{add, cross, dot, norm, scale, sub};
 
 use crate::{
     BoundaryFacet, EDGE_VERTICES, Mesh, NONE, Point, edge_count, facet_vertices, signed_volume,
@@ -21,6 +21,74 @@ pub struct Refinement {
     /// The corners of each new cell in reference coordinates of the original one.
     pub corners: Vec<[Point; 4]>,
 }
+
+impl Refinement {
+    /// A mesh whose cells are not divided.
+    pub fn none(mesh: &Mesh) -> Self {
+        Refinement {
+            mesh: mesh.clone(),
+            parents: (0..mesh.cells.len()).collect(),
+            corners: vec![WHOLE; mesh.cells.len()],
+        }
+    }
+
+    /// Divides cells of the refined mesh. The result refers to the original mesh.
+    pub fn refined(&self, cells: &[usize]) -> Self {
+        let mut next = self.mesh.refined(cells);
+        for (parent, corners) in next.parents.iter_mut().zip(&mut next.corners) {
+            for corner in corners {
+                *corner = self.place(*parent, *corner);
+            }
+            *parent = self.parents[*parent];
+        }
+        next
+    }
+
+    /// Reference coordinates in the original cell of a point given by those in a new one.
+    pub fn place(&self, cell: usize, point: Point) -> Point {
+        let [origin, ends @ ..] = &self.corners[cell];
+        ends.iter()
+            .take(self.mesh.dimension)
+            .zip(point)
+            .fold(*origin, |sum, (&end, along)| {
+                add(sum, scale(sub(end, *origin), along))
+            })
+    }
+
+    /// Reference coordinates in a new cell of a point given by those in the original
+    /// one, which may lie outside of the new cell.
+    pub fn place_within(&self, cell: usize, point: Point) -> Point {
+        let corners = self.mesh.complete_corners(self.corners[cell]);
+        let [a, b, c] = [1, 2, 3].map(|i| sub(corners[i], corners[0]));
+        let offset = sub(point, corners[0]);
+        let volume = dot(a, cross(b, c));
+        let place = [
+            dot(offset, cross(b, c)),
+            dot(a, cross(offset, c)),
+            dot(a, cross(b, offset)),
+        ];
+        scale(place, 1.0 / volume)
+    }
+
+    /// The part of the original cell that a new one fills.
+    pub fn share(&self, cell: usize) -> f64 {
+        let corners = self.mesh.complete_corners(self.corners[cell]);
+        let whole = self.mesh.complete_corners(WHOLE);
+        (signed_volume(corners) / signed_volume(whole)).abs()
+    }
+
+    /// The new cells in each of the original cells.
+    pub fn children(&self, count: usize) -> Vec<Vec<usize>> {
+        let mut children = vec![Vec::new(); count];
+        for (cell, &parent) in self.parents.iter().enumerate() {
+            children[parent].push(cell);
+        }
+        children
+    }
+}
+
+/// The reference coordinates of the corners of a cell.
+const WHOLE: [Point; 4] = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// An edge that gets a new vertex in its middle.
 #[derive(Clone, Copy)]
@@ -65,7 +133,7 @@ impl Mesh {
         for cell in 0..self.cells.len() {
             let whole = Part {
                 vertices: self.cells[cell],
-                corners: [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                corners: WHOLE,
             };
             divide(whole, self.dimension, &divisions, &mut parts);
             parents.resize(parts.len(), cell);
@@ -366,6 +434,39 @@ mod tests {
         let mesh = towards_corner(mesh, 8);
         assert!(lowest(&mesh) > 0.3 * before, "{} {before}", lowest(&mesh));
         assert!(mesh.cell_count() < 20_000, "{}", mesh.cell_count());
+    }
+
+    #[test]
+    fn repeated_refinements_refer_to_the_original_mesh() {
+        let mesh = box_mesh([1.0, 2.0, 3.0], [1, 1, 1]);
+        let mut refinement = Refinement::none(&mesh);
+        for _ in 0..4 {
+            refinement = refinement.refined(&[0, 5]);
+        }
+        let children = refinement.children(mesh.cell_count());
+        for (parent, cells) in children.iter().enumerate() {
+            let sum: f64 = cells.iter().map(|&cell| refinement.share(cell)).sum();
+            assert!((sum - 1.0).abs() < 1e-12);
+            let original = Refinement::none(&mesh);
+            for &cell in cells {
+                let center = [0.25; 3];
+                let place = refinement.place(cell, center);
+                let back = refinement.place_within(cell, place);
+                assert!(norm(sub(back, center)) < 1e-12);
+                // Both meshes have this point at the same position.
+                let [new, old] = [
+                    refinement.mesh.cell_points(cell),
+                    original.mesh.cell_points(parent),
+                ];
+                let position = |points: [Point; 4], place: Point| {
+                    (0..3).fold(points[0], |sum, i| {
+                        add(sum, scale(sub(points[i + 1], points[0]), place[i]))
+                    })
+                };
+                let difference = sub(position(new, center), position(old, place));
+                assert!(norm(difference) < 1e-12);
+            }
+        }
     }
 
     #[test]

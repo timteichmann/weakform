@@ -24,6 +24,7 @@ mod plot;
 mod porous;
 mod radiation;
 mod refinement;
+mod remeshing;
 mod results;
 mod setup;
 mod species;
@@ -33,8 +34,8 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use std::path::{Path, PathBuf};
 
 use weakform_fem::{
-    EigenOptions, Error, LinearSolver, Oscillation, Output, Problem, Region, SolveOptions, State,
-    TransientOptions, write_vtu,
+    EigenOptions, Element, Error, LinearSolver, Oscillation, Output, Problem, Region, SolveOptions,
+    State, TransientOptions, write_vtu,
 };
 
 pub use document::ModelError;
@@ -144,6 +145,8 @@ pub struct Report {
     /// Time steps, or 0 for a stationary model.
     pub steps: usize,
     pub newton_iterations: usize,
+    /// How many meshes a study in time used, or 0 if the mesh does not change.
+    pub meshes: usize,
 }
 
 impl Simulation {
@@ -206,11 +209,18 @@ impl Simulation {
         let plots = read_plots(&setup)?;
         let refinement = match document.section("refinement") {
             None => None,
-            Some(section) if matches!(kind, Kind::Transient(_)) => {
-                let message = "[refinement] is not possible in studies with an \"end\"";
-                return Err(ModelError::new(section.line, message));
+            Some(section) => {
+                let is_transient = matches!(kind, Kind::Transient(_));
+                let problem = &setup.problem;
+                let is_edge = |element| matches!(element, Element::Edge | Element::QuadraticEdge);
+                let mut fields = problem.fields().into_iter();
+                if is_transient && fields.any(|field| is_edge(problem.element(field))) {
+                    let message = "[refinement] is not possible for magnetic fields in \
+                        three-dimensional space in studies with an \"end\"";
+                    return Err(ModelError::new(section.line, message));
+                }
+                Some(read_refinement(&mut setup, section, is_transient)?)
             }
-            Some(section) => Some(read_refinement(&mut setup, section)?),
         };
         let mut simulation = Simulation {
             initial,
@@ -339,7 +349,11 @@ impl Simulation {
         mut progress: impl FnMut(Progress),
     ) -> Result<(Vec<Solution>, Report), ModelError> {
         if let Kind::Transient(options) = &self.kind {
-            return self.run_transient(options, |time| progress(Progress::Time(time)));
+            let options = *options;
+            if let Some(refinement) = self.refinement.clone() {
+                return self.run_with_changing_mesh(&refinement, &options, &mut progress);
+            }
+            return self.run_transient(&options, |time| progress(Progress::Time(time)));
         }
         let mut start = start.cloned();
         let mut steps = 0;
@@ -366,11 +380,7 @@ impl Simulation {
             };
             let parts = self.problem.mesh().refined(&cells);
             let mut next = Simulation::create(self.source.clone(), Some(parts.mesh.clone()))?;
-            next.output_file.clone_from(&self.output_file);
-            next.table_file.clone_from(&self.table_file);
-            for (new, old) in next.plots.iter_mut().zip(&self.plots) {
-                new.file.clone_from(&old.file);
-            }
+            next.take_file_names(self);
             start = match (&self.kind, solutions.as_slice()) {
                 (Kind::Stationary, [solution]) => {
                     let state = &solution.state;
@@ -383,9 +393,21 @@ impl Simulation {
         self.write_solutions(&solutions)?;
         let report = Report {
             steps: 0,
+            meshes: 0,
             newton_iterations,
         };
         Ok((solutions, report))
+    }
+
+    /// Writes the same files as another simulation of the same model.
+    fn take_file_names(&mut self, other: &Simulation) {
+        self.output_file.clone_from(&other.output_file);
+        self.output_interval = other.output_interval;
+        self.table_file.clone_from(&other.table_file);
+        self.plots.truncate(other.plots.len());
+        for (new, old) in self.plots.iter_mut().zip(&other.plots) {
+            new.file.clone_from(&old.file);
+        }
     }
 
     /// The state that the solution starts from without anything better.
@@ -437,6 +459,7 @@ impl Simulation {
         .map_err(failed)?;
         let report = Report {
             steps: 0,
+            meshes: 0,
             newton_iterations: report.newton_iterations,
         };
         let Kind::Modes(options) = &self.kind else {
@@ -458,24 +481,25 @@ impl Simulation {
     ) -> Result<(Vec<Solution>, Report), ModelError> {
         let mut state = self.initial_state()?;
         let mut recorder = Recorder::new(self);
-        recorder.record(&state)?;
+        recorder.record(self, &state)?;
         let mut problem_with_files = None;
         let report = self
             .problem
             .solve_transient(&mut state, options, |state| {
                 progress(state.time);
                 if problem_with_files.is_none() {
-                    problem_with_files = recorder.record(state).err();
+                    problem_with_files = recorder.record(self, state).err();
                 }
             })
             .map_err(failed)?;
         if let Some(error) = problem_with_files {
             return Err(error);
         }
-        recorder.finish(&state)?;
+        recorder.finish(self, &state)?;
         self.write_plots("", &state)?;
         let report = Report {
             steps: report.steps,
+            meshes: 0,
             newton_iterations: report.newton_iterations,
         };
         Ok((vec![Solution::new(state)], report))
@@ -550,15 +574,14 @@ fn write_file(
 }
 
 /// Writes files while a transient model is solved.
-struct Recorder<'a> {
-    simulation: &'a Simulation,
+struct Recorder {
     /// Times and names of the field files so far.
     files: Vec<(f64, String)>,
     table: String,
 }
 
-impl<'a> Recorder<'a> {
-    fn new(simulation: &'a Simulation) -> Self {
+impl Recorder {
+    fn new(simulation: &Simulation) -> Self {
         let mut table = "time".to_owned();
         for quantity in &simulation.results {
             table.push(',');
@@ -566,14 +589,12 @@ impl<'a> Recorder<'a> {
         }
         table.push('\n');
         Recorder {
-            simulation,
             files: Vec::new(),
             table,
         }
     }
 
-    fn record(&mut self, state: &State) -> Result<(), ModelError> {
-        let simulation = self.simulation;
+    fn record(&mut self, simulation: &Simulation, state: &State) -> Result<(), ModelError> {
         if simulation.table_file.is_some() {
             self.table.push_str(&format!("{:e}", state.time));
             for (_, value) in simulation.results(state)? {
@@ -590,32 +611,37 @@ impl<'a> Recorder<'a> {
                 .last()
                 .is_none_or(|(last, _)| count(state.time) > count(*last));
             if is_due {
-                self.write(file, state)?;
+                self.write(simulation, file, state)?;
             }
         }
         Ok(())
     }
 
-    fn write(&mut self, file: &str, state: &State) -> Result<(), ModelError> {
+    fn write(
+        &mut self,
+        simulation: &Simulation,
+        file: &str,
+        state: &State,
+    ) -> Result<(), ModelError> {
         let stem = file.strip_suffix(".vtu").unwrap_or(file);
         let name = format!("{stem}_{:04}.vtu", self.files.len());
-        self.simulation.write_fields(&name, state)?;
+        simulation.write_fields(&name, state)?;
         self.files.push((state.time, name));
         Ok(())
     }
 
-    fn finish(mut self, state: &State) -> Result<(), ModelError> {
-        if let Some(path) = &self.simulation.table_file {
+    fn finish(mut self, simulation: &Simulation, state: &State) -> Result<(), ModelError> {
+        if let Some(path) = &simulation.table_file {
             write_file(path, |writer| writer.write_all(self.table.as_bytes()))?;
         }
-        let Some(file) = &self.simulation.output_file else {
+        let Some(file) = &simulation.output_file else {
             return Ok(());
         };
-        if self.simulation.output_interval.is_none() {
-            return self.simulation.write_fields(file, state);
+        if simulation.output_interval.is_none() {
+            return simulation.write_fields(file, state);
         }
         if self.files.last().is_none_or(|(time, _)| *time < state.time) {
-            self.write(file, state)?;
+            self.write(simulation, file, state)?;
         }
         // A collection lists all files with their times.
         let collection = format!("{}.pvd", file.strip_suffix(".vtu").unwrap_or(file));

@@ -237,9 +237,17 @@ solution is least accurate, for example around sharp corners, thin layers and sh
 | `physics = heat, solid` | Sections whose errors count, by default all |
 
 Errors are estimated from jumps between cells. They refer to temperature gradients,
-strains, fields and so on, and to the values of pressures in flows and of gases. This is
-possible for all studies without an `end`. Quantities at a corner where the exact
+strains, fields and so on, and to the values of pressures in flows and of gases. Quantities at a corner where the exact
 solution is infinite, such as the largest stress, never settle.
+
+In a study with an `end`, the mesh follows the solution: it becomes fine where a front, a
+shock or a hot spot arrives, and as coarse as given by `[mesh]` again behind it. Steps whose
+error is above the `tolerance`, which is needed then, are repeated on a better mesh.
+`steps` limits how fine the cells become, `cells` is 50000 by default, and `fraction` has
+no effect. Errors are relative to the largest size of a field so far. A field that only
+begins to develop, such as the velocity of a fluid at rest, may demand many cells for
+this reason; `physics` can leave it out. The files of an `interval` have different
+meshes. This is not possible for magnetic fields in three-dimensional space.
 
 ## Materials
 

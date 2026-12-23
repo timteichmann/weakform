@@ -2516,6 +2516,98 @@ fn refinement_resolves_a_sharp_corner() {
 }
 
 #[test]
+fn the_mesh_follows_a_pulse() {
+    // The source belongs to a pulse of 1 K with a width of 0.05 that moves along x.
+    let model = |refinement: &str| {
+        format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 2, 0.5
+            [mesh]
+            divisions = 8, 2
+            [material.a]
+            conductivity = 0.01
+            density = 1
+            heat_capacity = 1
+            [functions]
+            d(x, t) = x - 0.4 - t
+            pulse(x, y, t) = exp(-(d(x, t)^2 + (y - 0.25)^2)/0.0025)
+            [heat]
+            initial = pulse(x, y, 0)
+            source = pulse(x, y, t)*(800*d(x, t) + 16 - 6400*(d(x, t)^2 + (y - 0.25)^2))
+            [study]
+            end = 1.2
+            step = 0.005
+            {refinement}
+            [results]
+            peak = max: T
+            behind = at(0.4, 0.25): T
+            error = integral: (T - pulse(x, y, t))^2
+            size = integral: pulse(x, y, t)^2
+            "
+        )
+    };
+    let text = model("[refinement]\nsteps = 6\ntolerance = 0.1");
+    let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+    let (solutions, report) = simulation.run(None, |_| ()).unwrap();
+    let cells = simulation.problem().mesh().cell_count();
+    // The same accuracy would take 8192 cells of equal size.
+    assert!(cells < 1500, "{cells}");
+    assert!((4..40).contains(&report.meshes), "{}", report.meshes);
+    assert_eq!(report.steps, 240);
+    let results = simulation.results(&solutions[0].state).unwrap();
+    check(&results, "peak", 1.0, 0.01);
+    let value = |name: &str| results.iter().find(|(n, _)| n == name).unwrap().1;
+    assert!(value("behind").abs() < 1e-3);
+    let error = (value("error") / value("size")).sqrt();
+    assert!(error < 0.01, "{error}");
+
+    let missing = model("[refinement]\nsteps = 6");
+    let error = Simulation::new(&missing, Path::new(""), &[]).err().unwrap();
+    assert!(error.to_string().contains("tolerance"), "{error}");
+}
+
+#[test]
+fn the_mesh_follows_shocks() {
+    let text = "
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 50
+        [functions]
+        left(x) = (1 - tanh((x - 0.5)/1e-6))/2
+        [gas]
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 0.125 + 0.875*left(x), 0, 0.1 + 0.9*left(x)
+        [study]
+        end = 0.2
+        [refinement]
+        steps = 7
+        tolerance = 2e-3
+        [results]
+        mass = integral: rho
+        pressure = at(0.75): p
+        speed = at(0.75): vx
+        before_contact = at(0.6): rho
+        behind_shock = at(0.8): rho
+        ahead = at(0.87): rho
+        ";
+    let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+    let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+    let cells = simulation.problem().mesh().cell_count();
+    assert!((60..1500).contains(&cells), "{cells}");
+    let results = simulation.results(&solutions[0].state).unwrap();
+    // Exact values of this common test.
+    check(&results, "mass", 0.5625, 1e-4);
+    check(&results, "pressure", 0.30313, 0.01);
+    check(&results, "speed", 0.92745, 0.01);
+    check(&results, "before_contact", 0.42632, 0.01);
+    check(&results, "behind_shock", 0.26557, 0.01);
+    check(&results, "ahead", 0.125, 0.01);
+}
+
+#[test]
 fn refinement_works_for_oscillations_and_modes() {
     let model = |study: &str, results: &str| {
         format!(

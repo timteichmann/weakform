@@ -1,7 +1,7 @@
 //! Error estimates and adaptive refinement.
 
 use weakform_fem::{Element, Field, Measure, Problem, Region, SolveOptions, State};
-use weakform_mesh::{Mesh, box_mesh, rectangle_mesh};
+use weakform_mesh::{Mesh, Refinement, box_mesh, rectangle_mesh};
 use weakform_symbolic::{Expr, Symbol, sum};
 
 /// Solves Laplace's equation for prescribed values at the whole boundary.
@@ -138,6 +138,57 @@ fn solutions_are_transferred_exactly() {
         let [a, b] = [&expected, &actual]
             .map(|state| problem.evaluate(state, &value, position).unwrap().unwrap());
         assert!((a - b).abs() < 1e-12, "{a} {b}");
+    }
+}
+
+#[test]
+fn solutions_move_between_refinements_of_the_same_mesh() {
+    let base = box_mesh([1.0, 2.0, 1.0], [2, 2, 1]);
+    let [x, y, z] = [0, 1, 2].map(Expr::coordinate);
+    let linear = &x - 2.0 * &y + 3.0 * &z;
+    let quadratic = &x * &y - z.pow(2.0) + &x;
+    let create = |mesh: Mesh| {
+        let mut problem = Problem::new(mesh);
+        let elements = [
+            (Element::Quadratic, &quadratic),
+            (Element::DiscontinuousLinear, &linear),
+            (Element::Constant, &quadratic),
+        ];
+        let fields = elements.map(|(element, value)| {
+            (
+                problem.add_field(&format!("{element:?}"), 1, element),
+                value,
+            )
+        });
+        let mut state = problem.zero_state();
+        for (field, value) in fields {
+            problem.interpolate(&mut state, field, 0, value).unwrap();
+        }
+        (problem, fields, state)
+    };
+    // One is finer at one end and the other one at the other end.
+    let [old, new] = [[0, 1], [20, 23]].map(|cells| {
+        (0..4).fold(Refinement::none(&base), |parts, _| {
+            let is_chosen = |&cell: &usize| cells.contains(&parts.parents[cell]);
+            let cells: Vec<usize> = (0..parts.parents.len()).filter(is_chosen).collect();
+            parts.refined(&cells)
+        })
+    });
+    let (source, _, state) = create(old.mesh.clone());
+    let (problem, fields, _) = create(new.mesh.clone());
+    let states = [state.clone(), state];
+    let results = problem.transfer_between(&source, &states, &new, &old);
+    assert_eq!(results.len(), 2);
+    let [total, expected] = [(&problem, &results[1]), (&source, &states[1])].map(|(p, state)| {
+        // The integral of the field with constant values.
+        let integrand = fields[2].0.value(0);
+        p.integrate(state, Region::Volume, &integrand, 1).unwrap()
+    });
+    assert!((total / expected - 1.0).abs() < 1e-12, "{total} {expected}");
+    for (field, value) in &fields[..2] {
+        let error = (field.value(0) - *value).pow(2.0);
+        let error = problem.integrate(&results[1], Region::Volume, &error, 4);
+        assert!(error.unwrap() < 1e-24);
     }
 }
 

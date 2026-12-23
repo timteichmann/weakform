@@ -1,5 +1,6 @@
 //! Prescribed tangential parts of fields on edge elements.
 
+use weakform_geometry::vector::dot;
 use weakform_mesh::{BoundaryId, Point, facet_vertices};
 use weakform_symbolic::Part;
 
@@ -109,8 +110,4 @@ impl Problem {
             (field.offset + node, solution[k])
         })
     }
-}
-
-fn dot(a: Point, b: Point) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }

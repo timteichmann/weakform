@@ -57,6 +57,7 @@ pub(crate) struct Check {
 }
 
 /// The solution of an equation, or both parts of a complex one.
+#[derive(Clone)]
 pub(crate) struct MainField {
     /// The name of the section.
     pub physics: String,

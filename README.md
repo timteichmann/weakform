@@ -49,7 +49,8 @@ Early development. Implemented so far:
   layers or turned from them
 - Triangular and tetrahedral meshing, graded towards small features, with curved
   cells along round surfaces
-- Refinement of the mesh where the estimated error is large
+- Refinement of the mesh where the estimated error is large, also in time: the mesh
+  follows fronts, shocks and moving sources
 - Physics in weak form, with exact Jacobians derived automatically, including
   those of couplings
 - Newton's method with a direct sparse solver and preconditioned GMRES

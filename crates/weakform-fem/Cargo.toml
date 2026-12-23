@@ -10,5 +10,6 @@ workspace = true
 
 [dependencies]
 weakform-symbolic.workspace = true
+weakform-geometry.workspace = true
 weakform-linalg.workspace = true
 weakform-mesh.workspace = true

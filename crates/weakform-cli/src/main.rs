@@ -404,6 +404,9 @@ impl RunCommand {
             .map_err(|e| in_file(&e))?;
         let steps = match report.steps {
             0 => String::new(),
+            steps if report.meshes > 0 => {
+                format!("{steps} time steps on {} meshes and ", report.meshes)
+            }
             steps => format!("{steps} time steps and "),
         };
         println!(

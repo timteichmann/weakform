@@ -28,5 +28,7 @@ pub use output::{Output, write_mesh_vtu, write_vtu};
 pub use problem::{Coordinates, Field, Problem, Region, State, cell_size};
 pub use refine::{ErrorEstimate, Measure};
 pub use solve::{LinearSolver, SolveOptions, SolveReport};
-pub use transient::{TransientOptions, TransientReport, approaching, delayed, time, time_step};
+pub use transient::{
+    Decision, Evolution, TransientOptions, TransientReport, approaching, delayed, time, time_step,
+};
 pub use weakform_mesh::{BoundaryId, DomainId};

@@ -601,6 +601,9 @@ pub(crate) fn read_element(section: &Section, default: Element) -> Result<Elemen
     }
 }
 
+/// Fields whose errors only matter as far as they affect others.
+const AUXILIARY: [&str; 2] = ["mesh_displacement", "phase_potential"];
+
 pub(crate) fn create_field<'a>(
     setup: &mut Setup<'a>,
     section: &'a Section,
@@ -617,7 +620,7 @@ pub(crate) fn create_field<'a>(
         && let Some(real) = setup.main_fields.last_mut()
     {
         real.parts.push(field);
-    } else if name != "mesh_displacement" && element != Element::Uniform {
+    } else if !AUXILIARY.contains(&name) && element != Element::Uniform {
         setup.main_fields.push(MainField {
             physics: section.name(),
             parts: vec![field],
