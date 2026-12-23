@@ -467,7 +467,12 @@ included, so thick plates are possible as well.
 foundation is a load that depends on the deflection: `load = -1e6*w`. A `[solid]` with
 `out_of_plane = stress` in the same model describes how the plate stretches; its stress
 then acts as tension, or as compression that makes the plate softer until it buckles.
-The opposite effect, stretching by a large deflection, is not included.
+
+A deflection larger than about half of the thickness also stretches a plate that is held
+at its edges, which makes it much stiffer. The switch `large_deflection` in `[plate]` or
+`[beam]` includes this, together with a `[solid]` in the same domains. Slopes must remain
+small, up to about 0.3. Beyond the critical load, there are several solutions; a `[sweep]`
+that raises the load in steps and a small sideways load lead to the buckled one.
 
 ### Thin films
 

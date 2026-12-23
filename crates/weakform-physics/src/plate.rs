@@ -5,7 +5,7 @@ use weakform_symbolic::{Expr, sum};
 
 use crate::film::tangential;
 use crate::motion::Motion;
-use crate::operators::add_flux;
+use crate::operators::{Tensor, add_flux};
 
 /// The part of the shear that is resolved directly, compared to the bending stiffness
 /// of a cell. The rest follows from a separate field, so that thin plates do not become
@@ -97,6 +97,24 @@ impl Plate {
             shear.push(force);
         }
         PlateForces { moments, shear }
+    }
+
+    /// How much a deflection that is not small stretches the plate in its plane.
+    ///
+    /// If this is part of the strain of a solid that shares the plane, the tension from
+    /// the stress of the solid, see [`Plate::add_tension`], balances it.
+    pub fn stretch(&self, problem: &Problem) -> Tensor {
+        let dimension = problem.dimension();
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                if i.max(j) < dimension {
+                    let slope = |axis| self.deflection.derivative(0, axis);
+                    0.5 * slope(i) * slope(j)
+                } else {
+                    0.0.into()
+                }
+            })
+        })
     }
 
     /// Keeps an edge of a plate from tilting along itself, as straight supports do.

@@ -20,6 +20,9 @@ pub struct Elasticity {
     pub poisson_ratio: Expr,
     /// Isotropic strain that causes no stress, such as [`thermal_strain`].
     pub free_strain: Expr,
+    /// A part of the strain that does not follow from the displacement, such as
+    /// [`Plate::stretch`](crate::Plate::stretch).
+    pub added_strain: Option<Tensor>,
     /// Ignored in three-dimensional and axisymmetric problems.
     pub out_of_plane: OutOfPlane,
 }
@@ -36,12 +39,18 @@ impl Elasticity {
             youngs_modulus: youngs_modulus.into(),
             poisson_ratio: poisson_ratio.into(),
             free_strain: Expr::constant(0.0),
+            added_strain: None,
             out_of_plane: OutOfPlane::Strain,
         }
     }
 
     pub fn with_free_strain(mut self, free_strain: Expr) -> Self {
         self.free_strain = free_strain;
+        self
+    }
+
+    pub fn with_added_strain(mut self, added_strain: Option<Tensor>) -> Self {
+        self.added_strain = added_strain;
         self
     }
 
@@ -58,7 +67,13 @@ impl Elasticity {
     pub fn stress(&self, problem: &Problem, displacement: Field) -> Tensor {
         let gradient = gradient(problem, displacement);
         let strain = std::array::from_fn(|i| {
-            std::array::from_fn(|j| 0.5 * (&gradient[i][j] + &gradient[j][i]))
+            std::array::from_fn(|j| {
+                let strain = 0.5 * (&gradient[i][j] + &gradient[j][i]);
+                match &self.added_strain {
+                    Some(added) => strain + &added[i][j],
+                    None => strain,
+                }
+            })
         });
         self.stress_of(problem, strain)
     }

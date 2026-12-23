@@ -670,6 +670,7 @@ top = max: T";
         ("2, 2", "2, 1.5", 4, "whole"),
         ("divisions", "division", 3, "divisions"),
         ("conductivity", "conductvity", 6, "not a known property"),
+        ("conductivity = 1", "conductivity = -1", 6, "negative"),
         ("source = 1", "source = 1 +", 8, "incomplete"),
         ("source = 1", "source = U", 8, "\"U\" is not known"),
         ("source = 1", "sauce = 1", 8, "sauce"),
@@ -4163,6 +4164,48 @@ fn beams_bend_and_buckle() {
     let results = beam(&format!("load = 50\ntension = {}\n{ends}", -critical / 2.0));
     let without = 5.0 * 50.0 * 16.0 / 384.0 / bending;
     check(&results, "top", 2.0 * without, 1e-2);
+}
+
+#[test]
+fn large_deflections_stretch_plates_and_beams() {
+    let plate = |load: f64, extra: &str| {
+        format!(
+            "[geometry]\n[sketch]\nrim = circle 0, 0, 1\nd = domain rim\n[mesh]\nsize = 0.12\n\
+             [material.steel]\nyoungs_modulus = 2e11\npoisson_ratio = 0.3\n{extra}\n\
+             [plate]\nthickness = 0.01\nload = {load}\nlarge_deflection\n[plate.rim]\nclamped\n\
+             [results]\nw = max: w"
+        )
+    };
+    let solid = "[solid]\nout_of_plane = stress\n[solid.rim]\ndisplacement = 0, 0";
+    // From the ordinary differential equations of round plates, solved separately. Without
+    // stretching, the deflection would be 0.001706 and 0.01706.
+    check(&solve(&plate(2e3, solid)), "w", 1.680_34e-3, 2e-3);
+    check(&solve(&plate(2e4, solid)), "w", 1.051_96e-2, 2e-3);
+    assert!(Simulation::new(&plate(2e3, ""), Path::new(""), &[]).is_err());
+
+    // A slender beam is pushed together until it buckles. Its length then hardly changes.
+    let text = "[geometry]\ninterval = 0, 2\n[mesh]\ndivisions = 40\n[parameters]\nd = 0\n\
+        [material.steel]\nyoungs_modulus = 2e11\npoisson_ratio = 0.3\n\
+        [solid]\nout_of_plane = stress\n[solid.x_min]\ndisplacement = 0\n\
+        [solid.x_max]\ndisplacement = -d\n\
+        [beam]\nwidth = 0.02\nheight = 0.02\nlarge_deflection\nload = 2\n\
+        [beam.x_min]\nsupported\n[beam.x_max]\nsupported\n\
+        [sweep]\nd = 0, 0.0001, 0.00015, 0.0002, 0.0003, 0.0005, 0.001, 0.003\n\
+        [results]\nw = max: w\ns = average: sxx";
+    let mut state = None;
+    let mut results = Vec::new();
+    for d in [0.0, 1e-4, 1.5e-4, 2e-4, 3e-4, 5e-4, 1e-3, 3e-3] {
+        let mut simulation = Simulation::new(text, Path::new(""), &[("d".to_string(), d)]).unwrap();
+        let (solutions, _) = simulation.run(state.as_ref(), |_| ()).unwrap();
+        let last = &solutions.last().unwrap().state;
+        results = simulation.results(last).unwrap();
+        state = Some(last.clone());
+    }
+    let pi = std::f64::consts::PI;
+    let critical = 2e11 * (pi * 0.02 / 2.0).powi(2) / 12.0;
+    let bent = 3e-3 - critical / 2e11 * 2.0;
+    check(&results, "w", (bent * 8.0).sqrt() / pi, 1e-3);
+    check(&results, "s", -critical, 5e-3);
 }
 
 #[test]

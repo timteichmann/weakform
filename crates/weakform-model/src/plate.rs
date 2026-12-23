@@ -2,7 +2,7 @@
 
 use weakform_fem::{Element, Region};
 use weakform_mesh::DomainId;
-use weakform_physics::{Motion, Plate, PlateStiffness, add_source};
+use weakform_physics::{Motion, Plate, PlateStiffness, Tensor, add_source};
 use weakform_symbolic::{Expr, sum};
 
 use crate::ModelError;
@@ -58,6 +58,46 @@ pub(crate) fn create_plate<'a>(
     Ok(Some(plate))
 }
 
+impl ActivePlate<'_> {
+    fn plate(&self) -> Plate {
+        Plate {
+            deflection: self.deflection.field,
+            rotation: self.rotation.field,
+            shear: self.shear.field,
+        }
+    }
+
+    /// The strain that large deflections cause, if they are taken into account.
+    ///
+    /// Then `[solid]` is required for the movement in the plane.
+    pub fn stretch(
+        &self,
+        setup: &Setup<'_>,
+        solid: Option<&Active<'_>>,
+        study: StudyKind,
+    ) -> Result<Option<Tensor>, ModelError> {
+        let section = self.deflection.section;
+        let Some(entry) = section.get("large_deflection") else {
+            return Ok(None);
+        };
+        entry.switch()?;
+        if matches!(study, StudyKind::Harmonic(_)) {
+            return Err(entry.error("is not possible with a single frequency"));
+        }
+        let covered = solid.is_some_and(|solid| {
+            let domains = self.deflection.domains.iter();
+            solid.domains.len() == domains.len()
+                && domains.clone().all(|id| solid.domains.contains(id))
+        });
+        if !covered {
+            let message = "needs a section [solid] in the same domains, which describes the \
+                           movement in the plane";
+            return Err(entry.error(message));
+        }
+        Ok(Some(self.plate().stretch(&setup.problem)))
+    }
+}
+
 /// The cross-section of a beam or a strip of a plate with a width of 1.
 struct Shape {
     area: Expr,
@@ -74,11 +114,7 @@ pub(crate) fn add_plate(
 ) -> Result<(), ModelError> {
     let section = active.deflection.section;
     let dimension = setup.problem.dimension();
-    let plate = Plate {
-        deflection: active.deflection.field,
-        rotation: active.rotation.field,
-        shear: active.shear.field,
-    };
+    let plate = active.plate();
     let motions = read_motion(setup, active, study)?;
     let mut forces = Vec::new();
     let mut stresses = Vec::new();

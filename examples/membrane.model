@@ -1,0 +1,54 @@
+# The membrane of a pressure sensor, seen from above. It is only 10 micrometers thick, so
+# the pressure stretches it, and it moves less and less for each additional pascal.
+
+[parameters]
+pressure = 400e3
+
+[geometry]
+
+[sketch]
+a = point -0.5e-3, -0.5e-3
+b = point 0.5e-3, -0.5e-3
+c = point 0.5e-3, 0.5e-3
+d = point -0.5e-3, 0.5e-3
+rim = line a, b, c, d, a
+membrane = domain rim
+
+[mesh]
+size = 0.06e-3
+
+[material.silicon]
+youngs_modulus = 160e9
+poisson_ratio = 0.22
+
+[plate]
+thickness = 10e-6
+load = pressure
+large_deflection
+
+[plate.rim]
+clamped
+
+# The movement in the plane.
+[solid]
+out_of_plane = stress
+
+[solid.rim]
+displacement = 0, 0
+
+[sweep]
+pressure = 0, 20e3, 50e3, 100e3, 200e3, 300e3, 400e3
+
+[results]
+deflection = max: w
+# At the surfaces, without the part from stretching.
+bending = max: bending_stress
+stretching = at(0, 0): von_mises
+
+[graph.deflection]
+title = Deflection over pressure
+results = deflection
+
+[plot.membrane]
+title = Deflection
+color = w

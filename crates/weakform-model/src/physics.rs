@@ -290,16 +290,26 @@ pub(crate) fn add_physics(
             let heat = heat.as_ref();
             let electric = electric.as_ref();
             let others = (heat, porous);
+            let stretch = match &plate {
+                Some(plate) => plate.stretch(setup, Some(solid), study)?,
+                None => None,
+            };
             Some(add_solid(
                 setup,
                 solid,
                 others,
                 electric,
+                stretch,
                 study,
                 &mut initial,
             )?)
         }
-        None => None,
+        None => {
+            if let Some(plate) = &plate {
+                plate.stretch(setup, None, study)?;
+            }
+            None
+        }
     };
     // The equations of the solid are written for its changing shape. All others are
     // converted.
@@ -1159,6 +1169,7 @@ fn add_solid(
     solid: &Active<'_>,
     (heat, porous): (Option<&Active<'_>>, Option<&Active<'_>>),
     electric: Option<&Electric<'_>>,
+    added_strain: Option<Tensor>,
     study: StudyKind,
     initial: &mut Vec<Initial>,
 ) -> Result<Body, ModelError> {
@@ -1206,6 +1217,17 @@ fn add_solid(
             Some(motion.ok_or_else(|| entry.error(message))?)
         }
     };
+    if added_strain.is_some() {
+        for &domain in &solid.domains {
+            let is_inelastic = inelastic.as_ref().is_some_and(|i| i.contains(domain));
+            if is_inelastic || is_directional(setup, domain)? {
+                let message = "large deflections of plates and beams cannot be combined with \
+                               plasticity, creep, relaxation and materials that depend on the \
+                               direction so far";
+                return Err(ModelError::new(solid.section.line, message));
+            }
+        }
+    }
     let mut stresses: Vec<(DomainId, Vec<Expr>)> = Vec::new();
     let mut equivalent = Vec::new();
     let mut materials: Vec<Stiff> = Vec::new();
@@ -1277,6 +1299,7 @@ fn add_solid(
         } else {
             let material = Elasticity::new(youngs_modulus, poisson_ratio)
                 .with_free_strain(free_strain)
+                .with_added_strain(added_strain.clone())
                 .with_out_of_plane(out_of_plane);
             match inelastic.as_ref().filter(|i| i.contains(domain)) {
                 Some(inelastic) => inelastic.add(setup, domain, &material, displacement, heat)?,
