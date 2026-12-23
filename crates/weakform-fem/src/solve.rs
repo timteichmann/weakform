@@ -19,6 +19,9 @@ const INCOMPLETE_SIZE: usize = 20_000;
 /// Smaller diagonal entries of gradients, relative to those of other functions on
 /// the same edge, are rounding errors.
 const ROUNDED_DIAGONAL: f64 = 1e-12;
+/// Diagonal entries of discontinuous fields that are smaller than this, relative to other
+/// entries of the row, are what remains of fluxes that cancel.
+const CANCELLED_DIAGONAL: f64 = 1e-6;
 /// Largest ratio of two steps with the same factors, above which new ones are faster.
 const SLOW_CONVERGENCE: f64 = 0.4;
 /// Largest number of steps with the same factors.
@@ -500,7 +503,24 @@ impl Problem {
     /// their largest entry after the scaling of the columns.
     pub(crate) fn scaling(&self, matrix: &CsrMatrix) -> Vec<f64> {
         let size = matrix.size();
-        let diagonal: Vec<f64> = (0..size).map(|row| matrix.get(row, row).abs()).collect();
+        let mut diagonal: Vec<f64> = (0..size).map(|row| matrix.get(row, row).abs()).collect();
+        // Fluxes through a discontinuous cell can cancel on the diagonal, such as those of
+        // mass at an outlet. The other entries of the row show its true size, because
+        // the parts of such a field have values of a similar size.
+        let is_discontinuous =
+            |element: Element| matches!(element, Element::Constant | Element::DiscontinuousLinear);
+        for field in self.fields.iter().filter(|f| is_discontinuous(f.element)) {
+            let range = self.dof_range(field);
+            for row in range.clone() {
+                let (columns, values) = matrix.row(row);
+                let entries = columns.iter().zip(values);
+                let own = entries.filter(|&(&column, _)| range.contains(&(column as usize)));
+                let largest = own.map(|(_, value)| value.abs()).fold(0.0, f64::max);
+                if diagonal[row] < CANCELLED_DIAGONAL * largest {
+                    diagonal[row] = largest;
+                }
+            }
+        }
         // Gradients have no curl. Without other terms, all that is left on their
         // diagonal are rounding errors, compared to the other function of the edge.
         let mut is_rounded = vec![false; size];
