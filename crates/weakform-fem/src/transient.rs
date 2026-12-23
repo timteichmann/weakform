@@ -138,6 +138,7 @@ impl Problem {
     ) -> Result<(), Error> {
         let mut system = System::new(self)?;
         let dynamic = self.dynamic_fields(false);
+        let with_rates = self.fields_with_rates(false);
         while !evolution.has_ended(options) {
             let Evolution {
                 previous,
@@ -160,8 +161,28 @@ impl Problem {
             let mut next = extrapolate(previous, now + current);
             next.time_step = current;
             let predicted = next.values.clone();
+            // Before the first step, fields without a rate may have any values.
+            let count = previous.len();
+            if count > 1 && previous[count - 1].time == start {
+                let known = extrapolate(&previous[..count - 1], now + current);
+                for (index, field) in self.fields.iter().enumerate() {
+                    if !with_rates.contains(&index) {
+                        let range = self.dof_range(field);
+                        next.values[range.clone()].copy_from_slice(&known.values[range]);
+                    }
+                }
+            }
             let rates = self.rate_formula(previous, current);
-            match self.newton(&mut system, &mut next, &rates, &options.nonlinear) {
+            let mut outcome = self.newton(&mut system, &mut next, &rates, &options.nonlinear);
+            if options.tolerance.is_none()
+                && count > 1
+                && matches!(outcome, Err(Error::NotConverged { .. } | Error::Singular))
+            {
+                // The length of the step is given, but not where the search starts.
+                next.values.clone_from(&previous[0].values);
+                outcome = self.newton(&mut system, &mut next, &rates, &options.nonlinear);
+            }
+            match outcome {
                 Ok(outcome) => report.newton_iterations += outcome.newton_iterations,
                 // A different step may help, but not with equations that have no solution.
                 Err(Error::NotConverged { .. } | Error::Singular)
@@ -468,6 +489,16 @@ impl Problem {
     /// with sudden changes would always demand tiny steps at the changes. They are
     /// judged by their effect on all other fields.
     fn dynamic_fields(&self, is_approaching: bool) -> Vec<usize> {
+        let mut fields = self.fields_with_rates(is_approaching);
+        if fields.iter().any(|&field| self.fields[field].is_sudden) {
+            fields = (0..self.fields.len()).collect();
+            fields.retain(|&field| !self.fields[field].is_sudden);
+        }
+        fields
+    }
+
+    /// Indices of the fields whose time derivative appears in the equations.
+    fn fields_with_rates(&self, is_approaching: bool) -> Vec<usize> {
         let mut graph = Graph::default();
         let terms: Vec<_> = self
             .terms
@@ -492,10 +523,6 @@ impl Problem {
             .collect();
         fields.sort_unstable();
         fields.dedup();
-        if fields.iter().any(|&field| self.fields[field].is_sudden) {
-            fields = (0..self.fields.len()).collect();
-            fields.retain(|&field| !self.fields[field].is_sudden);
-        }
         fields
     }
 }

@@ -221,128 +221,325 @@ fn flow_in_a_region_that_moves_converges() {
     ];
     for (method, coarse) in [
         ("order = 2", 8),
-        ("order = 1", 32),
-        ("method = volumes", 32),
+        ("order = 1", 24),
+        ("method = volumes", 24),
     ] {
         println!("{method}");
         check_orders(|n| moving_flow(method, n), coarse, &orders);
     }
 }
 
-/// A solid that stretches far, expands when it is warm, and has water in its pores.
+/// Formulas for a field at a position with the coordinates `x` and `y`.
+type Formula = fn(&str, &str) -> String;
+
+fn warmth(x: &str, y: &str) -> String {
+    format!("(1 + 0.3*sin(2*{x} + {y} - 2*t))")
+}
+
+/// A solid that stretches far, expands when it is warm, and is subject to other physics.
 ///
-/// Displacements are functions of the initial position, temperature and pressure of the
-/// current one.
-fn soaked_solid(n: usize) -> String {
-    let ux = |x: &str, y: &str| format!("0.2*sin(2*t)*sin({x} + 2*{y})");
-    let uy = |x: &str, y: &str| format!("0.2*sin(3*t)*cos(2*{x} - {y})");
-    let w = |x: &str, y: &str| format!("(1 + 0.3*sin(2*{x} + {y} - 2*t))");
-    let p = |x: &str, y: &str| format!("0.5*cos(2*t)*sin({x} + 2*{y})");
-    let [dx, dy] = [ux("x", "y"), uy("x", "y")];
-    let (x, y) = (format!("(x + {dx})"), format!("(y + {dy})"));
-    let [ws, ps] = [w(&x, &y), p(&x, &y)];
-    let [wc, pc] = [w("x", "y"), p("x", "y")];
-    // The movement of the material at a current position.
-    let a = "((x - ux) + 2*(y - uy))";
-    let b = "(2*(x - ux) - (y - uy))";
-    let step = 0.4 / n as f64;
-    format!(
-        "
-        [parameters]
-        dx = {dx}
-        dy = {dy}
-        a = 1 + derivative(dx, x)
-        b = derivative(dx, y)
-        c = derivative(dy, x)
-        d = 1 + derivative(dy, y)
-        J = a*d - b*c
-        g = 1 + 0.1*({ws} - 1)
-        G = 1/2.6
-        L = 0.3/(1.3*0.4)
-        m = g^3*(L*log(J/g^3) - G)/J - 0.8*{ps}
-        pxx = g*G*a + m*d
-        pxy = g*G*b - m*c
-        pyx = g*G*c - m*b
-        pyy = g*G*d + m*a
-        W = {wc}
-        P = {pc}
-        [geometry]
-        rectangle = 0, 0, 1, 1
-        [mesh]
-        divisions = {n}, {n}
-        [material.ground]
-        youngs_modulus = 1
-        poisson_ratio = 0.3
-        expansion = 0.1
-        density = 2
-        heat_capacity = 3
-        conductivity = 1 + 0.2*pp
-        permeability = 0.1*T
-        viscosity = 1
-        biot_coefficient = 0.8
-        fluid_density = 1
-        fluid_heat_capacity = 2
-        storage = 0.5
-        [solid]
-        large_deformation
-        reference_temperature = 1
-        initial = dx, dy
-        force = -derivative(pxx, x) - derivative(pxy, y), -derivative(pyx, x) - derivative(pyy, y)
-        [solid.sides]
-        boundaries = x_min, y_min, y_max
-        displacement = dx, dy
-        [solid.x_max]
-        force = pxx*nx + pxy*ny, pyx*nx + pyy*ny
-        [heat]
-        initial = {ws}
-        source = 6*(derivative(W, t) + SPEEDX*derivative(W, x) + SPEEDY*derivative(W, y)) - 0.2*W*(derivative(P, x)*derivative(W, x) + derivative(P, y)*derivative(W, y)) - derivative((1 + 0.2*P)*derivative(W, x), x) - derivative((1 + 0.2*P)*derivative(W, y), y)
-        [heat.all]
-        boundaries = x_min, x_max, y_min, y_max
-        temperature = {ws}
-        [porous]
-        initial = {ps}
-        [porous.domain_1]
-        source = 0.5*(derivative(P, t) + SPEEDX*derivative(P, x) + SPEEDY*derivative(P, y)) + 0.8*GROWTH - derivative(0.1*W*derivative(P, x), x) - derivative(0.1*W*derivative(P, y), y)
-        [porous.all]
-        boundaries = x_min, x_max, y_min, y_max
-        pressure = {ps}
-        [study]
-        end = 0.4
-        step = {step}
-        [results]
-        displacement = average: (ux - dx)^2 + (uy - dy)^2
-        temperature = average: (T - {ws})^2
-        pressure = average: (pp - {ps})^2
-        "
-    )
-    .replace("SPEEDX", &format!("0.4*cos(2*t)*sin({a})"))
-    .replace("SPEEDY", &format!("0.6*cos(3*t)*cos({b})"))
-    .replace(
-        "GROWTH",
+/// Displacements are functions of the initial position, everything else of the current one,
+/// for which the temperature is `W`. `stress` is what other physics add to the stress of
+/// the solid: `xx`, `xy` and `yy`. `source` is the heat that they need besides that for
+/// storage and conduction. In formulas, `SPEEDX`, `SPEEDY` and `GROWTH` stand for the
+/// velocity of the material and the rate of its volume.
+struct StretchedSolid {
+    stress: [Formula; 3],
+    parameters: &'static str,
+    material: &'static str,
+    source: &'static str,
+    /// Further entries for the solid.
+    entries: &'static str,
+    /// Each unknown with its name in the model.
+    fields: &'static [(&'static str, Formula)],
+    sections: &'static str,
+}
+
+impl StretchedSolid {
+    fn model(&self, n: usize) -> String {
+        let dx = |x: &str, y: &str| format!("0.2*sin(2*t)*sin({x} + 2*{y})");
+        let dy = |x: &str, y: &str| format!("0.2*sin(3*t)*cos(2*{x} - {y})");
+        let (x, y) = (
+            format!("(x + {})", dx("x", "y")),
+            format!("(y + {})", dy("x", "y")),
+        );
+        let (dx, dy) = (dx("x", "y"), dy("x", "y"));
+        let start = warmth(&x, &y);
+        let now = warmth("x", "y");
+        let [sxx, sxy, syy] = self.stress.map(|stress| stress(&x, &y));
+        let mut results = format!("temperature = average: (T - {start})^2\n");
+        let mut sections = self.sections.to_owned();
+        for (name, exact) in self.fields {
+            let exact = exact(&x, &y);
+            results += &format!("{name} = average: ({name} - {exact})^2\n");
+            sections = sections.replace(&format!("EXACT_{name}"), &exact);
+        }
+        let step = 0.4 / n as f64;
+        let Self {
+            parameters,
+            material,
+            source,
+            entries,
+            ..
+        } = self;
+        let text = format!(
+            "
+            [parameters]
+            dx = {dx}
+            dy = {dy}
+            a = 1 + derivative(dx, x)
+            b = derivative(dx, y)
+            c = derivative(dy, x)
+            d = 1 + derivative(dy, y)
+            J = a*d - b*c
+            g = 1 + 0.1*({start} - 1)
+            G = 1/2.6
+            L = 0.3/(1.3*0.4)
+            m = g^3*(L*log(J/g^3) - G)/J
+            sxx0 = {sxx}
+            sxy0 = {sxy}
+            syy0 = {syy}
+            pxx = g*G*a + m*d + sxx0*d - sxy0*b
+            pxy = g*G*b - m*c - sxx0*c + sxy0*a
+            pyx = g*G*c - m*b + sxy0*d - syy0*b
+            pyy = g*G*d + m*a - sxy0*c + syy0*a
+            W = {now}
+            {parameters}
+            [geometry]
+            rectangle = 0, 0, 1, 1
+            [mesh]
+            divisions = {n}, {n}
+            [material.matter]
+            youngs_modulus = 1
+            poisson_ratio = 0.3
+            expansion = 0.1
+            density = 2
+            heat_capacity = 3
+            {material}
+            [solid]
+            large_deformation
+            {entries}
+            reference_temperature = 1
+            initial = dx, dy
+            force = -derivative(pxx, x) - derivative(pxy, y), -derivative(pyx, x) - derivative(pyy, y)
+            [solid.sides]
+            boundaries = x_min, y_min, y_max
+            displacement = dx, dy
+            [solid.x_max]
+            force = pxx*nx + pxy*ny, pyx*nx + pyy*ny
+            [heat]
+            initial = {start}
+            source = 6*(derivative(W, t) + SPEEDX*derivative(W, x) + SPEEDY*derivative(W, y)) - derivative(k*derivative(W, x), x) - derivative(k*derivative(W, y), y) + {source}
+            [heat.all]
+            boundaries = x_min, x_max, y_min, y_max
+            temperature = {start}
+            {sections}
+            [study]
+            end = 0.4
+            step = {step}
+            [results]
+            displacement = average: (ux - dx)^2 + (uy - dy)^2
+            {results}
+            "
+        );
+        // The movement of the material at a current position.
+        let along = "((x - ux) + 2*(y - uy))";
+        let across = "(2*(x - ux) - (y - uy))";
+        let gradient = |x: &str, y: &str| {
+            [
+                format!("{x}*cos({along})"),
+                format!("2*{x}*cos({along})"),
+                format!("(-2)*{y}*sin({across})"),
+                format!("{y}*sin({across})"),
+            ]
+        };
+        let [xx, xy, yx, yy] = gradient("0.2*sin(2*t)", "0.2*sin(3*t)");
+        let [rxx, rxy, ryx, ryy] = gradient("0.4*cos(2*t)", "0.6*cos(3*t)");
         // The rate of the determinant over the determinant.
-        &{
-            let (sa, sb) = ("0.2*sin(2*t)", "0.2*sin(3*t)");
-            let (ra, rb) = ("0.4*cos(2*t)", "0.6*cos(3*t)");
-            let xx = |s: &str| format!("{s}*cos({a})");
-            let xy = |s: &str| format!("2*{s}*cos({a})");
-            let yx = |s: &str| format!("(-2)*{s}*sin({b})");
-            let yy = |s: &str| format!("{s}*sin({b})");
-            format!(
-                "(({})*(1 + {}) + (1 + {})*({}) - ({})*({}) - ({})*({}))/((1 + {})*(1 + {}) - ({})*({}))",
-                xx(ra), yy(sb), xx(sa), yy(rb), xy(ra), yx(sb), xy(sa), yx(rb),
-                xx(sa), yy(sb), xy(sa), yx(sb)
-            )
-        },
-    )
+        let growth = format!(
+            "(({rxx})*(1 + {yy}) + (1 + {xx})*({ryy}) - ({rxy})*({yx}) - ({xy})*({ryx}))\
+             /((1 + {xx})*(1 + {yy}) - ({xy})*({yx}))"
+        );
+        text.replace("SPEEDX", &format!("0.4*cos(2*t)*sin({along})"))
+            .replace("SPEEDY", &format!("0.6*cos(3*t)*cos({across})"))
+            .replace("GROWTH", &growth)
+    }
+
+    /// The errors are limited by the steps in time, which become shorter together with the
+    /// cells.
+    fn check(&self) {
+        let own = [("displacement", 1.8), ("temperature", 1.8)];
+        let others = self.fields.iter().map(|&(name, _)| (name, 1.8));
+        let orders: Vec<_> = own.into_iter().chain(others).collect();
+        check_orders(|n| self.model(n), 8, &orders);
+    }
+}
+
+fn nothing(_: &str, _: &str) -> String {
+    "0".to_owned()
 }
 
 #[test]
-fn soaked_warm_solids_converge() {
-    // Limited by the steps in time, which become shorter together with the cells.
-    let orders = [
-        ("displacement", 1.8),
-        ("temperature", 1.8),
-        ("pressure", 1.8),
-    ];
-    check_orders(soaked_solid, 8, &orders);
+fn wet_solids_converge() {
+    fn pressure(x: &str, y: &str) -> String {
+        format!("0.5*cos(2*t)*sin({x} + 2*{y})")
+    }
+    fn pushing(x: &str, y: &str) -> String {
+        format!("(-0.8)*{}", pressure(x, y))
+    }
+    // The water also carries heat.
+    let solid = StretchedSolid {
+        stress: [pushing, nothing, pushing],
+        parameters: "
+            P = 0.5*cos(2*t)*sin(x + 2*y)
+            k = 1 + 0.2*P",
+        material: "
+            conductivity = 1 + 0.2*pp
+            permeability = 0.1*T
+            viscosity = 1
+            biot_coefficient = 0.8
+            fluid_density = 1
+            fluid_heat_capacity = 2
+            storage = 0.5",
+        source: "(-0.2)*W*(derivative(P, x)*derivative(W, x) + derivative(P, y)*derivative(W, y))",
+        entries: "",
+        fields: &[("pp", pressure)],
+        sections: "
+            [porous]
+            initial = EXACT_pp
+            [porous.domain_1]
+            source = 0.5*(derivative(P, t) + SPEEDX*derivative(P, x) + SPEEDY*derivative(P, y)) + 0.8*GROWTH - derivative(0.1*W*derivative(P, x), x) - derivative(0.1*W*derivative(P, y), y)
+            [porous.all]
+            boundaries = x_min, x_max, y_min, y_max
+            pressure = EXACT_pp",
+    };
+    solid.check();
+}
+
+/// Currents that differences in temperature drive as well, and which carry heat.
+#[test]
+fn solids_with_currents_converge() {
+    fn potential(x: &str, y: &str) -> String {
+        format!("cos(2*t)*sin({x} + 2*{y})")
+    }
+    let solid = StretchedSolid {
+        stress: [nothing; 3],
+        parameters: "
+            P = cos(2*t)*sin(x + 2*y)
+            k = 1 + 0.2*W
+            ex = -derivative(P, x)
+            ey = -derivative(P, y)
+            s = 0.5*(1 + 0.3*W)
+            jx = s*(ex - 0.4*derivative(W, x))
+            jy = s*(ey - 0.4*derivative(W, y))",
+        material: "
+            conductivity = 1 + 0.2*T
+            electrical_conductivity = 0.5*(1 + 0.3*T)
+            seebeck_coefficient = 0.4",
+        source: "derivative(0.4*W*jx, x) + derivative(0.4*W*jy, y) - ex*jx - ey*jy",
+        entries: "",
+        fields: &[("V", potential)],
+        sections: "
+            [electric]
+            kind = currents
+            [electric.domain_1]
+            current_density = derivative(jx, x) + derivative(jy, y)
+            [electric.all]
+            boundaries = x_min, x_max, y_min, y_max
+            potential = EXACT_V",
+    };
+    solid.check();
+}
+
+/// An insulator that is pulled into an electric field. With a free side and much stronger
+/// fields, there are other solutions besides this one.
+#[test]
+fn solids_in_electric_fields_converge() {
+    fn potential(x: &str, y: &str) -> String {
+        format!("0.2*cos(2*t)*sin({x} + 2*{y})")
+    }
+    fn permittivity(x: &str, y: &str) -> String {
+        format!("(1 + 0.2*{})", warmth(x, y))
+    }
+    // The strength is (-c, -2*c).
+    fn strength(x: &str, y: &str) -> String {
+        format!("(0.2*cos(2*t)*cos({x} + 2*{y}))")
+    }
+    fn xx(x: &str, y: &str) -> String {
+        format!("(-1.5)*{}*{}^2", permittivity(x, y), strength(x, y))
+    }
+    fn xy(x: &str, y: &str) -> String {
+        format!("2*{}*{}^2", permittivity(x, y), strength(x, y))
+    }
+    fn yy(x: &str, y: &str) -> String {
+        format!("1.5*{}*{}^2", permittivity(x, y), strength(x, y))
+    }
+    let solid = StretchedSolid {
+        stress: [xx, xy, yy],
+        parameters: "
+            P = 0.2*cos(2*t)*sin(x + 2*y)
+            k = 1",
+        material: "
+            conductivity = 1
+            relative_permittivity = (1 + 0.2*T)/8.8541878188e-12",
+        source: "0",
+        entries: "field_forces",
+        fields: &[("V", potential)],
+        sections: "
+            [electric]
+            kind = static
+            [electric.domain_1]
+            charge_density = -derivative((1 + 0.2*W)*derivative(P, x), x) - derivative((1 + 0.2*W)*derivative(P, y), y)
+            [electric.all]
+            boundaries = x_min, x_max, y_min, y_max
+            potential = EXACT_V",
+    };
+    solid.check();
+}
+
+/// A conductor that moves through a changing magnetic field, which induces currents that
+/// heat it and pulls at it.
+#[test]
+fn solids_in_magnetic_fields_converge() {
+    fn potential(x: &str, y: &str) -> String {
+        format!("0.5*cos(2*t)*sin({x} + 2*{y})")
+    }
+    // The flux density is (2*c, -c), and one over the permeability is that of the material.
+    fn density(x: &str, y: &str) -> String {
+        format!("(0.5*cos(2*t)*cos({x} + 2*{y}))")
+    }
+    fn permeability(x: &str, y: &str) -> String {
+        format!("(1 + 0.2*{})", warmth(x, y))
+    }
+    fn xx(x: &str, y: &str) -> String {
+        format!("1.5*{}^2/{}", density(x, y), permeability(x, y))
+    }
+    fn xy(x: &str, y: &str) -> String {
+        format!("(-2)*{}^2/{}", density(x, y), permeability(x, y))
+    }
+    fn yy(x: &str, y: &str) -> String {
+        format!("(-1.5)*{}^2/{}", density(x, y), permeability(x, y))
+    }
+    let solid = StretchedSolid {
+        stress: [xx, xy, yy],
+        parameters: "
+            P = 0.5*cos(2*t)*sin(x + 2*y)
+            k = 1",
+        material: "
+            conductivity = 1
+            electrical_conductivity = 0.5*(1 + 0.3*T)
+            relative_permeability = (1 + 0.2*T)/(4e-7*pi)",
+        source: "(-0.5)*(1 + 0.3*W)*(derivative(P, t) + SPEEDX*derivative(P, x) + SPEEDY*derivative(P, y))^2",
+        entries: "field_forces",
+        fields: &[("A", potential)],
+        sections: "
+            [magnetic]
+            initial = EXACT_A
+            [magnetic.domain_1]
+            current_density = 0.5*(1 + 0.3*W)*(derivative(P, t) + SPEEDX*derivative(P, x) + SPEEDY*derivative(P, y)) - derivative(derivative(P, x)/(1 + 0.2*W), x) - derivative(derivative(P, y)/(1 + 0.2*W), y)
+            [magnetic.all]
+            boundaries = x_min, x_max, y_min, y_max
+            current_density = (derivative(P, x)*nx + derivative(P, y)*ny)/(1 + 0.2*W)",
+    };
+    solid.check();
 }

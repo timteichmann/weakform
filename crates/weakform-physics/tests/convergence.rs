@@ -309,3 +309,24 @@ fn bar_vibrates_with_its_natural_frequency() {
         .sqrt();
     assert!(error < 1e-3, "{error}");
 }
+
+/// The start of a field without a rate has no meaning and must not mislead the search.
+#[test]
+fn fields_without_a_rate_may_start_anywhere() {
+    let mut problem = Problem::new(interval_mesh(0.0, 1.0, 4));
+    let slow = problem.add_field("slow", 1, Element::Linear);
+    let quick = problem.add_field("quick", 1, Element::Linear);
+    let region = Region::Volume;
+    problem.add_term(region, slow.value_slot(0), slow.rate(0) - 1.0);
+    // From twice the solution, Newton's method moves away from it.
+    let excess = quick.value(0) - 1.0 - 0.01 * slow.value(0);
+    let bent = &excess / (1.0 + 3.0 * excess.max(&0.0.into()).pow(2.0));
+    problem.add_term(region, quick.value_slot(0), bent);
+    let options = TransientOptions::fixed(1.0, 0.1);
+    let mut state = problem.zero_state();
+    problem
+        .solve_transient(&mut state, &options, |_| ())
+        .unwrap();
+    let value = problem.evaluate(&state, &quick.value(0), [0.5, 0.0, 0.0]);
+    assert!((value.unwrap().unwrap() - 1.01).abs() < 1e-9);
+}
