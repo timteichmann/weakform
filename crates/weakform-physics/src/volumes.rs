@@ -5,7 +5,7 @@
 //! linear elements. Stresses, sources and everything that is coupled to the flow can
 //! therefore use the same terms as with elements, and all are solved together.
 
-use weakform_fem::{DomainId, Field, Problem, Region, delayed, offset};
+use weakform_fem::{DomainId, Field, Problem, Region, approaching, delayed, offset};
 use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::flow::{flow_stress, restraint};
@@ -21,6 +21,9 @@ pub(crate) const TINY: f64 = 1e-60;
 pub struct VolumeFlow {
     domain: DomainId,
     velocity: Field,
+    /// Velocity of the mesh, or empty if it does not move. It is zero on the way to a
+    /// stationary solution.
+    motion: Vec<Expr>,
     is_transient: bool,
     /// Volume that passes a face per area and time, from the current side. On the way to a
     /// stationary solution, it is that at the beginning of the step.
@@ -30,10 +33,11 @@ pub struct VolumeFlow {
 impl VolumeFlow {
     /// Adds the balances of mass and momentum in a domain.
     ///
-    /// `is_transient` is whether the flow changes in time.
+    /// `is_transient` is whether the flow changes in time. `motion` is the velocity of the
+    /// mesh, or empty if it does not move. [`crate::MovingDomains`] takes care of the rest.
     pub fn add(
         problem: &mut Problem,
-        domain: DomainId,
+        (domain, motion): (DomainId, &[Expr]),
         velocity: Field,
         pressure: Field,
         density: &Expr,
@@ -48,12 +52,20 @@ impl VolumeFlow {
         let continuity = -divergence(problem, velocity);
         problem.add_term(region, pressure.value_slot(0), continuity);
 
-        let mean: Vec<Expr> = axes
+        // Steps towards a stationary solution do not describe a movement.
+        let actual: Vec<Expr> = motion.iter().map(|m| (1.0 - approaching()) * m).collect();
+        let mean = |i: usize| (velocity.value(i) + velocity.neighbor(i)) / 2.0;
+        // Only what passes the faces matters, which move along with the mesh.
+        let relative = |i: usize, value: Expr| match actual.get(i) {
+            Some(motion) => value - between(motion),
+            None => value,
+        };
+        let along: Vec<Expr> = axes
             .clone()
-            .map(|i| (velocity.value(i) + velocity.neighbor(i)) / 2.0)
+            .map(|i| relative(i, delayed(&mean(i))))
             .collect();
         let factors = [density, viscosity].map(between);
-        let passing = Passing::new(problem, &mean, &factors[0], &factors[1], is_transient);
+        let passing = Passing::new(problem, &along, &factors[0], &factors[1], is_transient);
         // The difference of the pressures without its smooth part. Without this, the
         // pressure could alternate between neighbors unnoticed.
         let slope = delayed(&((pressure.ahead(0) + pressure.neighbor_ahead(0)) / 2.0));
@@ -64,18 +76,22 @@ impl VolumeFlow {
         let leak = &factor * (&difference - &slope);
         problem.add_term(faces, pressure.value_slot(0), leak);
         let last_leak = factor * (delayed(&difference) - slope);
-        let along = mean.iter().enumerate();
-        let along = sum(along.map(|(axis, value)| delayed(value) * Expr::normal(axis)));
+        let along = along.iter().enumerate();
+        let along = along.map(|(axis, value)| value * Expr::normal(axis));
 
         let flow = VolumeFlow {
             domain,
             velocity,
+            motion: actual,
             is_transient,
-            flux: along - last_leak,
+            flux: sum(along) - last_leak,
         };
         // Differences compared to the speed that need no limit.
         const NEGLIGIBLE: f64 = 0.1;
-        let square = sum(axes.clone().map(|i| velocity.value(i).pow(2.0)));
+        let square = sum(axes.clone().map(|i| match motion.get(i) {
+            Some(motion) => (velocity.value(i) - motion).pow(2.0),
+            None => velocity.value(i).pow(2.0),
+        }));
         let negligible = NEGLIGIBLE * (square + TINY).sqrt();
         for i in axes {
             flow.add_transport(problem, (velocity, i), density, viscosity, &negligible);
@@ -83,6 +99,14 @@ impl VolumeFlow {
             problem.add_term(Region::Volumes(domain), velocity.value_slot(i), restraint);
         }
         flow
+    }
+
+    /// Where everything that the flow carries has to be stored.
+    ///
+    /// Each volume then contains as much as its own value says. With the integrals of
+    /// elements, sudden changes would cause values beyond those of the neighbors.
+    pub fn stores(&self) -> Region {
+        Region::Volumes(self.domain)
     }
 
     /// Adds the transport of a component of a field with the flow.
@@ -99,7 +123,15 @@ impl VolumeFlow {
         negligible: &Expr,
     ) {
         let components = 0..self.velocity.components();
-        let components: Vec<Expr> = components.map(|i| self.velocity.value(i)).collect();
+        let components: Vec<Expr> = components
+            .map(|i| {
+                let value = delayed(&self.velocity.value(i));
+                match self.motion.get(i) {
+                    Some(motion) => value - motion,
+                    None => value,
+                }
+            })
+            .collect();
         let transient = self.is_transient;
         let passing = Passing::new(problem, &components, capacity, diffusivity, transient);
         problem.add_term(

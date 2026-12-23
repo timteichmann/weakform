@@ -694,7 +694,7 @@ fast flow. Friction heats the fluid with `source = 0.1 * shear_rate^2` in `[heat
 
 | Entry | Where | Meaning |
 |---|---|---|
-| `wall` | boundary | No velocity |
+| `wall` | boundary | No velocity, or the `velocity` of a wall that moves or slides |
 | `velocity = 1, free` | boundary | Prescribed components |
 | `pressure` | boundary | Pressure from outside, for inlets and outlets |
 | `force` | anywhere | Force per volume or area |
@@ -723,7 +723,10 @@ the mesh instead. No mass or momentum is lost between them. It has the same numb
 unknowns as `order = 1`, and everything else can be coupled to it in the same way: heat,
 substances, turbulence, solids and meshes that move.
 
-With both, temperatures and concentrations also use linear elements, unless `[heat]` or
+Without these entries, turbulent flow in three dimensions uses linear elements, or volumes
+with `deforms`. All other flows use quadratic elements, which `order = 2` also selects.
+
+With linear elements and volumes, temperatures and concentrations also use linear elements, unless `[heat]` or
 `[species]` has an `order` of its own. They cannot be combined with `swirl` and `[phases]`
 so far, and `order = 1` not with `deforms`.
 
@@ -747,7 +750,7 @@ where the fluid enters compared to its velocity, 0.02 by default, and there are 
 `k_t` for their energy per mass and `omega_t` for their frequency. The temperature next to a wall also follows from a known profile, so `T`
 in the fluid differs from the temperature of the wall, which is the one that is
 prescribed or that of a domain with `[heat]` behind the wall.
-`turbulent` cannot be combined with solids in the flow so far.
+Solids in the flow are walls as well. If they move in a study in time, `[flow]` needs `deforms`.
 
 The most accurate results need `[mesh.layers]` at the walls, with a `first` height for
 which `average(wall): y_plus` is about 1 or less. `y_plus` on walls is the distance of the

@@ -1,6 +1,6 @@
 //! Regions whose shape changes, and the contact of flows with solids.
 
-use weakform_fem::{DomainId, Field, Problem, Region, cell_size};
+use weakform_fem::{DomainId, Field, Problem, Region, approaching, cell_size};
 use weakform_symbolic::{Expr, Part, Slot, Symbol, sum};
 
 use crate::large_strain::Deformation;
@@ -60,6 +60,8 @@ struct MovingDomain {
     mesh: MovingMesh,
     /// Whether the material moves together with the mesh, as in a solid.
     is_solid: bool,
+    /// Fields that are distances from walls in the initial shape.
+    distances: Vec<Field>,
 }
 
 /// Domains whose shape changes, while integrals are taken over the initial one.
@@ -70,6 +72,7 @@ struct MovingDomain {
 #[derive(Clone, Debug, Default)]
 pub struct MovingDomains {
     parts: Vec<MovingDomain>,
+    distances: Vec<Field>,
 }
 
 impl MovingDomains {
@@ -80,23 +83,35 @@ impl MovingDomains {
     /// Adds a domain through which material can move. Time derivatives of fields are
     /// meant at a fixed place.
     pub fn add_space(&mut self, domain: DomainId, mesh: MovingMesh) {
-        let is_solid = false;
-        self.parts.push(MovingDomain {
-            domain,
-            mesh,
-            is_solid,
-        });
+        self.add(domain, mesh, false);
     }
 
     /// Adds a domain with a solid. Time derivatives of fields are meant at a fixed
     /// place of the material.
     pub fn add_solid(&mut self, domain: DomainId, mesh: MovingMesh) {
-        let is_solid = true;
+        self.add(domain, mesh, true);
+    }
+
+    fn add(&mut self, domain: DomainId, mesh: MovingMesh, is_solid: bool) {
+        let distances = self.distances.clone();
         self.parts.push(MovingDomain {
             domain,
             mesh,
             is_solid,
+            distances,
         });
+    }
+
+    /// Lets a field, which is the distance from walls in the initial shape, become longer
+    /// and shorter along with the mesh.
+    ///
+    /// What the equations contain is the distance in the current shape then. It is exact
+    /// next to walls.
+    pub fn add_distance(&mut self, distance: Field) {
+        self.distances.push(distance);
+        for part in &mut self.parts {
+            part.distances.push(distance);
+        }
     }
 
     /// The displacement of the mesh in each domain without a solid.
@@ -160,7 +175,9 @@ impl MovingDomains {
         expr.substitute(&|symbol| {
             let is_affected = match symbol {
                 Symbol::Coordinate(_) => true,
-                Symbol::Field(slot) => slot.part != Part::Value,
+                Symbol::Field(slot) => {
+                    slot.part != Part::Value || self.distances.iter().any(|d| d.id() == slot.field)
+                }
                 _ => false,
             };
             needs_conversion.set(needs_conversion.get() || is_affected);
@@ -308,9 +325,18 @@ impl MovingDomain {
                         _ => slope,
                     }
                 };
-                match slot.part {
+                let stretch = self.distances.iter().find(|d| d.id() == slot.field);
+                let stretch = stretch.map(|distance| {
+                    let stretch = self.stretch(dimension, *distance);
+                    match symbol {
+                        Symbol::Neighbor(_) => other_side(&stretch),
+                        _ => stretch,
+                    }
+                });
+                let converted = match slot.part {
                     Part::Derivative(axis) => Some(slope(axis)),
-                    Part::Rate if !self.is_solid => {
+                    // Flows through the faces of control volumes already refer to moving faces.
+                    Part::Rate if !self.is_solid && region.volumes_of().is_none() => {
                         // Seen from the moving mesh, a field also changes because the
                         // mesh reaches other places.
                         let rate = |axis| match symbol {
@@ -318,13 +344,33 @@ impl MovingDomain {
                             _ => displacement.rate(axis),
                         };
                         let drift = (0..dimension).map(|axis| rate(axis) * slope(axis));
-                        Some(Expr::symbol(symbol) - sum(drift))
+                        // How the mesh gets to its place for a stationary solution does
+                        // not matter.
+                        Some(Expr::symbol(symbol) - (1.0 - approaching()) * sum(drift))
                     }
                     _ => None,
+                };
+                match stretch {
+                    Some(stretch) => {
+                        Some(stretch * converted.unwrap_or_else(|| Expr::symbol(symbol)))
+                    }
+                    None => converted,
                 }
             }
             _ => None,
         })
+    }
+
+    /// How much longer the way from a wall has become. Its direction is that in which the
+    /// initial distance grows.
+    fn stretch(&self, dimension: usize, distance: Field) -> Expr {
+        // Prevents a division by zero in the middle between walls.
+        const LEAST: f64 = 1e-6;
+        let by_initial = |axis| distance.derivative(0, axis);
+        let initial = (0..dimension).map(|axis| by_initial(axis).pow(2.0));
+        let current =
+            (0..dimension).map(|axis| self.derivative(dimension, axis, by_initial).pow(2.0));
+        ((sum(initial) + LEAST) / (sum(current) + LEAST)).sqrt()
     }
 
     /// A component of the current surface vector for an initial area of one.
@@ -371,7 +417,9 @@ pub fn add_flow_contact(
     let dimension = problem.dimension();
     for (i, row) in stress.iter().enumerate().take(dimension) {
         let traction = sum((0..dimension).map(|j| &row[j] * Expr::normal(j)));
-        let slip = velocity.value(i) - displacement.rate(i);
+        // Steps towards a stationary solution do not describe a movement.
+        let motion = (1.0 - approaching()) * displacement.rate(i);
+        let slip = velocity.value(i) - motion;
         let force = RESISTANCE * viscosity / cell_size() * slip - traction;
         problem.add_term(side, displacement.value_slot(i), -&force);
         problem.add_term(side, velocity.value_slot(i), force);

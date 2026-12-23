@@ -174,6 +174,7 @@ impl Problem {
             Symbol::Coordinate(axis) => Input::Coordinate(axis),
             Symbol::Normal(axis) => Input::Normal(axis),
             Symbol::Offset(_) => unreachable!("only between control volumes"),
+            Symbol::Boundary(_) => unreachable!("follows from the region"),
             Symbol::CellSize => Input::CellSize,
             Symbol::CellMetric(row, column) => Input::CellMetric(row, column),
             Symbol::Time => Input::Constant(state.time),

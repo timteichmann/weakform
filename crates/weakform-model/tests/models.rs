@@ -2935,6 +2935,263 @@ fn volumes_and_elements_agree_about_a_wing() {
 }
 
 #[test]
+fn turbulent_flow_in_a_box_chooses_its_method() {
+    let results = |method: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            box = 0, 0, 0, 4, 1, 1
+            [mesh]
+            divisions = 8, 4, 4
+            [material.air]
+            density = 1
+            viscosity = 1e-4
+            [flow]
+            turbulent
+            {method}
+            [flow.inlet]
+            boundaries = x_min
+            velocity = 1, 0, 0
+            [flow.walls]
+            boundaries = y_min, y_max, z_min, z_max
+            wall
+            [flow.outlet]
+            boundaries = x_max
+            pressure = 0
+            [results]
+            loss = average(x_min): p
+            "
+        ))
+    };
+    assert_eq!(results(""), results("order = 1"));
+    assert_eq!(results("deforms"), results("deforms\nmethod = volumes"));
+}
+
+#[test]
+fn turbulent_flow_in_a_channel_that_was_widened() {
+    // The distance from the walls grows along with the mesh.
+    let loss = |height: f64, model: &str, method: &str, movement: &str| {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 5, {height}
+            [mesh]
+            divisions = 10, 40
+            [material.air]
+            density = 1
+            viscosity = 1e-4
+            [flow]
+            turbulent = {model}
+            {method}
+            [flow.inlet]
+            boundaries = x_min
+            velocity = 1, 0
+            [flow.walls]
+            boundaries = y_min, y_max
+            wall
+            [flow.outlet]
+            boundaries = x_max
+            pressure = 0
+            {movement}
+            [results]
+            loss = average(x_min): p
+            "
+        ));
+        find(&results, "loss")
+    };
+    let movement = "
+            [moving_mesh]
+            [moving_mesh.edge]
+            boundaries = x_min, x_max, y_min, y_max
+            displacement = 0, 0.5*y
+        ";
+    for model in ["spalart_allmaras", "sst", "k_epsilon"] {
+        for method in ["stabilized", "method = volumes"] {
+            let expected = loss(1.5, model, method, "");
+            let result = loss(1.0, model, method, movement);
+            let narrow = loss(1.0, model, method, "");
+            println!("{model} {method}: {result} instead of {expected}, not {narrow}");
+            assert!((result / expected - 1.0).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
+fn turbulent_flow_does_not_depend_on_a_common_motion() {
+    // A channel moves sideways together with all that is in it.
+    let results = |model: &str, method: &str, is_moving: bool| {
+        let (speed, movement) = if is_moving {
+            let movement = "
+                [moving_mesh]
+                [moving_mesh.edge]
+                boundaries = x_min, x_max, y_min, y_max
+                displacement = 0, 0.3*t
+            ";
+            (0.3, movement)
+        } else {
+            (0.0, "")
+        };
+        // The energy of the turbulence that enters is compared to the whole velocity.
+        let intensity = match model {
+            "sst" => format!("intensity = {}", 0.03 / f64::hypot(1.0, speed)),
+            _ => String::new(),
+        };
+        solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 5, 1
+            [mesh]
+            divisions = 5, 20
+            [material.air]
+            density = 1
+            viscosity = 1e-3
+            [flow]
+            turbulent = {model}
+            {method}
+            initial = 1, {speed}
+            [flow.inlet]
+            boundaries = x_min
+            velocity = 1, {speed}
+            {intensity}
+            [flow.walls]
+            boundaries = y_min, y_max
+            wall
+            velocity = 0, {speed}
+            [flow.outlet]
+            boundaries = x_max
+            pressure = 0
+            {movement}
+            [study]
+            end = 2
+            [results]
+            loss = average(x_min): p
+            speed = at(4, 0.5): vx
+            "
+        ))
+    };
+    for model in ["spalart_allmaras", "sst"] {
+        for method in ["stabilized", "method = volumes"] {
+            let resting = results(model, method, false);
+            let moving = results(model, method, true);
+            for name in ["loss", "speed"] {
+                check(&moving, name, find(&resting, name), 0.002);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sliding_wall_drags_turbulent_fluid_along() {
+    let frictions = ["stabilized", "order = 1", "method = volumes"].map(|method| {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 0.4, 1
+            [mesh]
+            divisions = 2, 100
+            [material.air]
+            density = 1
+            viscosity = 1e-4
+            [flow]
+            turbulent
+            {method}
+            initial = y, 0
+            zero_pressure_at = 0, 0
+            [flow.floor]
+            boundaries = y_min
+            wall
+            [flow.belt]
+            boundaries = y_max
+            wall
+            velocity = 1, 0
+            [periodic.x]
+            boundaries = x_min, x_max
+            [results]
+            floor = average(y_min): friction_x
+            belt = average(y_max): friction_x
+            middle = at(0.2, 0.5): vx
+            "
+        ));
+        check(&results, "middle", 0.5, 0.01);
+        check(&results, "belt", -find(&results, "floor"), 0.001);
+        find(&results, "floor")
+    });
+    // Measurements of Robertson, with half the speed and height
+    let expected = (0.19 * 0.5 / 2500f64.log10()).powi(2);
+    for friction in frictions {
+        assert!(
+            (friction / expected - 1.0).abs() < 0.1,
+            "{friction}, {expected}"
+        );
+    }
+}
+
+#[test]
+fn turbulent_flow_pushes_a_solid() {
+    for method in ["stabilized", "method = volumes"] {
+        for shape in ["", "deforms"] {
+            let results = solve(&format!(
+                "
+                [geometry]
+                [sketch]
+                a = point 0, 0
+                b = point 1, 0
+                c = point 1.2, 0
+                d = point 4, 0
+                e = point 4, 1
+                f = point 0, 1
+                g = point 1, 0.3
+                h = point 1.2, 0.3
+                floor = line a, b
+                root = line b, c
+                rest = line c, d
+                outlet = line d, e
+                top = line e, f
+                inlet = line f, a
+                surface = line b, g, h, c
+                air = domain floor, surface, rest, outlet, top, inlet
+                post = domain root, surface
+                [mesh]
+                size = 0.1
+                [mesh.curves]
+                surface = 0.01
+                [material.air]
+                domains = air
+                density = 1
+                viscosity = 1e-4
+                [material.rubber]
+                domains = post
+                youngs_modulus = 100
+                poisson_ratio = 0.3
+                [flow]
+                domains = air
+                turbulent
+                {method}
+                {shape}
+                [flow.inlet]
+                velocity = 1, 0
+                [flow.walls]
+                boundaries = floor, rest, top
+                wall
+                [flow.outlet]
+                pressure = 0
+                [solid]
+                domains = post
+                [solid.root]
+                fixed
+                [results]
+                reaction = reaction(root): ux
+                force = integral(surface, air): friction_x + p*nx
+                shift = at(1.1, 0.3): ux
+                "
+            ));
+            check(&results, "reaction", -find(&results, "force"), 0.01);
+            assert!(find(&results, "shift") > 1e-4);
+        }
+    }
+}
+
+#[test]
 fn turbulent_flow_takes_heat_from_walls() {
     // Water-like fluid in a pipe, with a warm wall and with a warm tube around it.
     let model = |method: &str, radius: f64, fluid: &str, wall: &str, others: &str| {

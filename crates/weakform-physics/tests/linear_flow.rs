@@ -40,7 +40,8 @@ impl Method {
                 Flow::Elements(flow)
             }
             Method::Volumes => {
-                let flow = VolumeFlow::add(problem, DOMAIN, u, p, &density, &viscosity, false);
+                let flow =
+                    VolumeFlow::add(problem, (DOMAIN, &[]), u, p, &density, &viscosity, false);
                 Flow::Volumes(flow)
             }
         }

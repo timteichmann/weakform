@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use weakform_fem::{Field, Measure, Problem, Region, imaginary_unit, time};
+use weakform_fem::{Element, Field, Measure, Problem, Region, imaginary_unit, time};
 use weakform_mesh::{BoundaryId, DomainId, Mesh};
 use weakform_physics::{LinearFlow, MovingDomains, Tensor, VolumeFlow, diagonal, turned};
 use weakform_symbolic::{Expr, Symbol, sum};
@@ -719,6 +719,26 @@ impl<'a> Setup<'a> {
         sum(parts
             .iter()
             .map(|(domain, value)| Expr::symbol(Symbol::Domain(domain.0)) * value))
+    }
+
+    /// Where a domain stores the quantity that a field describes.
+    pub fn stores(&self, domain: DomainId, field: Field) -> Region {
+        let mut flows = self.volume_flows.iter();
+        match flows.find(|(other, _)| *other == domain) {
+            Some((_, flow)) if self.problem.element(field) == Element::Linear => flow.stores(),
+            _ => Region::Domain(domain),
+        }
+    }
+
+    /// The velocity of the mesh in a domain through which material can move, or nothing if
+    /// it stays in place.
+    pub fn mesh_motion(&self, domain: DomainId) -> Vec<Expr> {
+        let mut meshes = self.shapes.displacements();
+        let Some((_, displacement)) = meshes.find(|(other, _)| *other == domain) else {
+            return Vec::new();
+        };
+        let axes = 0..self.problem.dimension();
+        axes.map(|axis| displacement.rate(axis)).collect()
     }
 
     /// Combines vectors that are defined separately in each domain.

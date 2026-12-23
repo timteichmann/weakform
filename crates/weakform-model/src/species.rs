@@ -44,7 +44,7 @@ pub(crate) fn create_species<'a>(
         Some(gas) => setup.problem.element(gas),
         None => {
             let element = match setup.document.section("flow") {
-                Some(flow) => read_flow_method(flow)?.0,
+                Some(flow) => read_flow_method(setup, flow)?.0,
                 None => Element::Quadratic,
             };
             read_element(section, element)?
@@ -192,7 +192,8 @@ pub(crate) fn add_species(
             fluxes[index].push((domain, flux));
             if has_rates || stream.is_some() {
                 // Without a study in time, this helps to find the stationary flow.
-                add_storage(&mut setup.problem, region, concentration, &porosity);
+                let stores = setup.stores(domain, concentration);
+                add_storage(&mut setup.problem, stores, concentration, &porosity);
             }
             if let Some(stream) = stream {
                 add_transport(setup, part, stream, &1.0.into(), &diffusivity)?;

@@ -6,7 +6,7 @@ use weakform_fem::{
 use weakform_geometry::Solid;
 use weakform_mesh::{BoundaryId, BoundaryLayers, MeshOptions, mesh_solid};
 use weakform_physics::{
-    LinearFlow, Turbulence, TurbulenceModel, VolumeFlow, add_momentum_storage,
+    LinearFlow, Turbulence, TurbulenceModel, TurbulentWall, VolumeFlow, add_momentum_storage,
     add_streamline_stabilization,
 };
 use weakform_solids::{block, difference, sphere};
@@ -35,11 +35,11 @@ fn solve(body: &Solid, size: f64, viscosity: f64, has_volumes: bool) -> (SolveRe
     let (density, viscosity) = (Expr::constant(1.0), Expr::constant(viscosity));
     let total = &viscosity + turbulence.eddy_viscosity(&problem, velocity, &viscosity);
     let region = Region::Volume;
-    if has_volumes {
+    let stores = if has_volumes {
         let domain = DomainId(0);
         let flow = VolumeFlow::add(
             &mut problem,
-            domain,
+            (domain, &[]),
             velocity,
             pressure,
             &density,
@@ -48,6 +48,7 @@ fn solve(body: &Solid, size: f64, viscosity: f64, has_volumes: bool) -> (SolveRe
         );
         let carried = (velocity, Some(&flow));
         turbulence.add_transport(&mut problem, region, carried, &density, &viscosity);
+        flow.stores()
     } else {
         LinearFlow::add(
             &mut problem,
@@ -73,13 +74,14 @@ fn solve(body: &Solid, size: f64, viscosity: f64, has_volumes: bool) -> (SolveRe
                 false,
             );
         }
-    }
-    add_momentum_storage(&mut problem, region, velocity, &density);
-    turbulence.add_storage(&mut problem, region, &density);
+        region
+    };
+    add_momentum_storage(&mut problem, stores, velocity, &density);
+    turbulence.add_storage(&mut problem, (region, stores), &density, false);
     for &wall in &walls {
-        let wall = Region::Boundary(wall);
+        let wall = TurbulentWall::at_rest(Region::Boundary(wall));
         let fields = (velocity, pressure);
-        turbulence.add_wall(&mut problem, wall, fields, &density, &viscosity);
+        turbulence.add_wall(&mut problem, &wall, fields, &density, &viscosity);
     }
     for name in [
         "air_x_min",
@@ -122,7 +124,7 @@ fn solve(body: &Solid, size: f64, viscosity: f64, has_volumes: bool) -> (SolveRe
         ..SolveOptions::default()
     };
     let report = problem.solve_gradually(&mut state, &options).unwrap();
-    let (friction, _) = turbulence.wall_friction(&problem, velocity, &density, &viscosity);
+    let (friction, _) = turbulence.wall_friction(&problem, (velocity, &[]), &density, &viscosity);
     let force = |i: usize, pressure: Field| {
         let load = &friction[i] + pressure.value(0) * Expr::normal(i);
         let parts = walls.iter().map(|&wall| {

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use weakform_fem::{Element, Region};
-use weakform_mesh::{BoundaryId, DomainId};
+use weakform_mesh::{BoundaryId, DomainId, Mesh};
 use weakform_physics::MovingMesh;
 use weakform_symbolic::Expr;
 
@@ -50,11 +50,30 @@ pub(crate) fn create_moving_mesh<'a>(
     let dimension = setup.problem.dimension();
     let name = "mesh_displacement";
     let active = create_field(setup, section, name, dimension, Element::Quadratic)?;
+    // Movements far below the size of the cells do not matter. This is also needed to
+    // recognize rounding errors where the whole mesh moves in the same way.
+    let size = shortest_edge(setup.problem.mesh());
+    setup.problem.set_typical_size(active.field, size);
     let mesh = MovingMesh::new(&setup.problem, active.field);
     for &domain in &active.domains {
         setup.shapes.add_space(domain, mesh.clone());
     }
     Ok(Some(MovingRegion { active, mesh }))
+}
+
+/// The distance between the vertices of a cell that are closest to each other.
+fn shortest_edge(mesh: &Mesh) -> f64 {
+    let cells = 0..mesh.cell_count();
+    let edges = cells.flat_map(|cell| {
+        let corners = mesh.cell_vertices(cell);
+        let pairs = (0..corners.len()).flat_map(move |i| (0..i).map(move |j| [i, j]));
+        pairs.map(move |[i, j]| {
+            let ends = [i, j].map(|corner| mesh.vertices()[corners[corner]]);
+            let square = (0..3).map(|axis| (ends[0][axis] - ends[1][axis]).powi(2));
+            square.sum::<f64>().sqrt()
+        })
+    });
+    edges.fold(f64::INFINITY, f64::min)
 }
 
 /// Lets the mesh follow the solids at its edge and keeps it in place elsewhere.
@@ -151,12 +170,6 @@ pub(crate) fn check_moving_mesh(
         };
         let domains = setup.active_domains(section)?;
         reject(setup, region, section, &domains)?;
-    }
-    if let Some(flow) = setup.document.section("flow")
-        && let Some(entry) = flow.get("turbulent")
-        && shares(region, &setup.active_domains(flow)?).is_some()
-    {
-        return Err(entry.error("is not possible in a region that changes its shape so far"));
     }
     Ok(())
 }

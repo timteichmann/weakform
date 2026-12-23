@@ -79,7 +79,7 @@ fn profile(model: TurbulenceModel, reynolds: f64, mesh: Mesh, distances: &[f64])
     );
     add_momentum_storage(&mut problem, region, velocity, &density);
     turbulence.add_transport(&mut problem, region, (velocity, None), &density, &nu);
-    turbulence.add_storage(&mut problem, region, &density);
+    turbulence.add_storage(&mut problem, (region, region), &density, false);
     // With this force, the friction velocity is one.
     add_force(&mut problem, region, velocity, &[1.0.into(), 0.0.into()]);
     let id = |problem: &Problem, name: &str| problem.mesh().boundary(name).unwrap();
@@ -95,7 +95,13 @@ fn profile(model: TurbulenceModel, reynolds: f64, mesh: Mesh, distances: &[f64])
     }
     problem.constrain_point(pressure, 0, [0.0, 1.0, 0.0], 0.0);
     let side = Region::Boundary(wall);
-    turbulence.add_wall(&mut problem, side, (velocity, pressure), &density, &nu);
+    turbulence.add_wall(
+        &mut problem,
+        &TurbulentWall::at_rest(side),
+        (velocity, pressure),
+        &density,
+        &nu,
+    );
     let mut state = problem.zero_state();
     turbulence.set_distances(&problem, &mut state, &[wall]);
     problem
@@ -211,19 +217,20 @@ fn plate(
     let region = Region::Volume;
     let total = &nu + turbulence.eddy_viscosity(&problem, velocity, &nu);
     let time = false;
-    if has_volumes {
+    let stores = if has_volumes {
         let domain = DomainId(0);
         let flow = VolumeFlow::add(
             &mut problem,
-            domain,
+            (domain, &[]),
             velocity,
             pressure,
             &density,
             &total,
             time,
         );
-        let flow = (velocity, Some(&flow));
-        turbulence.add_transport(&mut problem, region, flow, &density, &nu);
+        let carried = (velocity, Some(&flow));
+        turbulence.add_transport(&mut problem, region, carried, &density, &nu);
+        flow.stores()
     } else {
         LinearFlow::add(
             &mut problem,
@@ -249,12 +256,19 @@ fn plate(
                 time,
             );
         }
-    }
-    add_momentum_storage(&mut problem, region, velocity, &density);
-    turbulence.add_storage(&mut problem, region, &density);
+        region
+    };
+    add_momentum_storage(&mut problem, stores, velocity, &density);
+    turbulence.add_storage(&mut problem, (region, stores), &density, false);
     let [wall, ahead, inlet, _, top] = names.map(|name| problem.mesh().boundary(name).unwrap());
     let fields = (velocity, pressure);
-    turbulence.add_wall(&mut problem, Region::Boundary(wall), fields, &density, &nu);
+    turbulence.add_wall(
+        &mut problem,
+        &TurbulentWall::at_rest(Region::Boundary(wall)),
+        fields,
+        &density,
+        &nu,
+    );
     problem.constrain(velocity, 1, ahead, 0.0);
     problem.constrain(velocity, 0, inlet, 1.0);
     problem.constrain(velocity, 1, inlet, 0.0);
@@ -280,7 +294,7 @@ fn plate(
     problem.set_values(&mut state, strength, 0, |vertex, _| values[1][vertex]);
     let report = problem.solve_gradually(&mut state, &SolveOptions::default());
     println!("{} unknowns: {:?}", problem.dof_count(), report.unwrap());
-    let (friction, _) = turbulence.wall_friction(&problem, velocity, &density, &nu);
+    let (friction, _) = turbulence.wall_friction(&problem, (velocity, &[]), &density, &nu);
     // The mean over a short part of the plate.
     let mean = |place: f64, width: f64| {
         let window = (0.5 - (Expr::coordinate(0) - place).abs() / width).max(&0.0.into());

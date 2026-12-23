@@ -87,4 +87,6 @@ pub enum Symbol {
     Approach,
     /// 1 in the domain with this index and 0 elsewhere.
     Domain(usize),
+    /// 1 on the boundary with this index and 0 elsewhere.
+    Boundary(usize),
 }

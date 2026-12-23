@@ -24,6 +24,9 @@ const PART: usize = 512;
 /// The faces between two volumes, seen from one of them.
 struct Face {
     neighbor: u32,
+    /// The way to the center of the neighbor. Where a mesh repeats itself, this is a copy
+    /// next to the volume.
+    offset: Point,
     /// The normal times the area.
     area: Point,
     /// What the difference of the values contributes to the gradient.
@@ -62,8 +65,9 @@ impl ControlVolumes {
             starts: Vec::new(),
             faces: Vec::new(),
         };
-        // Both volumes, the area and the slopes at both ends of each edge of a cell.
-        let mut parts: Vec<([u32; 2], Point, Point)> = Vec::new();
+        // Both volumes, the way between them, the area and the slopes at both ends of each
+        // edge of a cell.
+        let mut parts: Vec<([u32; 2], Point, Point, Point)> = Vec::new();
         for cell in cells {
             let shape = Shape::new(mesh, cell);
             let (volume, slopes) = shape.volume_and_slopes();
@@ -104,8 +108,16 @@ impl ControlVolumes {
                 let shares = [a, b].map(|corner| {
                     volume / corners as f64 * problem.part_circumference(cell, &[corner])
                 });
-                parts.push(([first, second], area, along(b, shares[0])));
-                parts.push(([second, first], area.map(|x| -x), along(a, shares[1])));
+                let ends = [a, b].map(|corner| mesh.vertices()[mesh.cell_vertices(cell)[corner]]);
+                let offset: Point = std::array::from_fn(|i| ends[1][i] - ends[0][i]);
+                let back = |vector: Point| vector.map(|x| -x);
+                parts.push(([first, second], offset, area, along(b, shares[0])));
+                parts.push((
+                    [second, first],
+                    back(offset),
+                    back(area),
+                    along(a, shares[1]),
+                ));
             }
         }
         for (metric, size) in volumes.metrics.iter_mut().zip(&volumes.sizes) {
@@ -114,17 +126,31 @@ impl ControlVolumes {
         parts.sort_by_key(|part| part.0);
         volumes.starts = vec![0; volumes.sizes.len() + 1];
         let mut last = None;
-        for (pair, area, slope) in parts {
+        // The first face of the current pair.
+        let mut first = 0;
+        for (pair, offset, area, slope) in parts {
             if last != Some(pair) {
                 last = Some(pair);
+                first = volumes.faces.len();
+            }
+            // In a short mesh that repeats itself, a volume can have the same neighbor on
+            // both sides.
+            let is_same = |face: &Face| {
+                let error = (0..3).map(|i| (face.offset[i] - offset[i]).abs());
+                error.sum::<f64>() <= 1e-3 * length(offset)
+            };
+            let index = volumes.faces[first..].iter().position(is_same);
+            let index = index.map_or(volumes.faces.len(), |index| first + index);
+            if index == volumes.faces.len() {
                 volumes.starts[pair[0] as usize + 1] += 1;
                 volumes.faces.push(Face {
                     neighbor: pair[1],
+                    offset,
                     area: [0.0; 3],
                     slope: [0.0; 3],
                 });
             }
-            let face = volumes.faces.last_mut().expect("added above");
+            let face = &mut volumes.faces[index];
             for i in 0..3 {
                 face.area[i] += area[i];
                 face.slope[i] += slope[i] / volumes.sizes[pair[0] as usize];
@@ -142,11 +168,6 @@ impl ControlVolumes {
 
     fn faces(&self, volume: usize) -> std::ops::Range<usize> {
         self.starts[volume]..self.starts[volume + 1]
-    }
-
-    /// The way from one volume to another.
-    fn offset(&self, from: usize, to: usize) -> Point {
-        std::array::from_fn(|i| self.centers[to][i] - self.centers[from][i])
     }
 
     fn unknown(&self, volume: usize, place: usize) -> usize {
@@ -319,6 +340,7 @@ impl Problem {
                 Symbol::Coordinate(axis) => Input::Coordinate(axis),
                 Symbol::Normal(axis) => Input::Normal(axis),
                 Symbol::Offset(axis) => Input::Offset(axis),
+                Symbol::Boundary(_) => unreachable!("follows from the region"),
                 Symbol::CellSize => Input::CellSize,
                 Symbol::CellMetric(row, column) => Input::CellMetric(row, column),
                 Symbol::Time => Input::Constant(state.time),
@@ -503,7 +525,7 @@ impl Extrapolation {
             for (volume, sums) in range.zip(sums.chunks_exact_mut(tests)) {
                 for index in volumes.faces(volume) {
                     let other = volumes.faces[index].neighbor as usize;
-                    let offset = volumes.offset(volume, other);
+                    let offset = volumes.faces[index].offset;
                     let values = &self.values[index * trials.len()..][..trials.len()];
                     for (&(test, field, is_other, factor), value) in trials.iter().zip(values) {
                         let side = if is_other { other } else { volume };
@@ -633,18 +655,18 @@ impl Balance<'_> {
         let volumes = self.volumes;
         let other = face.map_or(volume, |face| face.neighbor as usize);
         let area = face.map_or(1.0, |face| length(face.area));
-        let centers = [volume, other].map(|volume| volumes.centers[volume]);
-        let offset = volumes.offset(volume, other);
+        let center = volumes.centers[volume];
+        let offset = face.map_or([0.0; 3], |face| face.offset);
         vectorized(|| {
             for (input, lanes) in self.inputs.iter().zip(lanes) {
                 let side = |is_other: bool| if is_other { other } else { volume };
                 lanes[lane] = match *input {
-                    Input::Coordinate(axis) => (centers[0][axis] + centers[1][axis]) / 2.0,
+                    Input::Coordinate(axis) => center[axis] + offset[axis] / 2.0,
                     Input::Radius => {
                         // Quantities on the axis are those very close to it.
                         const LEAST: f64 = 1e-6;
                         let least = LEAST * volumes.sizes[volume].powf(1.0 / 3.0);
-                        ((centers[0][0] + centers[1][0]) / 2.0).max(least)
+                        (center[0] + offset[0] / 2.0).max(least)
                     }
                     Input::Normal(axis) => face.map_or(f64::NAN, |face| face.area[axis] / area),
                     Input::Offset(axis) => offset[axis],

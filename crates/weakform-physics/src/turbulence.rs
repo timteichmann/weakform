@@ -68,6 +68,28 @@ pub struct Turbulence {
     pub distance: Field,
 }
 
+/// A wall next to turbulent flow.
+#[derive(Clone, Copy, Debug)]
+pub struct TurbulentWall<'a> {
+    /// The wall as seen from the fluid.
+    pub side: Region,
+    /// Velocity of the wall, or empty for one at rest.
+    pub motion: &'a [Expr],
+    /// Displacement of an elastic solid behind the wall on which the fluid acts.
+    pub displacement: Option<Field>,
+}
+
+impl TurbulentWall<'_> {
+    /// A rigid wall at rest.
+    pub fn at_rest(side: Region) -> Self {
+        TurbulentWall {
+            side,
+            motion: &[],
+            displacement: None,
+        }
+    }
+}
+
 /// The distance from the wall, which is never exactly zero.
 ///
 /// Control volumes also need finite quantities at vertices on the wall itself.
@@ -236,9 +258,25 @@ impl Turbulence {
     }
 
     /// Adds the change of the turbulence with time.
-    pub fn add_storage(&self, problem: &mut Problem, region: Region, density: &Expr) {
+    ///
+    /// `stores` is where the turbulence is stored, which are the volumes themselves for a
+    /// [`VolumeFlow`]. `is_moving` is whether the distance from walls changes, because they
+    /// move.
+    pub fn add_storage(
+        &self,
+        problem: &mut Problem,
+        (region, stores): (Region, Region),
+        density: &Expr,
+        is_moving: bool,
+    ) {
         for field in self.unknowns() {
-            problem.add_term(region, field.value_slot(0), density * field.rate(0));
+            let slot = field.value_slot(0);
+            problem.add_term(stores, slot, density * field.rate(0));
+            if is_moving && Some(field) == self.frequency {
+                // The field contains the logarithm of the distance.
+                let rate = self.distance.rate(0) / distance_from(self.distance);
+                problem.add_term(region, slot, -(density * rate));
+            }
         }
     }
 
@@ -350,13 +388,26 @@ impl Turbulence {
         })
     }
 
-    /// The flow at the edge of the mesh next to a wall.
-    fn wall_layer(&self, problem: &Problem, velocity: Field, viscosity: &Expr) -> WallLayer {
+    /// The flow at the edge of the mesh next to a wall, as seen from the wall.
+    fn wall_layer(
+        &self,
+        problem: &Problem,
+        velocity: Field,
+        motion: &[Expr],
+        viscosity: &Expr,
+    ) -> WallLayer {
         let axes = 0..problem.dimension();
         let height = distance_from(self.distance);
-        let through = sum(axes.clone().map(|i| velocity.value(i) * Expr::normal(i)));
-        let along: Vec<Expr> = axes
-            .map(|i| velocity.value(i) - &through * Expr::normal(i))
+        let velocity: Vec<Expr> = axes
+            .map(|i| match motion.get(i) {
+                Some(motion) => velocity.value(i) - motion,
+                None => velocity.value(i),
+            })
+            .collect();
+        let velocity = velocity.iter().enumerate();
+        let through = sum(velocity.clone().map(|(i, value)| value * Expr::normal(i)));
+        let along: Vec<Expr> = velocity
+            .map(|(i, value)| value - &through * Expr::normal(i))
             .collect();
         // Far below any relevant velocity in this layer.
         let floor = 1e-3 * viscosity / &height;
@@ -378,16 +429,19 @@ impl Turbulence {
     /// their temperatures, by the profile of Kader.
     ///
     /// The temperature of the fluid is that at the edge of the mesh. `viscosity` is
-    /// kinematic, and `capacity` the heat capacity per volume.
+    /// kinematic, and `capacity` the heat capacity per volume. `motion` is the velocity of
+    /// the wall, or empty for one at rest.
     pub fn heat_transfer(
         &self,
         problem: &Problem,
-        velocity: Field,
+        (velocity, motion): (Field, &[Expr]),
         viscosity: &Expr,
         capacity: &Expr,
         conductivity: &Expr,
     ) -> Expr {
-        let y = self.wall_layer(problem, velocity, viscosity).distance;
+        let y = self
+            .wall_layer(problem, velocity, motion, viscosity)
+            .distance;
         let prandtl = viscosity * capacity / conductivity;
         let blending = 0.01 * (&prandtl * &y).pow(4.0) / (1.0 + 5.0 * prandtl.pow(3.0) * &y);
         let layer = (3.85 * prandtl.pow(1.0 / 3.0) - 1.3).pow(2.0) + 2.12 * prandtl.ln();
@@ -401,15 +455,16 @@ impl Turbulence {
     /// The friction on a wall as a force per area, and the distance of the edge of the
     /// mesh from the wall in units of the viscous layer.
     ///
-    /// `viscosity` is kinematic.
+    /// `viscosity` is kinematic. `motion` is the velocity of the wall, or empty for one at
+    /// rest.
     pub fn wall_friction(
         &self,
         problem: &Problem,
-        velocity: Field,
+        (velocity, motion): (Field, &[Expr]),
         density: &Expr,
         viscosity: &Expr,
     ) -> (Vec<Expr>, Expr) {
-        let layer = self.wall_layer(problem, velocity, viscosity);
+        let layer = self.wall_layer(problem, velocity, motion, viscosity);
         let friction_velocity = &layer.distance * viscosity / distance_from(self.distance);
         let friction = density * friction_velocity.pow(2.0) / layer.speed;
         let force = layer.along.iter().map(|along| &friction * along);
@@ -418,11 +473,11 @@ impl Turbulence {
 
     /// Adds the friction at a wall, which must be one of those for the distances.
     ///
-    /// `side` is the wall as seen from the fluid. `viscosity` is kinematic.
+    /// `viscosity` is kinematic.
     pub fn add_wall(
         &self,
         problem: &mut Problem,
-        side: Region,
+        wall: &TurbulentWall<'_>,
         (velocity, pressure): (Field, Field),
         density: &Expr,
         viscosity: &Expr,
@@ -431,6 +486,11 @@ impl Turbulence {
         /// The turbulence next to the wall determines its friction.
         const EXCHANGE: f64 = 400.0;
         const INERTIA: f64 = 10.0;
+        let &TurbulentWall {
+            side,
+            motion,
+            displacement,
+        } = wall;
         let dimension = problem.dimension();
         // At the edge of the mesh, this is the height of the bridged layer.
         let height = distance_from(self.distance);
@@ -440,7 +500,7 @@ impl Turbulence {
             along,
             speed,
             distance,
-        } = self.wall_layer(problem, velocity, viscosity);
+        } = self.wall_layer(problem, velocity, motion, viscosity);
         let reynolds = &speed * &height / viscosity;
         let friction_velocity = distance * viscosity / &height;
         let friction = density * friction_velocity.pow(2.0) / &speed;
@@ -459,6 +519,9 @@ impl Turbulence {
             * &through;
         for (i, along) in along.iter().enumerate() {
             let force = &friction * along + (&resistance - &traction) * normal(i);
+            if let Some(displacement) = displacement {
+                problem.add_term(side, displacement.value_slot(i), -&force);
+            }
             problem.add_term(side, velocity.value_slot(i), force);
         }
         problem.add_term(side, pressure.value_slot(0), through);

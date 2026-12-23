@@ -48,6 +48,17 @@ pub enum Region {
 }
 
 impl Region {
+    /// Replaces what the region already determines in an expression.
+    pub(crate) fn resolve(self, expr: &Expr) -> Expr {
+        expr.substitute(&|symbol| match (symbol, self) {
+            (Symbol::Boundary(index), Region::Boundary(own) | Region::Side(own, _)) => {
+                Some(f64::from(u8::from(own.0 == index)).into())
+            }
+            (Symbol::Boundary(_), _) => Some(0.0.into()),
+            _ => None,
+        })
+    }
+
     /// Whether the region consists of facets inside of domains.
     pub(crate) fn is_inner(self) -> bool {
         matches!(self, Region::InnerFacets | Region::InnerFacetsOf(_))
@@ -65,7 +76,7 @@ impl Region {
     }
 
     /// The domain whose control volumes or faces between them the region consists of.
-    pub(crate) fn volumes_of(self) -> Option<DomainId> {
+    pub fn volumes_of(self) -> Option<DomainId> {
         match self {
             Region::Volumes(domain) | Region::VolumeFaces(domain) => Some(domain),
             _ => None,
@@ -696,7 +707,7 @@ impl Problem {
         self.terms.push(Term {
             region,
             test,
-            coefficient,
+            coefficient: region.resolve(&coefficient),
         });
     }
 

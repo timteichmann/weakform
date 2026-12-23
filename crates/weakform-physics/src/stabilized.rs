@@ -22,6 +22,8 @@ pub(crate) struct Passing {
 
 impl Passing {
     /// Flat cells are passed quickly only in the direction in which they are thin.
+    ///
+    /// `velocity` is already [`delayed`].
     pub fn new(
         problem: &Problem,
         velocity: &[Expr],
@@ -29,7 +31,6 @@ impl Passing {
         diffusivity: &Expr,
         is_transient: bool,
     ) -> Self {
-        let velocity: Vec<Expr> = velocity.iter().map(delayed).collect();
         let [capacity, diffusivity] = [capacity, diffusivity].map(delayed);
         let axes = 0..problem.dimension();
         let pairs = axes.clone().flat_map(|i| axes.clone().map(move |j| (i, j)));
@@ -87,7 +88,7 @@ impl LinearFlow {
         is_transient: bool,
     ) -> Self {
         let components: Vec<Expr> = (0..problem.dimension())
-            .map(|i| velocity.value(i))
+            .map(|i| delayed(&velocity.value(i)))
             .collect();
         let flow = LinearFlow {
             velocity,
@@ -156,8 +157,8 @@ pub fn add_streamline_stabilization(
     excess: &Expr,
     is_transient: bool,
 ) {
-    let passing = Passing::new(problem, velocity, capacity, diffusivity, is_transient);
     let velocity: Vec<Expr> = velocity.iter().map(delayed).collect();
+    let passing = Passing::new(problem, &velocity, capacity, diffusivity, is_transient);
     let delay = passing.delay(&field.rate(0));
     let change = &passing.time * (excess + &delay);
     problem.add_term(region, field.value_slot(0), delay);

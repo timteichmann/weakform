@@ -417,6 +417,7 @@ impl Problem {
             Symbol::Coordinate(axis) => location.position[axis],
             Symbol::Normal(axis) => location.normal[axis],
             Symbol::Offset(_) => unreachable!("only between control volumes"),
+            Symbol::Boundary(_) => unreachable!("follows from the region"),
             Symbol::CellSize => location.cell_size,
             Symbol::CellMetric(row, column) => side.shape.metric()[row][column],
             Symbol::Time => state.time,
@@ -880,7 +881,7 @@ impl Problem {
 
     fn compile_single(&self, expr: &Expr, region: Region) -> Result<Program, Error> {
         let mut graph = Graph::default();
-        let root = graph.insert(expr);
+        let root = graph.insert(&region.resolve(expr));
         let program = graph.compile(&[root]);
         self.check_symbols(&program, region)?;
         Ok(program)

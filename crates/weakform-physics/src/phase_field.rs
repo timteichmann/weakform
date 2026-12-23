@@ -126,7 +126,7 @@ fn spatial_derivative(expr: &Expr, axis: usize) -> Option<Expr> {
                 terms.push(expr.derivative(symbol) * Expr::symbol(slope));
             }
             Symbol::Coordinate(_) | Symbol::Time | Symbol::TimeStep | Symbol::Approach => {}
-            Symbol::Domain(_) => {}
+            Symbol::Domain(_) | Symbol::Boundary(_) => {}
             _ => return None,
         }
     }
