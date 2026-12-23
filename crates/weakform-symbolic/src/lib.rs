@@ -24,6 +24,14 @@ pub enum Part {
     Derivative(usize),
     /// Time derivative of the value.
     Rate,
+    /// Time derivative of a partial derivative.
+    DerivativeRate(usize),
+}
+
+impl Part {
+    pub fn is_rate(self) -> bool {
+        matches!(self, Part::Rate | Part::DerivativeRate(_))
+    }
 }
 
 /// The value or a partial derivative of one component of a field.

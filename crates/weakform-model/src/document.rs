@@ -52,6 +52,17 @@ pub(crate) struct Section {
     used: Cell<bool>,
 }
 
+impl Entry {
+    pub fn new(line: usize, key: String, value: String) -> Self {
+        Entry {
+            line,
+            key,
+            value,
+            used: Cell::new(false),
+        }
+    }
+}
+
 impl Section {
     pub fn name(&self) -> String {
         self.path.join(".")
@@ -124,12 +135,8 @@ impl Document {
             if section.entries.iter().any(|entry| entry.key == key) {
                 return Err(ModelError::new(number, format!("\"{key}\" is given twice")));
             }
-            section.entries.push(Entry {
-                line: number,
-                key,
-                value: value.trim().to_owned(),
-                used: Cell::new(false),
-            });
+            let value = value.trim().to_owned();
+            section.entries.push(Entry::new(number, key, value));
         }
         Ok(Document { sections })
     }
@@ -145,6 +152,23 @@ impl Document {
         self.sections
             .iter()
             .filter(move |s| s.path.len() == 2 && s.path[0] == name)
+            .inspect(|section| section.used.set(true))
+    }
+
+    pub fn subsections_mut(&mut self, name: &str) -> impl Iterator<Item = &mut Section> {
+        let sections = self.sections.iter_mut();
+        sections.filter(move |s| s.path.len() == 2 && s.path[0] == name)
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = String> {
+        self.sections.iter().map(Section::name)
+    }
+
+    /// Sections one level below a path: `equation.u.left` for `equation.u`.
+    pub fn sections_below(&self, path: &[String]) -> impl Iterator<Item = &Section> {
+        self.sections
+            .iter()
+            .filter(move |s| s.path.len() == path.len() + 1 && s.path.starts_with(path))
             .inspect(|section| section.used.set(true))
     }
 

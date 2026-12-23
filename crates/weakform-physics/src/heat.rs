@@ -1,7 +1,7 @@
 use weakform_fem::{Field, Problem, Region};
 use weakform_symbolic::Expr;
 
-use crate::operators::add_flux;
+use crate::operators::{add_flux, add_source, add_storage};
 
 /// Adds heat conduction with an isotropic conductivity.
 pub fn add_heat_conduction(
@@ -25,13 +25,12 @@ pub fn add_heat_storage(
     temperature: Field,
     heat_capacity: &Expr,
 ) {
-    let stored = heat_capacity * temperature.rate(0);
-    problem.add_term(region, temperature.value_slot(0), stored);
+    add_storage(problem, region, temperature, heat_capacity);
 }
 
 /// Adds heat generated per unit volume, or flowing in per unit area of a boundary.
 pub fn add_heat_source(problem: &mut Problem, region: Region, temperature: Field, power: &Expr) {
-    problem.add_term(region, temperature.value_slot(0), -power);
+    add_source(problem, region, temperature, power);
 }
 
 /// Adds heat exchange of a boundary with surroundings at a given temperature.

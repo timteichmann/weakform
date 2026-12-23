@@ -75,12 +75,13 @@ pub fn add_momentum_storage(
 pub fn add_advection(
     problem: &mut Problem,
     region: Region,
-    velocity: Field,
+    velocity: &[Expr],
     scalar: Field,
     capacity: &Expr,
 ) {
-    let transport = capacity * material_rate(problem, velocity, scalar, 0);
-    problem.add_term(region, scalar.value_slot(0), transport);
+    let along = velocity.iter().enumerate();
+    let change = sum(along.map(|(axis, v)| v * scalar.derivative(0, axis)));
+    problem.add_term(region, scalar.value_slot(0), capacity * change);
 }
 
 /// Keeps a field that a flow carries along from oscillating.
@@ -94,14 +95,14 @@ pub fn add_advection(
 pub fn add_transport_stabilization(
     problem: &mut Problem,
     domain: DomainId,
-    velocity: Field,
+    velocity: &[Expr],
     field: Field,
     capacity: &Expr,
 ) {
     // Found by experiments; five times more or less has little effect.
     const STRENGTH: f64 = 0.02;
     let dimension = problem.dimension();
-    let through = sum((0..dimension).map(|axis| velocity.value(axis) * Expr::normal(axis)));
+    let through = sum((0..dimension).map(|axis| &velocity[axis] * Expr::normal(axis)));
     let factor = STRENGTH * cell_size().pow(2.0) * capacity * through.abs();
     for component in 0..field.components() {
         let kink = sum((0..dimension).map(|axis| {

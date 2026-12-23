@@ -53,6 +53,9 @@ fn insert(expr: &Expr, exact: &dyn Fn(usize, usize) -> Expr) -> Expr {
             Part::Value => function,
             Part::Derivative(axis) => function.derivative(Symbol::Coordinate(axis)),
             Part::Rate => function.derivative(Symbol::Time),
+            Part::DerivativeRate(axis) => function
+                .derivative(Symbol::Coordinate(axis))
+                .derivative(Symbol::Time),
         })
     })
 }

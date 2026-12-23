@@ -1,0 +1,194 @@
+//! The section `[species]`: dissolved substances that spread and react.
+
+use weakform_fem::{Element, Region};
+use weakform_mesh::DomainId;
+use weakform_physics::*;
+use weakform_symbolic::Expr;
+
+use crate::ModelError;
+use crate::document::{Entry, Section};
+use crate::formula::split_list;
+use crate::physics::{
+    Active, Fluids, Initial, boundaries, conditions, create_field, no_condition, prescribe,
+    read_element, stabilize,
+};
+use crate::setup::{Setup, Target, components, is_name};
+
+/// Turbulence spreads substances a little faster than momentum.
+const TURBULENT_SCHMIDT_NUMBER: f64 = 0.7;
+
+pub(crate) struct Species<'a> {
+    section: &'a Section,
+    pub domains: Vec<DomainId>,
+    names: Vec<String>,
+    /// The concentration of each substance.
+    parts: Vec<Active<'a>>,
+}
+
+/// An electric field that moves ions.
+pub(crate) struct Drift {
+    pub domains: Vec<DomainId>,
+    pub field: Vec<Expr>,
+}
+
+pub(crate) fn create_species<'a>(setup: &mut Setup<'a>) -> Result<Option<Species<'a>>, ModelError> {
+    let Some(section) = setup.document.section("species") else {
+        return Ok(None);
+    };
+    let element = read_element(section, Element::Quadratic)?;
+    let entry = section.require("names")?;
+    let names: Vec<String> = split_list(&entry.value)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let mut parts = Vec::new();
+    for name in &names {
+        if !is_name(name) {
+            return Err(entry.error(format!("\"{name}\" cannot be the name of a substance")));
+        }
+        let part = create_field(setup, section, name, 1, element)?;
+        setup.define_unknown(name, part.field, 0)?;
+        parts.push(part);
+    }
+    Ok(Some(Species {
+        section,
+        domains: setup.active_domains(section)?,
+        names,
+        parts,
+    }))
+}
+
+impl Species<'_> {
+    /// Reads one formula per substance, or one that applies to all of them.
+    fn values(&self, setup: &Setup<'_>, entry: &Entry) -> Result<Vec<Expr>, ModelError> {
+        let count = self.parts.len();
+        if split_list(&entry.value).len() == 1 {
+            return Ok(vec![entry.formula(&setup.names)?; count]);
+        }
+        entry.formulas(&setup.names, count)
+    }
+}
+
+pub(crate) fn add_species(
+    setup: &mut Setup<'_>,
+    species: &Species<'_>,
+    fluids: &Fluids,
+    drift: Option<&Drift>,
+    temperature: Option<&Active<'_>>,
+    has_rates: bool,
+    initial: &mut Vec<Initial>,
+) -> Result<(), ModelError> {
+    let count = species.parts.len();
+    let charges = match species.section.get("charges") {
+        None => None,
+        Some(entry) if drift.is_none() => {
+            return Err(entry.error("needs the section [electric]"));
+        }
+        Some(entry) => Some(entry.formulas(&setup.given, count)?),
+    };
+    let mut fluxes: Vec<Vec<(DomainId, Vec<Expr>)>> = vec![Vec::new(); count];
+    for &domain in &species.domains {
+        let region = Region::Domain(domain);
+        let stream = fluids.stream(domain);
+        let diffusivities = setup.list_property(domain, "diffusivity", count)?;
+        // Only the pores of a material hold the fluid with the substances.
+        let porosity = match stream {
+            Some(stream) if stream.is_seeping => setup.property(domain, "porosity")?,
+            _ => 1.0.into(),
+        };
+        let drift = drift.filter(|drift| drift.domains.contains(&domain));
+        for (index, part) in species.parts.iter().enumerate() {
+            let concentration = part.field;
+            let mut diffusivity = &porosity * &diffusivities[index];
+            let mut flux = diffusive_flux(&setup.problem, concentration, &diffusivity);
+            if let (Some(charges), Some(drift)) = (&charges, drift) {
+                let temperature = match temperature.filter(|t| t.domains.contains(&domain)) {
+                    Some(temperature) => temperature.field.value(0),
+                    None => {
+                        let entry = species.section.require("temperature")?;
+                        entry.formula(&setup.names)?
+                    }
+                };
+                let field = &drift.field;
+                let charge = &charges[index];
+                let migration =
+                    migration_flux(concentration, &diffusivity, charge, &temperature, field);
+                flux = flux.iter().zip(&migration).map(|(a, b)| a + b).collect();
+            }
+            if let Some(viscosity) = fluids.eddy_viscosity(domain) {
+                let spreading = viscosity / TURBULENT_SCHMIDT_NUMBER;
+                let mixing = diffusive_flux(&setup.problem, concentration, &spreading);
+                flux = flux.iter().zip(&mixing).map(|(a, b)| a + b).collect();
+                diffusivity = diffusivity + spreading;
+            }
+            let inward: Vec<Expr> = flux.iter().map(|f| -f).collect();
+            add_flux(&mut setup.problem, region, concentration, 0, &inward);
+            fluxes[index].push((domain, flux));
+            if has_rates || stream.is_some() {
+                // Without a study in time, this helps to find the stationary flow.
+                add_storage(&mut setup.problem, region, concentration, &porosity);
+            }
+            if let Some(stream) = stream {
+                let (velocity, one) = (&stream.velocity, Expr::constant(1.0));
+                add_advection(&mut setup.problem, region, velocity, concentration, &one);
+                stabilize(setup, part, domain, velocity, &one, &diffusivity)?;
+            }
+        }
+    }
+    for (index, name) in species.names.iter().enumerate() {
+        let flux = setup.piecewise_vector(&fluxes[index]);
+        setup.define_vector(&format!("j_{name}_"), &flux)?;
+        setup.output(&format!("flux_{name}"), flux);
+    }
+    if let Some(entry) = species.section.get("initial") {
+        let values = entry.formulas(&setup.given, count)?;
+        for (part, value) in species.parts.iter().zip(values) {
+            initial.push((part.field, 0, value));
+        }
+    }
+    if let Some(entry) = species.section.get("source") {
+        let supplies = species.values(setup, entry)?;
+        for (part, supply) in species.parts.iter().zip(supplies) {
+            for &domain in &species.domains {
+                add_source(
+                    &mut setup.problem,
+                    Region::Domain(domain),
+                    part.field,
+                    &supply,
+                );
+            }
+        }
+    }
+    for (section, target) in conditions(setup, "species")? {
+        let mut any = false;
+        if let Some(entry) = section.get("concentration") {
+            any = true;
+            let values = components(entry, &setup.given, count)?;
+            let targets = boundaries(entry, &target)?;
+            for (part, value) in species.parts.iter().zip(values) {
+                prescribe(setup, part, section, targets, &[value])?;
+            }
+        }
+        for (key, is_boundary) in [("inflow", true), ("source", false)] {
+            let Some(entry) = section.get(key) else {
+                continue;
+            };
+            any = true;
+            if is_boundary != matches!(target, Target::Boundaries(_)) {
+                let place = if is_boundary { "boundary" } else { "domain" };
+                return Err(entry.error(format!("is only possible in a {place}")));
+            }
+            let (regions, names) = setup.load_regions(section, &target, &species.domains)?;
+            let supplies = entry.formulas(&names, count)?;
+            for (part, supply) in species.parts.iter().zip(supplies) {
+                for &region in &regions {
+                    add_source(&mut setup.problem, region, part.field, &supply);
+                }
+            }
+        }
+        if !any {
+            return Err(no_condition(section, "concentration, inflow and source"));
+        }
+    }
+    Ok(())
+}

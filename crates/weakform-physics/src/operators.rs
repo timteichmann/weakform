@@ -56,6 +56,16 @@ pub fn add_flux(
     }
 }
 
+/// Adds what a change of a scalar field stores, `capacity` per unit of the field.
+pub fn add_storage(problem: &mut Problem, region: Region, field: Field, capacity: &Expr) {
+    problem.add_term(region, field.value_slot(0), capacity * field.rate(0));
+}
+
+/// Adds a supply per unit volume, or through a unit area of a boundary.
+pub fn add_source(problem: &mut Problem, region: Region, field: Field, supply: &Expr) {
+    problem.add_term(region, field.value_slot(0), -supply);
+}
+
 /// Adds the integral of a tensor contracted with the gradient of a vector test function.
 ///
 /// This is the weak form of minus the divergence of the tensor.

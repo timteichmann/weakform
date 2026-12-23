@@ -44,7 +44,8 @@ Formulas may refer to
 - the time `t`
 - unknowns and quantities derived from them, listed with each physics below,
   for sources, loads, materials and results. This couples physics; the
-  dependence is taken into account exactly by the nonlinear solver.
+  dependence is taken into account exactly by the nonlinear solver. Derivatives
+  of an unknown `T` are called `T_x`, `T_y`, ...
 - the outward normal `nx`, `ny`, `nz` (`nr`, `nz`) on boundaries
 
 Prescribed and initial values may only depend on parameters, position and time.
@@ -123,8 +124,18 @@ coefficients that vary strongly within an element; the default is 1.
 `[material.NAME]` lists properties: `conductivity`, `density`,
 `heat_capacity`, `youngs_modulus`, `poisson_ratio`, `expansion`, `yield_stress`,
 `viscosity`, `sound_speed`, `electrical_conductivity`, `relative_permittivity`,
-`relative_permeability` (both 1 by default) and `magnetization` (a vector).
-`domains = a, b` limits it to some domains.
+`relative_permeability` (both 1 by default) and `magnetization` (a vector), and
+those listed with the physics below. `domains = a, b` limits it to some domains.
+
+`like = steel` takes all other properties from a library, which
+`weakform materials` lists:
+
+```
+[material.shaft]
+domains = shaft
+like = steel
+yield_stress = 355e6
+```
 
 ## Physics
 
@@ -261,6 +272,73 @@ act on each other, without any condition. With the switch `deforms` in `[flow]`,
 the region of the fluid also follows the solid. Its other boundaries keep their
 place, unless `mesh_displacement = free, 0` lets the mesh slide along them, as at
 a wall next to a piston. The mesh cannot follow a solid that closes a gap.
+
+### Flow through pores
+
+`[porous]` describes water in soil, filters and the like by Darcy's law. Unknown:
+the pressure in the pores `pp`. Derived: `wx`, ..., the volume that flows through a
+unit area per time. Materials need a `permeability` and the `viscosity` of the
+fluid; `storage` is the volume of fluid that a unit volume takes up per pressure.
+
+| Entry | Where | Meaning |
+|---|---|---|
+| `pressure` | boundary | Prescribed value |
+| `inflow` | boundary | Volume flowing in per area and time |
+| `source` | domain | Volume supplied per volume and time |
+| `gravity = 0, -9.81` | `[porous]` | Weight of the fluid, which needs a `fluid_density` |
+
+With `[solid]` in the same domain, the pressure acts on the solid, and the solid
+takes up fluid when it expands, as when wet ground settles. The stresses are those
+of solid and fluid together. `biot_coefficient` of the material is 1 by default.
+
+The fluid carries `[species]`, which needs the `porosity`, and heat, which needs
+`fluid_density` and `fluid_heat_capacity`. `density`, `heat_capacity` and
+`conductivity` then describe the material with the fluid inside. Where `[flow]`
+touches the porous domain, the fluid enters and leaves without any condition.
+
+### Substances
+
+`[species]` describes dissolved substances that spread, react and are carried along
+by `[flow]` and `[porous]`. Unknowns are the concentrations with the `names` listed
+in the section. Materials need a `diffusivity`, one for all substances or one for
+each. Derived: the flux due to diffusion `j_NAME_x`, ...
+
+```
+[species]
+names = a, b
+source = -k*a, k*a       # a turns into b
+
+[species.inlet]
+concentration = 1, 0
+```
+
+| Entry | Where | Meaning |
+|---|---|---|
+| `concentration = 1, free` | boundary | Prescribed values |
+| `inflow` | boundary | Amounts flowing in per area and time |
+| `source` | `[species]` or domain | Amounts produced per volume and time |
+
+`charges = 1, -1` in `[species]` lets `[electric]` move ions. They need a
+`temperature` in `[species]` or `[heat]`, and concentrations in mol/m³. The charge
+they carry is not added by itself: `charge_density = 96485*(a - b)`.
+`stabilized` works as for heat.
+
+### Equations of your own
+
+`[equation.NAME]` adds an unknown with this name that follows
+
+    storage * d(NAME)/dt + div(flux) = source
+
+| Entry | Meaning |
+|---|---|
+| `flux = -k*u_x, -k*u_y` | One formula per dimension |
+| `source`, `storage` | Formulas |
+| `domains`, `initial`, `order` | As for all physics |
+
+Formulas may contain every unknown, so equations can depend on each other and on
+all physics. A section `[equation.NAME.BOUNDARY]` prescribes the `value` or the
+`inflow`, which is the flux towards the inside. In `[equation.NAME.DOMAIN]`,
+`flux`, `source` and `storage` replace the general ones.
 
 ### Compressible flow
 

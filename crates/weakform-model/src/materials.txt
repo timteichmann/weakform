@@ -1,0 +1,149 @@
+# Typical properties at room temperature in SI units. Real materials differ, in
+# particular in their yield stress, so check them for anything that matters.
+
+[steel]                      # structural steel
+conductivity = 50
+density = 7850
+heat_capacity = 475
+youngs_modulus = 200e9
+poisson_ratio = 0.3
+expansion = 12e-6
+yield_stress = 250e6
+electrical_conductivity = 5e6
+relative_permeability = 200  # far from saturation
+
+[stainless_steel]            # 304
+conductivity = 15
+density = 7900
+heat_capacity = 500
+youngs_modulus = 193e9
+poisson_ratio = 0.29
+expansion = 17e-6
+yield_stress = 215e6
+electrical_conductivity = 1.4e6
+
+[iron]
+conductivity = 80
+density = 7870
+heat_capacity = 450
+youngs_modulus = 211e9
+poisson_ratio = 0.29
+expansion = 11.8e-6
+electrical_conductivity = 1e7
+relative_permeability = 4000 # far from saturation
+
+[aluminium]                  # 6061-T6
+conductivity = 167
+density = 2700
+heat_capacity = 896
+youngs_modulus = 69e9
+poisson_ratio = 0.33
+expansion = 23.6e-6
+yield_stress = 276e6
+electrical_conductivity = 2.5e7
+
+[copper]                     # annealed
+conductivity = 400
+density = 8960
+heat_capacity = 385
+youngs_modulus = 120e9
+poisson_ratio = 0.34
+expansion = 17e-6
+yield_stress = 70e6
+electrical_conductivity = 5.96e7
+
+[brass]
+conductivity = 115
+density = 8500
+heat_capacity = 380
+youngs_modulus = 100e9
+poisson_ratio = 0.34
+expansion = 19e-6
+electrical_conductivity = 1.5e7
+
+[titanium]                   # Ti-6Al-4V
+conductivity = 6.7
+density = 4430
+heat_capacity = 526
+youngs_modulus = 114e9
+poisson_ratio = 0.34
+expansion = 8.6e-6
+yield_stress = 880e6
+electrical_conductivity = 5.8e5
+
+[tungsten]
+conductivity = 173
+density = 19300
+heat_capacity = 134
+youngs_modulus = 411e9
+poisson_ratio = 0.28
+expansion = 4.5e-6
+electrical_conductivity = 1.8e7
+
+[silver]
+conductivity = 429
+density = 10490
+heat_capacity = 235
+youngs_modulus = 83e9
+poisson_ratio = 0.37
+expansion = 18.9e-6
+electrical_conductivity = 6.3e7
+
+[gold]
+conductivity = 318
+density = 19300
+heat_capacity = 129
+youngs_modulus = 78e9
+poisson_ratio = 0.44
+expansion = 14.2e-6
+electrical_conductivity = 4.1e7
+
+[silicon]                    # averaged over the directions of the crystal
+conductivity = 148
+density = 2330
+heat_capacity = 705
+youngs_modulus = 165e9
+poisson_ratio = 0.22
+expansion = 2.6e-6
+relative_permittivity = 11.7
+
+[glass]                      # soda-lime
+conductivity = 1
+density = 2500
+heat_capacity = 840
+youngs_modulus = 70e9
+poisson_ratio = 0.22
+expansion = 9e-6
+relative_permittivity = 7
+
+[acrylic]
+conductivity = 0.19
+density = 1180
+heat_capacity = 1470
+youngs_modulus = 3e9
+poisson_ratio = 0.37
+expansion = 70e-6
+relative_permittivity = 3
+
+[concrete]
+conductivity = 1.7
+density = 2300
+heat_capacity = 880
+youngs_modulus = 30e9
+poisson_ratio = 0.2
+expansion = 10e-6
+
+[water]
+conductivity = 0.598
+density = 998
+heat_capacity = 4182
+viscosity = 1.002e-3
+sound_speed = 1482
+relative_permittivity = 80
+
+[air]                        # at normal pressure
+conductivity = 0.0257
+density = 1.204
+heat_capacity = 1005
+viscosity = 1.82e-5
+sound_speed = 343

@@ -13,7 +13,7 @@ use crate::geometry::build_mesh;
 use crate::physics::TurbulenceStart;
 
 /// Properties that materials may have.
-const PROPERTIES: [&str; 13] = [
+pub(crate) const PROPERTIES: [&str; 20] = [
     "conductivity",
     "density",
     "heat_capacity",
@@ -27,6 +27,13 @@ const PROPERTIES: [&str; 13] = [
     "viscosity",
     "sound_speed",
     "magnetization",
+    "permeability",
+    "porosity",
+    "storage",
+    "biot_coefficient",
+    "fluid_density",
+    "fluid_heat_capacity",
+    "diffusivity",
 ];
 
 /// What a section below a physics applies to.
@@ -250,7 +257,7 @@ impl<'a> Setup<'a> {
                 .collect::<Result<_, _>>()
                 .map(Target::Boundaries),
             (None, None) => {
-                let name = &section.path[1];
+                let name = section.path.last().expect("a section has a name");
                 if let Some(id) = mesh.boundary(name) {
                     return Ok(Target::Boundaries(vec![id]));
                 }
@@ -426,6 +433,19 @@ impl<'a> Setup<'a> {
             .transpose()
     }
 
+    /// A property with one value for each of several things, or one for all.
+    pub fn list_property(
+        &self,
+        domain: DomainId,
+        name: &str,
+        count: usize,
+    ) -> Result<Vec<Expr>, ModelError> {
+        match self.property_entry(domain, name)? {
+            Some(entry) if split_list(&entry.value).len() > 1 => entry.formulas(&self.names, count),
+            _ => Ok(vec![self.property(domain, name)?; count]),
+        }
+    }
+
     /// Combines quantities that are defined separately in each domain.
     ///
     /// The result is zero in domains that are not listed.
@@ -489,11 +509,15 @@ pub(crate) fn unknown(kind: &str, name: &str, available: &[String]) -> String {
     )
 }
 
+/// Whether formulas can refer to a name.
+pub(crate) fn is_name(name: &str) -> bool {
+    let starts_well = name.starts_with(|c: char| c.is_alphabetic() || c == '_');
+    starts_well && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
 /// Checks that a name can be used in formulas.
 pub(crate) fn check_name(entry: &Entry) -> Result<(), ModelError> {
-    let name = &entry.key;
-    let starts_well = name.starts_with(|c: char| c.is_alphabetic() || c == '_');
-    if starts_well && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+    if is_name(&entry.key) {
         Ok(())
     } else {
         Err(entry.error("a name may only consist of letters, digits and underscores"))

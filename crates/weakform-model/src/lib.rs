@@ -4,12 +4,16 @@
 //! described in `docs/model-files.md`.
 
 mod document;
+mod equation;
 mod formula;
 mod geometry;
+mod materials;
 mod physics;
 mod plot;
+mod porous;
 mod results;
 mod setup;
+mod species;
 
 use std::f64::consts::FRAC_PI_2;
 use std::path::Path;
@@ -24,6 +28,8 @@ use weakform_symbolic::Expr;
 pub use document::ModelError;
 use document::{Document, Section};
 use formula::Names;
+pub use materials::MATERIAL_LIBRARY;
+use materials::complete_materials;
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
 pub use plot::draw_mesh;
 use plot::{Plot, read_plots};
@@ -102,7 +108,8 @@ impl Simulation {
         directory: &Path,
         overrides: &[(String, f64)],
     ) -> Result<Self, ModelError> {
-        let document = Document::parse(text)?;
+        let mut document = Document::parse(text)?;
+        complete_materials(&mut document)?;
         let mut setup = Setup::new(&document, overrides, directory)?;
         if let Some(section) = document.section("mesh")
             && let Some(entry) = section.get("coefficient_degree")

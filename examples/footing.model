@@ -1,0 +1,69 @@
+# A foundation on wet clay. The water in the pores carries the load at first. It
+# leaves slowly through the surface, and the ground settles over months.
+
+[parameters]
+load = 5e4                   # weight of the building per area
+day = 86400
+
+[geometry]             # symmetric at x = 0
+
+[sketch]
+bottom_left = point 0, 0
+bottom_right = point 30, 0
+top_right = point 30, 10
+edge = point 3, 10
+top_left = point 0, 10
+bedrock = line bottom_left, bottom_right
+side = line bottom_right, top_right
+surface = line top_right, edge
+footing = line edge, top_left
+symmetry = line top_left, bottom_left
+clay = domain bedrock, side, surface, footing, symmetry
+
+[mesh]
+size = 1.2
+
+[mesh.curves]
+footing = 0.2
+
+[material.clay]
+youngs_modulus = 1e7
+poisson_ratio = 0.3
+permeability = 1e-16
+viscosity = 1e-3
+
+[solid]
+
+[solid.bedrock]
+fixed
+
+[solid.sides]
+boundaries = side, symmetry
+displacement = 0, free
+
+[solid.footing]
+force = 0, -load*min(t/day, 1)
+
+[porous]
+
+[porous.surface]
+pressure = 0
+
+[study]
+end = 1000*day
+first_step = 0.1*day
+largest_step = 100*day
+
+[results]
+settlement = at(0, 10): uy
+pressure_below = at(0, 7): pp
+
+[output]
+table = footing.csv
+interval = 100*day
+file = footing.vtu
+
+[plot.footing]
+title = Pressure of the water in Pa after 1000 days
+color = pp
+deformation = auto

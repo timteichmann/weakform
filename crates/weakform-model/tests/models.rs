@@ -959,3 +959,300 @@ fn examples_are_valid() {
     }
     assert!(count >= 5);
 }
+
+#[test]
+fn loaded_soil_settles_while_water_leaves() {
+    let results = solve(
+        "
+        [parameters]
+        load = 1e4
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 40
+        [material.clay]
+        youngs_modulus = 1e7
+        poisson_ratio = 0.25
+        permeability = 1e-13
+        viscosity = 1e-3
+        [solid]
+        [solid.x_min]
+        fixed
+        [solid.x_max]
+        force = -load
+        [porous]
+        [porous.x_max]
+        pressure = 0
+        [study]
+        end = 200
+        tolerance = 1e-4
+        first_step = 1e-3
+        [results]
+        bottom = at(0): pp
+        middle = at(0.5): pp
+        settlement = at(1): ux
+        outflow = integral(x_max): wx*nx
+        ",
+    );
+    // The series of Terzaghi for a layer that is drained on one side.
+    let stiffness = 1e7 * 0.75 / (1.25 * 0.5);
+    let time = 200.0 * 1e-13 / 1e-3 * stiffness;
+    let series = |term: &dyn Fn(f64) -> f64| -> f64 {
+        let odd = (0..50).map(|n| (f64::from(n) + 0.5) * PI);
+        odd.map(|m| 2.0 / m * (-m * m * time).exp() * term(m)).sum()
+    };
+    assert!((0.1..0.5).contains(&time));
+    let pressure = |x: f64| 1e4 * series(&|m| (m * (1.0 - x)).sin());
+    check(&results, "bottom", pressure(0.0), 1e-3);
+    check(&results, "middle", pressure(0.5), 1e-3);
+    let remaining = series(&|m| 1.0 / m);
+    let settlement = -1e4 / stiffness * (1.0 - remaining);
+    check(&results, "settlement", settlement, 1e-3);
+    let outflow = 1e-10 * 1e4 * series(&|m| m);
+    check(&results, "outflow", outflow, 5e-3);
+}
+
+#[test]
+fn water_carries_heat_and_salt_through_sand() {
+    let results = solve(
+        "
+        [parameters]
+        w = 1e-5
+        [geometry]
+        interval = 0, 0.2
+        [mesh]
+        divisions = 60
+        [material.sand]
+        permeability = 1e-11
+        viscosity = 1e-3
+        porosity = 0.4
+        diffusivity = 2e-6, 5e-7
+        conductivity = 2
+        fluid_density = 1000
+        fluid_heat_capacity = 4200
+        [porous]
+        [porous.x_min]
+        inflow = w
+        [porous.x_max]
+        pressure = 2e3
+        [heat]
+        [heat.x_min]
+        temperature = 300
+        [heat.x_max]
+        temperature = 310
+        [species]
+        names = salt, sugar
+        [species.x_min]
+        concentration = 0, 3
+        [species.x_max]
+        concentration = 1, 0
+        [results]
+        pressure = at(0): pp
+        salt = at(0.15): salt
+        sugar = at(0.18): sugar
+        flux = at(0.1): wx*sugar + j_sugar_x
+        temperature = at(0.1): T
+        ",
+    );
+    check(&results, "pressure", 2e3 + 1e-5 * 0.2 / 1e-8, 1e-9);
+    // Between two prescribed values, transport bends the profile exponentially.
+    let profile = |x: f64, ratio: f64| ((ratio * x).exp_m1()) / ((ratio * 0.2).exp_m1());
+    let salt = profile(0.15, 1e-5 / (0.4 * 2e-6));
+    check(&results, "salt", salt, 1e-6);
+    let ratio = 1e-5 / (0.4 * 5e-7);
+    check(&results, "sugar", 3.0 * (1.0 - profile(0.18, ratio)), 1e-5);
+    let flux = 3e-5 * (1.0 + 1.0 / (ratio * 0.2).exp_m1());
+    check(&results, "flux", flux, 1e-4);
+    let temperature = 300.0 + 10.0 * profile(0.1, 1e-5 * 4.2e6 / 2.0);
+    check(&results, "temperature", temperature, 1e-7);
+}
+
+#[test]
+fn substances_react_while_they_diffuse() {
+    let results = solve(
+        "
+        [parameters]
+        k = 3e-4
+        [geometry]
+        interval = 0, 1e-2
+        [mesh]
+        divisions = 20
+        [material.water]
+        diffusivity = 1e-9
+        [species]
+        names = a, b
+        source = -k*a, k*a - 2*k*b
+        [species.x_max]
+        concentration = 5, 0
+        [results]
+        a = at(9e-3): a
+        b = at(9e-3): b
+        supply = reaction(x_max): a
+        ",
+    );
+    let decay = |rate: f64, x: f64| {
+        let m = (rate / 1e-9_f64).sqrt();
+        (m * x).cosh() / (m * 1e-2).cosh()
+    };
+    let (slow, fast) = (decay(3e-4, 9e-3), decay(6e-4, 9e-3));
+    check(&results, "a", 5.0 * slow, 2e-3);
+    check(&results, "b", 5.0 * (slow - fast), 2e-3);
+    let supply = 5.0 * (3e-4_f64 * 1e-9).sqrt();
+    check(&results, "supply", supply, 2e-3);
+}
+
+#[test]
+fn ions_gather_where_their_energy_is_low() {
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1e-6
+        [mesh]
+        divisions = 20
+        [material.water]
+        diffusivity = 1e-9, 2e-9
+        relative_permittivity = 80
+        [electric]
+        kind = static
+        [electric.x_min]
+        potential = 0
+        [electric.x_max]
+        potential = 0.05
+        [species]
+        names = cation, anion
+        charges = 1, -2
+        temperature = 300
+        [species.x_min]
+        concentration = 10, 5
+        [results]
+        cation = at(1e-6): cation
+        anion = at(0.5e-6): anion
+        ",
+    );
+    // The distribution of Boltzmann.
+    let thermal = 8.314462618 * 300.0 / 96485.33212;
+    check(&results, "cation", 10.0 * (-0.05_f64 / thermal).exp(), 1e-6);
+    check(&results, "anion", 5.0 * (2.0 * 0.025 / thermal).exp(), 1e-5);
+}
+
+#[test]
+fn a_filter_resists_the_flow_in_a_duct() {
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 3, 1
+        [domains]
+        filter = 1, 0, 2, 1
+        [mesh]
+        divisions = 12, 4
+        [material.air]
+        domains = rest
+        density = 1.2
+        viscosity = 2e-5
+        diffusivity = 0.01
+        [material.fleece]
+        domains = filter
+        permeability = 1e-9
+        viscosity = 2e-5
+        porosity = 0.9
+        diffusivity = 0.02
+        [flow]
+        domains = rest
+        [flow.x_min]
+        velocity = 0.01, 0
+        [flow.sides]
+        boundaries = y_min, y_max
+        velocity = free, 0
+        [porous]
+        domains = filter
+        [species]
+        names = smoke
+        [species.x_min]
+        concentration = 1
+        [species.x_max]
+        concentration = 0
+        [results]
+        before = at(0.5, 0.5): p
+        behind = at(2.5, 0.5): p
+        inside = at(1.5, 0.3): pp
+        speed = at(1.5, 0.3): wx
+        outflow = integral(x_max): vx
+        smoke_1 = at(1, 0.5): smoke
+        smoke_2 = at(2, 0.5): smoke
+        ",
+    );
+    let drop = 0.01 * 2e-5 / 1e-9;
+    check(&results, "before", drop, 1e-6);
+    check(&results, "inside", drop / 2.0, 1e-6);
+    check(&results, "speed", 0.01, 1e-6);
+    check(&results, "outflow", 0.01, 1e-6);
+    let behind = results.iter().find(|(name, _)| name == "behind").unwrap();
+    assert!(behind.1.abs() < 1e-6 * drop);
+    // In each layer, the flux `v c - D dc/dx` is the same.
+    let factors = [0.01 / 0.01, 0.01 / 0.018, 0.01 / 0.01].map(f64::exp);
+    let flux = 1.0 / (1.0 - 1.0 / (factors[0] * factors[1] * factors[2]));
+    let first = flux + (1.0 - flux) * factors[0];
+    let second = flux + (first - flux) * factors[1];
+    check(&results, "smoke_1", first, 1e-4);
+    check(&results, "smoke_2", second, 1e-4);
+}
+
+#[test]
+fn equations_of_the_user() {
+    // The equation of Burgers has a front that travels with constant shape.
+    let results = solve(
+        "
+        [parameters]
+        nu = 0.02
+        [geometry]
+        interval = 0, 2
+        [mesh]
+        divisions = 100
+        [equation.u]
+        storage = 1
+        flux = u^2/2 - nu*u_x
+        initial = 0.5 - 0.5*tanh((x - 0.5)/(4*nu))
+        [equation.u.x_min]
+        value = 1
+        [study]
+        end = 1.5
+        tolerance = 1e-5
+        [results]
+        front = at(1.25): u
+        behind = at(1.2): u
+        ",
+    );
+    check(&results, "front", 0.5, 2e-3);
+    let behind = 0.5 + 0.5 * (0.05 / (4.0 * 0.02_f64)).tanh();
+    check(&results, "behind", behind, 2e-3);
+
+    // Entries for a domain replace the general ones.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 2
+        [domains]
+        left = 0, 1
+        right = 1, 2
+        [mesh]
+        divisions = 4
+        [equation.u]
+        flux = -u_x
+        source = 6
+        [equation.u.right]
+        flux = -3*u_x
+        source = 0
+        [equation.u.x_min]
+        inflow = 2 - u
+        [equation.u.x_max]
+        value = 0
+        [results]
+        start = at(0): u
+        contact = at(1): u
+        ",
+    );
+    // With `u = s` at the start, `8 - s` flows through the right part, and
+    // `u = 2 s - 5` at the contact.
+    check(&results, "start", 23.0 / 7.0, 1e-9);
+    check(&results, "contact", 11.0 / 7.0, 1e-9);
+}

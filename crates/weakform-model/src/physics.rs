@@ -11,18 +11,29 @@ use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
+use crate::equation::{add_equations, create_equations};
 use crate::formula::Names;
+use crate::porous::{add_porous, biot_coefficient, create_porous};
 use crate::setup::{Setup, Target, components, magnitude};
+use crate::species::{Drift, add_species, create_species};
 
 /// Viscosity in the turbulence model of a fluid that enters, compared to its own.
 const INCOMING_TURBULENCE: f64 = 3.0;
 const TURBULENT_PRANDTL_NUMBER: f64 = 0.9;
 
 /// A physics that is part of the model, with its unknowns.
-struct Active<'a> {
-    section: &'a Section,
-    domains: Vec<DomainId>,
-    field: Field,
+pub(crate) struct Active<'a> {
+    pub section: &'a Section,
+    pub domains: Vec<DomainId>,
+    pub field: Field,
+}
+
+/// A fluid that carries things along.
+pub(crate) struct Stream {
+    pub domain: DomainId,
+    pub velocity: Vec<Expr>,
+    /// Whether it flows through the pores of a material.
+    pub is_seeping: bool,
 }
 
 struct Flow<'a> {
@@ -49,6 +60,25 @@ struct Magnetic<'a> {
 struct MagneticPart<'a> {
     potential: Active<'a>,
     gauge: Option<Field>,
+}
+
+/// All moving fluids of a model.
+#[derive(Default)]
+pub(crate) struct Fluids {
+    streams: Vec<Stream>,
+    /// Kinematic viscosities that turbulence adds.
+    turbulent: Vec<(DomainId, Expr)>,
+}
+
+impl Fluids {
+    pub fn stream(&self, domain: DomainId) -> Option<&Stream> {
+        self.streams.iter().find(|stream| stream.domain == domain)
+    }
+
+    pub fn eddy_viscosity(&self, domain: DomainId) -> Option<&Expr> {
+        let mut found = self.turbulent.iter().filter(|(id, _)| *id == domain);
+        found.next().map(|(_, viscosity)| viscosity)
+    }
 }
 
 /// What is computed, which decides on the terms that the physics add.
@@ -130,11 +160,17 @@ pub(crate) fn add_physics(
         return add_gas(setup);
     }
     // All unknowns come first, because any formula may refer to any of them.
-    let heat = create(setup, "heat", "temperature", |_| 1)?;
+    let heat = create(setup, "heat", "temperature", Element::Quadratic, |_| 1)?;
     if let Some(heat) = &heat {
         setup.define_unknown("T", heat.field, 0)?;
     }
-    let solid = create(setup, "solid", "displacement", |dimension| dimension)?;
+    let solid = create(
+        setup,
+        "solid",
+        "displacement",
+        Element::Quadratic,
+        |dimension| dimension,
+    )?;
     if let Some(solid) = &solid {
         for (i, axis) in setup.axes().iter().enumerate() {
             setup.define_unknown(&format!("u{axis}"), solid.field, i)?;
@@ -143,28 +179,45 @@ pub(crate) fn add_physics(
     let electric = create_electric(setup)?;
     let magnetic = create_magnetic(setup, study)?;
     let flow = create_flow(setup, study)?;
-    let sound = create(setup, "sound", "sound_pressure", |_| 1)?;
+    let sound = create(setup, "sound", "sound_pressure", Element::Quadratic, |_| 1)?;
     if let Some(sound) = &sound {
         setup.define_unknown("p", sound.field, 0)?;
     }
+    let porous = create_porous(setup, solid.is_some())?;
+    let species = create_species(setup)?;
+    let equations = create_equations(setup)?;
     if matches!(study, StudyKind::Modes) && solid.is_some() == sound.is_some() {
         let message = "natural frequencies need either [solid] or [sound]";
         return Err(ModelError::general(message));
     }
-    if heat.is_none()
-        && solid.is_none()
-        && electric.is_none()
-        && magnetic.is_none()
-        && flow.is_none()
-        && sound.is_none()
-    {
-        let message = "the model needs at least one of the sections \
-                       [heat], [solid], [sound], [electric], [magnetic], [flow] and [gas]";
+    if setup.unknowns.is_empty() && magnetic.is_none() {
+        let message = "the model needs at least one of the sections [heat], [solid], \
+                       [sound], [electric], [magnetic], [flow], [porous], [species], \
+                       [gas] and [equation.NAME]";
         return Err(ModelError::general(message));
     }
 
     if let Some(flow) = &flow {
-        check_flow(setup, flow, solid.as_ref(), heat.as_ref(), study)?;
+        check_flow(setup, flow, solid.as_ref(), study)?;
+        let carried = [
+            ("heat", heat.as_ref().map(|heat| &heat.domains)),
+            ("species", species.as_ref().map(|species| &species.domains)),
+        ];
+        for (name, domains) in carried {
+            if let Some(entry) = flow.velocity.section.get("deforms")
+                && let Some(domain) = domains.and_then(|d| shared(setup, &flow.velocity, d))
+            {
+                let message =
+                    format!("[{name}] in the moving fluid \"{domain}\" is not available so far");
+                return Err(entry.error(message));
+            }
+        }
+        if let Some(porous) = &porous
+            && let Some(domain) = shared(setup, &flow.velocity, &porous.domains)
+        {
+            let message = format!("[flow] and [porous] are both active in \"{domain}\"");
+            return Err(ModelError::new(porous.section.line, message));
+        }
     }
 
     let mut initial = Vec::new();
@@ -180,19 +233,66 @@ pub(crate) fn add_physics(
             heating.clear();
         }
     }
+    let mut fluids = Fluids::default();
+    if let Some(flow) = &flow {
+        for &domain in &flow.velocity.domains {
+            fluids.streams.push(Stream {
+                domain,
+                velocity: velocity_of(flow.velocity.field),
+                is_seeping: false,
+            });
+            if let Some(turbulence) = &flow.turbulence {
+                let density = setup.property(domain, "density")?;
+                let viscosity = setup.property(domain, "viscosity")? / density;
+                fluids
+                    .turbulent
+                    .push((domain, turbulence.eddy_viscosity(&viscosity)));
+            }
+        }
+    }
+    if let Some(porous) = &porous {
+        let flow = flow.as_ref().map(|flow| &flow.velocity);
+        let solid = solid.as_ref();
+        fluids.streams.extend(add_porous(
+            setup,
+            porous,
+            solid,
+            flow,
+            has_rates,
+            &mut initial,
+        )?);
+    }
     if let Some(heat) = &heat {
         add_heat(
             setup,
             heat,
             electric.as_ref(),
             &heating,
-            flow.as_ref(),
+            &fluids,
+            has_rates,
+            &mut initial,
+        )?;
+    }
+    if let Some(species) = &species {
+        let drift = electric.as_ref().map(|electric| Drift {
+            domains: electric.potential.domains.clone(),
+            field: electric_field(&setup.problem, electric.potential.field),
+        });
+        add_species(
+            setup,
+            species,
+            &fluids,
+            drift.as_ref(),
+            heat.as_ref(),
             has_rates,
             &mut initial,
         )?;
     }
     let motion = match &solid {
-        Some(solid) => add_solid(setup, solid, heat.as_ref(), study, &mut initial)?,
+        Some(solid) => {
+            let porous = porous.as_ref();
+            add_solid(setup, solid, heat.as_ref(), porous, study, &mut initial)?
+        }
         None => None,
     };
     if let Some(sound) = &sound {
@@ -202,7 +302,14 @@ pub(crate) fn add_physics(
     if let Some(flow) = &flow {
         add_flow(setup, flow, solid.as_ref(), &mut initial)?;
     }
+    add_equations(setup, &equations, has_rates, &mut initial)?;
     Ok(initial)
+}
+
+/// The name of a domain in which a physics is active that is also in a list.
+fn shared(setup: &Setup<'_>, active: &Active<'_>, others: &[DomainId]) -> Option<String> {
+    let shared = active.domains.iter().find(|domain| others.contains(domain));
+    Some(setup.problem.mesh().domain_names()[shared?.0].clone())
 }
 
 /// Rejects combinations of flow with other physics that are not possible.
@@ -210,16 +317,10 @@ fn check_flow(
     setup: &Setup<'_>,
     flow: &Flow<'_>,
     solid: Option<&Active<'_>>,
-    heat: Option<&Active<'_>>,
     study: StudyKind,
 ) -> Result<(), ModelError> {
     let section = flow.velocity.section;
-    let shared = |other: &Active<'_>| {
-        let mut domains = flow.velocity.domains.iter();
-        let shared = domains.find(|domain| other.domains.contains(domain))?;
-        Some(setup.problem.mesh().domain_names()[shared.0].clone())
-    };
-    if let Some(domain) = solid.and_then(shared) {
+    if let Some(domain) = solid.and_then(|solid| shared(setup, &flow.velocity, &solid.domains)) {
         let message = format!("[flow] and [solid] are both active in \"{domain}\"");
         return Err(ModelError::new(section.line, message));
     }
@@ -227,25 +328,19 @@ fn check_flow(
         let message = "natural frequencies are not available together with [flow]";
         return Err(ModelError::new(section.line, message));
     }
-    if let Some(entry) = section.get("deforms") {
-        if solid.is_none() {
-            return Err(entry.error("needs a section [solid] that moves the fluid"));
-        }
-        if let Some(domain) = heat.and_then(shared) {
-            let message =
-                format!("[heat] in the moving fluid \"{domain}\" is not available so far");
-            return Err(entry.error(message));
-        }
+    if let Some(entry) = section.get("deforms").filter(|_| solid.is_none()) {
+        return Err(entry.error("needs a section [solid] that moves the fluid"));
     }
     Ok(())
 }
 
-/// Boundaries between some domains and all others in a second list.
-fn domain_contacts(
+/// Boundaries between some domains and all others in a second list, with the
+/// domains on both sides.
+pub(crate) fn touching_domains(
     setup: &Setup<'_>,
     first: &[DomainId],
     second: &[DomainId],
-) -> Vec<(BoundaryId, DomainId)> {
+) -> Vec<(BoundaryId, DomainId, DomainId)> {
     let mesh = setup.problem.mesh();
     let mut contacts = Vec::new();
     for facet in mesh.boundary_facets() {
@@ -259,8 +354,9 @@ fn domain_contacts(
         for (inner, outer) in [(a, b), (b, a)] {
             let is_contact =
                 first.contains(&inner) && second.contains(&outer) && !first.contains(&outer);
-            if is_contact && !contacts.contains(&(facet.boundary, inner)) {
-                contacts.push((facet.boundary, inner));
+            let contact = (facet.boundary, inner, outer);
+            if is_contact && !contacts.contains(&contact) {
+                contacts.push(contact);
             }
         }
     }
@@ -355,29 +451,40 @@ fn constrain_mesh(
     Ok(())
 }
 
+/// All components of a vector field.
+fn velocity_of(field: Field) -> Vec<Expr> {
+    (0..field.components()).map(|i| field.value(i)).collect()
+}
+
 /// Creates the field of a physics if the model has a section for it.
-fn create<'a>(
+pub(crate) fn create<'a>(
     setup: &mut Setup<'a>,
     section: &str,
     field: &str,
+    element: Element,
     components: impl Fn(usize) -> usize,
 ) -> Result<Option<Active<'a>>, ModelError> {
     let Some(section) = setup.document.section(section) else {
         return Ok(None);
     };
-    let element = match section.get("order") {
-        None => Element::Quadratic,
-        Some(entry) => match entry.value.as_str() {
-            "1" => Element::Linear,
-            "2" => Element::Quadratic,
-            _ => return Err(entry.error("must be 1 or 2")),
-        },
-    };
+    let element = read_element(section, element)?;
     let count = components(setup.problem.dimension());
     create_field(setup, section, field, count, element).map(Some)
 }
 
-fn create_field<'a>(
+/// The element that the entry `order` selects.
+pub(crate) fn read_element(section: &Section, default: Element) -> Result<Element, ModelError> {
+    match section.get("order") {
+        None => Ok(default),
+        Some(entry) => match entry.value.as_str() {
+            "1" => Ok(Element::Linear),
+            "2" => Ok(Element::Quadratic),
+            _ => Err(entry.error("must be 1 or 2")),
+        },
+    }
+}
+
+pub(crate) fn create_field<'a>(
     setup: &mut Setup<'a>,
     section: &'a Section,
     name: &str,
@@ -397,7 +504,7 @@ fn create_field<'a>(
 }
 
 /// Reads the initial values of a field, which are zero by default.
-fn read_initial(
+pub(crate) fn read_initial(
     setup: &Setup<'_>,
     active: &Active<'_>,
     initial: &mut Vec<Initial>,
@@ -412,7 +519,7 @@ fn read_initial(
 }
 
 /// The conditions below a physics, with what they apply to.
-fn conditions<'a>(
+pub(crate) fn conditions<'a>(
     setup: &Setup<'a>,
     physics: &str,
 ) -> Result<Vec<(&'a Section, Target)>, ModelError> {
@@ -424,7 +531,10 @@ fn conditions<'a>(
 }
 
 /// The boundaries of a condition that makes no sense in a domain.
-fn boundaries<'t>(entry: &Entry, target: &'t Target) -> Result<&'t [BoundaryId], ModelError> {
+pub(crate) fn boundaries<'t>(
+    entry: &Entry,
+    target: &'t Target,
+) -> Result<&'t [BoundaryId], ModelError> {
     match target {
         Target::Boundaries(ids) => Ok(ids),
         Target::Domains(_) => Err(entry.error("is only possible on a boundary")),
@@ -432,7 +542,7 @@ fn boundaries<'t>(entry: &Entry, target: &'t Target) -> Result<&'t [BoundaryId],
 }
 
 /// Prescribes components of a vector field, except for those that are `None`.
-fn prescribe(
+pub(crate) fn prescribe(
     setup: &mut Setup<'_>,
     active: &Active<'_>,
     section: &Section,
@@ -507,7 +617,7 @@ fn read_forces(
     Ok(true)
 }
 
-fn no_condition(section: &Section, known: &str) -> ModelError {
+pub(crate) fn no_condition(section: &Section, known: &str) -> ModelError {
     let message = format!(
         "[{}] has no effect; it needs one of {known}",
         section.name()
@@ -518,11 +628,11 @@ fn no_condition(section: &Section, known: &str) -> ModelError {
 /// Stabilizes the transport of an unknown if the section asks for it.
 ///
 /// Otherwise the ratio of transport to diffusion within a cell is checked later.
-fn stabilize(
+pub(crate) fn stabilize(
     setup: &mut Setup<'_>,
     active: &Active<'_>,
     domain: DomainId,
-    velocity: Field,
+    velocity: &[Expr],
     capacity: &Expr,
     diffusivity: &Expr,
 ) -> Result<(), ModelError> {
@@ -531,10 +641,7 @@ fn stabilize(
         let problem = &mut setup.problem;
         add_transport_stabilization(problem, domain, velocity, active.field, capacity);
     } else {
-        let components: Vec<Expr> = (0..velocity.components())
-            .map(|i| velocity.value(i))
-            .collect();
-        let ratio = capacity * magnitude(&components) * cell_size() / diffusivity;
+        let ratio = capacity * magnitude(velocity) * cell_size() / diffusivity;
         let section = active.section.name();
         setup.transport_ratios.push((section, domain, ratio));
     }
@@ -546,7 +653,7 @@ fn add_heat(
     heat: &Active<'_>,
     electric: Option<&Electric<'_>>,
     induction: &[(DomainId, Expr)],
-    flow: Option<&Flow<'_>>,
+    fluids: &Fluids,
     has_rates: bool,
     initial: &mut Vec<Initial>,
 ) -> Result<(), ModelError> {
@@ -555,30 +662,36 @@ fn add_heat(
     for &domain in &heat.domains {
         let region = Region::Domain(domain);
         let mut conductivity = setup.property(domain, "conductivity")?;
-        let flow = flow.filter(|flow| flow.velocity.domains.contains(&domain));
-        if let Some(turbulence) = flow.and_then(|flow| flow.turbulence.as_ref()) {
+        let stream = fluids.stream(domain);
+        if let Some(viscosity) = fluids.eddy_viscosity(domain) {
             // Turbulence spreads heat almost as fast as momentum.
-            let density = setup.property(domain, "density")?;
-            let capacity = &density * setup.property(domain, "heat_capacity")?;
-            let viscosity = setup.property(domain, "viscosity")? / density;
-            let spreading = turbulence.eddy_viscosity(&viscosity) / TURBULENT_PRANDTL_NUMBER;
-            conductivity = conductivity + capacity * spreading;
+            let capacity =
+                setup.property(domain, "density")? * setup.property(domain, "heat_capacity")?;
+            conductivity = conductivity + capacity * viscosity / TURBULENT_PRANDTL_NUMBER;
         }
         add_heat_conduction(&mut setup.problem, region, temperature, &conductivity);
         let flux: Vec<Expr> = (0..setup.problem.dimension())
             .map(|axis| -&conductivity * temperature.derivative(0, axis))
             .collect();
         fluxes.push((domain, flux));
-        if has_rates || flow.is_some() {
+        let is_seeping = stream.is_some_and(|stream| stream.is_seeping);
+        if has_rates || (stream.is_some() && !is_seeping) {
             let capacity =
                 setup.property(domain, "density")? * setup.property(domain, "heat_capacity")?;
             // Without a study in time, this helps to find the stationary flow.
             add_heat_storage(&mut setup.problem, region, temperature, &capacity);
-            if let Some(flow) = flow {
-                let velocity = flow.velocity.field;
-                add_advection(&mut setup.problem, region, velocity, temperature, &capacity);
-                stabilize(setup, heat, domain, velocity, &capacity, &conductivity)?;
-            }
+        }
+        if let Some(stream) = stream {
+            // In a porous material, only the fluid moves.
+            let [density, capacity] = if is_seeping {
+                ["fluid_density", "fluid_heat_capacity"]
+            } else {
+                ["density", "heat_capacity"]
+            };
+            let capacity = setup.property(domain, density)? * setup.property(domain, capacity)?;
+            let velocity = &stream.velocity;
+            add_advection(&mut setup.problem, region, velocity, temperature, &capacity);
+            stabilize(setup, heat, domain, velocity, &capacity, &conductivity)?;
         }
         if let Some(electric) = electric
             && electric.is_conducting
@@ -663,6 +776,7 @@ fn add_solid(
     setup: &mut Setup<'_>,
     solid: &Active<'_>,
     heat: Option<&Active<'_>>,
+    porous: Option<&Active<'_>>,
     study: StudyKind,
     initial: &mut Vec<Initial>,
 ) -> Result<Option<Motion>, ModelError> {
@@ -725,6 +839,16 @@ fn add_solid(
                 .require("reference_temperature")?
                 .formula(&setup.given)?;
             free_strain = thermal_strain(&expansion, &heat.field.value(0), &reference);
+        }
+        if let Some(porous) = porous.filter(|porous| porous.domains.contains(&domain)) {
+            if let Some(entry) = solid.section.get("large_deformation") {
+                return Err(entry.error("cannot be combined with [porous] so far"));
+            }
+            // The fluid pushes from inside like a strain that the solid would like
+            // to have. Stresses are those of both together.
+            let bulk = &youngs_modulus / (3.0 * (1.0 - 2.0 * &poisson_ratio));
+            let pressure = biot_coefficient(setup, domain)? * porous.field.value(0);
+            free_strain = free_strain + pressure / (3.0 * bulk);
         }
         let mut stress = if let Some(deformation) = &deformation {
             let free_stretch = 1.0 + free_strain;
@@ -1025,7 +1149,14 @@ fn touches(setup: &Setup<'_>, boundary: BoundaryId, domain: DomainId) -> bool {
 }
 
 fn create_electric<'a>(setup: &mut Setup<'a>) -> Result<Option<Electric<'a>>, ModelError> {
-    let Some(potential) = create(setup, "electric", "electric_potential", |_| 1)? else {
+    let Some(potential) = create(
+        setup,
+        "electric",
+        "electric_potential",
+        Element::Quadratic,
+        |_| 1,
+    )?
+    else {
         return Ok(None);
     };
     let kind = potential.section.require("kind")?;
@@ -1180,7 +1311,7 @@ fn create_magnetic_part<'a>(
             Err(ModelError::new(section.line, message))
         }
         2 => {
-            let potential = create(setup, "magnetic", &name, |_| 1)?;
+            let potential = create(setup, "magnetic", &name, Element::Quadratic, |_| 1)?;
             let potential = potential.expect("the section exists");
             setup.define_unknown(&format!("A{suffix}"), potential.field, 0)?;
             Ok(MagneticPart {
@@ -1364,7 +1495,7 @@ fn add_magnetic_part(
         }
     }
     if let Some(gauge) = gauge {
-        for (id, _) in domain_contacts(setup, insulators, &active.domains) {
+        for (id, ..) in touching_domains(setup, insulators, &active.domains) {
             has_insulation = true;
             setup.problem.constrain(gauge, 0, id, 0.0);
         }
@@ -1399,8 +1530,7 @@ fn create_flow<'a>(
         setup.define_unknown(&format!("v{axis}"), velocity.field, i)?;
     }
     setup.define_unknown("p", pressure, 0)?;
-    let components: Vec<Expr> = (0..dimension).map(|i| velocity.field.value(i)).collect();
-    setup.define("speed", magnitude(&components))?;
+    setup.define("speed", magnitude(&velocity_of(velocity.field)))?;
     let mesh = match section.get("deforms") {
         None => None,
         Some(entry) => {
@@ -1449,6 +1579,7 @@ fn add_flow(
     let active = &flow.velocity;
     let dimension = setup.problem.dimension();
     constrain_axis(setup, active);
+    let transport = velocity_of(active.field);
     let (mut eddies, mut viscosities) = (Vec::new(), Vec::new());
     for &domain in &active.domains {
         let region = Region::Domain(domain);
@@ -1459,7 +1590,7 @@ fn add_flow(
             let problem = &mut setup.problem;
             mesh.add_smoothing(problem, region);
             mesh.add_flow(problem, region, velocity, pressure, &density, &viscosity);
-            stabilize(setup, active, domain, velocity, &density, &viscosity)?;
+            stabilize(setup, active, domain, &transport, &density, &viscosity)?;
             continue;
         }
         let mut total = viscosity.clone();
@@ -1474,7 +1605,7 @@ fn add_flow(
             turbulence.add_storage(problem, region, &density);
             if active.section.get("stabilized").is_some() {
                 let field = turbulence.viscosity;
-                add_transport_stabilization(problem, domain, active.field, field, &density);
+                add_transport_stabilization(problem, domain, &transport, field, &density);
             }
         }
         add_incompressible_flow(
@@ -1485,7 +1616,7 @@ fn add_flow(
             &density,
             &total,
         );
-        stabilize(setup, active, domain, active.field, &density, &total)?;
+        stabilize(setup, active, domain, &transport, &density, &total)?;
         // Without a study in time, these help to find the stationary flow.
         add_momentum_storage(&mut setup.problem, region, active.field, &density);
     }

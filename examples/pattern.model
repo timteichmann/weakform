@@ -1,0 +1,39 @@
+# Two substances that react and spread at different speeds form spots by
+# themselves, as on the fur of animals (model of Gray and Scott). The equations
+# are written out here instead of using one of the built-in physics.
+
+[parameters]
+feed = 0.035
+kill = 0.062
+Du = 2e-5
+Dv = 1e-5
+
+[geometry]
+rectangle = 0, 0, 1, 1
+
+[mesh]
+divisions = 60, 60
+
+[equation.u]
+storage = 1
+flux = -Du*u_x, -Du*u_y
+source = feed*(1 - u) - u*v^2
+initial = 1 - 0.5*exp(-((x - 0.5)^2 + (y - 0.45)^2)/0.006)
+
+[equation.v]
+storage = 1
+flux = -Dv*v_x, -Dv*v_y
+source = u*v^2 - (feed + kill)*v
+initial = 0.25*exp(-((x - 0.5)^2 + (y - 0.45)^2)/0.006) + 0.25*exp(-((x - 0.3)^2 + (y - 0.6)^2)/0.003)
+
+[study]
+end = 4000
+tolerance = 5e-3
+largest_step = 100
+
+[results]
+amount = integral(domain_1): v
+
+[plot.pattern]
+title = Second substance
+color = v

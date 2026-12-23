@@ -6,7 +6,7 @@ use std::thread;
 
 use weakform_linalg::{CsrMatrix, thread_count};
 use weakform_mesh::{BoundaryId, Mesh, Point, facet_vertices};
-use weakform_symbolic::{Expr, Graph, NodeId, Part, Program, Slot, Symbol};
+use weakform_symbolic::{Expr, Graph, NodeId, Program, Slot, Symbol};
 
 use crate::basis::{Element, MAX_NODES, Table, Tables, reference_nodes};
 use crate::problem::Coordinates;
@@ -352,7 +352,7 @@ impl Problem {
 
     fn evaluate_slot(&self, layout: &Layout, side: &Side, slot: Slot, state: &State) -> f64 {
         let (values, first, stride, count) = self.basis(layout, side, slot);
-        let source = if slot.part == Part::Rate {
+        let source = if slot.part.is_rate() {
             &state.rates
         } else {
             &state.values
@@ -740,7 +740,7 @@ impl Problem {
                     let (values, trial_first, trial_stride, trial_count) =
                         self.basis(layout, source, trial.slot);
                     let offset = if trial.neighbor { layout.size } else { 0 };
-                    let chain = if trial.slot.part == Part::Rate {
+                    let chain = if trial.slot.part.is_rate() {
                         job.rate_factors[trial.slot.field.0]
                     } else {
                         1.0

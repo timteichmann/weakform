@@ -163,7 +163,13 @@ fn natural_convection_matches_benchmark() {
         let volume = Region::Volume;
         add_incompressible_flow(&mut problem, volume, u, p, &1.0.into(), &prandtl.into());
         add_heat_conduction(&mut problem, volume, t, &1.0.into());
-        add_advection(&mut problem, volume, u, t, &1.0.into());
+        add_advection(
+            &mut problem,
+            volume,
+            &[u.value(0), u.value(1)],
+            t,
+            &1.0.into(),
+        );
         let buoyancy = rayleigh * prandtl * t.value(0);
         add_force(&mut problem, volume, u, &[0.0.into(), buoyancy]);
         for name in ["x_min", "x_max", "y_min", "y_max"] {
@@ -235,11 +241,23 @@ fn error_before_layer(n: usize, is_stabilized: bool) -> f64 {
     let slope = |axis| exact.derivative(Symbol::Coordinate(axis));
     let source = direction[0] * slope(0) + direction[1] * slope(1);
     add_heat_conduction(&mut problem, volume, t, &1e-6.into());
-    add_advection(&mut problem, volume, u, t, &1.0.into());
+    add_advection(
+        &mut problem,
+        volume,
+        &[u.value(0), u.value(1)],
+        t,
+        &1.0.into(),
+    );
     add_heat_source(&mut problem, volume, t, &source);
     if is_stabilized {
         let domain = problem.mesh().cell_domain(0);
-        add_transport_stabilization(&mut problem, domain, u, t, &1.0.into());
+        add_transport_stabilization(
+            &mut problem,
+            domain,
+            &[u.value(0), u.value(1)],
+            t,
+            &1.0.into(),
+        );
     }
     for name in ["x_min", "y_min"] {
         prescribe(&mut problem, t, name, std::slice::from_ref(&exact));
@@ -303,7 +321,7 @@ fn fast_flow_in_cavity_matches_benchmark() {
     // The Reynolds number grows with the time, which only serves as a parameter.
     add_incompressible_flow(&mut problem, volume, u, p, &density, &(1.0 / speed));
     let domain = problem.mesh().cell_domain(0);
-    add_transport_stabilization(&mut problem, domain, u, u, &density);
+    add_transport_stabilization(&mut problem, domain, &[u.value(0), u.value(1)], u, &density);
     for name in ["x_min", "x_max", "y_min", "y_max"] {
         let lid = if name == "y_max" { 1.0 } else { 0.0 };
         prescribe(&mut problem, u, name, &[lid.into(), 0.0.into()]);

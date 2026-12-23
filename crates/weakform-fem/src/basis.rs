@@ -191,7 +191,7 @@ impl Tables {
     ) -> [f64; MAX_NODES] {
         let row = match part {
             Part::Value | Part::Rate => 0,
-            Part::Derivative(axis) => axis + 1,
+            Part::Derivative(axis) | Part::DerivativeRate(axis) => axis + 1,
         };
         match element {
             Element::Linear | Element::DiscontinuousLinear => self.linear[row],

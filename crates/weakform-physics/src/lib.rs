@@ -16,7 +16,9 @@ mod motion;
 mod moving;
 mod operators;
 mod plasticity;
+mod porous;
 mod sound;
+mod species;
 mod turbulence;
 
 pub use compressible::{
@@ -46,7 +48,11 @@ pub use magnetic::{
 };
 pub use motion::Motion;
 pub use moving::{MovingMesh, add_flow_contact};
-pub use operators::{Tensor, add_flux, add_tensor_flux, divergence, gradient, trace};
+pub use operators::{
+    Tensor, add_flux, add_source, add_storage, add_tensor_flux, divergence, gradient, trace,
+};
 pub use plasticity::Plasticity;
+pub use porous::{add_consolidation, add_porous_flow, add_seepage_contact, seepage_velocity};
 pub use sound::{add_sound, add_sound_absorption, add_sound_contact, add_sound_source};
+pub use species::{FARADAY, GAS_CONSTANT, diffusive_flux, migration_flux};
 pub use turbulence::Turbulence;

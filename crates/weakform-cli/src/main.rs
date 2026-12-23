@@ -13,7 +13,7 @@ use weakform_fem::{
 };
 use weakform_geometry::Solid;
 use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_solid, quality};
-use weakform_model::{OscillatingResult, Simulation, draw_mesh, read_sweep};
+use weakform_model::{MATERIAL_LIBRARY, OscillatingResult, Simulation, draw_mesh, read_sweep};
 use weakform_physics::{
     Elasticity, add_elasticity, add_heat_conduction, thermal_strain, von_mises,
 };
@@ -41,6 +41,10 @@ Meshes the solid in a STEP file and lists its faces.
                           of the faces (.png) [default: none]
   --view AROUND,ABOVE     Direction of the image: angles in degrees around the z axis
                           and above the horizon [default: -35,25]
+
+weakform materials
+
+Lists the materials that a model can refer to with their properties.
 
 weakform thermal-stress [OPTIONS]
 
@@ -535,6 +539,10 @@ fn main() -> ExitCode {
         "mesh" => MeshCommand::parse(arguments.into_iter().skip(1))
             .map_err(Into::into)
             .and_then(|command| command.run()),
+        "materials" => {
+            print!("{MATERIAL_LIBRARY}");
+            Ok(())
+        }
         "run" => RunCommand::parse(arguments.into_iter().skip(1))
             .map_err(Into::into)
             .and_then(|command| command.run()),

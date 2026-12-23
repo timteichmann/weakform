@@ -22,7 +22,11 @@ Early development. Implemented so far:
   - Sound, also coupled to vibrating solids
   - Incompressible flow, also carrying heat and moving solids
   - Turbulence with wall functions
+  - Flow through porous materials and settling ground
+  - Diffusion, transport and reactions of substances, also of ions
+  - Equations written by the user
   - Compressible flow with shocks and friction (not coupled to others yet)
+- A library of common materials
 - Import of STEP files with solids and assemblies, including spline surfaces
 - Sketches of planar geometry with several domains
 - Triangular and tetrahedral meshing, graded towards small features, with curved

@@ -101,6 +101,13 @@ impl Field {
         Expr::symbol(Symbol::Field(self.slot(component, Part::Rate)))
     }
 
+    /// The time derivative of a derivative along a coordinate axis.
+    pub fn derivative_rate(self, component: usize, axis: usize) -> Expr {
+        assert!(axis < 3, "axis {axis} out of range");
+        let part = Part::DerivativeRate(axis);
+        Expr::symbol(Symbol::Field(self.slot(component, part)))
+    }
+
     /// The derivative of a component on the other side of an inner facet.
     pub fn neighbor_derivative(self, component: usize, axis: usize) -> Expr {
         Expr::symbol(Symbol::Neighbor(self.derivative_slot(component, axis)))
@@ -302,10 +309,7 @@ impl Problem {
     /// The solution makes the sum of all such integrals vanish for every test
     /// function; `test` selects its value or one of its derivatives.
     pub fn add_term(&mut self, region: Region, test: Slot, coefficient: Expr) {
-        assert!(
-            test.part != Part::Rate,
-            "test functions do not depend on time"
-        );
+        assert!(!test.part.is_rate(), "test functions do not depend on time");
         self.terms.push(Term {
             region,
             test,

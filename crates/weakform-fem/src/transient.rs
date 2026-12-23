@@ -1,6 +1,6 @@
 //! Time integration.
 
-use weakform_symbolic::{Expr, Graph, Part, Symbol};
+use weakform_symbolic::{Expr, Graph, Symbol};
 
 use crate::solve::{RateFormula, System};
 use crate::{Error, Field, Problem, SolveOptions, SolveReport, State};
@@ -271,7 +271,7 @@ impl Problem {
             .symbols()
             .iter()
             .filter_map(|symbol| match symbol {
-                Symbol::Field(slot) if slot.part == Part::Rate => Some(slot.field.0),
+                Symbol::Field(slot) if slot.part.is_rate() => Some(slot.field.0),
                 _ => None,
             })
             .collect();
