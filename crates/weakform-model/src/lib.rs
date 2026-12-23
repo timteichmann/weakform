@@ -490,7 +490,10 @@ impl Simulation {
             };
             return Ok((vec![solution], Report::default()));
         }
-        let mut state = match start.filter(|start| self.problem.fits(start)) {
+        let start = start.filter(|start| self.problem.fits(start));
+        // Turbulence is always far from its initial values.
+        let is_far = start.is_none() && self.turbulence.is_some() && self.can_approach;
+        let mut state = match start {
             None => self.initial_state()?,
             Some(start) => {
                 let mut state = start.clone();
@@ -501,8 +504,13 @@ impl Simulation {
             }
         };
         let first = state.clone();
-        let report = match self.problem.solve(&mut state, &self.solver) {
-            Err(Error::NotConverged { .. } | Error::Singular) if self.can_approach => {
+        let attempt = if is_far {
+            self.problem.solve_gradually(&mut state, &self.solver)
+        } else {
+            self.problem.solve(&mut state, &self.solver)
+        };
+        let report = match attempt {
+            Err(Error::NotConverged { .. } | Error::Singular) if self.can_approach && !is_far => {
                 state = first;
                 self.problem.solve_gradually(&mut state, &self.solver)
             }

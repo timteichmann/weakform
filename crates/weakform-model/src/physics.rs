@@ -32,6 +32,8 @@ use crate::setup::{Check, MainField, Setup, Target, components, magnitude};
 use crate::species::{Drift, add_species, create_species};
 use crate::waves::{add_waves, create_waves};
 
+/// Changes of the velocity of a fluid that enters, compared to the velocity.
+const INCOMING_INTENSITY: f64 = 0.02;
 /// Viscosity in the turbulence model of a fluid that enters, compared to its own.
 const INCOMING_TURBULENCE: f64 = 3.0;
 const TURBULENT_PRANDTL_NUMBER: f64 = 0.9;
@@ -136,6 +138,8 @@ pub(crate) struct TurbulenceStart {
     walls: Vec<BoundaryId>,
     /// Kinematic viscosities of the fluid.
     viscosities: Vec<(DomainId, Expr)>,
+    /// A typical velocity of the fluid that enters.
+    speed: f64,
 }
 
 impl TurbulenceStart {
@@ -148,22 +152,23 @@ impl TurbulenceStart {
     pub fn initialize(&self, problem: &Problem, state: &mut State) -> Result<(), Error> {
         for (domain, viscosity) in &self.viscosities {
             let region = Region::Domain(*domain);
-            let values = problem.nodal_average(state, region, viscosity)?;
-            let field = self.turbulence.viscosity;
             let known = state.clone();
-            let old = problem.nodal_average(&known, region, &field.value(0))?;
-            problem.set_values(state, field, 0, |vertex, _| {
-                if values[vertex].is_nan() {
-                    // Another domain is responsible.
-                    if old[vertex].is_nan() {
-                        0.0
-                    } else {
-                        old[vertex]
-                    }
-                } else {
-                    INCOMING_TURBULENCE * values[vertex]
-                }
-            });
+            let speed = self.speed;
+            let start = self
+                .turbulence
+                .initial_values(viscosity, INCOMING_TURBULENCE, speed);
+            for (field, value) in start {
+                let values = problem.nodal_average(&known, region, &value)?;
+                let old = problem.nodal_average(&known, region, &field.value(0))?;
+                problem.set_values(state, field, 0, |vertex, _| {
+                    // Another domain may be responsible.
+                    let value = [values[vertex], old[vertex]].into_iter();
+                    value
+                        .into_iter()
+                        .find(|value| !value.is_nan())
+                        .unwrap_or(0.0)
+                });
+            }
         }
         Ok(())
     }
@@ -359,9 +364,10 @@ pub(crate) fn add_physics(
             if let Some(turbulence) = &flow.turbulence {
                 let density = setup.property(domain, "density")?;
                 let viscosity = setup.property(domain, "viscosity")? / density;
-                fluids
-                    .turbulent
-                    .push((domain, turbulence.eddy_viscosity(&viscosity)));
+                fluids.turbulent.push((
+                    domain,
+                    turbulence.eddy_viscosity(&setup.problem, flow.velocity.field, &viscosity),
+                ));
             }
         }
         if let Some(turbulence) = flow.turbulence {
@@ -2396,21 +2402,28 @@ fn create_flow<'a>(
     let turbulence = match section.get("turbulent") {
         None => None,
         Some(entry) => {
-            entry.switch()?;
+            let model = match entry.value.as_str() {
+                "k_epsilon" => TurbulenceModel::Dissipation,
+                "sst" => TurbulenceModel::ShearStress,
+                "spalart_allmaras" => TurbulenceModel::Viscosity,
+                _ if entry.switch().is_ok() => TurbulenceModel::Viscosity,
+                _ => {
+                    let message = "expected no value or a model: spalart_allmaras, k_epsilon \
+                                   or sst";
+                    return Err(entry.error(message));
+                }
+            };
             if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
                 return Err(entry.error("needs a stationary study or one in time"));
             }
             if swirl.is_some() {
                 return Err(entry.error("cannot be combined with \"swirl\" so far"));
             }
-            let turbulence = Turbulence::add_fields(&mut setup.problem);
+            let turbulence = Turbulence::add_fields(&mut setup.problem, model);
             if velocity.domains.len() < setup.all_domains().len() {
-                setup
-                    .problem
-                    .restrict(turbulence.viscosity, &velocity.domains);
-                setup
-                    .problem
-                    .restrict(turbulence.distance, &velocity.domains);
+                for field in turbulence.unknowns().chain([turbulence.distance]) {
+                    setup.problem.restrict(field, &velocity.domains);
+                }
             }
             Some(turbulence)
         }
@@ -2506,6 +2519,7 @@ fn add_flow(
     let transport = velocity_of(active.field);
     let (mut eddies, mut viscosities) = (Vec::new(), Vec::new());
     let mut stresses = Vec::new();
+    let (mut frictions, mut distances) = (vec![Vec::new(); dimension], Vec::new());
     for &domain in &active.domains {
         let region = Region::Domain(domain);
         let density = setup.property(domain, "density")?;
@@ -2513,17 +2527,39 @@ fn add_flow(
         let mut total = viscosity.clone();
         if let Some(turbulence) = &flow.turbulence {
             let kinematic = &viscosity / &density;
-            let eddy = turbulence.eddy_viscosity(&kinematic);
-            total = viscosity + &density * &eddy;
+            let eddy = turbulence.eddy_viscosity(&setup.problem, active.field, &kinematic);
+            total = &viscosity + &density * &eddy;
             eddies.push((domain, eddy));
             viscosities.push((domain, kinematic.clone()));
             let problem = &mut setup.problem;
             turbulence.add_transport(problem, region, active.field, &density, &kinematic);
             turbulence.add_storage(problem, region, &density);
             if active.section.get("stabilized").is_some() {
-                let field = turbulence.viscosity;
-                add_transport_stabilization(problem, domain, &transport, field, &density);
+                for field in turbulence.unknowns() {
+                    add_transport_stabilization(problem, domain, &transport, field, &density);
+                }
             }
+        }
+        let friction = match &flow.turbulence {
+            Some(turbulence) => {
+                let kinematic = &viscosity / &density;
+                let (friction, distance) =
+                    turbulence.wall_friction(&setup.problem, active.field, &density, &kinematic);
+                distances.push((domain, distance));
+                friction
+            }
+            None => {
+                let slopes = gradient(&setup.problem, active.field);
+                let along = |i: usize| {
+                    let along =
+                        (0..dimension).map(|j| (&slopes[i][j] + &slopes[j][i]) * Expr::normal(j));
+                    -&viscosity * sum(along)
+                };
+                (0..dimension).map(along).collect()
+            }
+        };
+        for (values, friction) in frictions.iter_mut().zip(friction) {
+            values.push((domain, friction));
         }
         add_incompressible_flow(
             &mut setup.problem,
@@ -2549,6 +2585,14 @@ fn add_flow(
     }
     setup.can_approach = true;
     read_initial(setup, active, initial)?;
+    for (axis, values) in setup.axes().to_vec().iter().zip(&frictions) {
+        let friction = setup.piecewise(values);
+        setup.define_on_boundaries(&format!("friction_{axis}"), friction);
+    }
+    if !distances.is_empty() {
+        let distance = setup.piecewise(&distances);
+        setup.define_on_boundaries("y_plus", distance);
+    }
     if let Some(swirl) = &flow.swirl {
         for boundary in setup.axis.clone() {
             setup.problem.constrain(swirl.field, 0, boundary, 0.0);
@@ -2560,10 +2604,15 @@ fn add_flow(
         let eddy = setup.piecewise(&eddies);
         setup.define("nu_t", eddy.clone())?;
         setup.output("eddy_viscosity", vec![eddy]);
+        if let Some((energy, frequency)) = turbulence.energy_and_frequency() {
+            setup.define("k_t", energy)?;
+            setup.define("omega_t", frequency)?;
+        }
         setup.turbulence = Some(TurbulenceStart {
             turbulence: *turbulence,
             walls: Vec::new(),
             viscosities,
+            speed: 0.0,
         });
     }
     let contacts = match solid {
@@ -2650,7 +2699,8 @@ fn add_flow(
             if let Some(turbulence) = &flow.turbulence
                 && values.iter().all(Option::is_some)
             {
-                add_turbulent_inlet(setup, active, turbulence, section, targets)?;
+                let velocity: Vec<Expr> = values.iter().flatten().cloned().collect();
+                add_turbulent_inlet(setup, active, turbulence, section, &velocity, targets)?;
             }
         }
         any |= read_forces(setup, active, section, &target, None)?;
@@ -2698,18 +2748,41 @@ fn add_turbulent_inlet(
     active: &Active<'_>,
     turbulence: &Turbulence,
     section: &Section,
+    velocity: &[Expr],
     inlets: &[BoundaryId],
 ) -> Result<(), ModelError> {
     let ratio = match section.get("turbulence") {
         Some(entry) => entry.formula(&setup.given)?,
         None => INCOMING_TURBULENCE.into(),
     };
+    let intensity = match (section.get("intensity"), turbulence.frequency) {
+        (Some(entry), Some(_)) => entry.formula(&setup.given)?,
+        (Some(entry), None) => {
+            return Err(entry.error("needs one of the models k_epsilon and sst"));
+        }
+        (None, _) => INCOMING_INTENSITY.into(),
+    };
+    let speed = magnitude(velocity);
     for &inlet in inlets {
         for (boundary, domain) in domain_sides(setup, inlet, &active.domains) {
             let density = setup.property(domain, "density")?;
-            let value = &ratio * setup.property(domain, "viscosity")? / &density;
+            let viscosity = setup.property(domain, "viscosity")? / &density;
             let side = Region::Side(boundary, domain);
-            turbulence.add_inlet(&mut setup.problem, side, active.field, &density, &value);
+            turbulence.add_inlet(
+                &mut setup.problem,
+                side,
+                active.field,
+                (&density, &viscosity),
+                &ratio,
+                &(&intensity * &speed),
+            );
+        }
+        if turbulence.frequency.is_some() {
+            // Formulas that depend on more than the position have no value yet.
+            let largest = setup.problem.largest_on(inlet, &speed);
+            if let (Some(start), Some(largest)) = (&mut setup.turbulence, largest) {
+                start.speed = start.speed.max(largest);
+            }
         }
     }
     Ok(())

@@ -95,12 +95,15 @@ impl Expr {
 
     /// The larger of two expressions.
     pub fn max(&self, other: &Expr) -> Self {
-        0.5 * (self + other + (self - other).abs())
+        // This is exactly `other` if that is larger, however much the values differ.
+        let excess = self - other;
+        other + 0.5 * (&excess + excess.abs())
     }
 
     /// The smaller of two expressions.
     pub fn min(&self, other: &Expr) -> Self {
-        0.5 * (self + other - (self - other).abs())
+        let excess = self - other;
+        other + 0.5 * (&excess - excess.abs())
     }
 
     pub fn sqrt(&self) -> Self {

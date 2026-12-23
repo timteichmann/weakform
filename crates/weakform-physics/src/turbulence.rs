@@ -5,6 +5,9 @@ use weakform_mesh::{BoundaryId, NearestFacet};
 use weakform_symbolic::{Expr, sum};
 
 use crate::flow::{flow_stress, material_rate};
+use crate::frequency::{
+    add_frequency_transport, frequency, limited_viscosity, wall_distance, wall_turbulence,
+};
 use crate::operators::{add_flux, gradient};
 
 // Constants of the model of Spalart and Allmaras.
@@ -16,53 +19,105 @@ const DESTRUCTION: f64 = PRODUCTION / (KARMAN * KARMAN) + (1.0 + GRADIENT) / DIF
 const VISCOUS: f64 = 7.1;
 const RECOVERY: f64 = 0.2;
 
-/// Turbulence that makes a fluid more viscous on average, after Spalart and Allmaras.
+/// How turbulence is described on average.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurbulenceModel {
+    /// One equation for the viscosity, after Spalart and Allmaras.
+    Viscosity,
+    /// The energy and its dissipation. Next to walls, a frequency replaces the latter.
+    Dissipation,
+    /// Like `Dissipation`, with a limit for the shear stress where a flow slows down,
+    /// after Menter.
+    ShearStress,
+}
+
+/// Turbulence that makes a fluid more viscous on average.
 ///
 /// Walls are treated as if they were a little outside of the mesh, by a fraction of
 /// the height of the cells there. The known profile next to walls bridges this gap,
 /// whether or not the mesh resolves the thin layer in which the viscosity matters.
 #[derive(Clone, Copy, Debug)]
 pub struct Turbulence {
-    /// A kinematic viscosity from which that of the turbulence follows.
-    pub viscosity: Field,
+    pub model: TurbulenceModel,
+    /// A kinematic viscosity from which that of the turbulence follows, or the energy of
+    /// the turbulence per mass, depending on the model.
+    pub strength: Field,
+    /// The logarithm of the frequency of the turbulence times the distance from walls, for
+    /// models with an energy.
+    pub frequency: Option<Field>,
     /// The distance from the nearest wall, which is given.
     pub distance: Field,
 }
 
 impl Turbulence {
-    pub fn add_fields(problem: &mut Problem) -> Self {
-        Turbulence {
-            viscosity: problem.add_field("turbulence", 1, Element::Linear),
-            distance: problem.add_field("wall_distance", 1, Element::Linear),
+    pub fn add_fields(problem: &mut Problem, model: TurbulenceModel) -> Self {
+        let mut add = |name: &str| problem.add_field(name, 1, Element::Linear);
+        let has_viscosity = model == TurbulenceModel::Viscosity;
+        let turbulence = Turbulence {
+            model,
+            strength: add(if has_viscosity {
+                "turbulence"
+            } else {
+                "turbulent_energy"
+            }),
+            frequency: (!has_viscosity).then(|| add("turbulent_frequency")),
+            distance: add("wall_distance"),
+        };
+        if let Some(frequency) = turbulence.frequency {
+            problem.set_largest_change(frequency, 1.5);
         }
+        turbulence
+    }
+
+    /// The unknowns, which are those for which the fluid carries turbulence along.
+    pub fn unknowns(&self) -> impl Iterator<Item = Field> + use<> {
+        std::iter::once(self.strength).chain(self.frequency)
+    }
+
+    fn limits_stress(&self) -> bool {
+        self.model == TurbulenceModel::ShearStress
     }
 
     /// Sets the distances from walls in the state that a solution starts from.
     ///
     /// Without walls, they are practically infinite.
     pub fn set_distances(&self, problem: &Problem, state: &mut State, walls: &[BoundaryId]) {
-        // Less makes the profile too steep for coarse cells. More only helps cells that
-        // are about 60 viscous lengths high.
-        const OFFSET: f64 = 0.3;
+        // Less makes the profile too steep for coarse cells. More hardly helps for the
+        // viscosity. The energy changes more suddenly, between 5 and 20 viscous lengths.
+        let offset = if self.frequency.is_some() { 1.0 } else { 0.3 };
         let nearest = NearestFacet::new(problem.mesh(), walls);
         problem.set_values(state, self.distance, 0, |_, position| match &nearest {
             Some(nearest) => {
                 let (distance, height) = nearest.find(position);
-                distance + OFFSET * height
+                distance + offset * height
             }
             None => 1e10,
         });
     }
 
-    /// The quantity in `viscosity` without the negative values of inaccurate solutions.
+    /// The quantity in `strength` without the negative values of inaccurate solutions.
     fn positive(&self) -> Expr {
-        self.viscosity.value(0).max(&Expr::constant(0.0))
+        self.strength.value(0).max(&Expr::constant(0.0))
     }
 
     /// The kinematic viscosity caused by turbulence.
-    pub fn eddy_viscosity(&self, viscosity: &Expr) -> Expr {
+    ///
+    /// `viscosity` is that of the fluid, also divided by the density.
+    pub fn eddy_viscosity(&self, problem: &Problem, velocity: Field, viscosity: &Expr) -> Expr {
+        if let Some(frequency) = self.frequency {
+            let distance = self.distance.value(0);
+            let energy = self.positive();
+            let fields = (&energy, frequency, &distance);
+            return limited_viscosity(problem, velocity, fields, viscosity, self.limits_stress());
+        }
         let ratio = self.positive() / viscosity;
         self.positive() * damping(&ratio)
+    }
+
+    /// The energy per mass and the frequency, for models with these.
+    pub fn energy_and_frequency(&self) -> Option<(Expr, Expr)> {
+        let frequency = frequency(self.frequency?, &self.distance.value(0));
+        Some((self.positive(), frequency))
     }
 
     /// Adds the generation, transport and decay of turbulence.
@@ -77,6 +132,17 @@ impl Turbulence {
         density: &Expr,
         viscosity: &Expr,
     ) {
+        if let Some(frequency) = self.frequency {
+            let fields = (self.strength, frequency, self.distance);
+            return add_frequency_transport(
+                problem,
+                region,
+                velocity,
+                fields,
+                (density, viscosity),
+                self.limits_stress(),
+            );
+        }
         let nu = self.positive();
         let distance = self.distance.value(0);
         let ratio = &nu / viscosity;
@@ -101,51 +167,98 @@ impl Turbulence {
         let g = &r + 0.3 * (r.pow(6.0) - &r);
         let decay = &g * (65.0 / (g.pow(6.0) + 64.0)).pow(1.0 / 6.0);
 
-        let slot = self.viscosity.value_slot(0);
+        let slot = self.strength.value_slot(0);
         let slopes: Vec<Expr> = (0..problem.dimension())
-            .map(|axis| self.viscosity.derivative(0, axis))
+            .map(|axis| self.strength.derivative(0, axis))
             .collect();
         let steepness = sum(slopes.iter().map(|slope| slope.pow(2.0)));
-        let generating = delayed(self.viscosity, 0).max(&Expr::constant(0.0));
+        let generating = delayed(self.strength, 0).max(&Expr::constant(0.0));
         let source = PRODUCTION * strain * generating
             - DESTRUCTION * decay * (&nu / &distance).pow(2.0)
             + GRADIENT / DIFFUSION * steepness;
         // Inaccurate solutions can have negative values. These generate turbulence as
         // well, or else a flow without any would be a solution.
-        let negative = self.viscosity.value(0) - &nu;
+        let negative = self.strength.value(0) - &nu;
         let recovery = DESTRUCTION * (&negative / &distance).pow(2.0)
             - RECOVERY * PRODUCTION * &vorticity * &negative;
         let source = source + recovery;
-        let transport = material_rate(problem, velocity, self.viscosity, 0);
+        let transport = material_rate(problem, velocity, self.strength, 0);
         problem.add_term(region, slot, density * (transport - source));
         let cube = (&negative / viscosity).pow(3.0);
         let spreading = nu + negative * (16.0 + &cube) / (16.0 - cube);
         let diffusivity = density * (viscosity + spreading) / DIFFUSION;
         let flux: Vec<Expr> = slopes.iter().map(|slope| &diffusivity * slope).collect();
-        add_flux(problem, region, self.viscosity, 0, &flux);
+        add_flux(problem, region, self.strength, 0, &flux);
     }
 
     /// Adds the change of the turbulence with time.
     pub fn add_storage(&self, problem: &mut Problem, region: Region, density: &Expr) {
-        let slot = self.viscosity.value_slot(0);
-        problem.add_term(region, slot, density * self.viscosity.rate(0));
+        for field in self.unknowns() {
+            problem.add_term(region, field.value_slot(0), density * field.rate(0));
+        }
     }
 
-    /// Lets fluid enter with the given value of `self.viscosity`.
+    /// Lets turbulent fluid enter.
+    ///
+    /// `ratio` is the viscosity by the turbulence compared to `viscosity`, that of the
+    /// fluid. `fluctuation` is the typical change of the velocity, which only matters
+    /// for models with an energy.
     pub fn add_inlet(
         &self,
         problem: &mut Problem,
         side: Region,
         velocity: Field,
-        density: &Expr,
-        value: &Expr,
+        (density, viscosity): (&Expr, &Expr),
+        ratio: &Expr,
+        fluctuation: &Expr,
     ) {
         const RESISTANCE: f64 = 10.0;
         let dimension = problem.dimension();
         let through = sum((0..dimension).map(|i| velocity.value(i) * Expr::normal(i)));
-        let exchange = RESISTANCE * density * (through.abs() + value / cell_size());
-        let difference = self.viscosity.value(0) - value;
-        problem.add_term(side, self.viscosity.value_slot(0), exchange * difference);
+        let spreading = ratio * viscosity;
+        let exchange = RESISTANCE * density * (through.abs() + &spreading / cell_size());
+        let mut prescribe = |field: Field, value: Expr| {
+            let difference = field.value(0) - value;
+            problem.add_term(side, field.value_slot(0), &exchange * difference);
+        };
+        match self.frequency {
+            None => prescribe(self.strength, spreading),
+            Some(frequency) => {
+                let energy = 1.5 * fluctuation.pow(2.0);
+                // Next to walls, where the velocity is low, the frequency is high.
+                let distance = self.distance.value(0);
+                let near_wall = 80.0 * viscosity / distance.pow(2.0);
+                let value = &energy / spreading + near_wall;
+                prescribe(frequency, (value * distance).ln());
+                prescribe(self.strength, energy);
+            }
+        }
+    }
+
+    /// Values of the unknowns that the solution can start from.
+    ///
+    /// `ratio` is the viscosity by the turbulence compared to that of the fluid for the
+    /// models without an energy. The others start with fully developed turbulence for a
+    /// typical `speed` of the flow, as it decays faster than it develops. The speed is
+    /// zero if it is not known.
+    pub fn initial_values(&self, viscosity: &Expr, ratio: f64, speed: f64) -> Vec<(Field, Expr)> {
+        const FRICTION: f64 = 0.04;
+        /// Distance in units of the viscous layer if the speed is not known.
+        const TYPICAL_DISTANCE: f64 = 300.0;
+        let Some(frequency) = self.frequency else {
+            return vec![(self.strength, ratio * viscosity)];
+        };
+        let distance = self.distance.value(0);
+        let friction_velocity = if speed > 0.0 {
+            Expr::constant(FRICTION * speed)
+        } else {
+            TYPICAL_DISTANCE * viscosity / &distance
+        };
+        // The energy vanishes in the viscous layer, where the frequency is highest.
+        let square = (&friction_velocity * &distance / viscosity).pow(2.0);
+        let energy = friction_velocity.pow(2.0) / 0.3 * &square / (&square + 100.0);
+        let value = friction_velocity / (0.3 * KARMAN) + 80.0 * viscosity / distance;
+        vec![(self.strength, energy), (frequency, value.ln())]
     }
 
     /// The flow at the edge of the mesh next to a wall.
@@ -159,8 +272,13 @@ impl Turbulence {
         // Far below any relevant velocity in this layer.
         let floor = 1e-3 * viscosity / &height;
         let speed = (sum(along.iter().map(|v| v.pow(2.0))) + floor.pow(2.0)).sqrt();
+        let reynolds = &speed * &height / viscosity;
+        let distance = match self.frequency {
+            None => wall_units(&reynolds),
+            Some(_) => wall_distance(&reynolds, self.limits_stress()),
+        };
         WallLayer {
-            distance: wall_units(&(&speed * &height / viscosity)),
+            distance,
             through,
             along,
             speed,
@@ -191,6 +309,24 @@ impl Turbulence {
         capacity * friction_velocity / difference
     }
 
+    /// The friction on a wall as a force per area, and the distance of the edge of the
+    /// mesh from the wall in units of the viscous layer.
+    ///
+    /// `viscosity` is kinematic.
+    pub fn wall_friction(
+        &self,
+        problem: &Problem,
+        velocity: Field,
+        density: &Expr,
+        viscosity: &Expr,
+    ) -> (Vec<Expr>, Expr) {
+        let layer = self.wall_layer(problem, velocity, viscosity);
+        let friction_velocity = &layer.distance * viscosity / self.distance.value(0);
+        let friction = density * friction_velocity.pow(2.0) / layer.speed;
+        let force = layer.along.iter().map(|along| &friction * along);
+        (force.collect(), layer.distance)
+    }
+
     /// Adds the friction at a wall, which must be one of those for the distances.
     ///
     /// `side` is the wall as seen from the fluid. `viscosity` is kinematic.
@@ -214,11 +350,12 @@ impl Turbulence {
             speed,
             distance,
         } = self.wall_layer(problem, velocity, viscosity);
+        let reynolds = &speed * &height / viscosity;
         let friction_velocity = distance * viscosity / &height;
         let friction = density * friction_velocity.pow(2.0) / &speed;
 
         // Nothing passes the wall. The pressure of the fluid is the exact force.
-        let total = density * (viscosity + self.eddy_viscosity(viscosity));
+        let total = density * (viscosity + self.eddy_viscosity(problem, velocity, viscosity));
         let stress = flow_stress(problem, velocity, pressure, &total);
         let traction = sum((0..dimension).flat_map(|i| {
             let row = &stress[i];
@@ -231,11 +368,26 @@ impl Turbulence {
         }
         problem.add_term(side, pressure.value_slot(0), through);
 
-        // The turbulence grows in proportion to the distance from the wall.
-        let expected = KARMAN * friction_velocity * &height;
-        let difference = self.viscosity.value(0) - &expected;
-        let exchange = RESISTANCE * density * (viscosity + expected) / cell_size();
-        problem.add_term(side, self.viscosity.value_slot(0), exchange * difference);
+        let mut prescribe = |field: Field, value: &Expr, spreading: &Expr| {
+            let exchange = RESISTANCE * density * (viscosity + spreading) / cell_size();
+            let difference = field.value(0) - value;
+            problem.add_term(side, field.value_slot(0), exchange * difference);
+        };
+        // The viscosity grows in proportion to the distance from the wall.
+        let expected = KARMAN * &friction_velocity * &height;
+        match self.frequency {
+            None => prescribe(self.strength, &expected, &expected),
+            Some(frequency) => {
+                let (energy, value) = wall_turbulence(&reynolds, self.limits_stress());
+                let unit = friction_velocity.pow(2.0);
+                prescribe(self.strength, &(energy * &unit), &expected);
+                prescribe(
+                    frequency,
+                    &(value + (unit * &height / viscosity).ln()),
+                    &expected,
+                );
+            }
+        }
     }
 }
 

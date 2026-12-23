@@ -32,7 +32,7 @@ Early development. Implemented so far:
   - Sound, also coupled to vibrating solids
   - Incompressible flow, also turning around an axis, carrying heat and moving solids
   - Regions that change their shape: valves, pumps, electrostatic switches
-  - Turbulence with wall functions
+  - Turbulence with three models, with wall functions or resolved down to the wall
   - Two fluids with surface tension: drops, bubbles and contact angles
   - Flow through porous materials and settling ground
   - Diffusion, transport and reactions of substances, also of ions
@@ -50,7 +50,8 @@ Early development. Implemented so far:
 - Import of DXF drawings, whose enclosed regions are found automatically
 - Sketches of planar geometry with several domains, and solids that are extruded in
   layers or turned from them
-- Triangular and tetrahedral meshing, graded towards small features, with curved
+- Triangular and tetrahedral meshing, graded towards small features, with thin layers at
+  walls and curved
   cells along round surfaces
 - Refinement of the mesh where the estimated error is large, also in time: the mesh
   follows fronts, shocks and moving sources

@@ -700,6 +700,18 @@ top = max: T";
         ("max: T", "at(1): T", 12, "2 coordinates"),
         ("max: T", "reaction(x_min): q", 12, "there are T"),
         ("[results]", "[result]", 11, "not known"),
+        (
+            "[material.a]",
+            "[mesh.layers]\nboundaries = x_mx\nfirst = 1\n[material.a]",
+            6,
+            "x_mx",
+        ),
+        (
+            "[material.a]",
+            "[mesh.layers]\nboundaries = x_min\n[material.a]",
+            5,
+            "thickness",
+        ),
     ] {
         assert!(valid.contains(old), "{old}");
         let text = valid.replacen(old, new, 1);
@@ -892,38 +904,55 @@ fn a_field_heats_only_the_domain_with_heat() {
 /// Compares the pressure loss with the friction law of Prandtl.
 #[test]
 fn turbulent_flow_through_a_pipe() {
-    let results = solve(
-        "
-        [geometry]
-        axisymmetric
-        rectangle = 0, 0, 0.5, 100
-        [mesh]
-        divisions = 6, 50
-        [material.fluid]
-        density = 1
-        viscosity = 1e-5
-        [flow]
-        turbulent
-        stabilized
-        [flow.y_min]
-        velocity = 0, 1
-        turbulence = 100
-        [flow.y_max]
-        pressure = 0
-        [flow.x_max]
-        wall
-        [results]
-        first = at(0.1, 70): p
-        second = at(0.1, 90): p",
-    );
-    let friction = (results[0].1 - results[1].1) / 20.0 * 2.0;
-    // The solution of 1/sqrt(f) = 2 log10(Re sqrt(f)) - 0.8 for Re = 1e5.
-    check(
-        &[("friction".to_owned(), friction)],
-        "friction",
-        0.017993,
-        0.08,
-    );
+    // With cells that leave out the viscous layer, and with thin ones that resolve it.
+    let layers = "[mesh.layers]\nboundaries = x_max\nfirst = 0.0004\ncount = 11\ngrowth = 1.45";
+    std::thread::scope(|scope| {
+        for (model, layers, tolerance) in [
+            ("", "", 0.08),
+            ("= spalart_allmaras", layers, 0.08),
+            ("= k_epsilon", "", 0.15),
+            ("= k_epsilon", layers, 0.08),
+            ("= sst", layers, 0.08),
+        ] {
+            scope.spawn(move || {
+                let results = solve(&format!(
+                    "
+                    [geometry]
+                    axisymmetric
+                    rectangle = 0, 0, 0.5, 100
+                    [mesh]
+                    divisions = 6, 50
+                    {layers}
+                    [material.fluid]
+                    density = 1
+                    viscosity = 1e-5
+                    [flow]
+                    turbulent {model}
+                    stabilized
+                    [flow.y_min]
+                    velocity = 0, 1
+                    turbulence = 100
+                    [flow.y_max]
+                    pressure = 0
+                    [flow.x_max]
+                    wall
+                    [results]
+                    first = at(0.1, 70): p
+                    second = at(0.1, 90): p
+                    friction = integral(x_max): friction_z"
+                ));
+                let friction = (results[0].1 - results[1].1) / 20.0 * 2.0;
+                println!("{model} {layers:.5} {friction}");
+                // The solution of 1/sqrt(f) = 2 log10(Re sqrt(f)) - 0.8 for Re = 1e5.
+                let friction = [("friction".to_owned(), friction)];
+                check(&friction, "friction", 0.017993, tolerance);
+                // The mean friction is a little higher because of the entrance.
+                let area = std::f64::consts::PI * 100.0;
+                let mean = [("mean".to_owned(), 8.0 * results[2].1 / area)];
+                check(&mean, "mean", 0.0185, 0.15);
+            });
+        }
+    });
 }
 
 #[test]

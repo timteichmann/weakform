@@ -272,6 +272,8 @@ impl Problem {
         const LARGEST_STEP_COUNT: usize = 300;
         /// Changes in a step below which the stationary solution should be close.
         const SMALL_CHANGE: f64 = 0.02;
+        /// Changes in a step compared to those allowed in an iteration.
+        const LARGEST_CHANGE: f64 = 2.0;
         let coarse = SolveOptions {
             tolerance: options.tolerance.max(1e-6),
             max_iterations: options.max_iterations.min(12),
@@ -308,7 +310,18 @@ impl Problem {
             report.newton_iterations += outcome.newton_iterations;
             report.linear_iterations += outcome.linear_iterations;
             let changes = next.values.iter().zip(&state.values).map(|(a, b)| a - b);
-            let changes = self.field_sizes(&changes.collect::<Vec<f64>>());
+            let changes: Vec<f64> = changes.collect();
+            let is_sudden = self.fields.iter().any(|field| {
+                let limit = LARGEST_CHANGE * field.largest_change;
+                changes[self.dof_range(field)]
+                    .iter()
+                    .any(|change| change.abs() > limit)
+            });
+            if is_sudden && step > 1e-30 {
+                step /= 8.0;
+                continue;
+            }
+            let changes = self.field_sizes(&changes);
             let sizes = self.field_sizes(&next.values);
             let is_close = step >= next_attempt
                 && dynamic

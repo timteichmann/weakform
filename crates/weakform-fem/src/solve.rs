@@ -446,7 +446,8 @@ impl Problem {
             }
             // Of a step that is mostly rounding errors, only the size matters.
             let is_reliable = outcome.relative_residual <= 1e-4;
-            last_step = relative_step(&step, position, is_reliable);
+            let is_limited = self.limit_changes(&mut step, &scale);
+            last_step = relative_step(&step, position, is_reliable && !is_limited);
             // Size of the step that the preconditioner alone would take.
             let approximate_step = |mut rhs: Vec<f64>| {
                 timed(Phase::Solution, || preconditioner.apply(&mut rhs));
@@ -461,7 +462,9 @@ impl Problem {
                 // comes closer to the solution, independent of any scaling.
                 let next = approximate_step(right_hand_side(&residual, 1.0 - damping));
                 let is_negligible = current <= 1e-8 * position;
-                if is_negligible || next <= (1.0 - damping / 4.0) * current {
+                // A limited step may come closer by less.
+                let progress = if is_limited { 0.0 } else { damping / 4.0 };
+                if is_negligible || next <= (1.0 - progress) * current {
                     break;
                 }
                 damping /= 2.0;
@@ -533,7 +536,7 @@ impl Problem {
                     residual: size,
                 }));
             }
-            let Some(step) = factors.step(&system.matrix, &residual) else {
+            let Some(mut step) = factors.step(&system.matrix, &residual) else {
                 return Ok(Reuse::Slow);
             };
             let current = norm(&step);
@@ -542,7 +545,8 @@ impl Problem {
                 *state = start;
                 return Ok(Reuse::Failed);
             }
-            let is_slow = last.is_some_and(|last| current > SLOW_CONVERGENCE * last);
+            let is_slow = last.is_some_and(|last| current > SLOW_CONVERGENCE * last)
+                || self.limit_changes(&mut step, &factors.scale);
             if is_worse || is_slow || iteration == LARGEST_REUSE {
                 return Ok(Reuse::Slow);
             }
@@ -553,6 +557,19 @@ impl Problem {
             residual = self.residual(system, state, &rates.factors, &factors.fixed);
         }
         unreachable!("the iteration only ends by returning")
+    }
+
+    /// Shortens a scaled step where fields must not change that much at once.
+    fn limit_changes(&self, step: &mut [f64], scale: &[f64]) -> bool {
+        let mut is_limited = false;
+        for field in self.fields.iter().filter(|f| f.largest_change.is_finite()) {
+            for i in self.dof_range(field) {
+                let limit = field.largest_change / scale[i];
+                is_limited |= step[i].abs() > limit;
+                step[i] = step[i].clamp(-limit, limit);
+            }
+        }
+        is_limited
     }
 
     /// Whether all unknowns belong to single cells.

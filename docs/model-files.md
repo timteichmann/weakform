@@ -225,6 +225,20 @@ The mesh of sketches, drawings, STEP and STL files is controlled by `[mesh]`:
 `coefficient_degree` in `[mesh]` raises the accuracy of integrals for
 coefficients that vary strongly within an element; the default is 1.
 
+`[mesh.layers]` adds thin layers of cells along walls, which resolve the steep changes in
+flows, or of currents and heat close to a surface. They work with all geometries, and the
+other cells make room for them:
+
+| Entry | Meaning |
+|---|---|
+| `boundaries = floor, wing` | Walls |
+| `domains = air` | Where the layers are, by default on all sides of the walls |
+| `first` or `thickness` | Height of the layer at the wall, or of all layers together |
+| `count` | Number of layers, 8 |
+| `growth` | Height of a layer compared to that before, 1.3 |
+
+Layers become thinner in narrow gaps and at sharp edges.
+
 `[refinement]` solves a model several times and divides those cells in between where the
 solution is least accurate, for example around sharp corners, thin layers and shocks:
 
@@ -659,18 +673,35 @@ A flow that carries heat or momentum quickly may cause oscillations on a coarse
 mesh, which `weakform run` warns of. The switch `stabilized` in `[flow]` and
 `[heat]` suppresses them and hardly affects smooth solutions.
 
-The switch `turbulent` in `[flow]` computes the mean flow at high Reynolds numbers
-with the model of Spalart and Allmaras, which suits flow along walls and with
-moderate separation. Friction follows from the known velocity profile next to a
+The switch `turbulent` in `[flow]` computes the mean flow at high Reynolds numbers.
+It can name a model:
+
+| Entry | Suits |
+|---|---|
+| `turbulent = spalart_allmaras` | Flow along walls and around slender bodies, with one more unknown; the default |
+| `turbulent = k_epsilon` | Flow far from walls, mixing; detaches too late from curved walls |
+| `turbulent = sst` | Flow that slows down and detaches from walls, after Menter |
+
+Friction follows from the known velocity profile next to a
 `wall`, so the mesh need not resolve the thin viscous layer. For that, the velocity
 at the wall is not zero but that at a small distance from it. Where all components
 of the velocity are prescribed, the fluid enters, and `turbulence` sets how much it
 is turbulent there: `3` (default) for calm air, 100 or more behind obstacles. The
 name `nu_t` stands for the kinematic viscosity that the turbulence adds, which also
-spreads heat. The temperature next to a wall also follows from a known profile, so `T`
+spreads heat. For `k_epsilon` and `sst`, `intensity` is the size of the fluctuations
+where the fluid enters compared to its velocity, 0.02 by default, and there are the names
+`k_t` for their energy per mass and `omega_t` for their frequency. The temperature next to a wall also follows from a known profile, so `T`
 in the fluid differs from the temperature of the wall, which is the one that is
 prescribed or that of a domain with `[heat]` behind the wall.
 `turbulent` cannot be combined with solids in the flow so far.
+
+The most accurate results need `[mesh.layers]` at the walls, with a `first` height for
+which `average(wall): y_plus` is about 1 or less. `y_plus` on walls is the distance of the
+edge of the mesh from the wall in units of the viscous layer. Values up to a few hundred
+work as well, but the layers next to the wall should be much thinner than the flow.
+
+On all walls, also of laminar flows, `friction_x` and so on are the force per area by
+friction. The pressure adds `p*nx`, so that `integral(wing): friction_x + p*nx` is a drag.
 
 A stationary flow that is not found directly is approached step by step in time.
 

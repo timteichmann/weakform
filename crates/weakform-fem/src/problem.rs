@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use weakform_mesh::{BoundaryId, DomainId, Mesh, Point};
+use weakform_mesh::{BoundaryId, DomainId, Mesh, Point, facet_vertices};
 use weakform_symbolic::{Expr, FieldId, Graph, Part, Program, Slot, Symbol};
 
 use crate::Error;
@@ -150,6 +150,8 @@ pub(crate) struct FieldData {
     pub is_sudden: bool,
     /// Smaller values count as almost zero.
     pub typical_size: f64,
+    /// Limits changes in an iteration of the solver.
+    pub largest_change: f64,
     /// Boundaries across which the field may jump.
     pub gaps: Vec<BoundaryId>,
     /// Nodes in addition to those of the mesh, one on each further side of a gap,
@@ -291,6 +293,7 @@ impl Problem {
             domains: None,
             is_sudden: false,
             typical_size: 0.0,
+            largest_change: f64::INFINITY,
             gaps: Vec::new(),
             copies: Vec::new(),
             moved: HashMap::new(),
@@ -443,6 +446,22 @@ impl Problem {
         let nodes: Vec<usize> = nodes.flatten().collect();
         let pairs = nodes.windows(2).map(|pair| [pair[0], pair[1]]).collect();
         self.unite_nodes(field, pairs);
+    }
+
+    /// The largest value at the vertices of a boundary, at the time 0.
+    ///
+    /// Returns `None` if the expression depends on more than position and time.
+    pub fn largest_on(&self, boundary: BoundaryId, expr: &Expr) -> Option<f64> {
+        let function = PointFunction::new(expr).ok()?;
+        let mesh = self.mesh();
+        let facets = mesh.boundary_facets().iter();
+        let facets = facets.filter(|facet| facet.boundary == boundary);
+        let values = facets.flat_map(|facet| {
+            let vertices = mesh.cell_vertices(facet.cell);
+            let corners = facet_vertices(mesh.dimension(), facet.facet).iter();
+            corners.map(|&corner| function.evaluate(mesh.vertices()[vertices[corner]], 0.0))
+        });
+        values.reduce(f64::max)
     }
 
     /// Continues a field periodically: it has the same values on two boundaries that
@@ -698,6 +717,13 @@ impl Problem {
     /// Without it, a field that only begins to develop needs a high accuracy.
     pub fn set_typical_size(&mut self, field: Field, size: f64) {
         self.fields[field.id.0].typical_size = size;
+    }
+
+    /// Limits how much a field changes at once while the solution is searched.
+    ///
+    /// Large changes of logarithms may lead to solutions that only exist on the mesh.
+    pub fn set_largest_change(&mut self, field: Field, change: f64) {
+        self.fields[field.id.0].largest_change = change;
     }
 
     /// The value of a degree of freedom that belongs to the typical size of a field.

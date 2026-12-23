@@ -1,0 +1,73 @@
+# Turbulent flow around a thin wing, which is resolved down to the wall by layers of flat
+# cells. Lengths are compared to that of the wing and velocities to that of the wind.
+
+[parameters]
+reynolds = 1000000
+angle = 3*pi/180         # between wing and wind
+
+[geometry]
+[sketch]
+nose = point 0, 0
+tail = point 1, 0
+above = point 0.5, 2.5
+below = point 0.5, -1.5
+a = point -4, -4
+b = point 7, -4
+c = point 7, 4
+d = point -4, 4
+top = arc below, tail, nose
+bottom = arc above, nose, tail
+floor = line a, b
+outlet = line b, c
+roof = line c, d
+inlet = line d, a
+air = domain floor, outlet, roof, inlet; top, bottom
+
+[mesh]
+size = 0.8
+growth = 0.25
+
+[mesh.curves]
+top = 0.03
+bottom = 0.03
+
+[mesh.layers]
+boundaries = top, bottom
+first = 0.00004
+growth = 1.4
+count = 16
+
+[material.air]
+density = 1
+viscosity = 1/reynolds
+
+[flow]
+turbulent = sst
+stabilized
+
+[flow.wing]
+boundaries = top, bottom
+wall
+
+[flow.wind]
+boundaries = inlet, floor, roof
+velocity = cos(angle), sin(angle)
+intensity = 0.002
+
+[flow.outlet]
+pressure = 0
+
+[results]
+# Compared to the pressure of the wind on the area of the wing
+friction = integral(top, bottom): 2*(friction_x*cos(angle) + friction_y*sin(angle))
+drag = integral(top, bottom): 2*((friction_x + p*nx)*cos(angle) + (friction_y + p*ny)*sin(angle))
+lift = integral(top, bottom): 2*((friction_y + p*ny)*cos(angle) - (friction_x + p*nx)*sin(angle))
+resolution = average(top, bottom): y_plus
+
+[output]
+file = wing.vtu
+
+[plot.wing]
+title = Speed compared to the wind
+color = speed
+size = 1400, 1000
