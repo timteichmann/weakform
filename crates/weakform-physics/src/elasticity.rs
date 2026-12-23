@@ -144,7 +144,18 @@ pub fn add_damping(
     let rates = std::array::from_fn(|i| {
         std::array::from_fn(|j| time * rate_of(&stress[i][j], displacement, dimension))
     });
-    add_tensor_flux(problem, region, displacement, &rates);
+    add_viscous_stress(problem, region, displacement, &rates, drag);
+}
+
+/// Adds a viscous stress, and a force per volume proportional to the velocity.
+pub fn add_viscous_stress(
+    problem: &mut Problem,
+    region: Region,
+    displacement: Field,
+    rates: &Tensor,
+    drag: &Expr,
+) {
+    add_tensor_flux(problem, region, displacement, rates);
     for i in 0..displacement.components() {
         problem.add_term(
             region,

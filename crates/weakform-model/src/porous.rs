@@ -74,7 +74,10 @@ pub(crate) fn add_porous(
         if let Some(storage) = setup.optional_property(domain, "storage")? {
             add_storage(&mut setup.problem, region, pressure, &storage);
         }
-        if let Some(solid) = solid.filter(|solid| solid.domains.contains(&domain)) {
+        // The equations of the solid take care of this for large deformations.
+        if let Some(solid) = solid.filter(|solid| solid.domains.contains(&domain))
+            && solid.section.get("large_deformation").is_none()
+        {
             let coefficient = biot_coefficient(setup, domain)?;
             add_consolidation(
                 &mut setup.problem,

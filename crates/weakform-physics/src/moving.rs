@@ -247,6 +247,55 @@ impl MovingDomains {
     }
 }
 
+impl MovingDomains {
+    /// A quantity on a boundary in the current shape, for an expression that was written as
+    /// if nothing moved.
+    pub fn current_on(&self, problem: &Problem, region: Region, expr: &Expr) -> Expr {
+        self.shared(problem, region, |moving| match moving {
+            Some(moving) => moving.current_in(problem, region, expr),
+            None => expr.clone(),
+        })
+    }
+
+    /// The flux in a layer on a boundary along the initial axes, times its initial
+    /// thickness.
+    ///
+    /// `flux` was written as if nothing moved, also times that thickness. The layer
+    /// becomes thinner when it is stretched, because it keeps its volume.
+    pub fn layer_flux(&self, problem: &Problem, region: Region, flux: &[Expr]) -> Vec<Expr> {
+        let flux_along = |axis: usize, moving: Option<&MovingDomain>| {
+            let Some(moving) = moving else {
+                return flux[axis].clone();
+            };
+            let Deformation {
+                volume, cofactor, ..
+            } = &moving.mesh.deformation;
+            let parts = flux.iter().zip(cofactor);
+            let parts = parts
+                .map(|(flux, cofactor)| moving.current_in(problem, region, flux) * &cofactor[axis]);
+            sum(parts) / volume
+        };
+        let axes = 0..flux.len();
+        axes.map(|axis| self.shared(problem, region, |moving| flux_along(axis, moving)))
+            .collect()
+    }
+
+    /// What holds in each of the domains from which the fields in a region are taken.
+    fn shared(
+        &self,
+        problem: &Problem,
+        region: Region,
+        part: impl Fn(Option<&MovingDomain>) -> Expr,
+    ) -> Expr {
+        match domains_of(problem, region).as_slice() {
+            &[domain] => part(self.find(domain)),
+            domains => sum(domains
+                .iter()
+                .map(|&domain| Expr::symbol(Symbol::Domain(domain.0)) * part(self.find(domain)))),
+        }
+    }
+}
+
 /// The domains from which the fields in a region are taken, or none for facets
 /// inside of domains.
 fn domains_of(problem: &Problem, region: Region) -> Vec<DomainId> {

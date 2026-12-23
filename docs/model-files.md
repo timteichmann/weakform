@@ -448,7 +448,7 @@ lost in a radian, is for studies with a `frequency`. `mass_damping` (in 1/s) and
 `stiffness_damping` (in s) also work in time: they resist with a force of
 `mass_damping*density` per velocity and with a stress of `stiffness_damping` times the rate
 of the elastic one. Natural frequencies are those without damping. It is not available
-together with `large_deformation` and the inelastic materials below.
+together with the inelastic materials below.
 
 Two solids that share a boundary are joined there unless it has a `contact`. Then
 they may separate and slide on each other by distances that are small compared to
@@ -491,8 +491,8 @@ relaxation_times = 1, 20
 Relaxation is possible in studies in time and with a `frequency`, creep only in time.
 A smaller `tolerance` in `[study]` helps to follow stresses that become small.
 
-Materials that depend on the direction cannot be used with `large_deformation`,
-`plasticity`, `creep`, `relaxation` or `[porous]` so far.
+Materials that depend on the direction cannot be used with `plasticity`, `creep` and
+`relaxation` so far.
 
 ### Plates and beams
 
@@ -551,7 +551,8 @@ It has the same properties as a material. Along the boundary it
   stress on its boundaries. It takes part in `inertia`.
 
 Fields do not change across the thickness of a film. For films that resist heat or
-currents, use `contact_conductance`. Films cannot follow large deformations so far.
+currents, use `contact_conductance`. With `large_deformation` or a mesh that moves,
+`thickness` is the initial one, and a film that is stretched becomes thinner.
 
 ### Electric fields
 

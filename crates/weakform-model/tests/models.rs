@@ -1147,6 +1147,233 @@ fn loaded_soil_settles_while_water_leaves() {
 }
 
 #[test]
+fn wet_ground_settles_far() {
+    // The surface sinks by a good part of the height, and all water that was there leaves.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 160
+        [material.clay]
+        youngs_modulus = 1e7
+        poisson_ratio = 0.25
+        permeability = 1e-12
+        viscosity = 1e-3
+        [solid]
+        large_deformation
+        [solid.x_min]
+        fixed
+        [solid.x_max]
+        force = -4e6
+        [porous]
+        [porous.x_max]
+        pressure = 0
+        [global.lost]
+        [global.lost.surface]
+        boundaries = x_max
+        integral = wx*nx
+        [study]
+        end = 1000
+        tolerance = 1e-4
+        first_step = 1e-3
+        [results]
+        settlement = at(1): ux
+        lost = average: lost
+        pressure = max: pp
+        ",
+    );
+    let settlement = -find(&results, "settlement");
+    assert!(settlement > 0.2 && find(&results, "pressure") < 1.0);
+    check(&results, "lost", settlement, 1e-3);
+    // Without water, the solid carries the load alone.
+    let (shear, lame) = (1e7 / 2.5, 1e7 * 0.25 / (1.25 * 0.5));
+    let stretch = 1.0 - settlement;
+    let force = shear * (stretch - 1.0 / stretch) + lame * stretch.ln() / stretch;
+    assert!((force / -4e6 - 1.0).abs() < 1e-4, "{force}");
+}
+
+#[test]
+fn water_presses_layered_ground_apart() {
+    // The strain of each axis follows from the pressure alone.
+    for (switch, tolerance) in [("", 1e-9), ("large_deformation", 1e-3)] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            box = 0, 0, 0, 1, 1, 1
+            [mesh]
+            divisions = 2, 2, 2
+            [material.shale]
+            youngs_modulus = 2e10, 1e10, 5e9
+            poisson_ratio = 0.2, 0.1, 0.3
+            shear_modulus = 4e9, 3e9, 2e9
+            permeability = 1e-15
+            viscosity = 1e-3
+            [solid]
+            {switch}
+            [solid.x_min]
+            displacement = 0, free, free
+            [solid.y_min]
+            displacement = free, 0, free
+            [solid.z_min]
+            displacement = free, free, 0
+            [porous]
+            [porous.all]
+            boundaries = x_min, x_max, y_min, y_max, z_min, z_max
+            pressure = 1e6
+            [results]
+            x = average(x_max): ux
+            y = average(y_max): uy
+            z = average(z_max): uz
+            "
+        ));
+        let (x, y, z) = (2e10, 1e10, 5e9);
+        check(&results, "x", 1e6 * (1.0 - 0.2 - 0.1) / x, tolerance);
+        check(
+            &results,
+            "y",
+            1e6 * (1.0 / y - 0.2 / x - 0.3 / y),
+            tolerance,
+        );
+        check(
+            &results,
+            "z",
+            1e6 * (1.0 / z - 0.1 / x - 0.3 / y),
+            tolerance,
+        );
+    }
+}
+
+#[test]
+fn wet_ground_freezes() {
+    // Heat first warms the ground and then melts the ice in its pores.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 0.1
+        [mesh]
+        divisions = 10
+        [material.ground]
+        conductivity = 2
+        density = 2000
+        heat_capacity = 1000
+        latent_heat = 5e4
+        melting_range = 272, 273
+        permeability = 1e-12
+        viscosity = 1e-3
+        fluid_density = 1000
+        fluid_heat_capacity = 4200
+        [porous]
+        [porous.ends]
+        boundaries = x_min, x_max
+        pressure = 0
+        [heat]
+        initial = 270
+        source = 1e6
+        [study]
+        end = 60
+        tolerance = 1e-4
+        [results]
+        melted = average: melted
+        temperature = average: T
+        ",
+    );
+    // 60 MJ/m^3, of which warming to the middle of the range takes 5 MJ/m^3.
+    let melted = (60.0 - 2.0 * (find(&results, "temperature") - 270.0)) / 100.0;
+    check(&results, "melted", melted, 1e-3);
+    assert!((0.5..0.6).contains(&melted));
+}
+
+#[test]
+fn directional_solids_turn_and_stretch() {
+    // Fibers along a strip that is pulled to 1.3 times its length.
+    let results = solve(
+        "
+        [geometry]
+        box = 0, 0, 0, 1, 0.1, 0.1
+        [mesh]
+        divisions = 2, 1, 1
+        [material.fibers]
+        youngs_modulus = 1e9, 1e7, 1e7
+        poisson_ratio = 0, 0, 0
+        shear_modulus = 5e6, 5e6, 5e6
+        [solid]
+        large_deformation
+        [solid.x_min]
+        displacement = 0, 0, 0
+        [solid.x_max]
+        displacement = 0.3, free, free
+        [results]
+        force = reaction(x_max): ux
+        ",
+    );
+    let stretch = 1.3_f64;
+    let force = 1e9 * (stretch.powi(2) - 1.0) / 2.0 * stretch * 0.01;
+    check(&results, "force", force, 1e-6);
+
+    // A block turns by 60 degrees around its edge without any stress.
+    let results = solve(
+        "
+        [parameters]
+        a = pi/3
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 2, 2
+        [material.wood]
+        youngs_modulus = 1e10, 5e8, 1e9
+        poisson_ratio = 0.3, 0.4, 0.3
+        shear_modulus = 7e8, 7e8, 1e8
+        [solid]
+        large_deformation
+        initial = x*(cos(a) - 1) - y*sin(a), x*sin(a) + y*(cos(a) - 1)
+        [solid.x_min]
+        displacement = -y*sin(a), y*(cos(a) - 1)
+        [results]
+        stress = max: von_mises
+        corner = at(1, 0): uy
+        ",
+    );
+    assert!(find(&results, "stress") < 1.0);
+    check(&results, "corner", (PI / 3.0).sin(), 1e-9);
+}
+
+#[test]
+fn damping_is_possible_for_large_deformations() {
+    // For small movements, both kinds of deformation lose the same energy.
+    let results = |switch: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            interval = 0, 1
+            [mesh]
+            divisions = 10
+            [material.a]
+            youngs_modulus = 1e6
+            poisson_ratio = 0.3
+            density = 1000
+            stiffness_damping = 2e-3
+            [solid]
+            {switch}
+            inertia
+            initial = 1e-4*x
+            [solid.x_min]
+            fixed
+            [study]
+            end = 0.1
+            tolerance = 1e-5
+            [results]
+            end = at(1): ux
+            "
+        ))
+    };
+    let expected = results("");
+    let large = results("large_deformation");
+    check(&large, "end", find(&expected, "end"), 1e-2);
+    assert!(find(&expected, "end").abs() < 0.9e-4);
+}
+
+#[test]
 fn water_carries_heat_and_salt_through_sand() {
     let results = solve(
         "
@@ -4945,6 +5172,111 @@ fn thin_films_conduct_heat_and_currents() {
          t = average: T",
     );
     check(&results, "t", 1e5 / (1e3 + 4e2), 2e-3);
+}
+
+#[test]
+fn thin_films_stretch_far() {
+    // A balloon on a very soft lining grows by a fifth.
+    let stretch = 1.2_f64;
+    let pressure = 2.0 * 1e-3 * 1e6 / 0.7 * (stretch.powi(2) - 1.0) / 2.0 / (stretch * 0.1);
+    let results = solve(&format!(
+        "[geometry]
+         axisymmetric
+         [sketch]
+         o = point 0, 0
+         a = point 0.09, 0
+         b = point 0.1, 0
+         c = point 0, 0.1
+         d = point 0, 0.09
+         lower = line a, b
+         outer = arc o, b, c
+         left = line c, d
+         inner = arc o, a, d
+         ring = domain lower, outer, left, inner
+         [mesh]
+         size = 0.005
+         [material.a]
+         youngs_modulus = 1
+         poisson_ratio = 0
+         [film.f]
+         boundaries = outer
+         thickness = 1e-3
+         youngs_modulus = 1e6
+         poisson_ratio = 0.3
+         [solid]
+         large_deformation
+         [solid.lower]
+         displacement = free, 0
+         [solid.outer]
+         pressure = {}
+         [results]
+         u = average(outer): ur*nr + uz*nz
+         s = average(outer): f_von_mises",
+        -pressure
+    ));
+    check(&results, "u", 0.02, 1e-3);
+    // The film is thinner now.
+    let stress = pressure * stretch * 0.1 / 2.0 / (1e-3 / stretch.powi(2));
+    check(&results, "s", stress, 1e-3);
+
+    // A trace on a strip that is pulled becomes longer and thinner.
+    for (switch, movement) in [
+        (
+            "large_deformation",
+            "[solid]
+             large_deformation
+             [solid.x_min]
+             displacement = 0, 0
+             [solid.x_max]
+             displacement = 0.05, 0
+             [solid.sides]
+             boundaries = y_min, y_max
+             displacement = free, 0",
+        ),
+        (
+            "moving_mesh",
+            "[moving_mesh]
+             [moving_mesh.edge]
+             boundaries = x_min, x_max, y_min, y_max
+             displacement = x/2, 0",
+        ),
+    ] {
+        let results = solve(&format!(
+            "[geometry]
+             rectangle = 0, 0, 0.1, 0.002
+             [mesh]
+             divisions = 10, 2
+             [material.strip]
+             youngs_modulus = 1e6
+             poisson_ratio = 0
+             conductivity = 0.3
+             electrical_conductivity = 1e-3
+             [film.trace]
+             boundaries = y_max
+             thickness = 35e-6
+             conductivity = 400
+             electrical_conductivity = 5.8e7
+             {movement}
+             [electric]
+             kind = currents
+             [electric.x_min]
+             potential = 0.01
+             [electric.x_max]
+             potential = 0
+             [heat]
+             [heat.ends]
+             boundaries = x_min, x_max
+             temperature = 0
+             [results]
+             i = reaction(x_min): V
+             p = reaction(x_min): T"
+        ));
+        println!("{switch}");
+        let film = 5.8e7 * 35e-6 / 1.5_f64.powi(2);
+        let current = (film + 1e-3 * 0.002 / 1.5) * 0.01 / 0.1;
+        check(&results, "i", current, 1e-6);
+        check(&results, "p", -current * 0.01 / 2.0, 1e-6);
+    }
 }
 
 #[test]

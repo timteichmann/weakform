@@ -1029,10 +1029,6 @@ fn add_melting(
             return Err(ModelError::new(heat.section.line, message));
         }
         let stream = fluids.stream(domain);
-        if stream.is_some_and(|stream| stream.is_seeping) {
-            let message = "a \"latent_heat\" cannot be combined with [porous] so far";
-            return Err(ModelError::new(heat.section.line, message));
-        }
         let heat_per_volume =
             setup.property(domain, "density")? * setup.property(domain, "latent_heat")?;
         let melting = Melting {
@@ -1041,6 +1037,8 @@ fn add_melting(
             heat: heat_per_volume,
         };
         initial.push((fraction, 0, melting.fraction_at(&start)));
+        // In a porous material, what melts stays in its place, like ice in the ground.
+        let stream = stream.filter(|stream| !stream.is_seeping);
         let velocity = stream.map(|stream| stream.velocity.as_slice());
         let region = Region::Domain(domain);
         melting.add(&mut setup.problem, region, heat.field, velocity);
@@ -1305,7 +1303,8 @@ pub(crate) struct Body {
     /// Electric displacement that stresses cause.
     charges: Vec<(DomainId, [Expr; 3])>,
     pub materials: Vec<Stiff>,
-    deformation: Option<Deformation>,
+    /// Only for large deformations.
+    pub deformation: Option<Deformation>,
 }
 
 fn add_solid(
@@ -1379,22 +1378,24 @@ fn add_solid(
     for &domain in &solid.domains {
         let region = Region::Domain(domain);
         if is_directional(setup, domain)? {
-            let is_elastic = deformation.is_none()
-                && inelastic
-                    .as_ref()
-                    .is_none_or(|inelastic| !inelastic.contains(domain))
-                && porous.is_none_or(|porous| !porous.domains.contains(&domain));
-            if !is_elastic {
+            if inelastic.as_ref().is_some_and(|i| i.contains(domain)) {
                 let message = "materials that depend on the direction cannot be combined with \
-                               large deformation, plasticity, creep, relaxation or [porous] so far";
+                               plasticity, creep and relaxation so far";
                 return Err(ModelError::new(solid.section.line, message));
             }
-            let directional = add_directional(setup, solid, domain, heat, electric, out_of_plane)?;
-            let stress = directional.stress;
+            let place = (domain, out_of_plane, deformation.as_ref());
+            let directional = add_directional(setup, solid, place, (heat, porous), electric)?;
+            let mut stress = directional.stress;
+            damp(setup, solid, domain, &stress, deformation.as_ref(), study)?;
+            if let Some(deformation) = &deformation {
+                add_pore_pressure(setup, solid, porous, domain, deformation, &mut stress)?;
+            }
             add_elasticity(&mut setup.problem, region, displacement, &stress);
-            damp(setup, solid, domain, &stress, study)?;
             charges.extend(directional.charge.map(|charge| (domain, charge)));
             materials.push((domain, stress.clone(), directional.stiffness));
+            if let Some(deformation) = &deformation {
+                stress = deformation.true_stress(&stress);
+            }
             if let Some(motion) = motion {
                 let density = setup.property(domain, "density")?;
                 motion.add_inertia(&mut setup.problem, region, displacement, &density);
@@ -1423,10 +1424,9 @@ fn add_solid(
                 .formula(&setup.given)?;
             free_strain = thermal_strain(&expansion, &heat.field.value(0), &reference);
         }
-        if let Some(porous) = porous.filter(|porous| porous.domains.contains(&domain)) {
-            if let Some(entry) = solid.section.get("large_deformation") {
-                return Err(entry.error("cannot be combined with [porous] so far"));
-            }
+        if deformation.is_none()
+            && let Some(porous) = porous.filter(|porous| porous.domains.contains(&domain))
+        {
             // The fluid pushes from inside like a strain that the solid would like
             // to have. Stresses are those of both together.
             let bulk = &youngs_modulus / (3.0 * (1.0 - 2.0 * &poisson_ratio));
@@ -1450,12 +1450,14 @@ fn add_solid(
                 None => material.stress(&setup.problem, displacement),
             }
         };
+        let is_damped = damp(setup, solid, domain, &stress, deformation.as_ref(), study)?;
+        if let Some(deformation) = &deformation {
+            add_pore_pressure(setup, solid, porous, domain, deformation, &mut stress)?;
+        }
         add_elasticity(&mut setup.problem, region, displacement, &stress);
-        let is_damped = damp(setup, solid, domain, &stress, study)?;
         let is_inelastic = inelastic.as_ref().is_some_and(|i| i.contains(domain));
-        if is_damped && (deformation.is_some() || is_inelastic) {
-            let message = "damping cannot be combined with large deformation, plasticity, creep \
-                           and relaxation so far";
+        if is_damped && is_inelastic {
+            let message = "damping cannot be combined with plasticity, creep and relaxation so far";
             return Err(ModelError::new(solid.section.line, message));
         }
         materials.push((domain, stress.clone(), stiffness));
@@ -1577,12 +1579,41 @@ impl Rubber {
     }
 }
 
+/// Lets the fluid in the pores of a solid push against it and take up its place, for
+/// deformations of any size. Stresses are those of both together.
+fn add_pore_pressure(
+    setup: &mut Setup<'_>,
+    solid: &Active<'_>,
+    porous: Option<&Active<'_>>,
+    domain: DomainId,
+    deformation: &Deformation,
+    stress: &mut Tensor,
+) -> Result<(), ModelError> {
+    let Some(porous) = porous.filter(|porous| porous.domains.contains(&domain)) else {
+        return Ok(());
+    };
+    let coefficient = biot_coefficient(setup, domain)?;
+    let pressure = deformation.pressure_stress(&(&coefficient * porous.field.value(0)));
+    for (stress, pressure) in stress.iter_mut().flatten().zip(pressure.iter().flatten()) {
+        *stress = &*stress + pressure;
+    }
+    // Without a study in time, the solid does not move.
+    let expansion = deformation.volume_rate(&setup.problem, solid.field);
+    let slot = porous.field.value_slot(0);
+    let region = Region::Domain(domain);
+    setup
+        .problem
+        .add_term(region, slot, coefficient * expansion);
+    Ok(())
+}
+
 /// Adds the damping that belongs to a material, if there is any.
 fn damp(
     setup: &mut Setup<'_>,
     solid: &Active<'_>,
     domain: DomainId,
     stress: &Tensor,
+    deformation: Option<&Deformation>,
     study: StudyKind,
 ) -> Result<bool, ModelError> {
     let loss = setup.optional_property(domain, "loss_factor")?;
@@ -1609,15 +1640,14 @@ fn damp(
         None => zero(),
     };
     let time = time.unwrap_or_else(zero) + loss.unwrap_or_else(zero);
-    let region = Region::Domain(domain);
-    add_damping(
-        &mut setup.problem,
-        region,
-        solid.field,
-        stress,
-        &time,
-        &drag,
-    );
+    let (problem, region) = (&mut setup.problem, Region::Domain(domain));
+    match deformation {
+        Some(deformation) => {
+            let rates = deformation.viscous_stress(problem, solid.field, stress, &time);
+            add_viscous_stress(problem, region, solid.field, &rates, &drag);
+        }
+        None => add_damping(problem, region, solid.field, stress, &time, &drag),
+    }
     Ok(true)
 }
 
@@ -1714,10 +1744,9 @@ fn is_directional(setup: &Setup<'_>, domain: DomainId) -> Result<bool, ModelErro
 fn add_directional(
     setup: &Setup<'_>,
     solid: &Active<'_>,
-    domain: DomainId,
-    heat: Option<&Active<'_>>,
+    (domain, out_of_plane, deformation): (DomainId, OutOfPlane, Option<&Deformation>),
+    (heat, porous): (Option<&Active<'_>>, Option<&Active<'_>>),
     electric: Option<&Electric<'_>>,
-    out_of_plane: OutOfPlane,
 ) -> Result<Directional, ModelError> {
     let triple = |name: &str| -> Result<[Expr; 3], ModelError> {
         let values = setup.list_property(domain, name, 3)?;
@@ -1756,6 +1785,11 @@ fn add_directional(
             let message = "a piezoelectric material needs \"kind = static\"";
             return Err(ModelError::new(electric.potential.section.line, message));
         }
+        if deformation.is_some() {
+            let message = "a piezoelectric material cannot be combined with large deformation \
+                           so far";
+            return Err(ModelError::new(solid.section.line, message));
+        }
         let direction = setup.direction(domain, "polarization")?;
         let length = magnitude(&direction);
         let material = Piezoelectric {
@@ -1773,7 +1807,7 @@ fn add_directional(
         piezoelectric = Some(material);
     }
     let stiffness = sum(youngs_moduli.iter().cloned()) / 3.0;
-    let material = Orthotropic {
+    let mut material = Orthotropic {
         youngs_moduli,
         poisson_ratios,
         shear_moduli,
@@ -1781,7 +1815,24 @@ fn add_directional(
         angle,
         out_of_plane,
     };
-    let stress = material.stress(&setup.problem, solid.field);
+    let stress = match deformation {
+        Some(deformation) => {
+            let stress = material.stress_for(&setup.problem, &deformation.strain());
+            deformation.nominal_stress(&stress)
+        }
+        None => {
+            if let Some(porous) = porous.filter(|porous| porous.domains.contains(&domain)) {
+                // The fluid pushes from inside like a strain that the solid would like to have.
+                let pressure = biot_coefficient(setup, domain)? * porous.field.value(0);
+                let swelling = material.swelling(&pressure);
+                let free = material.free_strain.iter_mut().flatten();
+                for (free, swelling) in free.zip(swelling.iter().flatten()) {
+                    *free = &*free + swelling;
+                }
+            }
+            material.stress(&setup.problem, solid.field)
+        }
+    };
     let charge = piezoelectric.map(|material| material.displacement(&stress));
     Ok(Directional {
         stress,

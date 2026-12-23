@@ -41,7 +41,7 @@ pub use compressible::{
 pub use contact::{Contact, add_contact_heating, add_exchange, add_layer_exchange, add_support};
 pub use elasticity::{
     Elasticity, OutOfPlane, add_damping, add_elasticity, add_force, add_inertia, add_mass,
-    add_springs, thermal_strain, von_mises,
+    add_springs, add_viscous_stress, thermal_strain, von_mises,
 };
 pub use electric::{
     VACUUM_PERMITTIVITY, add_charge, add_displacement_current, add_electric_currents,

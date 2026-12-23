@@ -42,10 +42,6 @@ pub(crate) fn add_films(
                 )));
             }
         }
-        if !setup.shapes.is_empty() {
-            let message = "films cannot be combined with large deformation or [moving_mesh] so far";
-            return Err(ModelError::new(section.line, message));
-        }
         add_film(setup, fields, section, has_rates)?;
     }
     Ok(())
@@ -99,11 +95,12 @@ fn add_film(
             is_used = true;
             let conductance = property("electrical_conductivity")? * &thickness;
             for region in regions {
-                add_film_conduction(&mut setup.problem, region, electric.field, &conductance);
+                let (problem, shapes) = (&mut setup.problem, &setup.shapes);
+                add_film_conduction(problem, region, shapes, electric.field, &conductance);
             }
             let field = tangential(&electric_field(&setup.problem, electric.field));
             let square = sum(field.iter().map(|e| e * e));
-            heating = Some((conductance * square, &electric.domains));
+            heating = Some((conductance, square, &electric.domains));
         }
     }
     if let Some(heat) = fields.heat {
@@ -114,7 +111,7 @@ fn add_film(
             is_used = true;
             let conductance = property("conductivity")? * &thickness;
             let problem = &mut setup.problem;
-            add_film_conduction(problem, region, heat.field, &conductance);
+            add_film_conduction(problem, region, &setup.shapes, heat.field, &conductance);
             if storage {
                 let capacity = property("density")? * property("heat_capacity")? * &thickness;
                 add_heat_storage(problem, region, heat.field, &capacity);
@@ -123,12 +120,14 @@ fn add_film(
                 let power = entry.formula(&names)? * &thickness;
                 add_heat_source(problem, region, heat.field, &power);
             }
-            if let Some((power, domains)) = &heating {
+            if let Some((conductance, square, domains)) = &heating {
                 if domains.iter().any(|domain| !heat.domains.contains(domain)) {
                     let message = "a film that conducts needs [heat] in all domains with currents";
                     return Err(ModelError::new(section.line, message));
                 }
-                add_heat_source(problem, region, heat.field, power);
+                // All of these are per initial area, for the initial thickness.
+                let power = conductance * setup.shapes.current_on(problem, region, square);
+                add_heat_source(problem, region, heat.field, &power);
             }
         }
     }
@@ -138,7 +137,13 @@ fn add_film(
             is_used = true;
             let film = read_film(setup, section, &names, fields.heat, solid)?;
             for region in regions {
-                let stress = film.add(&mut setup.problem, region, solid.field, &thickness);
+                let problem = &mut setup.problem;
+                let stress = match &body.deformation {
+                    Some(deformation) => {
+                        film.add_large(problem, region, solid.field, deformation, &thickness)
+                    }
+                    None => film.add(problem, region, solid.field, &thickness),
+                };
                 let name = format!("{}_von_mises", section.path[1]);
                 setup.define_on_boundaries(&name, von_mises(&stress));
                 if let Some(motion) = body.motion {

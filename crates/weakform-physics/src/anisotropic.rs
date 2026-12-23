@@ -57,13 +57,34 @@ pub fn diagonal(values: [Expr; 3]) -> Tensor {
 }
 
 impl Orthotropic {
+    /// The strain along the axes of the model that a pressure from inside causes without
+    /// any other stress.
+    pub fn swelling(&self, pressure: &Expr) -> Tensor {
+        let compliance = self.compliance();
+        let strain = diagonal(std::array::from_fn(|i| {
+            pressure * sum(compliance[i].iter().cloned())
+        }));
+        match &self.angle {
+            Some(angle) => turned(&strain, &-angle),
+            None => strain,
+        }
+    }
+
     /// The stress tensor caused by a displacement field.
     pub fn stress(&self, problem: &Problem, displacement: Field) -> Tensor {
         let gradient = gradient(problem, displacement);
+        let strain = std::array::from_fn(|i| {
+            std::array::from_fn(|j| 0.5 * (&gradient[i][j] + &gradient[j][i]))
+        });
+        self.stress_for(problem, &strain)
+    }
+
+    /// The stress tensor for a strain along the axes of the model.
+    ///
+    /// With the strain of Green, it is the stress of Piola and Kirchhoff.
+    pub fn stress_for(&self, problem: &Problem, strain: &Tensor) -> Tensor {
         let strain: Tensor = std::array::from_fn(|i| {
-            std::array::from_fn(|j| {
-                0.5 * (&gradient[i][j] + &gradient[j][i]) - &self.free_strain[i][j]
-            })
+            std::array::from_fn(|j| &strain[i][j] - &self.free_strain[i][j])
         });
         let strain = match &self.angle {
             Some(angle) => turned(&strain, angle),
@@ -90,11 +111,9 @@ impl Orthotropic {
         }
     }
 
-    /// Stresses along the axes for strains along them. Only the first `present`
-    /// axes have stresses; the strains along the others follow from this.
-    fn stiffness(&self, present: usize) -> Tensor {
+    /// The strains along the axes for stresses along them.
+    fn compliance(&self) -> Tensor {
         let e = &self.youngs_moduli;
-        // The matrix that gives strains for stresses, and its determinants.
         let mut compliance = diagonal(std::array::from_fn(|i| 1.0 / &e[i]));
         for ((i, j), ratio) in [(0, 1), (0, 2), (1, 2)]
             .into_iter()
@@ -103,6 +122,14 @@ impl Orthotropic {
             compliance[i][j] = -(ratio / &e[i]);
             compliance[j][i] = compliance[i][j].clone();
         }
+        compliance
+    }
+
+    /// Stresses along the axes for strains along them. Only the first `present`
+    /// axes have stresses; the strains along the others follow from this.
+    fn stiffness(&self, present: usize) -> Tensor {
+        let e = &self.youngs_moduli;
+        let compliance = self.compliance();
         let s = &compliance;
         let mut inverse = diagonal([0.0, 0.0, 0.0].map(Expr::constant));
         match present {

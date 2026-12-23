@@ -1,6 +1,7 @@
 use weakform_fem::{Field, Problem, Region};
 use weakform_symbolic::{Expr, sum};
 
+use crate::motion::rate_of;
 use crate::operators::{Tensor, gradient};
 
 /// A deformation of any size, relative to the initial shape.
@@ -150,6 +151,56 @@ impl Deformation {
                 sum((0..3).map(|k| &stress[i][k] * &self.gradient[j][k])) / &self.volume
             })
         })
+    }
+
+    /// The stress per initial area of a pressure that acts from all sides.
+    pub fn pressure_stress(&self, pressure: &Expr) -> Tensor {
+        self.cofactor
+            .each_ref()
+            .map(|row| row.each_ref().map(|cofactor| -pressure * cofactor))
+    }
+
+    /// The stress per initial area for a stress along the material, which does not turn
+    /// with it (that of Piola and Kirchhoff).
+    pub fn nominal_stress(&self, stress: &Tensor) -> Tensor {
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| sum((0..3).map(|k| &self.gradient[i][k] * &stress[k][j])))
+        })
+    }
+
+    /// The strain of Green, which vanishes if the material only turns.
+    pub fn strain(&self) -> Tensor {
+        let f = &self.gradient;
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let product = sum((0..3).map(|k| &f[k][i] * &f[k][j]));
+                0.5 * (product - f64::from(u8::from(i == j)))
+            })
+        })
+    }
+
+    /// The viscous resistance per initial area, where `stress` is the elastic one.
+    ///
+    /// Only stretching causes it, but no turning.
+    pub fn viscous_stress(
+        &self,
+        problem: &Problem,
+        displacement: Field,
+        stress: &Tensor,
+        time: &Expr,
+    ) -> Tensor {
+        let rates = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let along = sum((0..3).map(|k| &self.cofactor[k][i] * &stress[k][j]));
+                time * rate_of(&(along / &self.volume), displacement, problem.dimension())
+            })
+        });
+        self.nominal_stress(&rates)
+    }
+
+    /// The change of volume per time and initial volume.
+    pub fn volume_rate(&self, problem: &Problem, displacement: Field) -> Expr {
+        rate_of(&self.volume, displacement, problem.dimension())
     }
 
     /// Adds a pressure that stays perpendicular to a boundary as it moves.
