@@ -4,12 +4,12 @@ use weakform_fem::{Element, Field, Problem, Region, State, cell_metric, delayed}
 use weakform_mesh::{BoundaryId, NearestFacet, facet_vertices};
 use weakform_symbolic::{Expr, sum};
 
-use crate::flow::{flow_stress, material_rate};
+use crate::flow::{flow_gradient, flow_stress, material_rate};
 use crate::frequency::{
     add_frequency_transport, frequency, limited_viscosity, wall_distance, wall_turbulence,
 };
-use crate::operators::{add_flux, gradient};
-use crate::volumes::VolumeFlow;
+use crate::operators::add_flux;
+use crate::volumes::{TINY, VolumeFlow};
 
 // Constants of the model of Spalart and Allmaras.
 const KARMAN: f64 = 0.41;
@@ -66,6 +66,8 @@ pub struct Turbulence {
     pub frequency: Option<Field>,
     /// The distance from the nearest wall, which is given.
     pub distance: Field,
+    /// The velocity around the axis, if the flow has one.
+    pub swirl: Option<Field>,
 }
 
 /// A wall next to turbulent flow.
@@ -111,6 +113,7 @@ impl Turbulence {
             }),
             frequency: (!has_viscosity).then(|| add("turbulent_frequency")),
             distance: add("wall_distance"),
+            swirl: None,
         };
         if let Some(frequency) = turbulence.frequency {
             problem.set_largest_change(frequency, 1.5);
@@ -157,7 +160,8 @@ impl Turbulence {
             let distance = distance_from(self.distance);
             let energy = self.positive();
             let fields = (&energy, frequency, &distance);
-            return limited_viscosity(problem, velocity, fields, viscosity, self.limits_stress());
+            let gradient = flow_gradient(problem, velocity, self.swirl);
+            return limited_viscosity(&gradient, fields, viscosity, self.limits_stress());
         }
         let ratio = self.positive() / viscosity;
         self.positive() * damping(&ratio)
@@ -189,7 +193,7 @@ impl Turbulence {
             return add_frequency_transport(
                 problem,
                 region,
-                (velocity, flow),
+                (velocity, self.swirl, flow),
                 fields,
                 (density, viscosity),
                 self.limits_stress(),
@@ -200,7 +204,7 @@ impl Turbulence {
         let ratio = &nu / viscosity;
         // Prevents divisions by zero where nothing moves.
         let floor = 1e-6 * viscosity / distance.pow(2.0);
-        let gradient = gradient(problem, velocity);
+        let gradient = flow_gradient(problem, velocity, self.swirl);
         let squares =
             [(0, 1), (1, 2), (2, 0)].map(|(i, j)| (&gradient[i][j] - &gradient[j][i]).pow(2.0));
         let vorticity = (sum(squares) + floor.pow(2.0)).sqrt();
@@ -284,39 +288,49 @@ impl Turbulence {
     ///
     /// `ratio` is the viscosity by the turbulence compared to `viscosity`, that of the
     /// fluid. `fluctuation` is the typical change of the velocity, which only matters
-    /// for models with an energy.
+    /// for models with an energy. There is no effect where the given velocity is outwards.
     pub fn add_inlet(
         &self,
         problem: &mut Problem,
         side: Region,
-        velocity: Field,
+        velocity: &[Expr],
         (density, viscosity): (&Expr, &Expr),
         ratio: &Expr,
         fluctuation: &Expr,
     ) {
         const RESISTANCE: f64 = 10.0;
-        let dimension = problem.dimension();
-        let through = sum((0..dimension).map(|i| velocity.value(i) * Expr::normal(i)));
+        /// Smallest velocity through the boundary that matters, compared to its size.
+        const NEGLIGIBLE: f64 = 1e-6;
+        let through = sum((velocity.iter().enumerate()).map(|(i, value)| value * Expr::normal(i)));
+        let speed = (sum(velocity.iter().map(|value| value.pow(2.0))) + TINY).sqrt();
+        let leaving = through.max(&Expr::constant(0.0));
+        let is_leaving = &leaving / (through.abs() + NEGLIGIBLE * speed);
         let spreading = ratio * viscosity;
         let exchange = RESISTANCE
             * density
-            * (through.abs() + &spreading * steepest_slope(problem, self.strength));
-        let mut prescribe = |field: Field, value: Expr| {
+            * (1.0 - is_leaving)
+            * (through.abs() + spreading * steepest_slope(problem, self.strength));
+        for (field, value) in self.incoming(viscosity, ratio, fluctuation) {
             let difference = field.value(0) - value;
             problem.add_term(side, field.value_slot(0), &exchange * difference);
-        };
-        match self.frequency {
-            None => prescribe(self.strength, spreading),
-            Some(frequency) => {
-                let energy = 1.5 * fluctuation.pow(2.0);
-                // Next to walls, where the velocity is low, the frequency is high.
-                let distance = distance_from(self.distance);
-                let near_wall = 80.0 * viscosity / distance.pow(2.0);
-                let value = &energy / spreading + near_wall;
-                prescribe(frequency, (value * distance).ln());
-                prescribe(self.strength, energy);
-            }
         }
+    }
+
+    /// The unknowns in fluid that comes from outside.
+    fn incoming(&self, viscosity: &Expr, ratio: &Expr, fluctuation: &Expr) -> Vec<(Field, Expr)> {
+        let spreading = ratio * viscosity;
+        let Some(frequency) = self.frequency else {
+            return vec![(self.strength, spreading)];
+        };
+        let energy = 1.5 * fluctuation.pow(2.0);
+        // Next to walls, where the velocity is low, the frequency is high.
+        let distance = distance_from(self.distance);
+        let near_wall = 80.0 * viscosity / distance.pow(2.0);
+        let value = &energy / spreading + near_wall;
+        vec![
+            (frequency, (value * distance).ln()),
+            (self.strength, energy),
+        ]
     }
 
     /// Values of the unknowns that the solution can start from.
@@ -396,18 +410,24 @@ impl Turbulence {
         motion: &[Expr],
         viscosity: &Expr,
     ) -> WallLayer {
-        let axes = 0..problem.dimension();
+        let dimension = problem.dimension();
         let height = distance_from(self.distance);
-        let velocity: Vec<Expr> = axes
-            .map(|i| match motion.get(i) {
-                Some(motion) => velocity.value(i) - motion,
-                None => velocity.value(i),
+        // The one around the axis comes last.
+        let velocity = (0..dimension).map(|i| velocity.value(i));
+        let velocity = velocity.chain(self.swirl.map(|swirl| swirl.value(0)));
+        let velocity: Vec<Expr> = velocity
+            .enumerate()
+            .map(|(i, value)| match motion.get(i) {
+                Some(motion) => value - motion,
+                None => value,
             })
             .collect();
-        let velocity = velocity.iter().enumerate();
-        let through = sum(velocity.clone().map(|(i, value)| value * Expr::normal(i)));
-        let along: Vec<Expr> = velocity
-            .map(|(i, value)| value - &through * Expr::normal(i))
+        let through = sum((0..dimension).map(|i| &velocity[i] * Expr::normal(i)));
+        let along: Vec<Expr> = (velocity.iter().enumerate())
+            .map(|(i, value)| match i < dimension {
+                true => value - &through * Expr::normal(i),
+                false => value.clone(),
+            })
             .collect();
         // Far below any relevant velocity in this layer.
         let floor = 1e-3 * viscosity / &height;
@@ -456,7 +476,7 @@ impl Turbulence {
     /// mesh from the wall in units of the viscous layer.
     ///
     /// `viscosity` is kinematic. `motion` is the velocity of the wall, or empty for one at
-    /// rest.
+    /// rest. If there is a velocity around the axis, its friction and motion come last.
     pub fn wall_friction(
         &self,
         problem: &Problem,
@@ -518,6 +538,11 @@ impl Turbulence {
             + INERTIA * density * total_speed)
             * &through;
         for (i, along) in along.iter().enumerate() {
+            if i >= dimension {
+                let swirl = self.swirl.expect("there is a velocity around the axis");
+                problem.add_term(side, swirl.value_slot(0), &friction * along);
+                continue;
+            }
             let force = &friction * along + (&resistance - &traction) * normal(i);
             if let Some(displacement) = displacement {
                 problem.add_term(side, displacement.value_slot(i), -&force);

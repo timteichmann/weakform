@@ -74,27 +74,39 @@ pub struct LinearFlow {
     pressure: Field,
     density: Expr,
     passing: Passing,
+    /// The velocity compared to that of the mesh. On the way to a stationary solution, it is
+    /// that at the beginning of the step.
+    along: Vec<Expr>,
+    /// Velocity of the mesh, or empty if it does not move.
+    motion: Vec<Expr>,
+    is_transient: bool,
 }
 
 impl LinearFlow {
-    /// Adds the flow. `is_transient` is whether it changes in time. Forces per volume must be added with [`LinearFlow::add_force`].
+    /// Adds the flow. Forces per volume must be added with [`LinearFlow::add_force`].
+    ///
+    /// `is_transient` is whether the flow changes in time. `motion` is the velocity of the
+    /// mesh, or empty if it does not move. [`crate::MovingDomains`] takes care of the rest.
     pub fn add(
         problem: &mut Problem,
-        region: Region,
+        (region, motion): (Region, &[Expr]),
         velocity: Field,
         pressure: Field,
         density: &Expr,
         viscosity: &Expr,
         is_transient: bool,
     ) -> Self {
-        let components: Vec<Expr> = (0..problem.dimension())
-            .map(|i| delayed(&velocity.value(i)))
-            .collect();
+        let components = (0..problem.dimension()).map(|i| velocity.value(i));
+        let components: Vec<Expr> = components.collect();
+        let along = delayed_relative(&components, motion);
         let flow = LinearFlow {
             velocity,
             pressure,
             density: density.clone(),
-            passing: Passing::new(problem, &components, density, viscosity, is_transient),
+            passing: Passing::new(problem, &along, density, viscosity, is_transient),
+            along,
+            motion: motion.to_vec(),
+            is_transient,
         };
         add_incompressible_flow(problem, region, velocity, pressure, density, viscosity);
         let excess: Vec<Expr> = (0..problem.dimension())
@@ -128,12 +140,29 @@ impl LinearFlow {
         self.add_excess(problem, region, &excess);
     }
 
+    /// Keeps a linear field that this flow carries along from oscillating, like
+    /// [`add_streamline_stabilization`].
+    pub(crate) fn stabilize(
+        &self,
+        problem: &mut Problem,
+        region: Region,
+        field: Field,
+        factors: (&Expr, &Expr),
+        excess: &Expr,
+    ) {
+        let axes = 0..problem.dimension();
+        let velocity: Vec<Expr> = axes.map(|i| self.velocity.value(i)).collect();
+        let velocity = (&velocity[..], &self.motion[..]);
+        let transient = self.is_transient;
+        add_streamline_stabilization(problem, region, velocity, field, factors, excess, transient);
+    }
+
     /// Adds the terms that belong to a part of the balance of momentum.
     fn add_excess(&self, problem: &mut Problem, region: Region, excess: &[Expr]) {
         for (i, excess) in excess.iter().enumerate() {
             let change = &self.passing.time * excess;
-            for axis in 0..problem.dimension() {
-                let along = &self.density * delayed(&self.velocity.value(axis));
+            for (axis, along) in self.along.iter().enumerate() {
+                let along = &self.density * along;
                 let slot = self.velocity.derivative_slot(i, axis);
                 problem.add_term(region, slot, along * &change);
             }
@@ -147,17 +176,18 @@ impl LinearFlow {
 /// `excess` is a part of its balance, without the diffusion: what it stores and what the
 /// flow carries away, minus the sources. `capacity` is
 /// the factor in front of the transport and `diffusivity` that of the diffusion.
-/// `is_transient` is whether anything changes in time.
+/// `is_transient` is whether anything changes in time. `motion` is the velocity of the
+/// mesh, or empty if it does not move.
 pub fn add_streamline_stabilization(
     problem: &mut Problem,
     region: Region,
-    velocity: &[Expr],
+    (velocity, motion): (&[Expr], &[Expr]),
     field: Field,
     (capacity, diffusivity): (&Expr, &Expr),
     excess: &Expr,
     is_transient: bool,
 ) {
-    let velocity: Vec<Expr> = velocity.iter().map(delayed).collect();
+    let velocity = delayed_relative(velocity, motion);
     let passing = Passing::new(problem, &velocity, capacity, diffusivity, is_transient);
     let delay = passing.delay(&field.rate(0));
     let change = &passing.time * (excess + &delay);
@@ -166,4 +196,16 @@ pub fn add_streamline_stabilization(
         let slot = field.derivative_slot(0, axis);
         problem.add_term(region, slot, capacity * along * &change);
     }
+}
+
+/// The [`delayed`] velocity of a fluid as seen from a mesh with a certain `motion`, which is
+/// empty if it does not move.
+pub(crate) fn delayed_relative(velocity: &[Expr], motion: &[Expr]) -> Vec<Expr> {
+    let relative = velocity.iter().enumerate();
+    let relative = relative.map(|(axis, velocity)| match motion.get(axis) {
+        // Steps towards a stationary solution do not describe a movement.
+        Some(motion) => delayed(velocity) - (1.0 - approaching()) * motion,
+        None => delayed(velocity),
+    });
+    relative.collect()
 }

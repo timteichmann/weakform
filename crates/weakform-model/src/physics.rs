@@ -144,6 +144,8 @@ pub(crate) struct TurbulenceStart {
     viscosities: Vec<(DomainId, Expr)>,
     /// A typical velocity of the fluid that enters.
     speed: f64,
+    /// The largest velocity of walls.
+    wall_speed: f64,
     /// Set if its initial values are only a guess.
     guessed_velocity: Option<Field>,
 }
@@ -162,7 +164,7 @@ impl TurbulenceStart {
             let speed = self.speed;
             let mut start = self
                 .turbulence
-                .initial_values(viscosity, INCOMING_TURBULENCE, speed)
+                .initial_values(viscosity, INCOMING_TURBULENCE, speed.max(self.wall_speed))
                 .into_iter()
                 .map(|(field, value)| (field, 0, value))
                 .collect::<Vec<_>>();
@@ -404,7 +406,7 @@ pub(crate) fn add_physics(
                 Some(solid) => find_contacts(setup, active, solid)?,
                 None => Vec::new(),
             };
-            let motion = wall_motion(setup, &walls)?;
+            let motion = wall_motion(setup, &walls, flow.swirl.is_some())?;
             for (section, target) in conditions(setup, "flow")? {
                 let Some(entry) = section.get("wall") else {
                     continue;
@@ -676,19 +678,18 @@ pub(crate) fn read_flow_method(
     setup: &Setup<'_>,
     section: &Section,
 ) -> Result<(Element, bool), ModelError> {
-    let is_large = setup.problem.dimension() == 3
+    let is_linear = setup.problem.dimension() == 3
         && section.get("turbulent").is_some()
         && setup.document.section("phases").is_none();
     let has_volumes = match section.get("method") {
-        // Linear elements cannot be used in a mesh that moves.
-        None => is_large && section.get("deforms").is_some() && section.get("order").is_none(),
+        None => false,
         Some(entry) => match entry.value.as_str() {
             "elements" => false,
             "volumes" => true,
             _ => return Err(entry.error("must be elements or volumes")),
         },
     };
-    let default = if is_large || has_volumes {
+    let default = if is_linear || has_volumes {
         Element::Linear
     } else {
         Element::Quadratic
@@ -930,10 +931,11 @@ pub(crate) fn stabilize(
         }
         let along = velocity.iter().enumerate();
         let along = sum(along.map(|(axis, v)| v * active.field.derivative(0, axis)));
+        let motion = setup.mesh_motion(domain);
         add_streamline_stabilization(
             &mut setup.problem,
             Region::Domain(domain),
-            velocity,
+            (velocity, &motion),
             active.field,
             (capacity, diffusivity),
             &(capacity * (active.field.rate(0) + along)),
@@ -2512,16 +2514,11 @@ fn create_flow<'a>(
         return Err(ModelError::new(section.line, message));
     }
     let (element, has_volumes) = read_flow_method(setup, section)?;
-    if element == Element::Linear {
-        let entry = section.get("deforms").filter(|_| !has_volumes);
-        if let Some(entry) = section.get("swirl").or(entry) {
-            let message = "cannot be combined with \"order = 1\" or \"method = volumes\" so far";
-            return Err(entry.error(message));
-        }
-        if let Some(phases) = setup.document.section("phases") {
-            let message = "[phases] needs \"order = 2\" in [flow]";
-            return Err(ModelError::new(phases.line, message));
-        }
+    if element == Element::Linear
+        && let Some(phases) = setup.document.section("phases")
+    {
+        let message = "[phases] needs \"order = 2\" in [flow]";
+        return Err(ModelError::new(phases.line, message));
     }
     let velocity = create_field(setup, section, "flow_velocity", dimension, element)?;
     let pressure = create_field(setup, section, "pressure", 1, Element::Linear)?.field;
@@ -2556,10 +2553,8 @@ fn create_flow<'a>(
             if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
                 return Err(entry.error("needs a stationary study or one in time"));
             }
-            if swirl.is_some() {
-                return Err(entry.error("cannot be combined with \"swirl\" so far"));
-            }
-            let turbulence = Turbulence::add_fields(&mut setup.problem, model);
+            let mut turbulence = Turbulence::add_fields(&mut setup.problem, model);
+            turbulence.swirl = swirl.as_ref().map(|swirl| swirl.field);
             setup.shapes.add_distance(turbulence.distance);
             if velocity.domains.len() < setup.all_domains().len() {
                 for field in turbulence.unknowns().chain([turbulence.distance]) {
@@ -2591,9 +2586,8 @@ fn create_swirl(
     if setup.problem.coordinates() != Coordinates::Axisymmetric {
         return Err(entry.error("needs a model with axial symmetry"));
     }
-    let field = setup
-        .problem
-        .add_field("swirl_velocity", 1, Element::Quadratic);
+    let element = setup.problem.element(velocity.field);
+    let field = setup.problem.add_field("swirl_velocity", 1, element);
     if velocity.domains.len() < setup.all_domains().len() {
         setup.problem.restrict(field, &velocity.domains);
     }
@@ -2605,13 +2599,13 @@ fn create_swirl(
 /// Reads how fast walls and fluid that enters turn around the axis.
 fn read_swirl(
     setup: &mut Setup<'_>,
-    swirl: Option<&Swirl>,
+    flow: &Flow<'_>,
     section: &Section,
     target: &Target,
 ) -> Result<bool, ModelError> {
     let mut given = ["rotation", "swirl"].into_iter();
     let entry = given.find_map(|key| section.get(key));
-    let Some(swirl) = swirl else {
+    let Some(swirl) = &flow.swirl else {
         return match entry {
             Some(entry) => Err(entry.error("needs the switch \"swirl\" in [flow]")),
             None => Ok(false),
@@ -2641,7 +2635,12 @@ fn read_swirl(
             }
         }
     };
-    for &boundary in boundaries(entry, target)? {
+    let targets = boundaries(entry, target)?;
+    if flow.turbulence.is_some() && section.get("wall").is_some() {
+        // The friction at the wall drags the fluid along.
+        return Ok(true);
+    }
+    for &boundary in targets {
         setup
             .problem
             .constrain(swirl.field, 0, boundary, value.clone());
@@ -2664,7 +2663,7 @@ fn add_flow(
         Some(solid) => find_contacts(setup, active, solid)?,
         None => Vec::new(),
     };
-    let motion = wall_motion(setup, &contacts)?;
+    let motion = wall_motion(setup, &contacts, flow.swirl.is_some())?;
     let (mut eddies, mut viscosities) = (Vec::new(), Vec::new());
     let mut stresses = Vec::new();
     let (mut frictions, mut distances) = (vec![Vec::new(); dimension], Vec::new());
@@ -2709,7 +2708,7 @@ fn add_flow(
                     add_streamline_stabilization(
                         problem,
                         region,
-                        &transport,
+                        (&transport, &mesh_motion),
                         part.field,
                         (&density, &part.diffusivity),
                         &part.excess,
@@ -2733,6 +2732,10 @@ fn add_flow(
                     &kinematic,
                 );
                 distances.push((domain, distance));
+                if let Some(around) = friction.get(dimension) {
+                    // That of the wall on the fluid
+                    stresses.push((domain, -around));
+                }
                 friction
             }
             None => {
@@ -2753,32 +2756,43 @@ fn add_flow(
             // Has no further effect.
             entry.switch()?;
         }
-        if let Some(volumes) = volumes {
-            setup.volume_flows.push((domain, volumes));
-        } else if is_linear {
-            let flow = LinearFlow::add(
+        let linear = (is_linear && volumes.is_none()).then(|| {
+            LinearFlow::add(
                 problem,
-                region,
+                (region, &mesh_motion),
                 fields.0,
                 fields.1,
                 &density,
                 &total,
                 setup.is_transient,
-            );
-            setup.linear_flows.push((domain, flow));
-        } else {
+            )
+        });
+        if !is_linear {
             add_incompressible_flow(problem, region, fields.0, fields.1, &density, &total);
             stabilize(setup, active, domain, &transport, &density, &total)?;
         }
         if let Some(swirl) = &flow.swirl {
             let problem = &mut setup.problem;
-            swirl.add(problem, region, active.field, &density, &total);
-            if active.section.get("stabilized").is_some() {
+            let method = match (&linear, &volumes) {
+                (Some(flow), _) => FlowMethod::Linear(flow),
+                (_, Some(flow)) => FlowMethod::Volumes(flow),
+                _ => FlowMethod::Quadratic,
+            };
+            swirl.add(problem, region, active.field, method, (&density, &total));
+            if !is_linear && active.section.get("stabilized").is_some() {
                 add_transport_stabilization(problem, domain, &transport, swirl.field, &density);
             }
-            let slopes = swirl.slopes();
-            let slope = sum((0..2).map(|axis| &slopes[axis] * Expr::normal(axis)));
-            stresses.push((domain, &total * slope));
+            if flow.turbulence.is_none() {
+                let slopes = swirl.slopes();
+                let slope = sum((0..2).map(|axis| &slopes[axis] * Expr::normal(axis)));
+                stresses.push((domain, &total * slope));
+            }
+        }
+        if let Some(volumes) = volumes {
+            setup.volume_flows.push((domain, volumes));
+        }
+        if let Some(flow) = linear {
+            setup.linear_flows.push((domain, flow));
         }
         // Without a study in time, these help to find the stationary flow.
         let stores = setup.stores(domain, active.field);
@@ -2814,6 +2828,7 @@ fn add_flow(
             walls: Vec::new(),
             viscosities,
             speed: 0.0,
+            wall_speed: 0.0,
             guessed_velocity: (!setup.is_transient).then_some(active.field),
         });
     }
@@ -2906,19 +2921,61 @@ fn add_flow(
             }
         }
         any |= read_forces(setup, active, section, &target, None)?;
-        any |= read_swirl(setup, flow.swirl.as_ref(), section, &target)?;
+        any |= read_swirl(setup, flow, section, &target)?;
         if !any {
             let known = "wall, velocity, pressure and force";
             return Err(no_condition(section, known));
         }
     }
+    add_openings(setup, flow)
+}
+
+/// Lets fluid enter from still surroundings where no other pressure is given.
+fn add_openings(setup: &mut Setup<'_>, flow: &Flow<'_>) -> Result<(), ModelError> {
+    let mut closed = setup.axis.clone();
+    for (_, target) in conditions(setup, "periodic")? {
+        if let Target::Boundaries(pair) = target {
+            closed.extend(pair);
+        }
+    }
+    for (section, target) in conditions(setup, "flow")? {
+        let given = ["wall", "pressure", "force"];
+        if let Target::Boundaries(ids) = target
+            && given.iter().any(|name| section.get(name).is_some())
+        {
+            closed.extend(ids);
+        }
+    }
+    let velocity = flow.velocity.field;
+    let mut components: Vec<(Field, usize)> = (0..velocity.components())
+        .map(|component| (velocity, component))
+        .collect();
+    components.extend(flow.swirl.as_ref().map(|swirl| (swirl.field, 0)));
+    let mesh = setup.problem.mesh();
+    let domains: Vec<DomainId> = (0..mesh.domain_names().len()).map(DomainId).collect();
+    let boundaries = (0..mesh.boundary_names().len()).map(BoundaryId);
+    for boundary in boundaries.filter(|boundary| !closed.contains(boundary)) {
+        // Nothing is outside only if a single domain is there.
+        let &[(_, domain)] = domain_sides(setup, boundary, &domains).as_slice() else {
+            continue;
+        };
+        if !flow.velocity.domains.contains(&domain) {
+            continue;
+        }
+        let density = setup.property(domain, "density")?;
+        let side = Region::Side(boundary, domain);
+        let motion = setup.mesh_motion(domain);
+        add_opening(&mut setup.problem, side, &components, &motion, &density);
+    }
     Ok(())
 }
 
 /// The velocity of the walls of a flow: that of solids, or as given together with `wall`.
+/// If the flow has a velocity around the axis, that of the walls comes last.
 fn wall_motion(
     setup: &Setup<'_>,
     contacts: &[(BoundaryId, DomainId)],
+    has_swirl: bool,
 ) -> Result<Vec<Expr>, ModelError> {
     let dimension = setup.problem.dimension();
     let on = |boundary: BoundaryId| Expr::symbol(Symbol::Boundary(boundary.0));
@@ -2946,6 +3003,19 @@ fn wall_motion(
             }
         }
     }
+    if has_swirl {
+        let mut around = Expr::constant(0.0);
+        for (section, target) in conditions(setup, "flow")? {
+            let (Some(_), Some(entry)) = (section.get("wall"), section.get("rotation")) else {
+                continue;
+            };
+            let value = Expr::coordinate(0) * entry.formula(&setup.given)?;
+            for &boundary in boundaries(entry, &target)? {
+                around = around + on(boundary) * &value;
+            }
+        }
+        motion.push(around);
+    }
     Ok(motion)
 }
 
@@ -2957,9 +3027,12 @@ fn add_turbulent_walls(
     motion: &[Expr],
     sides: &[(BoundaryId, DomainId)],
 ) -> Result<(), ModelError> {
+    let speed = magnitude(motion);
     for &(boundary, domain) in sides {
         let density = setup.property(domain, "density")?;
         let viscosity = setup.property(domain, "viscosity")? / &density;
+        // The motion only has a value on its own wall.
+        let largest = setup.problem.largest_on(boundary, &speed);
         let wall = TurbulentWall {
             side: Region::Side(boundary, domain),
             motion,
@@ -2974,6 +3047,7 @@ fn add_turbulent_walls(
         );
         if let Some(start) = &mut setup.turbulence {
             start.walls.push(boundary);
+            start.wall_speed = start.wall_speed.max(largest.unwrap_or(0.0));
         }
     }
     Ok(())
@@ -3008,7 +3082,7 @@ fn add_turbulent_inlet(
             turbulence.add_inlet(
                 &mut setup.problem,
                 side,
-                active.field,
+                velocity,
                 (&density, &viscosity),
                 &ratio,
                 &(&intensity * &speed),

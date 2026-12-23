@@ -389,6 +389,14 @@ impl Problem {
                 let mut last = state.clone();
                 let options = SolveOptions {
                     patience: Some(patience),
+                    // Exact linear systems can take as long as dozens of steps.
+                    linear: GmresOptions {
+                        max_iterations: options
+                            .linear
+                            .max_iterations
+                            .min(patience * LARGEST_ITERATION_COUNT),
+                        ..options.linear
+                    },
                     ..*options
                 };
                 match self.solve(&mut last, &options) {

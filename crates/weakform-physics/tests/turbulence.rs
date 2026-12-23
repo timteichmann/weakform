@@ -234,7 +234,7 @@ fn plate(
     } else {
         LinearFlow::add(
             &mut problem,
-            region,
+            (region, &[]),
             velocity,
             pressure,
             &density,
@@ -249,7 +249,7 @@ fn plate(
             add_streamline_stabilization(
                 &mut problem,
                 region,
-                &along,
+                (&along, &[]),
                 field,
                 factors,
                 excess,
@@ -278,7 +278,7 @@ fn plate(
     turbulence.add_inlet(
         &mut problem,
         side,
-        velocity,
+        &[1.0.into(), 0.0.into()],
         (&density, &nu),
         &ratio,
         &fluctuation,

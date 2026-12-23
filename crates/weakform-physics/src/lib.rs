@@ -50,7 +50,7 @@ pub use electric::{
 pub use field_stress::{add_field_forces, add_outer_field_forces, field_stress};
 pub use film::{Film, add_film_conduction, tangential};
 pub use flow::{
-    Swirl, add_advection, add_incompressible_flow, add_momentum_storage,
+    FlowMethod, Swirl, add_advection, add_incompressible_flow, add_momentum_storage, add_opening,
     add_transport_stabilization, flow_stress, material_rate,
 };
 pub use heat::{

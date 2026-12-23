@@ -5,8 +5,8 @@ use std::sync::{Arc, LazyLock};
 use weakform_fem::{Field, Problem, Region, delayed};
 use weakform_symbolic::{Expr, Outside, Table, sum};
 
-use crate::flow::material_rate;
-use crate::operators::{add_flux, gradient};
+use crate::flow::{flow_gradient, material_rate};
+use crate::operators::{Tensor, add_flux};
 use crate::turbulence::{Transported, distance_from};
 use crate::volumes::VolumeFlow;
 
@@ -76,8 +76,7 @@ fn step(value: &Expr, power: f64) -> Expr {
 }
 
 /// The magnitude of the rate at which the fluid is sheared.
-fn shear(problem: &Problem, velocity: Field, floor: &Expr) -> Expr {
-    let slopes = gradient(problem, velocity);
+fn shear(slopes: &Tensor, floor: &Expr) -> Expr {
     let pairs = (0..3).flat_map(|i| (0..3).map(move |j| [i, j]));
     let square = sum(pairs.map(|[i, j]| 0.5 * (&slopes[i][j] + &slopes[j][i]).pow(2.0)));
     (square + floor.pow(2.0)).sqrt()
@@ -99,32 +98,32 @@ fn sizes((energy, field, distance): Fields<'_>, viscosity: &Expr) -> [Expr; 2] {
     ]
 }
 
-/// The denominator in the ratio of energy and viscosity.
-fn limited_frequency(
-    shear: &Expr,
-    fields: Fields<'_>,
-    viscosity: &Expr,
-    limits_stress: bool,
-) -> Expr {
-    let frequency = frequency(fields.1, fields.2);
-    if !limits_stress {
-        return frequency;
-    }
+/// Where the shear stress is limited: a number that falls from 1 to 0 far from walls.
+fn stress_limit(fields: Fields<'_>, viscosity: &Expr) -> Expr {
     let [turbulent, viscous] = sizes(fields, viscosity);
-    let near_wall = step(&larger(&(2.0 * turbulent), &viscous), 2.0);
-    larger(&frequency, &(shear * near_wall / STRESS_LIMIT))
+    step(&larger(&(2.0 * turbulent), &viscous), 2.0)
+}
+
+/// The denominator in the ratio of energy and viscosity, with the [`stress_limit`] if there
+/// is one.
+fn limited_frequency(shear: &Expr, fields: Fields<'_>, limit: Option<&Expr>) -> Expr {
+    let frequency = frequency(fields.1, fields.2);
+    match limit {
+        Some(limit) => larger(&frequency, &(shear * limit / STRESS_LIMIT)),
+        None => frequency,
+    }
 }
 
 /// The kinematic viscosity caused by turbulence.
 pub(crate) fn limited_viscosity(
-    problem: &Problem,
-    velocity: Field,
+    gradient: &Tensor,
     fields: Fields<'_>,
     viscosity: &Expr,
     limits_stress: bool,
 ) -> Expr {
-    let shear = shear(problem, velocity, &floor(viscosity, fields.2));
-    fields.0 / limited_frequency(&shear, fields, viscosity, limits_stress)
+    let shear = shear(gradient, &floor(viscosity, fields.2));
+    let limit = limits_stress.then(|| stress_limit(fields, viscosity));
+    fields.0 / limited_frequency(&shear, fields, limit.as_ref())
 }
 
 /// Adds the generation, transport and decay of the energy and of the frequency.
@@ -133,7 +132,7 @@ pub(crate) fn limited_viscosity(
 pub(crate) fn add_frequency_transport(
     problem: &mut Problem,
     region: Region,
-    (velocity, flow): (Field, Option<&VolumeFlow>),
+    (velocity, swirl, flow): (Field, Option<Field>, Option<&VolumeFlow>),
     (strength, field, distance_field): (Field, Field, Field),
     (density, viscosity): (&Expr, &Expr),
     limits_stress: bool,
@@ -167,9 +166,17 @@ pub(crate) fn add_frequency_transport(
         step(&smaller(&outer, &larger(&turbulent, &viscous)), 4.0)
     };
     let mixed = |[inner, outer]: [f64; 2]| outer + (inner - outer) * &near_wall;
+    // This and the limit of the stress change so suddenly in fluid at rest that steps would
+    // hardly converge.
+    let delayed_near_wall = delayed(&near_wall);
+    let delayed_mixed = |[inner, outer]: [f64; 2]| outer + (inner - outer) * &delayed_near_wall;
 
-    let shear = shear(problem, velocity, &floor(viscosity, &distance));
-    let limited = limited_frequency(&shear, fields, viscosity, limits_stress);
+    let gradient = flow_gradient(problem, velocity, swirl);
+    let shear = shear(&gradient, &floor(viscosity, &distance));
+    let stress_limit = limits_stress.then(|| stress_limit(fields, viscosity));
+    let current_eddies = &energy / limited_frequency(&shear, fields, stress_limit.as_ref());
+    let stress_limit = stress_limit.as_ref().map(delayed);
+    let limited = limited_frequency(&shear, fields, stress_limit.as_ref());
     // Where the fluid hits an obstacle, much more would be generated.
     let limit = PRODUCTION_LIMIT * DECAY * &omega * &limited;
     let square = smaller(&shear.pow(2.0), &limit);
@@ -185,22 +192,33 @@ pub(crate) fn add_frequency_transport(
     let excess = density * (transport - source);
     problem.add_term(region, strength.value_slot(0), excess.clone());
     let energy_excess = excess + density * strength.rate(0);
-    let diffusivity = density * (viscosity + mixed(energy_spreading(limits_stress)) * &eddies);
+    let energy_diffusivity =
+        density * (viscosity + mixed(energy_spreading(limits_stress)) * &current_eddies);
+    let spreading =
+        density * (viscosity + delayed_mixed(energy_spreading(limits_stress)) * &eddies);
     let flux: Vec<Expr> = energy_slopes
         .iter()
-        .map(|slope| &diffusivity * slope)
+        .map(|slope| &spreading * slope)
         .collect();
     add_flux(problem, region, strength, 0, &flux);
     if let Some(flow) = flow {
         let negligible = 0.1 * &energy + (1e-2 * viscosity / &distance).pow(2.0);
-        flow.add_transport(problem, (strength, 0), density, &diffusivity, &negligible);
+        flow.add_transport(
+            problem,
+            (strength, 0),
+            density,
+            &energy_diffusivity,
+            &negligible,
+        );
     }
 
-    let spreading = viscosity + mixed(CONSTANTS.frequency) * eddies;
+    let diffusivity = density * (viscosity + mixed(CONSTANTS.frequency) * current_eddies);
+    let spreading = viscosity + delayed_mixed(CONSTANTS.frequency) * eddies;
     let steepness = sum(slopes.iter().map(|slope| slope.pow(2.0)));
-    let source = mixed(CONSTANTS.growth) * square / &omega - mixed(CONSTANTS.decay) * &omega
+    let source = delayed_mixed(CONSTANTS.growth) * square / &omega
+        - delayed_mixed(CONSTANTS.decay) * &omega
         + &spreading * steepness
-        + (1.0 - near_wall) * cross / omega;
+        + (1.0 - &delayed_near_wall) * cross / omega;
     let carried = match flow {
         Some(_) => distance_slopes
             .iter()
@@ -218,18 +236,18 @@ pub(crate) fn add_frequency_transport(
     let flux: Vec<Expr> = slopes.iter().map(|slope| &spreading * slope).collect();
     add_flux(problem, region, field, 0, &flux);
     if let Some(flow) = flow {
-        flow.add_transport(problem, (field, 0), density, &spreading, &0.1.into());
+        flow.add_transport(problem, (field, 0), density, &diffusivity, &0.1.into());
     }
     vec![
         Transported {
             field: strength,
             excess: energy_excess,
-            diffusivity,
+            diffusivity: energy_diffusivity,
         },
         Transported {
             field,
             excess: excess + density * field.rate(0),
-            diffusivity: spreading,
+            diffusivity,
         },
     ]
 }

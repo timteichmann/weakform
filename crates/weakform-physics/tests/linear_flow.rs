@@ -36,7 +36,8 @@ impl Method {
         let (density, viscosity) = (density.into(), viscosity.into());
         match self {
             Method::Elements => {
-                let flow = LinearFlow::add(problem, REGION, u, p, &density, &viscosity, false);
+                let flow =
+                    LinearFlow::add(problem, (REGION, &[]), u, p, &density, &viscosity, false);
                 Flow::Elements(flow)
             }
             Method::Volumes => {
@@ -66,7 +67,13 @@ impl Flow {
                 let excess = material_rate(problem, velocity, field, 0);
                 let factors = (&one, &one);
                 add_streamline_stabilization(
-                    problem, REGION, &along, field, factors, &excess, false,
+                    problem,
+                    REGION,
+                    (&along, &[]),
+                    field,
+                    factors,
+                    &excess,
+                    false,
                 );
             }
             Flow::Volumes(flow) => {

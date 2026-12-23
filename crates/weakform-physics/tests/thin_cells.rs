@@ -52,7 +52,7 @@ fn solve(body: &Solid, size: f64, viscosity: f64, has_volumes: bool) -> (SolveRe
     } else {
         LinearFlow::add(
             &mut problem,
-            region,
+            (region, &[]),
             velocity,
             pressure,
             &density,
@@ -67,7 +67,7 @@ fn solve(body: &Solid, size: f64, viscosity: f64, has_volumes: bool) -> (SolveRe
             add_streamline_stabilization(
                 &mut problem,
                 region,
-                &along,
+                (&along, &[]),
                 field,
                 factors,
                 excess,
@@ -99,7 +99,7 @@ fn solve(body: &Solid, size: f64, viscosity: f64, has_volumes: bool) -> (SolveRe
         turbulence.add_inlet(
             &mut problem,
             side,
-            velocity,
+            &WIND.map(Expr::constant),
             fluid,
             &3.0.into(),
             &0.01.into(),

@@ -315,9 +315,9 @@ impl MovingDomain {
                     && problem.is_active(slot.field, self.domain)
                     && (matches!(symbol, Symbol::Field(_)) || is_between(region)) =>
             {
-                let slope = |axis| {
+                let slope_of = |axis, derivative: fn(usize) -> Part| {
                     let slope = self.derivative(dimension, axis, |k| {
-                        let part = Part::Derivative(k);
+                        let part = derivative(k);
                         Expr::symbol(Symbol::Field(Slot { part, ..slot }))
                     });
                     match symbol {
@@ -325,6 +325,7 @@ impl MovingDomain {
                         _ => slope,
                     }
                 };
+                let slope = |axis| slope_of(axis, Part::Derivative);
                 let stretch = self.distances.iter().find(|d| d.id() == slot.field);
                 let stretch = stretch.map(|distance| {
                     let stretch = self.stretch(dimension, *distance);
@@ -335,6 +336,7 @@ impl MovingDomain {
                 });
                 let converted = match slot.part {
                     Part::Derivative(axis) => Some(slope(axis)),
+                    Part::DerivativeRate(axis) => Some(slope_of(axis, Part::DerivativeRate)),
                     // Flows through the faces of control volumes already refer to moving faces.
                     Part::Rate if !self.is_solid && region.volumes_of().is_none() => {
                         // Seen from the moving mesh, a field also changes because the

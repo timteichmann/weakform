@@ -149,6 +149,8 @@ pub(crate) struct Setup<'a> {
     pub linear_flows: Vec<(DomainId, LinearFlow)>,
     /// Flows that control volumes describe, which also carry other quantities.
     pub volume_flows: Vec<(DomainId, VolumeFlow)>,
+    /// How the mesh moves if a section says so.
+    pub mesh_displacement: Option<Field>,
     /// Whether this is a study in time.
     pub is_transient: bool,
     /// Whether the equations allow to approach a stationary solution step by step,
@@ -293,6 +295,7 @@ impl<'a> Setup<'a> {
             volume_flows: Vec::new(),
             is_transient: false,
             can_approach: false,
+            mesh_displacement: None,
             turbulence: None,
             supplies: Vec::new(),
             field_stresses: Vec::new(),

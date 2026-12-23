@@ -696,7 +696,7 @@ fast flow. Friction heats the fluid with `source = 0.1 * shear_rate^2` in `[heat
 |---|---|---|
 | `wall` | boundary | No velocity, or the `velocity` of a wall that moves or slides |
 | `velocity = 1, free` | boundary | Prescribed components |
-| `pressure` | boundary | Pressure from outside, for inlets and outlets |
+| `pressure` | boundary | Pressure at an inlet or outlet |
 | `force` | anywhere | Force per volume or area |
 | `gravity = 0, -9.81` | `[flow]` | Weight, which follows from the `density` |
 | `rotation = 10` | boundary | A wall turns around the axis, in rad/s |
@@ -704,11 +704,14 @@ fast flow. Friction heats the fluid with `source = 0.1 * shear_rate^2` in `[heat
 
 With the switch `swirl` in `[flow]`, a flow with axial symmetry also turns around the
 axis, as in stirred vessels, bearings and cyclones. Its velocity is `vt`, and the name
-`swirl_stress` on boundaries gives the torque: `integral(lid): r*swirl_stress`. `turbulent`
-is not possible then.
+`swirl_stress` on boundaries gives the torque: `integral(lid): r*swirl_stress`. With
+`turbulent`, the model `sst` suits swirling flow best.
 
-Boundaries without a condition are open. If the velocity is prescribed
-everywhere, `zero_pressure_at = x, y` in `[flow]` fixes the pressure.
+Boundaries without a condition are open to still surroundings at the pressure 0. Where
+fluid enters there, its pressure is lower by the energy `rho*speed^2/2` that it needs to
+speed up. With `pressure`, it is as given, whether the fluid enters or leaves. If a flow
+that a pressure drives through an inlet grows without limit, leave out the condition or use
+`velocity`. If the velocity is prescribed everywhere, `zero_pressure_at = x, y` in `[flow]` fixes the pressure.
 
 A flow that carries heat or momentum quickly may cause oscillations on a coarse
 mesh, which `weakform run` warns of. The switch `stabilized` in `[flow]` and
@@ -723,12 +726,12 @@ the mesh instead. No mass or momentum is lost between them. It has the same numb
 unknowns as `order = 1`, and everything else can be coupled to it in the same way: heat,
 substances, turbulence, solids and meshes that move.
 
-Without these entries, turbulent flow in three dimensions uses linear elements, or volumes
-with `deforms`. All other flows use quadratic elements, which `order = 2` also selects.
+Without these entries, turbulent flow in three dimensions uses linear elements. All other
+flows use quadratic elements, which `order = 2` also selects.
 
 With linear elements and volumes, temperatures and concentrations also use linear elements, unless `[heat]` or
-`[species]` has an `order` of its own. They cannot be combined with `swirl` and `[phases]`
-so far, and `order = 1` not with `deforms`.
+`[species]` has an `order` of its own. They cannot be combined
+with `[phases]` so far.
 
 The switch `turbulent` in `[flow]` computes the mean flow at high Reynolds numbers.
 It can name a model:

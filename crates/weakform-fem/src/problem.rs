@@ -196,6 +196,7 @@ impl Field {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct FieldData {
     pub name: String,
     pub components: usize,
@@ -223,12 +224,14 @@ pub(crate) struct FieldData {
     pub united: Vec<usize>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Term {
     pub region: Region,
     pub test: Slot,
     pub coefficient: Expr,
 }
 
+#[derive(Clone)]
 enum Constraint {
     Component {
         field: Field,
@@ -512,7 +515,8 @@ impl Problem {
     ///
     /// Returns `None` if the expression depends on more than position and time.
     pub fn largest_on(&self, boundary: BoundaryId, expr: &Expr) -> Option<f64> {
-        let function = PointFunction::new(expr).ok()?;
+        let expr = Region::Boundary(boundary).resolve(expr);
+        let function = PointFunction::new(&expr).ok()?;
         let mesh = self.mesh();
         let facets = mesh.boundary_facets().iter();
         let facets = facets.filter(|facet| facet.boundary == boundary);
@@ -903,6 +907,33 @@ impl Problem {
         for node in 0..self.node_count(data) {
             let position = self.node_position(data, node);
             state.values[data.offset + node * data.stride + component] = function(node, position);
+        }
+    }
+
+    /// The same problem with only the equations and prescribed values of one field.
+    ///
+    /// All other unknowns keep their values in its solutions.
+    pub fn restricted_to(&self, field: Field) -> Problem {
+        let terms = self
+            .terms
+            .iter()
+            .filter(|term| term.test.field == field.id());
+        let constraints = self.constraints.iter().filter(|constraint| {
+            let own = match constraint {
+                Constraint::Component { field, .. }
+                | Constraint::Tangential { field, .. }
+                | Constraint::Point { field, .. } => field,
+            };
+            own.id() == field.id()
+        });
+        Problem {
+            mesh: self.mesh.clone(),
+            coordinates: self.coordinates,
+            fields: self.fields.clone(),
+            terms: terms.cloned().collect(),
+            constraints: constraints.cloned().collect(),
+            distant: Vec::new(),
+            extra_degree: self.extra_degree,
         }
     }
 

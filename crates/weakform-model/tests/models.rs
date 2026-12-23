@@ -2964,7 +2964,7 @@ fn turbulent_flow_in_a_box_chooses_its_method() {
         ))
     };
     assert_eq!(results(""), results("order = 1"));
-    assert_eq!(results("deforms"), results("deforms\nmethod = volumes"));
+    assert_eq!(results("deforms"), results("deforms\norder = 1"));
 }
 
 #[test]
@@ -2976,7 +2976,7 @@ fn turbulent_flow_in_a_channel_that_was_widened() {
             [geometry]
             rectangle = 0, 0, 5, {height}
             [mesh]
-            divisions = 10, 40
+            divisions = 30, 40
             [material.air]
             density = 1
             viscosity = 1e-4
@@ -3006,7 +3006,7 @@ fn turbulent_flow_in_a_channel_that_was_widened() {
             displacement = 0, 0.5*y
         ";
     for model in ["spalart_allmaras", "sst", "k_epsilon"] {
-        for method in ["stabilized", "method = volumes"] {
+        for method in ["stabilized", "order = 1", "method = volumes"] {
             let expected = loss(1.5, model, method, "");
             let result = loss(1.0, model, method, movement);
             let narrow = loss(1.0, model, method, "");
@@ -3063,6 +3063,7 @@ fn turbulent_flow_does_not_depend_on_a_common_motion() {
             {movement}
             [study]
             end = 2
+            step = 0.05
             [results]
             loss = average(x_min): p
             speed = at(4, 0.5): vx
@@ -3070,7 +3071,7 @@ fn turbulent_flow_does_not_depend_on_a_common_motion() {
         ))
     };
     for model in ["spalart_allmaras", "sst"] {
-        for method in ["stabilized", "method = volumes"] {
+        for method in ["stabilized", "order = 1", "method = volumes"] {
             let resting = results(model, method, false);
             let moving = results(model, method, true);
             for name in ["loss", "speed"] {
@@ -3296,68 +3297,172 @@ fn refinement_resolves_a_sharp_corner() {
 
 #[test]
 fn fluid_turns_between_cylinders_and_above_a_disc() {
-    let results = solve(
-        "
-        [geometry]
-        axisymmetric
-        rectangle = 1, 0, 2, 0.1
-        [mesh]
-        divisions = 40, 2
-        [material.oil]
-        density = 10
-        viscosity = 2
-        [flow]
-        swirl
-        zero_pressure_at = 1, 0
-        [flow.inner]
-        boundaries = x_min
-        wall
-        rotation = 3
-        [flow.outer]
-        boundaries = x_max
-        wall
-        [flow.ends]
-        boundaries = y_min, y_max
-        velocity = free, 0
-        [results]
-        speed = at(1.5, 0.05): vt
-        pressure = at(2, 0.05): p
-        torque = integral(x_min): r*swirl_stress
-        heat = integral: 2*shear_rate^2
-        ",
-    );
+    let couette = |method: &str, divisions: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            axisymmetric
+            rectangle = 1, 0, 2, 0.1
+            [mesh]
+            divisions = {divisions}
+            [material.oil]
+            density = 10
+            viscosity = 2
+            [flow]
+            swirl
+            {method}
+            zero_pressure_at = 1, 0
+            [flow.inner]
+            boundaries = x_min
+            wall
+            rotation = 3
+            [flow.outer]
+            boundaries = x_max
+            wall
+            [flow.ends]
+            boundaries = y_min, y_max
+            velocity = free, 0
+            [results]
+            speed = at(1.5, 0.05): vt
+            pressure = at(2, 0.05): p
+            torque = integral(x_min): r*swirl_stress
+            heat = integral: 2*shear_rate^2
+            "
+        ))
+    };
     // The velocity is 4/r - r.
-    check(&results, "speed", 7.0 / 6.0, 1e-5);
-    check(&results, "pressure", 10.0 * (7.5 - 8.0 * 2f64.ln()), 3e-3);
+    let pressure = 10.0 * (7.5 - 8.0 * 2f64.ln());
     let torque = 4.0 * PI * 2.0 * 3.0 * (4.0 / 3.0) * 0.1;
+    let results = couette("", "40, 2");
+    check(&results, "speed", 7.0 / 6.0, 1e-5);
+    check(&results, "pressure", pressure, 3e-3);
     check(&results, "torque", torque, 1e-3);
     check(&results, "heat", 3.0 * torque, 1e-3);
+    for method in ["order = 1", "method = volumes"] {
+        let results = couette(method, "80, 4");
+        check(&results, "speed", 7.0 / 6.0, 1e-3);
+        check(&results, "pressure", pressure, 3e-3);
+        check(&results, "torque", torque, 0.01);
+    }
 
     // A disc in still air throws it outwards and sucks it in from above, as von Karman
     // has calculated.
-    let results = solve(
-        "
-        [geometry]
-        axisymmetric
-        rectangle = 0, 0, 1, 0.4
-        [mesh]
-        divisions = 16, 32
-        [material.air]
-        density = 1
-        viscosity = 1e-3
-        [flow]
-        swirl
-        [flow.disc]
-        boundaries = y_min
-        wall
-        rotation = 1
-        [results]
-        turn = at(0.4, 0.0316228): vt/0.4
-        outwards = at(0.4, 0.0316228): vr/0.4
-        ",
-    );
-    check(&results, "turn", 0.4766, 0.02);
-    check(&results, "outwards", 0.1802, 0.02);
+    for (method, divisions) in [
+        ("", "16, 32"),
+        ("order = 1", "32, 64"),
+        ("method = volumes", "32, 64"),
+    ] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            axisymmetric
+            rectangle = 0, 0, 1, 0.4
+            [mesh]
+            divisions = {divisions}
+            [material.air]
+            density = 1
+            viscosity = 1e-3
+            [flow]
+            swirl
+            {method}
+            [flow.disc]
+            boundaries = y_min
+            wall
+            rotation = 1
+            [results]
+            turn = at(0.4, 0.0316228): vt/0.4
+            outwards = at(0.4, 0.0316228): vr/0.4
+            "
+        ));
+        check(&results, "turn", 0.4766, 0.02);
+        check(&results, "outwards", 0.1802, 0.02);
+    }
+}
+
+#[test]
+fn a_disc_turns_in_turbulent_air() {
+    for method in ["order = 1", "method = volumes"] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            axisymmetric
+            [sketch]
+            a = point 0, 0
+            b = point 1, 0
+            c = point 2, 0
+            d = point 2, 1
+            e = point 0, 1
+            disc = line a, b
+            middle = line b, c
+            side = line c, d
+            top = line d, e
+            centre = line e, a
+            air = domain disc, middle, side, top, centre
+            [mesh]
+            size = 0.05
+            [mesh.layers]
+            boundaries = disc, middle
+            first = 0.0005
+            growth = 1.25
+            count = 16
+            [material.air]
+            density = 1
+            viscosity = 1e-6
+            [flow]
+            swirl
+            turbulent = sst
+            {method}
+            [flow.disc]
+            wall
+            rotation = 1
+            [flow.middle]
+            velocity = free, 0
+            [results]
+            torque = integral(disc): r*swirl_stress
+            "
+        ));
+        // Von Karman's estimate for one side, which agrees with measurements.
+        check(&results, "torque", 0.073 * 1e6_f64.powf(-0.2) / 2.0, 0.03);
+    }
+}
+
+#[test]
+fn still_fluid_speeds_up_on_its_way_into_an_opening() {
+    for method in ["", "order = 1", "method = volumes"] {
+        let pressure = |inlet: &str| {
+            let results = solve(&format!(
+                "
+                [geometry]
+                rectangle = 0, 0, 2, 1
+                [mesh]
+                divisions = 8, 4
+                [material.water]
+                density = 3
+                viscosity = 0.01
+                [flow]
+                {method}
+                [flow.sides]
+                boundaries = y_min, y_max
+                velocity = free, 0
+                [flow.pump]
+                boundaries = x_max
+                velocity = 2, free
+                {inlet}
+                [results]
+                pressure = average(x_min): p
+                "
+            ));
+            find(&results, "pressure")
+        };
+        // Bernoulli's law.
+        assert!((pressure("") + 6.0).abs() < 1e-6);
+        let inlet = "
+                [flow.inlet]
+                boundaries = x_min
+                pressure = 0
+        ";
+        assert!(pressure(inlet).abs() < 1e-6);
+    }
 }
 
 #[test]

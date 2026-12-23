@@ -38,8 +38,8 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use std::path::{Path, PathBuf};
 
 use weakform_fem::{
-    EigenOptions, Element, Error, LinearSolver, Oscillation, Output, Problem, Region, SolveOptions,
-    State, TransientOptions, write_vtu,
+    EigenOptions, Element, Error, Field, LinearSolver, Oscillation, Output, Problem, Region,
+    SolveOptions, State, TransientOptions, write_vtu,
 };
 
 pub use document::ModelError;
@@ -67,6 +67,8 @@ pub struct Simulation {
     kind: Kind,
     checks: Vec<Check>,
     turbulence: Option<TurbulenceStart>,
+    /// How the mesh moves if a section says so.
+    mesh_displacement: Option<Field>,
     /// Whether a stationary solution can be approached step by step.
     can_approach: bool,
     outputs: Vec<Output>,
@@ -238,6 +240,7 @@ impl Simulation {
             kind,
             checks: std::mem::take(&mut setup.checks),
             turbulence: setup.turbulence.take(),
+            mesh_displacement: setup.mesh_displacement,
             can_approach: setup.can_approach,
             results,
             plots,
@@ -480,6 +483,21 @@ impl Simulation {
         Ok(state)
     }
 
+    /// Moves the mesh to its prescribed boundaries, before the first step.
+    ///
+    /// All other equations change suddenly along with the mesh, so that such a step would
+    /// not get shorter by shortening the time that it takes.
+    fn move_mesh(&self, state: &mut State) {
+        if let Some(field) = self.mesh_displacement {
+            let mut moved = state.clone();
+            // Where the shape depends on the solution, it is still unknown.
+            let only = self.problem.restricted_to(field);
+            if only.solve(&mut moved, &self.solver).is_ok() {
+                *state = moved;
+            }
+        }
+    }
+
     /// Solves a model that does not depend on time.
     fn solve(&self, start: Option<&State>) -> Result<(Vec<Solution>, Report), ModelError> {
         if let Kind::Harmonic(frequency) = self.kind {
@@ -495,7 +513,11 @@ impl Simulation {
         // Turbulence is always far from its initial values.
         let is_far = start.is_none() && self.turbulence.is_some() && self.can_approach;
         let mut state = match start {
-            None => self.initial_state()?,
+            None => {
+                let mut state = self.initial_state()?;
+                self.move_mesh(&mut state);
+                state
+            }
             Some(start) => {
                 let mut state = start.clone();
                 if let Some(turbulence) = &self.turbulence {

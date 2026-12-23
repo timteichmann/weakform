@@ -3,7 +3,8 @@ use weakform_fem::{DomainId, Field, Problem, Region, approaching, cell_size, del
 use weakform_symbolic::{Expr, sum};
 
 use crate::operators::{Tensor, add_tensor_flux, divergence, gradient};
-use crate::volumes::TINY;
+use crate::stabilized::{LinearFlow, delayed_relative};
+use crate::volumes::{TINY, VolumeFlow};
 
 /// The derivative of a component of a field along the flow, `u · ∇f`.
 pub fn material_rate(problem: &Problem, velocity: Field, field: Field, component: usize) -> Expr {
@@ -142,6 +143,17 @@ pub fn add_transport_stabilization(
     }
 }
 
+/// The gradient of a velocity, which includes that around the axis if there is a `swirl`.
+pub(crate) fn flow_gradient(problem: &Problem, velocity: Field, swirl: Option<Field>) -> Tensor {
+    let mut gradient = gradient(problem, velocity);
+    if let Some(swirl) = swirl {
+        gradient[2][0] = swirl.derivative(0, 0);
+        gradient[2][1] = swirl.derivative(0, 1);
+        gradient[0][2] = -swirl.value(0) / Expr::coordinate(0);
+    }
+    gradient
+}
+
 /// A flow around the axis of an axisymmetric problem.
 #[derive(Clone, Copy, Debug)]
 pub struct Swirl {
@@ -166,8 +178,8 @@ impl Swirl {
         problem: &mut Problem,
         region: Region,
         velocity: Field,
-        density: &Expr,
-        viscosity: &Expr,
+        method: FlowMethod<'_>,
+        (density, viscosity): (&Expr, &Expr),
     ) {
         let radius = Expr::coordinate(0);
         let [across, along] = self.slopes().map(|slope| viscosity * slope);
@@ -176,12 +188,74 @@ impl Swirl {
         problem.add_term(region, self.field.derivative_slot(0, 0), across);
         problem.add_term(region, self.field.derivative_slot(0, 1), along);
         let value = self.field.value(0);
-        // Fluid that moves inwards turns faster.
-        let inertia = self.field.rate(0)
-            + material_rate(problem, velocity, self.field, 0)
-            + velocity.value(0) * &value / &radius;
-        problem.add_term(region, test, density * inertia);
-        let outwards = density * value.pow(2.0) / radius;
-        problem.add_term(region, velocity.value_slot(0), -outwards);
+        // Fluid that moves inwards turns faster. With the same factor from the beginning of
+        // a step towards a stationary solution, this and the force outwards only exchange
+        // energy, so that such steps are stable whatever their length.
+        let exchange = density * delayed(&value) / radius;
+        let turning = &exchange * velocity.value(0);
+        problem.add_term(region, test, turning.clone());
+        let outwards = exchange * &value;
+        let along = (0..problem.dimension())
+            .map(|axis| delayed(&velocity.value(axis)) * self.field.derivative(0, axis));
+        let transport = density * sum(along);
+        let storage = density * self.field.rate(0);
+        match method {
+            FlowMethod::Quadratic => {
+                problem.add_term(region, velocity.value_slot(0), -outwards);
+                problem.add_term(region, test, transport + storage);
+            }
+            FlowMethod::Linear(flow) => {
+                flow.add_force(problem, region, &[outwards, 0.0.into()]);
+                let excess = transport + storage;
+                problem.add_term(region, test, excess.clone());
+                let excess = excess + turning;
+                flow.stabilize(problem, region, self.field, (density, viscosity), &excess);
+            }
+            FlowMethod::Volumes(flow) => {
+                problem.add_term(region, velocity.value_slot(0), -outwards);
+                problem.add_term(flow.stores(), test, storage);
+                // Differences compared to the speed that need no limit.
+                let negligible = 0.1 * (value.pow(2.0) + TINY).sqrt();
+                flow.add_transport(problem, (self.field, 0), density, viscosity, &negligible);
+            }
+        }
     }
+}
+
+/// Lets fluid from still surroundings enter through an opening.
+///
+/// Outside, it speeds up on its way to the opening, so that its pressure there is lower
+/// by `½ρu²`. With the outer pressure instead, entering fluid would bring along energy from
+/// nowhere, and could speed up without a limit. Where fluid leaves, there is no effect.
+///
+/// `velocity` has the component around the axis last if there is one, and `motion` is the
+/// velocity of the mesh, or empty.
+pub fn add_opening(
+    problem: &mut Problem,
+    side: Region,
+    velocity: &[(Field, usize)],
+    motion: &[Expr],
+    density: &Expr,
+) {
+    let values: Vec<Expr> = (velocity.iter())
+        .map(|(field, component)| field.value(*component))
+        .collect();
+    let seen = delayed_relative(&values[..problem.dimension()], motion);
+    let through = sum((seen.iter().enumerate()).map(|(axis, value)| value * Expr::normal(axis)));
+    let entering = (-through).max(&Expr::constant(0.0));
+    let factor = 0.5 * density * entering;
+    for ((field, component), value) in velocity.iter().zip(values) {
+        problem.add_term(side, field.value_slot(*component), &factor * value);
+    }
+}
+
+/// How a flow is described.
+#[derive(Clone, Copy)]
+pub enum FlowMethod<'a> {
+    /// By elements with a quadratic velocity.
+    Quadratic,
+    /// By elements with a linear velocity.
+    Linear(&'a LinearFlow),
+    /// By control volumes.
+    Volumes(&'a VolumeFlow),
 }
