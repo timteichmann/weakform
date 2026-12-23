@@ -321,6 +321,17 @@ fn ball_inside_of_a_shell() {
     assert!((domain_volume(&mesh, "shell") / (7.0 * ball) - 1.0).abs() < 0.02);
     assert!((area(&mesh, "shell/core") / (4.0 * PI) - 1.0).abs() < 0.03);
 
+    // Refined cells have the same curved shape together.
+    let cells: Vec<usize> = (0..mesh.cell_count()).step_by(7).collect();
+    let refined = mesh.refined(&cells).mesh;
+    assert!(refined.is_curved());
+    for name in ["shell", "core"] {
+        let [old, new] = [&mesh, &refined].map(|mesh| domain_volume(mesh, name));
+        assert!((new / old - 1.0).abs() < 1e-12, "{new} {old}");
+    }
+    let [old, new] = [&mesh, &refined].map(|mesh| area(mesh, "shell/core"));
+    assert!((new / old - 1.0).abs() < 1e-3, "{new} {old}");
+
     // Without the cavity both bodies fill the same space.
     solid.faces.remove(1);
     solid.bodies = vec![body("shell", &[0]), body("core", &[1])];

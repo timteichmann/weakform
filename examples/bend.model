@@ -1,0 +1,47 @@
+# A conductor with a sharp bend. The field is infinite at the inner corner, where the
+# mesh is refined again and again.
+#
+# Straight parts have a resistance of one per square, and the corner has 0.5587. With
+# six squares, the total is 6.5587.
+
+[geometry]
+
+[sketch]
+a = point 0, 0
+b = point 4, 0
+c = point 4, 1
+d = point 1, 1
+e = point 1, 4
+f = point 0, 4
+inlet = line e, f
+outer = line f, a, b
+outlet = line b, c
+inner = line c, d, e
+bend = domain outer, outlet, inner, inlet
+
+[mesh]
+size = 0.5
+
+[material.metal]
+electrical_conductivity = 1
+
+[electric]
+kind = currents
+
+[electric.inlet]
+potential = 1
+
+[electric.outlet]
+potential = 0
+
+[refinement]
+steps = 20
+tolerance = 3e-4
+
+[results]
+current = reaction(inlet): V
+
+[plot.bend]
+color = E
+range = 0, 1
+mesh

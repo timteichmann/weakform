@@ -150,6 +150,22 @@ The mesh of sketches, STEP and STL files is controlled by `[mesh]`:
 `coefficient_degree` in `[mesh]` raises the accuracy of integrals for
 coefficients that vary strongly within an element; the default is 1.
 
+`[refinement]` solves a model several times and divides those cells in between where the
+solution is least accurate, for example around sharp corners, thin layers and shocks:
+
+| Entry | Meaning |
+|---|---|
+| `steps` | Largest number of refinements |
+| `tolerance` | Relative error of gradients that is accurate enough |
+| `cells` | No refinement beyond this number of cells, 200000 |
+| `fraction` | Part of the squared error in the cells that are divided, 0.5 |
+| `physics = heat, solid` | Sections whose errors count, by default all |
+
+Errors are estimated from jumps between cells. They refer to temperature gradients,
+strains, fields and so on, and to the values of pressures in flows and of gases. This is
+possible for all studies without an `end`. Quantities at a corner where the exact
+solution is infinite, such as the largest stress, never settle.
+
 ## Materials
 
 `[material.NAME]` lists properties: `conductivity`, `density`,

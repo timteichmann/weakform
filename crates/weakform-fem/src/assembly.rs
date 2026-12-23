@@ -938,13 +938,26 @@ impl Problem {
         integrand: &Expr,
         degree: usize,
     ) -> Result<f64, Error> {
+        let parts = self.integrals(state, region, integrand, degree)?;
+        Ok(parts.into_iter().map(|(_, value)| value).sum())
+    }
+
+    /// The parts of an integral like that of [`Problem::integrate`], each with its cell.
+    pub(crate) fn integrals(
+        &self,
+        state: &State,
+        region: Region,
+        integrand: &Expr,
+        degree: usize,
+    ) -> Result<Vec<(usize, f64)>, Error> {
         let program = self.compile_single(integrand, region)?;
         let layout = self.layout();
         let points = self.rules(region, degree, 2 * degree + self.dimension());
         let (mut inputs, mut registers) = (Vec::new(), Vec::new());
-        let mut total = 0.0;
+        let mut parts = Vec::new();
         let is_boundary = matches!(region, Region::Boundary(_) | Region::Side(..));
         for piece in self.pieces(region, uses_neighbors(&program)) {
+            let mut total = 0.0;
             let mut side = self.side(piece.cell);
             let mut neighbor = piece.neighbor.map(|cell| self.side(cell));
             self.visit_points(
@@ -961,8 +974,9 @@ impl Problem {
                     total += weight * value[0];
                 },
             );
+            parts.push((piece.cell, total));
         }
-        Ok(total)
+        Ok(parts)
     }
 
     /// Integrates a flux through a closed surface around some domains, from outside to

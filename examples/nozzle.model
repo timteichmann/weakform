@@ -2,7 +2,8 @@
 # axis r = 0. Its pressure pushes at the steel wall, which is held at the upper end of
 # the chamber.
 #
-# For one-dimensional flow, theory gives a mass flow of 2.50 kg/s.
+# For one-dimensional flow, theory gives a mass flow of 2.50 kg/s. The corner at the
+# narrowest point constricts the jet, so finer meshes give up to 5 % less.
 
 [parameters]
 chamber_pressure = 20e5

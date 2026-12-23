@@ -14,13 +14,14 @@ mod phases;
 mod physics;
 mod plot;
 mod porous;
+mod refinement;
 mod results;
 mod setup;
 mod species;
 mod waves;
 
-use std::f64::consts::FRAC_PI_2;
-use std::path::Path;
+use std::f64::consts::{FRAC_PI_2, TAU};
+use std::path::{Path, PathBuf};
 
 use weakform_fem::{
     EigenOptions, Error, LinearSolver, Oscillation, Output, Problem, Region, SolveOptions, State,
@@ -35,9 +36,11 @@ use materials::complete_materials;
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
 pub use plot::draw_mesh;
 use plot::{Plot, read_plots};
+use refinement::{Refinement, read_refinement};
 pub use results::OscillatingResult;
 use results::{Quantity, read_results};
 use setup::{Check, Setup, check_name};
+use weakform_mesh::Mesh;
 
 /// A model that is ready to be solved.
 pub struct Simulation {
@@ -55,6 +58,30 @@ pub struct Simulation {
     output_file: Option<String>,
     output_interval: Option<f64>,
     table_file: Option<String>,
+    refinement: Option<Refinement>,
+    source: Source,
+}
+
+/// What a simulation is made of, to create it again with another mesh.
+#[derive(Clone)]
+struct Source {
+    text: String,
+    directory: PathBuf,
+    overrides: Vec<(String, f64)>,
+}
+
+/// What a simulation reports while it runs.
+#[derive(Clone, Copy, Debug)]
+pub enum Progress {
+    /// A time step ended at this time.
+    Time(f64),
+    /// The model was solved on a mesh that may become finer now.
+    Refinement {
+        cells: usize,
+        unknowns: usize,
+        /// The estimated relative error of gradients.
+        error: f64,
+    },
 }
 
 /// What is computed.
@@ -87,6 +114,18 @@ impl Solution {
             oscillation: None,
         }
     }
+
+    /// States that represent the solution completely.
+    fn states(&self) -> Vec<State> {
+        match &self.oscillation {
+            Some(oscillation) => [0.0, -FRAC_PI_2].map(|p| oscillation.at_phase(p)).to_vec(),
+            None => vec![self.state.clone()],
+        }
+    }
+}
+
+fn failed(error: Error) -> ModelError {
+    ModelError::general(error.to_string())
 }
 
 /// What happened during the solution.
@@ -106,9 +145,19 @@ impl Simulation {
         directory: &Path,
         overrides: &[(String, f64)],
     ) -> Result<Self, ModelError> {
-        let mut document = Document::parse(text)?;
+        let source = Source {
+            text: text.to_owned(),
+            directory: directory.to_owned(),
+            overrides: overrides.to_owned(),
+        };
+        Simulation::create(source, None)
+    }
+
+    fn create(source: Source, refined: Option<Mesh>) -> Result<Self, ModelError> {
+        let is_refined = refined.is_some();
+        let mut document = Document::parse(&source.text)?;
         complete_materials(&mut document)?;
-        let mut setup = Setup::new(&document, overrides, directory)?;
+        let mut setup = Setup::new(&document, &source.overrides, &source.directory, refined)?;
         if let Some(section) = document.section("mesh")
             && let Some(entry) = section.get("coefficient_degree")
         {
@@ -145,6 +194,14 @@ impl Simulation {
         }
         let results = read_results(&setup)?;
         let plots = read_plots(&setup)?;
+        let refinement = match document.section("refinement") {
+            None => None,
+            Some(section) if matches!(kind, Kind::Transient(_)) => {
+                let message = "[refinement] is not possible in studies with an \"end\"";
+                return Err(ModelError::new(section.line, message));
+            }
+            Some(section) => Some(read_refinement(&mut setup, section)?),
+        };
         let mut simulation = Simulation {
             initial,
             solver,
@@ -159,6 +216,8 @@ impl Simulation {
             table_file: None,
             outputs: std::mem::take(&mut setup.outputs),
             problem: setup.problem,
+            refinement,
+            source,
         };
         if let Some(section) = document.section("output") {
             simulation.read_output(section, &setup.given)?;
@@ -167,7 +226,10 @@ impl Simulation {
         if let Some(section) = document.section("sweep") {
             section.all().for_each(drop);
         }
-        document.check_unused()?;
+        // The entries for the mesh are not needed again.
+        if !is_refined {
+            document.check_unused()?;
+        }
         Ok(simulation)
     }
 
@@ -248,73 +310,133 @@ impl Simulation {
     /// Solves the model and writes the files it asks for to the working directory.
     ///
     /// `start` is a state of a similar model that is close to the solution, for
-    /// models that do not depend on time. `progress` is called with the time after
-    /// every time step.
+    /// models that do not depend on time. Where the model asks for it, the mesh is
+    /// refined, so [`Simulation::problem`] changes. `progress` is called after every
+    /// time step and before every refinement.
     pub fn run(
-        &self,
+        &mut self,
         start: Option<&State>,
-        mut progress: impl FnMut(f64),
+        mut progress: impl FnMut(Progress),
     ) -> Result<(Vec<Solution>, Report), ModelError> {
-        let failed = |error: &dyn std::error::Error| ModelError::general(error.to_string());
+        if let Kind::Transient(options) = &self.kind {
+            return self.run_transient(options, |time| progress(Progress::Time(time)));
+        }
+        let mut start = start.cloned();
+        let mut steps = 0;
+        let mut newton_iterations = 0;
+        let solutions = loop {
+            let (solutions, report) = self.solve(start.as_ref())?;
+            newton_iterations += report.newton_iterations;
+            let Some(refinement) = &self.refinement else {
+                break solutions;
+            };
+            let states: Vec<Vec<State>> = solutions.iter().map(Solution::states).collect();
+            let errors = refinement
+                .estimate(&self.problem, &states)
+                .map_err(failed)?;
+            progress(Progress::Refinement {
+                cells: self.problem.mesh().cell_count(),
+                unknowns: self.problem.dof_count(),
+                error: errors.total(),
+            });
+            steps += 1;
+            let cells = refinement.cells(&errors);
+            let Some(cells) = cells.filter(|_| steps <= refinement.steps) else {
+                break solutions;
+            };
+            let parts = self.problem.mesh().refined(&cells);
+            let mut next = Simulation::create(self.source.clone(), Some(parts.mesh.clone()))?;
+            next.output_file.clone_from(&self.output_file);
+            next.table_file.clone_from(&self.table_file);
+            for (new, old) in next.plots.iter_mut().zip(&self.plots) {
+                new.file.clone_from(&old.file);
+            }
+            start = match (&self.kind, solutions.as_slice()) {
+                (Kind::Stationary, [solution]) => {
+                    let state = &solution.state;
+                    Some(next.problem.transfer(&self.problem, state, &parts))
+                }
+                _ => None,
+            };
+            *self = next;
+        };
+        self.write_solutions(&solutions)?;
+        let report = Report {
+            steps: 0,
+            newton_iterations,
+        };
+        Ok((solutions, report))
+    }
+
+    /// The state that the solution starts from without anything better.
+    fn initial_state(&self) -> Result<State, ModelError> {
         let mut state = self.problem.zero_state();
         for (field, component, value) in &self.initial {
             self.problem
                 .interpolate(&mut state, *field, *component, value)
-                .map_err(|e| failed(&e))?;
+                .map_err(failed)?;
         }
         if let Some(turbulence) = &self.turbulence {
             turbulence.set_distances(&self.problem, &mut state);
             turbulence
                 .initialize(&self.problem, &mut state)
-                .map_err(|e| failed(&e))?;
+                .map_err(failed)?;
         }
+        Ok(state)
+    }
+
+    /// Solves a model that does not depend on time.
+    fn solve(&self, start: Option<&State>) -> Result<(Vec<Solution>, Report), ModelError> {
         if let Kind::Harmonic(frequency) = self.kind {
-            let oscillation = self.problem.solve_harmonic(frequency);
-            let oscillation = oscillation.map_err(|e| failed(&e))?;
-            if let Some(path) = &self.output_file {
-                let stem = path.strip_suffix(".vtu").unwrap_or(path);
-                for (part, phase) in [("real", 0.0), ("imaginary", -FRAC_PI_2)] {
-                    let state = oscillation.at_phase(phase);
-                    self.write_fields(&format!("{stem}_{part}.vtu"), &state)?;
-                }
-            }
-            self.write_plots("", &oscillation.at_phase(0.0))?;
+            let oscillation = self.problem.solve_harmonic(frequency).map_err(failed)?;
             let solution = Solution {
-                oscillation: Some(oscillation.clone()),
-                ..Solution::new(oscillation.at_phase(0.0))
+                state: oscillation.at_phase(0.0),
+                frequency: None,
+                oscillation: Some(oscillation),
             };
             return Ok((vec![solution], Report::default()));
         }
-        let Kind::Transient(options) = &self.kind else {
-            if let Some(start) = start.filter(|start| self.problem.fits(start)) {
-                state = start.clone();
+        let mut state = match start.filter(|start| self.problem.fits(start)) {
+            None => self.initial_state()?,
+            Some(start) => {
+                let mut state = start.clone();
                 if let Some(turbulence) = &self.turbulence {
                     turbulence.set_distances(&self.problem, &mut state);
                 }
+                state
             }
-            let first = state.clone();
-            let report = match self.problem.solve(&mut state, &self.solver) {
-                Err(Error::NotConverged { .. } | Error::Singular) if self.can_approach => {
-                    state = first;
-                    self.problem.solve_gradually(&mut state, &self.solver)
-                }
-                report => report,
+        };
+        let first = state.clone();
+        let report = match self.problem.solve(&mut state, &self.solver) {
+            Err(Error::NotConverged { .. } | Error::Singular) if self.can_approach => {
+                state = first;
+                self.problem.solve_gradually(&mut state, &self.solver)
             }
-            .map_err(|e| failed(&e))?;
-            let report = Report {
-                steps: 0,
-                newton_iterations: report.newton_iterations,
-            };
-            if let Kind::Modes(options) = &self.kind {
-                return Ok((self.find_modes(&state, options)?, report));
-            }
-            if let Some(path) = &self.output_file {
-                self.write_fields(path, &state)?;
-            }
-            self.write_plots("", &state)?;
+            report => report,
+        }
+        .map_err(failed)?;
+        let report = Report {
+            steps: 0,
+            newton_iterations: report.newton_iterations,
+        };
+        let Kind::Modes(options) = &self.kind else {
             return Ok((vec![Solution::new(state)], report));
         };
+        let modes = self.problem.solve_eigen(&state, options).map_err(failed)?;
+        let frequency = |square: f64| square.signum() * square.abs().sqrt() / TAU;
+        let solutions = modes.into_iter().map(|mode| Solution {
+            frequency: Some(frequency(mode.eigenvalue)),
+            ..Solution::new(mode.state)
+        });
+        Ok((solutions.collect(), report))
+    }
 
+    fn run_transient(
+        &self,
+        options: &TransientOptions,
+        mut progress: impl FnMut(f64),
+    ) -> Result<(Vec<Solution>, Report), ModelError> {
+        let mut state = self.initial_state()?;
         let mut recorder = Recorder::new(self);
         recorder.record(&state)?;
         let mut problem_with_files = None;
@@ -326,7 +448,7 @@ impl Simulation {
                     problem_with_files = recorder.record(state).err();
                 }
             })
-            .map_err(|e| failed(&e))?;
+            .map_err(failed)?;
         if let Some(error) = problem_with_files {
             return Err(error);
         }
@@ -339,32 +461,27 @@ impl Simulation {
         Ok((vec![Solution::new(state)], report))
     }
 
-    fn find_modes(
-        &self,
-        state: &State,
-        options: &EigenOptions,
-    ) -> Result<Vec<Solution>, ModelError> {
-        let modes = self
-            .problem
-            .solve_eigen(state, options)
-            .map_err(|error| ModelError::general(error.to_string()))?;
-        if let Some(path) = &self.output_file {
-            let stem = path.strip_suffix(".vtu").unwrap_or(path);
-            for (index, mode) in modes.iter().enumerate() {
-                self.write_fields(&format!("{stem}_{}.vtu", index + 1), &mode.state)?;
+    /// Writes the files for solutions that do not depend on time.
+    fn write_solutions(&self, solutions: &[Solution]) -> Result<(), ModelError> {
+        for (index, solution) in solutions.iter().enumerate() {
+            let suffix = match solution.frequency {
+                Some(_) => format!("_{}", index + 1),
+                None => String::new(),
+            };
+            if let Some(path) = &self.output_file {
+                let stem = path.strip_suffix(".vtu").unwrap_or(path);
+                if let Some(oscillation) = &solution.oscillation {
+                    for (part, phase) in [("real", 0.0), ("imaginary", -FRAC_PI_2)] {
+                        let state = oscillation.at_phase(phase);
+                        self.write_fields(&format!("{stem}_{part}.vtu"), &state)?;
+                    }
+                } else {
+                    self.write_fields(&format!("{stem}{suffix}.vtu"), &solution.state)?;
+                }
             }
+            self.write_plots(&suffix, &solution.state)?;
         }
-        for (index, mode) in modes.iter().enumerate() {
-            self.write_plots(&format!("_{}", index + 1), &mode.state)?;
-        }
-        let frequency = |square: f64| square.signum() * square.abs().sqrt() / std::f64::consts::TAU;
-        Ok(modes
-            .into_iter()
-            .map(|mode| Solution {
-                frequency: Some(frequency(mode.eigenvalue)),
-                ..Solution::new(mode.state)
-            })
-            .collect())
+        Ok(())
     }
 
     /// The quantities in the section `[results]`, by name.
@@ -557,10 +674,10 @@ fn read_study(
 }
 
 /// The mesh of a model, with the names of its boundaries and domains.
-pub fn read_mesh(text: &str, directory: &Path) -> Result<weakform_mesh::Mesh, ModelError> {
+pub fn read_mesh(text: &str, directory: &Path) -> Result<Mesh, ModelError> {
     let mut document = Document::parse(text)?;
     complete_materials(&mut document)?;
-    let setup = Setup::new(&document, &[], directory)?;
+    let setup = Setup::new(&document, &[], directory, None)?;
     Ok(setup.problem.mesh().clone())
 }
 

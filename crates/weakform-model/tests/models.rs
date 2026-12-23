@@ -3,10 +3,11 @@
 use std::f64::consts::PI;
 use std::path::Path;
 
-use weakform_model::{OscillatingResult, Simulation};
+use weakform_model::{OscillatingResult, Progress, Simulation};
 
 fn solve(text: &str) -> Vec<(String, f64)> {
-    let simulation = Simulation::new(text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
+    let mut simulation =
+        Simulation::new(text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
     let (solutions, _) = simulation
         .run(None, |_| ())
         .unwrap_or_else(|e| panic!("{e}"));
@@ -363,7 +364,7 @@ fn parameters_can_be_changed() {
         end = at(1): T
         ";
     let overrides = [("k".to_owned(), 3.0)];
-    let simulation = Simulation::new(text, Path::new(""), &overrides).unwrap();
+    let mut simulation = Simulation::new(text, Path::new(""), &overrides).unwrap();
     let (solutions, _) = simulation.run(None, |_| ()).unwrap();
     let results = simulation.results(&solutions[0].state).unwrap();
     check(&results, "end", 2.0, 1e-9);
@@ -399,7 +400,7 @@ fn natural_frequencies_and_sweeps() {
     assert_eq!((name.as_str(), values.len()), ("load", 3));
     let frequencies = values.iter().map(|&load| {
         let overrides = [(name.clone(), load)];
-        let simulation = Simulation::new(text, Path::new(""), &overrides).unwrap();
+        let mut simulation = Simulation::new(text, Path::new(""), &overrides).unwrap();
         let (solutions, _) = simulation.run(None, |_| ()).unwrap();
         solutions[0].frequency.unwrap()
     });
@@ -491,7 +492,7 @@ fn fast_transport_is_stabilized_or_warned_of() {
         } else {
             text.replace("stabilized", "")
         };
-        let simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
         let (solutions, _) = simulation.run(None, |_| ()).unwrap();
         let results = simulation.results(&solutions[0].state).unwrap();
         let largest = results.iter().map(|(_, value)| (value - 300.0).abs());
@@ -505,7 +506,8 @@ fn fast_transport_is_stabilized_or_warned_of() {
 
 /// Solves a model with a frequency and returns mean, amplitude and phase of each result.
 fn oscillate(text: &str) -> Vec<(String, [f64; 3])> {
-    let simulation = Simulation::new(text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
+    let mut simulation =
+        Simulation::new(text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
     let (solutions, _) = simulation
         .run(None, |_| ())
         .unwrap_or_else(|e| panic!("{e}"));
@@ -598,7 +600,7 @@ fn sound_in_a_box_and_in_a_tube() {
         [study]
         modes = 4
         ";
-    let simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+    let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
     let (solutions, _) = simulation.run(None, |_| ()).unwrap();
     let found: Vec<f64> = solutions.iter().filter_map(|s| s.frequency).collect();
     let mode = |m: f64, n: f64| 170.0 * (m / 2.0).hypot(n / 1.5);
@@ -1724,7 +1726,8 @@ fn resonances_of_a_closed_box() {
         modes = 3
         near_frequency = 8e8
         ";
-    let simulation = Simulation::new(text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
+    let mut simulation =
+        Simulation::new(text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
     let (solutions, _) = simulation.run(None, |_| ()).unwrap();
     let expected = [(0.3, 0.25), (0.3, 0.2), (0.2, 0.25)]
         .map(|(a, b): (f64, f64)| SPEED_OF_LIGHT / 2.0 * a.recip().hypot(b.recip()));
@@ -2067,7 +2070,7 @@ fn charges_stiffen_vibrating_ceramics() {
             modes = 1
             "
         );
-        let simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
         let (solutions, _) = simulation.run(None, |_| ()).unwrap();
         solutions[0].frequency.unwrap()
     };
@@ -2481,5 +2484,76 @@ fn turbulent_flow_takes_heat_from_walls() {
     assert!(
         (total * resistance - 1.0).abs() < 0.03,
         "{total} {resistance}"
+    );
+}
+
+#[test]
+fn refinement_resolves_a_sharp_corner() {
+    let text = std::fs::read_to_string("../../examples/bend.model").unwrap();
+    let text = text.split("[plot.bend]").next().unwrap();
+    let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+    let mut sizes = Vec::new();
+    let (solutions, _) = simulation
+        .run(None, |progress| {
+            if let Progress::Refinement { cells, error, .. } = progress {
+                sizes.push((cells, error));
+            }
+        })
+        .unwrap();
+    // The tolerance ends the refinement.
+    let (cells, error) = *sizes.last().unwrap();
+    assert!(error <= 3e-4 && sizes[sizes.len() - 2].1 > 3e-4);
+    assert!(sizes.len() < 21 && cells < 5000, "{cells}");
+    assert_eq!(cells, simulation.problem().mesh().cell_count());
+    let results = simulation.results(&solutions[0].state).unwrap();
+    check(&results, "current", 1.0 / 6.5587, 1e-5);
+}
+
+#[test]
+fn refinement_works_for_oscillations_and_modes() {
+    let model = |study: &str, results: &str| {
+        format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 0.5
+            [mesh]
+            divisions = 4, 2
+            [material.air]
+            density = 1.2
+            sound_speed = 340
+            [sound]
+            {study}
+            [refinement]
+            steps = 4
+            {results}"
+        )
+    };
+    let text = model(
+        "[sound.x_min]
+        pressure = 1
+        [study]
+        frequency = 100",
+        "[results]
+        end = at(1, 0.2): p",
+    );
+    let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+    let before = simulation.problem().dof_count();
+    let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+    assert!(simulation.problem().dof_count() > 2 * before);
+    let oscillation = solutions[0].oscillation.as_ref().unwrap();
+    let results = simulation.oscillating_results(oscillation).unwrap();
+    let OscillatingResult::Wave { amplitude, .. } = results[0].1 else {
+        panic!("not a wave");
+    };
+    let expected = 1.0 / (2.0 * PI * 100.0 / 340.0).cos().abs();
+    assert!((amplitude / expected - 1.0).abs() < 1e-3, "{amplitude}");
+
+    let text = model("[study]\nmodes = 3\nnear_frequency = 100", "");
+    let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+    let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+    let frequencies: Vec<f64> = solutions.iter().filter_map(|s| s.frequency).collect();
+    assert!(
+        frequencies.iter().any(|f| (f / 170.0 - 1.0).abs() < 1e-5),
+        "{frequencies:?}"
     );
 }

@@ -14,7 +14,7 @@ use weakform_fem::{
 use weakform_geometry::Solid;
 use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_solid, quality};
 use weakform_model::{
-    MATERIAL_LIBRARY, OscillatingResult, Simulation, draw_mesh, read_mesh, read_sweep,
+    MATERIAL_LIBRARY, OscillatingResult, Progress, Simulation, draw_mesh, read_mesh, read_sweep,
 };
 use weakform_physics::{
     Elasticity, add_elasticity, add_heat_conduction, thermal_strain, von_mises,
@@ -302,11 +302,21 @@ impl RunCommand {
         );
         let mut last_message = Instant::now();
         let (solutions, report) = simulation
-            .run(previous, |time| {
-                if last_message.elapsed().as_secs() >= 5 {
-                    println!("Time {time:.4e}");
-                    last_message = Instant::now();
+            .run(previous, |progress| match progress {
+                Progress::Time(time) => {
+                    if last_message.elapsed().as_secs() >= 5 {
+                        println!("Time {time:.4e}");
+                        last_message = Instant::now();
+                    }
                 }
+                Progress::Refinement {
+                    cells,
+                    unknowns,
+                    error,
+                } => println!(
+                    "{cells} cells, {unknowns} unknowns: estimated error {:.2} %",
+                    100.0 * error
+                ),
             })
             .map_err(|e| in_file(&e))?;
         let steps = match report.steps {

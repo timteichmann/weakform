@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use weakform_fem::{Field, Problem, Region, imaginary_unit, time};
-use weakform_mesh::{BoundaryId, DomainId};
+use weakform_fem::{Field, Measure, Problem, Region, imaginary_unit, time};
+use weakform_mesh::{BoundaryId, DomainId, Mesh};
 use weakform_physics::{Tensor, diagonal, turned};
 use weakform_symbolic::{Expr, Symbol, sum};
 
@@ -51,6 +51,15 @@ pub(crate) struct Check {
     pub limit: f64,
 }
 
+/// The solution of an equation, or both parts of a complex one.
+pub(crate) struct MainField {
+    /// The name of the section.
+    pub physics: String,
+    pub parts: Vec<Field>,
+    /// Which errors matter.
+    pub measure: Measure,
+}
+
 /// What a section below a physics applies to.
 pub(crate) enum Target {
     Boundaries(Vec<BoundaryId>),
@@ -69,6 +78,7 @@ pub(crate) struct Setup<'a> {
     boundary_names: Names,
     /// Scalar unknowns by their name in formulas.
     pub unknowns: Vec<(String, Field, usize)>,
+    pub main_fields: Vec<MainField>,
     /// Derived quantities that are written to result files.
     pub outputs: Vec<weakform_fem::Output>,
     /// Boundaries on the axis of an axisymmetric model.
@@ -104,6 +114,7 @@ impl<'a> Setup<'a> {
         document: &'a Document,
         overrides: &[(String, f64)],
         directory: &Path,
+        refined: Option<Mesh>,
     ) -> Result<Self, ModelError> {
         let axisymmetric = match document
             .section("geometry")
@@ -146,7 +157,10 @@ impl<'a> Setup<'a> {
             let message = format!("there is no parameter \"{name}\" to change");
             return Err(ModelError::general(message));
         }
-        let mesh = build_mesh(document, &given, directory)?;
+        let mesh = match refined {
+            Some(mesh) => mesh,
+            None => build_mesh(document, &given, directory)?,
+        };
         let mut axis = Vec::new();
         if let Some(entry) = axisymmetric {
             if mesh.dimension() != 2 {
@@ -186,6 +200,7 @@ impl<'a> Setup<'a> {
             given,
             boundary_names: Names::new(),
             unknowns: Vec::new(),
+            main_fields: Vec::new(),
             outputs: Vec::new(),
             axis,
             checks: Vec::new(),

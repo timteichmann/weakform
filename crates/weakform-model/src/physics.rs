@@ -3,7 +3,7 @@
 use std::f64::consts::{PI, TAU};
 
 use weakform_fem::{
-    Coordinates, Element, Error, Field, Problem, Region, State, cell_size, imaginary_unit,
+    Coordinates, Element, Error, Field, Measure, Problem, Region, State, cell_size, imaginary_unit,
 };
 use weakform_mesh::{BoundaryId, DomainId};
 use weakform_physics::*;
@@ -17,7 +17,7 @@ use crate::gas::{GasFlow, add_gas, create_gas};
 use crate::phases::{add_phases, create_phases};
 use crate::plot::extent;
 use crate::porous::{add_porous, biot_coefficient, create_porous};
-use crate::setup::{Check, Setup, Target, components, magnitude};
+use crate::setup::{Check, MainField, Setup, Target, components, magnitude};
 use crate::species::{Drift, add_species, create_species};
 use crate::waves::{add_waves, create_waves};
 
@@ -609,6 +609,21 @@ pub(crate) fn create_field<'a>(
     let field = setup.problem.add_field(name, components, element);
     if domains.len() < setup.all_domains().len() {
         setup.problem.restrict(field, &domains);
+    }
+    if name.ends_with("_im")
+        && let Some(real) = setup.main_fields.last_mut()
+    {
+        real.parts.push(field);
+    } else {
+        setup.main_fields.push(MainField {
+            physics: section.name(),
+            parts: vec![field],
+            measure: if name == "pressure" {
+                Measure::Values
+            } else {
+                Measure::Derivatives
+            },
+        });
     }
     Ok(Active {
         section,
