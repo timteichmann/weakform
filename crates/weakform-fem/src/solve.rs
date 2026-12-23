@@ -15,6 +15,9 @@ const ROUNDING: f64 = 1e-13;
 const NEGLIGIBLE_STEP: f64 = 1e-12;
 /// Three-dimensional problems above this size are solved iteratively.
 const DIRECT_LIMIT: usize = 60_000;
+/// Iterations are slow for problems with a pressure, so that factors with up to this many
+/// values, which take about 3 GB, are used for them.
+const DIRECT_VALUES: usize = 400_000_000;
 /// Number of unknowns of the parts that are solved exactly by the iterative solver.
 const PART_SIZE: usize = 5000;
 /// The same for parts with incomplete factorizations, which are cheaper.
@@ -320,6 +323,7 @@ impl Problem {
                     || self.fields.iter().any(|f| f.element.is_edge())
             }
         };
+        let mut is_open = is_automatic && !is_direct && !self.is_discontinuous();
         let typical = self.typical_values();
         for iteration in 0.. {
             let (field, size) = self.worst_field(&residual, &cancelling, &mut peaks);
@@ -390,6 +394,15 @@ impl Problem {
             let rhs = right_hand_side(&residual, 1.0);
             let mut step = vec![0.0; rhs.len()];
             let matrix = &system.matrix;
+            if std::mem::take(&mut is_open)
+                && (0..matrix.size()).any(|row| matrix.get(row, row) == 0.0)
+            {
+                let analysis = timed(Phase::Analysis, || {
+                    Analysis::new(matrix, system.analysis.as_ref())
+                });
+                is_direct = analysis.value_count() <= DIRECT_VALUES;
+                system.analysis = Some(analysis);
+            }
             let old = state.values.clone();
             // Size of the solution in the same scaling as the step.
             let position = old.iter().zip(&scale).map(|(x, s)| (x / s).powi(2));

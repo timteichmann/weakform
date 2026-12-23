@@ -65,9 +65,11 @@ pub(crate) fn factorize(
         }
         let end = (start + BLOCK).min(candidates);
         let mut done = start;
+        // Columns of the block without a usable pivot are moved behind this one.
+        let mut usable = end;
         // Eliminate within the columns of the block.
-        while done < end {
-            let panel_end = (done + PANEL).min(end);
+        while done < usable {
+            let panel_end = (done + PANEL).min(usable);
             let first = done;
             load_columns(matrix, size, first..panel_end, &mut panel);
             done += factorize_panel(
@@ -95,9 +97,11 @@ pub(crate) fn factorize(
             }
             store_columns(matrix, size, first..panel_end, &panel);
             update(matrix, size, first..done, panel_end..end, pivoting.parallel);
-            if done < panel_end {
-                break;
+            for (column, other) in (done..panel_end).zip((panel_end..usable).rev()) {
+                exchange_columns(matrix, size, column, other);
+                labels.swap(column, other);
             }
+            usable -= panel_end - done;
         }
         if done == start {
             // Try other columns first.
@@ -115,6 +119,11 @@ pub(crate) fn factorize(
         }
         failed = 0;
         update(matrix, size, start..done, end..size, pivoting.parallel);
+        // The others may get a pivot when more unknowns have been eliminated.
+        for (column, other) in (done..end).zip((end..candidates).rev()) {
+            exchange_columns(matrix, size, column, other);
+            labels.swap(column, other);
+        }
         start = done;
     }
     result.eliminated = start;

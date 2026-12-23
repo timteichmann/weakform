@@ -22,6 +22,47 @@ pub struct SparseLu {
     /// The other fronts, which are close to the root.
     top: Vec<Front>,
     replaced_pivots: usize,
+    scales: Scales,
+}
+
+/// Factors for the rows and columns of a matrix that bring the largest entry of each
+/// close to one.
+///
+/// Otherwise pivots seem to be small only because a coupling elsewhere is strong.
+struct Scales {
+    rows: Vec<f64>,
+    columns: Vec<f64>,
+}
+
+impl Scales {
+    fn new(matrix: &CsrMatrix) -> Self {
+        const ROUNDS: usize = 3;
+        let size = matrix.size();
+        let mut scales = Scales {
+            rows: vec![1.0; size],
+            columns: vec![1.0; size],
+        };
+        // Powers of two do not cause rounding errors.
+        let inverse = |largest: f64| match largest > 0.0 && largest.is_finite() {
+            true => 2.0_f64.powi(-(largest.log2().round() as i32)),
+            false => 1.0,
+        };
+        for _ in 0..ROUNDS {
+            let mut largest = vec![0.0_f64; size];
+            for row in 0..size {
+                let (columns, values) = matrix.row(row);
+                let entries = columns.iter().zip(values);
+                let sizes = entries.map(|(&j, value)| value.abs() * scales.columns[j as usize]);
+                scales.rows[row] = inverse(sizes.fold(0.0, f64::max));
+                for (&column, value) in columns.iter().zip(values) {
+                    let largest = &mut largest[column as usize];
+                    *largest = largest.max(value.abs() * scales.rows[row]);
+                }
+            }
+            scales.columns = largest.into_iter().map(inverse).collect();
+        }
+        scales
+    }
 }
 
 /// The factorized part of a dense matrix that eliminates a few unknowns at once.
@@ -122,6 +163,14 @@ impl Analysis {
             Some(known) => known.clone(),
             None => Analysis(Arc::new(Symbolic::new(matrix, &weak, fingerprint))),
         }
+    }
+
+    /// Number of values that the factors will have at least.
+    pub fn value_count(&self) -> usize {
+        let fronts = self.0.fronts.iter();
+        fronts
+            .map(|(_, pivots, rest)| pivots * (pivots + 2 * rest.len()))
+            .sum()
     }
 }
 
@@ -324,6 +373,7 @@ struct Factorization<'a> {
     transposed: Columns,
     /// Position of each unknown in the order of elimination.
     positions: Vec<u32>,
+    scales: Scales,
     /// Pivots have to be at least this large.
     smallest: f64,
     children: Vec<Vec<usize>>,
@@ -372,17 +422,21 @@ impl Factorization<'_> {
         for i in 0..pivots {
             let vertex = symbolic.order[first + i];
             let (columns, values) = self.matrix.row(vertex);
+            let scale = self.scales.rows[vertex];
             for (&column, &value) in columns.iter().zip(values) {
                 let position = self.positions[column as usize] as usize;
                 if position >= first {
-                    front[i * width + local[position] as usize] += value;
+                    front[i * width + local[position] as usize] +=
+                        value * scale * self.scales.columns[column as usize];
                 }
             }
             // Entries in the same column but in rows that are eliminated later.
+            let scale = self.scales.columns[vertex];
             for &(row, entry) in self.transposed.column(vertex) {
                 let position = self.positions[row as usize] as usize;
                 if position >= first + pivots {
-                    front[local[position] as usize * width + i] += self.matrix.values()[entry];
+                    front[local[position] as usize * width + i] +=
+                        self.matrix.values()[entry] * scale * self.scales.rows[row as usize];
                 }
             }
         }
@@ -519,7 +573,6 @@ impl SparseLu {
         for (position, &vertex) in symbolic.order.iter().enumerate() {
             positions[vertex] = position as u32;
         }
-        let largest = matrix.values().iter().fold(0.0, |a: f64, b| a.max(b.abs()));
         let count = symbolic.fronts.len();
         let mut children = vec![Vec::new(); count];
         for (index, parent) in symbolic.parents.iter().enumerate() {
@@ -532,7 +585,8 @@ impl SparseLu {
             symbolic,
             transposed: transpose_structure(matrix),
             positions,
-            smallest: f64::EPSILON.sqrt() * largest.max(f64::MIN_POSITIVE),
+            scales: Scales::new(matrix),
+            smallest: f64::EPSILON.sqrt(),
             children,
             contributions: (0..count).map(|_| Mutex::new(None)).collect(),
             replaced: AtomicUsize::new(0),
@@ -542,6 +596,7 @@ impl SparseLu {
             subtrees,
             top,
             replaced_pivots: factorization.replaced.into_inner(),
+            scales: factorization.scales,
             analysis: analysis.clone(),
         }
     }
@@ -766,7 +821,8 @@ impl Front {
 impl Preconditioner for SparseLu {
     fn apply(&self, x: &mut [f64]) {
         let order = &self.analysis.0.order;
-        let mut y: Vec<f64> = order.iter().map(|&i| x[i]).collect();
+        let Scales { rows, columns } = &self.scales;
+        let mut y: Vec<f64> = order.iter().map(|&i| x[i] * rows[i]).collect();
         let mut solutions = map(self.subtrees.len(), |index| {
             let subtree = &self.subtrees[index];
             let mut values = y[subtree.positions.clone()].to_vec();
@@ -813,7 +869,7 @@ impl Preconditioner for SparseLu {
             y[positions.clone()].copy_from_slice(&values[..positions.len()]);
         }
         for (value, &i) in y.iter().zip(order) {
-            x[i] = *value;
+            x[i] = *value * columns[i];
         }
     }
 }
@@ -882,6 +938,38 @@ pub(crate) mod tests {
         SparseLu::new(matrix).apply(&mut x);
         let error: Vec<f64> = x.iter().zip(&exact).map(|(a, b)| a - b).collect();
         norm(&error) / norm(&exact)
+    }
+
+    #[test]
+    fn strong_couplings_do_not_hide_pivots() {
+        // Heat that is carried by a flow depends on its velocity, but not the reverse.
+        let n = 400;
+        let mut entries = Vec::new();
+        for i in 0..n {
+            for first in [0, n] {
+                entries.push((first + i, first + i, 2.1));
+                if i > 0 {
+                    entries.push((first + i, first + i - 1, -1.0));
+                    entries.push((first + i - 1, first + i, -1.0));
+                }
+            }
+            entries.push((n + i, i, 1e12));
+        }
+        let matrix = matrix(2 * n, entries);
+        let factors = SparseLu::new(&matrix);
+        assert_eq!(factors.replaced_pivots(), 0);
+        // Any errors of the first half are multiplied by the coupling.
+        let exact: Vec<f64> = (0..2 * n)
+            .map(|i| if i < n { 1e-12 } else { 1.0 } * (1.0 + (i as f64 * 0.7).sin()))
+            .collect();
+        let mut x = vec![0.0; 2 * n];
+        matrix.multiply(&exact, &mut x);
+        factors.apply(&mut x);
+        for half in [0..n, n..2 * n] {
+            let errors = half.clone().map(|i| x[i] - exact[i]);
+            let error = norm(&errors.collect::<Vec<f64>>());
+            assert!(error <= 1e-8 * norm(&exact[half]), "{error}");
+        }
     }
 
     #[test]
