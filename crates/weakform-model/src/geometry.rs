@@ -9,6 +9,7 @@ use weakform_mesh::{
     rectangle_mesh, revolve,
 };
 use weakform_step::read_step;
+use weakform_stl::read_stl;
 
 use crate::ModelError;
 use crate::document::{Document, Entry, Section};
@@ -30,7 +31,7 @@ pub(crate) fn build_mesh(
     let geometry = document
         .section("geometry")
         .ok_or_else(|| ModelError::general("the section [geometry] is missing"))?;
-    let kinds = ["interval", "rectangle", "box", "step"];
+    let kinds = ["interval", "rectangle", "box", "step", "stl"];
     let mut chosen = kinds.iter().filter_map(|kind| geometry.get(kind));
     let shape = chosen.next();
     if let Some(second) = chosen.next() {
@@ -40,8 +41,8 @@ pub(crate) fn build_mesh(
     let options = document.section("mesh");
     match (shape, sketch) {
         (None, None) => {
-            let message = "[geometry] needs one of \"interval\", \"rectangle\", \"box\" \
-                           and \"step\", or a section [sketch]";
+            let message = "[geometry] needs one of \"interval\", \"rectangle\", \"box\", \
+                           \"step\" and \"stl\", or a section [sketch]";
             Err(ModelError::new(geometry.line, message))
         }
         (Some(_), Some(sketch)) => {
@@ -62,11 +63,17 @@ pub(crate) fn build_mesh(
                 Ok(mesh)
             }
         }
-        (Some(entry), None) if entry.key == "step" => {
+        (Some(entry), None) if ["step", "stl"].contains(&entry.key.as_str()) => {
             let path = directory.join(&entry.value);
             let text = std::fs::read(&path)
                 .map_err(|error| entry.error(format!("{}: {error}", path.display())))?;
-            let solid = read_step(&text).map_err(|error| entry.error(error))?;
+            let solid = if entry.key == "step" {
+                read_step(&text).map_err(|error| entry.error(error))?
+            } else {
+                // The files do not tell their unit.
+                let unit = geometry.require("unit")?.positive(names)?;
+                read_stl(&text, unit).map_err(|error| entry.error(error))?
+            };
             let options = mesh_options(options, names, solid.diagonal())?;
             mesh_solid(&solid, &options).map_err(|error| entry.error(error))
         }

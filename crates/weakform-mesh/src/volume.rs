@@ -126,10 +126,13 @@ pub fn mesh_solid(solid: &Solid, options: &MeshOptions) -> Result<Mesh, MeshErro
         mesh.bend_edges(&surface.edge_middles());
     }
     if solid.bodies.is_empty() {
-        return Ok(mesh);
+        return Ok(mesh.with_united_boundaries());
     }
     let names = solid.bodies.iter().map(|body| body.name.clone()).collect();
-    Ok(mesh.with_domains(names, &bodies).with_interfaces())
+    Ok(mesh
+        .with_domains(names, &bodies)
+        .with_interfaces()
+        .with_united_boundaries())
 }
 
 /// Connects the vertices of the surface with tetrahedra, refining it until all

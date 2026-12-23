@@ -21,6 +21,7 @@ use weakform_physics::{
 };
 use weakform_render::write_png;
 use weakform_step::read_step;
+use weakform_stl::read_stl;
 use weakform_symbolic::Expr;
 
 const HELP: &str = "\
@@ -36,10 +37,12 @@ Solves the model described in a file, see docs/model-files.md.
 
 weakform mesh FILE [OPTIONS]
 
-Meshes the solid in a STEP file, or the geometry of a model file (.model), and
-lists its faces.
+Meshes the solid in a STEP or STL file, or the geometry of a model file (.model),
+and lists its faces.
 
-  --mesh-size VALUE       Length of mesh edges of a STEP file [default: based on it]
+  --mesh-size VALUE       Length of mesh edges, except for model files [default:
+                          based on the size of the solid]
+  --unit VALUE            Unit of length of an STL file [default: 0.001]
   --output PATH           Mesh file in VTK format (.vtu), or an image with the names
                           of the faces (.png) [default: none]
   --view AROUND,ABOVE     Direction of the image: angles in degrees around the z axis
@@ -73,11 +76,20 @@ clamped at x = 0 and free at the other end, unless a STEP file is given.
   -h, --help              Show this help
 ";
 
-/// Meshes the solid in a STEP file, by default with about 20 elements along its diagonal.
-fn mesh_file(path: &str, size: Option<f64>) -> Result<(Solid, Mesh), Box<dyn Error>> {
+/// Meshes the solid in a STEP or STL file, by default with about 20 elements along its
+/// diagonal. The unit is that of STL files.
+fn mesh_file(
+    path: &str,
+    size: Option<f64>,
+    unit: Option<f64>,
+) -> Result<(Solid, Mesh), Box<dyn Error>> {
     let in_file = |error: &dyn Error| format!("{path}: {error}");
     let text = std::fs::read(path).map_err(|e| in_file(&e))?;
-    let solid = read_step(&text).map_err(|e| in_file(&e))?;
+    let solid = if path.to_ascii_lowercase().ends_with(".stl") {
+        read_stl(&text, unit.unwrap_or(1e-3)).map_err(|e| in_file(&e))?
+    } else {
+        read_step(&text).map_err(|e| in_file(&e))?
+    };
     let size = size.unwrap_or_else(|| solid.diagonal() / 20.0);
     let mesh = mesh_solid(&solid, &MeshOptions::with_size(size)).map_err(|e| in_file(&e))?;
     Ok((solid, mesh))
@@ -98,6 +110,7 @@ fn capitalized(text: &str) -> String {
 struct MeshCommand {
     file: String,
     size: Option<f64>,
+    unit: Option<f64>,
     output: Option<String>,
     view: Option<[f64; 2]>,
 }
@@ -117,6 +130,7 @@ impl MeshCommand {
             };
             match name.as_str() {
                 "--mesh-size" => options.size = Some(parse_number(&name, &value()?)?),
+                "--unit" => options.unit = Some(parse_number(&name, &value()?)?),
                 "--output" => options.output = Some(value()?),
                 "--view" => {
                     let value = value()?;
@@ -147,7 +161,7 @@ impl MeshCommand {
             let mesh = read_mesh(&text, directory).map_err(|e| in_file(&e))?;
             (Vec::new(), mesh)
         } else {
-            let (solid, mesh) = mesh_file(&self.file, self.size)?;
+            let (solid, mesh) = mesh_file(&self.file, self.size, self.unit)?;
             (solid.faces, mesh)
         };
         let dimension = mesh.dimension();
@@ -183,10 +197,12 @@ impl MeshCommand {
         println!("{:<24}{kinds:<12}{measure}", "Boundary");
         for (index, name) in mesh.boundary_names().iter().enumerate() {
             let area = mesh.boundary_measure(BoundaryId(index));
-            let kind = match faces.get(index) {
-                Some(face) => face.surface.kind(),
-                None if faces.is_empty() => "",
-                None => "contact",
+            let mut parts = faces.iter().filter(|face| face.name == *name);
+            let kind = match (parts.next(), parts.count()) {
+                (Some(face), 0) => face.surface.kind(),
+                (Some(_), _) => "several",
+                (None, _) if faces.is_empty() => "",
+                (None, _) => "contact",
             };
             // Faces that touch another body everywhere have no area left.
             if area > 0.0 {
@@ -484,7 +500,7 @@ impl ThermalStress {
     fn run(&self) -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
         let mesh = match &self.geometry {
-            Some(path) => mesh_file(path, self.mesh_size)?.1,
+            Some(path) => mesh_file(path, self.mesh_size, None)?.1,
             None => box_mesh(self.size, self.divisions),
         };
         let face = |name: &Option<String>, option: &str, default: &str| match name {
@@ -569,7 +585,19 @@ impl ThermalStress {
     }
 }
 
+/// Ends the program quietly if nothing reads its output anymore, as in `| head`.
+fn exit_with_reader() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if info.to_string().contains("failed printing to stdout") {
+            std::process::exit(0);
+        }
+        report(info);
+    }));
+}
+
 fn main() -> ExitCode {
+    exit_with_reader();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.is_empty() || arguments.iter().any(|a| a == "-h" || a == "--help") {
         print!("{HELP}");

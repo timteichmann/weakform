@@ -67,6 +67,7 @@ changes them for one run.
 | `rectangle = x0, y0, x1, y1` | Two dimensions |
 | `box = 0, 0, 0, x1, y1, z1` | Three dimensions |
 | `step = part.step` | Solids from a STEP file, relative to the model file |
+| `stl = part.stl` | Solids from an STL file, with `unit = 0.001` for millimeters |
 
 or is followed by a `[sketch]`, which can also be turned into a solid. With `axisymmetric`, a rectangle or sketch is
 rotated around the axis `x = 0`; formulas then use `r` and `z`.
@@ -77,6 +78,12 @@ of two solids is a boundary like `plate/pin`, across which temperature,
 displacement and other fields are continuous unless a condition below says
 otherwise. The names of faces then refer to
 what remains uncovered. Solids must not overlap, and small gaps are not closed.
+
+**STL files** describe the surface by triangles. Those in a common plane become one
+face, and faces at an angle of less than 30 degrees one boundary, such as all around a
+hole. Boundaries are called `face_1`, ..., and the bodies of a file with several ones
+`body_1`, ... Curved surfaces keep the corners of the file, and the mesh is fine where
+its triangles are narrow, so STEP files are better if there is a choice.
 
 **Simple shapes** need `divisions` in `[mesh]`, one number per dimension. Their
 boundaries are `x_min`, `x_max`, `y_min` and so on, also with axial symmetry.
@@ -90,8 +97,7 @@ chip = 0.01, 0, 0.02, 0.005
 The remainder is the domain `rest`. The boundary between two domains is named
 after both, in the order of the file with `rest` first: `rest/chip`.
 
-**STEP files** give boundaries the names of their faces, which `weakform mesh`
-lists. **Sketches** draw curves between points and form domains from them:
+**Sketches** draw curves between points and form domains from them:
 
 ```
 [sketch]
@@ -132,7 +138,7 @@ Domains with the same name become one. The boundaries of a layer have its name i
 front: `pins_rim` for the curve `rim`, `pins_bottom` and `pins_top` where nothing
 follows. `weakform mesh FILE.model` lists all names.
 
-The mesh of sketches and STEP files is controlled by `[mesh]`:
+The mesh of sketches, STEP and STL files is controlled by `[mesh]`:
 
 | Entry | Meaning |
 |---|---|

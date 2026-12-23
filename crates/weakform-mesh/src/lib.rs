@@ -246,6 +246,27 @@ impl Mesh {
         self
     }
 
+    /// Makes one boundary of all those with the same name.
+    fn with_united_boundaries(mut self) -> Self {
+        let mut names: Vec<String> = Vec::new();
+        let mut numbers = HashMap::new();
+        let targets: Vec<BoundaryId> = std::mem::take(&mut self.boundary_names)
+            .into_iter()
+            .map(|name| {
+                let next = names.len();
+                *numbers.entry(name.clone()).or_insert_with(|| {
+                    names.push(name);
+                    BoundaryId(next)
+                })
+            })
+            .collect();
+        for facet in &mut self.boundary_facets {
+            facet.boundary = targets[facet.boundary.0];
+        }
+        self.boundary_names = names;
+        self
+    }
+
     /// The cells that share a facet, each with its own number of the facet.
     pub fn facet_sides(&self, facet: &BoundaryFacet) -> impl Iterator<Item = (usize, usize)> {
         let first = (facet.cell, facet.facet);
