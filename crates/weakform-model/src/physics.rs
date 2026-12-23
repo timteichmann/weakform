@@ -619,6 +619,14 @@ fn add_solid(
             Some(Deformation::new(&setup.problem, displacement))
         }
     };
+    if let Some(entry) = solid
+        .section
+        .get("plastic_heating")
+        .filter(|_| heat.is_none())
+    {
+        return Err(entry.error("needs the section [heat]"));
+    }
+    let plasticity = create_plasticity(setup, solid, deformation.is_some(), study)?;
     constrain_axis(setup, solid);
     let motion = match solid.section.get("inertia") {
         None if matches!(study, StudyKind::Modes) => Some(Motion::Modes),
@@ -650,10 +658,15 @@ fn add_solid(
             let free_stretch = 1.0 + free_strain;
             deformation.neo_hookean_stress(&youngs_modulus, &poisson_ratio, &free_stretch)
         } else {
-            Elasticity::new(youngs_modulus, poisson_ratio)
+            let material = Elasticity::new(youngs_modulus, poisson_ratio)
                 .with_free_strain(free_strain)
-                .with_out_of_plane(out_of_plane)
-                .stress(&setup.problem, displacement)
+                .with_out_of_plane(out_of_plane);
+            match plasticity.as_ref().filter(|p| p.domains.contains(&domain)) {
+                Some(plasticity) => {
+                    add_yielding(setup, plasticity, domain, &material, displacement, heat)?
+                }
+                None => material.stress(&setup.problem, displacement),
+            }
         };
         add_elasticity(&mut setup.problem, region, displacement, &stress);
         if let Some(deformation) = &deformation {
@@ -712,6 +725,84 @@ fn add_solid(
         }
     }
     Ok(motion)
+}
+
+/// Plastic strain in the domains whose material has a yield stress.
+struct Yielding {
+    fields: Plasticity,
+    domains: Vec<DomainId>,
+    /// The fraction of the work that turns into heat.
+    heating: Option<Expr>,
+}
+
+fn create_plasticity(
+    setup: &mut Setup<'_>,
+    solid: &Active<'_>,
+    is_large: bool,
+    study: StudyKind,
+) -> Result<Option<Yielding>, ModelError> {
+    let heating = solid.section.get("plastic_heating");
+    let Some(entry) = solid.section.get("plasticity") else {
+        return match heating {
+            Some(entry) => Err(entry.error("needs the switch \"plasticity\"")),
+            None => Ok(None),
+        };
+    };
+    entry.switch()?;
+    if is_large {
+        return Err(entry.error("cannot be combined with \"large_deformation\" so far"));
+    }
+    if !matches!(study, StudyKind::Transient) {
+        let message = "needs a study with an \"end\", because the order of the loads matters";
+        return Err(entry.error(message));
+    }
+    let mut domains = Vec::new();
+    for &domain in &solid.domains {
+        if setup.has_property(domain, "yield_stress")? {
+            domains.push(domain);
+        }
+    }
+    if domains.is_empty() {
+        return Err(entry.error("needs a material with a \"yield_stress\""));
+    }
+    let fields = Plasticity::add_fields(&mut setup.problem, solid.field);
+    if domains.len() < setup.all_domains().len() {
+        setup.problem.restrict(fields.strain, &domains);
+        setup.problem.restrict(fields.accumulated, &domains);
+    }
+    setup.define("ep", fields.accumulated.value(0))?;
+    let heating = match heating {
+        Some(entry) => Some(entry.formula(&setup.names)?),
+        None => None,
+    };
+    Ok(Some(Yielding {
+        fields,
+        domains,
+        heating,
+    }))
+}
+
+/// Lets the material of a domain yield and returns its stress.
+fn add_yielding(
+    setup: &mut Setup<'_>,
+    yielding: &Yielding,
+    domain: DomainId,
+    material: &Elasticity,
+    displacement: Field,
+    heat: Option<&Active<'_>>,
+) -> Result<Tensor, ModelError> {
+    let region = Region::Domain(domain);
+    let limit = setup.property(domain, "yield_stress")?;
+    let plasticity = &yielding.fields;
+    let stress = plasticity.stress(&setup.problem, material, displacement);
+    plasticity.add_flow_rule(&mut setup.problem, region, material, &stress, &limit);
+    if let Some(fraction) = &yielding.heating
+        && let Some(heat) = heat.filter(|heat| heat.domains.contains(&domain))
+    {
+        let power = fraction * plasticity.power(&limit);
+        add_heat_source(&mut setup.problem, region, heat.field, &power);
+    }
+    Ok(stress)
 }
 
 /// How a quantity with inertia changes in the study, if it does.

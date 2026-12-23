@@ -65,15 +65,17 @@ pub(crate) struct System {
 
 /// Expresses the rates of a time step as `factor * values + history`.
 pub(crate) struct RateFormula {
-    pub factor: f64,
+    /// For each field.
+    pub factors: Vec<f64>,
     pub history: Vec<f64>,
 }
 
 impl RateFormula {
-    fn update(&self, state: &mut State) {
-        for ((rate, value), history) in state.rates.iter_mut().zip(&state.values).zip(&self.history)
-        {
-            *rate = self.factor * value + history;
+    fn update(&self, problem: &Problem, state: &mut State) {
+        for (field, factor) in problem.fields.iter().zip(&self.factors) {
+            for dof in problem.dof_range(field) {
+                state.rates[dof] = factor * state.values[dof] + self.history[dof];
+            }
         }
     }
 }
@@ -97,14 +99,25 @@ impl Problem {
         assert_eq!(state.values.len(), self.dof_count());
         let mut system = System::new(self)?;
         let rates = RateFormula {
-            factor: 0.0,
+            factors: self.no_rates(),
             history: vec![0.0; self.dof_count()],
         };
         self.newton(&mut system, state, &rates, options)
     }
 
-    fn residual(&self, system: &System, state: &State, factor: f64, fixed: &[bool]) -> Residual {
-        let mut residual = self.assemble(&system.residual_kernels, state, factor, None);
+    /// Factors for the rates of all fields if nothing changes in time.
+    pub(crate) fn no_rates(&self) -> Vec<f64> {
+        vec![0.0; self.fields.len()]
+    }
+
+    fn residual(
+        &self,
+        system: &System,
+        state: &State,
+        factors: &[f64],
+        fixed: &[bool],
+    ) -> Residual {
+        let mut residual = self.assemble(&system.residual_kernels, state, factors, None);
         for (dof, &fixed) in fixed.iter().enumerate() {
             if fixed {
                 residual.values[dof] = 0.0;
@@ -139,7 +152,7 @@ impl Problem {
                 .collect()
         };
         let mut gap = gap_to_target(state, &fixed);
-        rates.update(state);
+        rates.update(self, state);
         let mut linear_iterations = 0;
         // Size of the terms `J x` before they cancel, from the previous iteration.
         // Contributions can cancel almost completely, for example in stress-free
@@ -147,7 +160,7 @@ impl Problem {
         let mut cancelling = vec![0.0; self.dof_count()];
         // Largest contributions to each field in any iteration so far.
         let mut peaks = vec![0.0; self.fields.len()];
-        let mut residual = self.residual(system, state, rates.factor, &fixed);
+        let mut residual = self.residual(system, state, &rates.factors, &fixed);
         // Relative size of the last step if its linear system was solved accurately.
         let mut last_step = f64::INFINITY;
         for iteration in 0.. {
@@ -171,7 +184,7 @@ impl Problem {
             let matrix = &mut system.matrix;
             matrix.set_zero();
             let mut inactive = Vec::new();
-            self.assemble(&system.kernels, state, rates.factor, Some(matrix));
+            self.assemble(&system.kernels, state, &rates.factors, Some(matrix));
             for (row, size) in cancelling.iter_mut().enumerate() {
                 let (columns, values) = matrix.row(row);
                 if values.iter().all(|&value| value == 0.0) {
@@ -238,8 +251,8 @@ impl Problem {
                 last_step = relative_step(&step, position, is_reliable);
                 loop {
                     advance(state, &old, &step, &scale, damping);
-                    rates.update(state);
-                    residual = self.residual(system, state, rates.factor, &fixed);
+                    rates.update(self, state);
+                    residual = self.residual(system, state, &rates.factors, &fixed);
                     // The next step with the same Jacobian shows whether this one
                     // comes closer to the solution, independent of any scaling.
                     let mut next = right_hand_side(&residual, 1.0 - damping);
@@ -267,8 +280,8 @@ impl Problem {
                 }
                 last_step = relative_step(&step, position, outcome.converged);
                 advance(state, &old, &step, &scale, 1.0);
-                rates.update(state);
-                residual = self.residual(system, state, rates.factor, &fixed);
+                rates.update(self, state);
+                residual = self.residual(system, state, &rates.factors, &fixed);
             }
             if damping == 1.0 {
                 // Without rounding errors, so that the gap vanishes exactly.

@@ -50,17 +50,28 @@ impl Elasticity {
         self
     }
 
+    pub(crate) fn shear_modulus(&self) -> Expr {
+        &self.youngs_modulus / (2.0 * (1.0 + &self.poisson_ratio))
+    }
+
     /// The stress tensor caused by a displacement field.
     pub fn stress(&self, problem: &Problem, displacement: Field) -> Tensor {
+        let gradient = gradient(problem, displacement);
+        let strain = std::array::from_fn(|i| {
+            std::array::from_fn(|j| 0.5 * (&gradient[i][j] + &gradient[j][i]))
+        });
+        self.stress_of(problem, strain)
+    }
+
+    /// The stress tensor for a strain tensor.
+    ///
+    /// In directions without stress, the strain is ignored.
+    pub fn stress_of(&self, problem: &Problem, mut strain: Tensor) -> Tensor {
         let (e, nu) = (&self.youngs_modulus, &self.poisson_ratio);
-        let shear = e / (2.0 * (1.0 + nu));
+        let shear = self.shear_modulus();
         let lame = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
         // Stress that would suppress the free strain in all directions.
         let suppressing = e / (1.0 - 2.0 * nu) * &self.free_strain;
-        let gradient = gradient(problem, displacement);
-        let mut strain: Tensor = std::array::from_fn(|i| {
-            std::array::from_fn(|j| 0.5 * (&gradient[i][j] + &gradient[j][i]))
-        });
         let dimension = problem.dimension();
         let missing = match (self.out_of_plane, problem.coordinates()) {
             (OutOfPlane::Stress, Coordinates::Cartesian) => 3 - dimension,
@@ -126,8 +137,13 @@ pub fn add_mass(problem: &mut Problem, region: Region, displacement: Field, dens
 
 /// The von Mises equivalent stress.
 pub fn von_mises(stress: &Tensor) -> Expr {
+    von_mises_squared(stress).sqrt()
+}
+
+/// The square of the equivalent stress, which is smooth everywhere.
+pub(crate) fn von_mises_squared(stress: &Tensor) -> Expr {
     let normal =
         sum([(0, 1), (1, 2), (2, 0)].map(|(i, j)| (&stress[i][i] - &stress[j][j]).pow(2.0)));
     let shear = sum([(0, 1), (1, 2), (2, 0)].map(|(i, j)| stress[i][j].pow(2.0)));
-    (0.5 * normal + 3.0 * shear).sqrt()
+    0.5 * normal + 3.0 * shear
 }

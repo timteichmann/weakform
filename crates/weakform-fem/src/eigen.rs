@@ -243,6 +243,7 @@ impl Problem {
                             values: normalized(basis.combine(&vectors[i])),
                             rates: vec![0.0; size],
                             time: state.time,
+                            time_step: state.time_step,
                         },
                     })
                     .collect();
@@ -278,7 +279,8 @@ impl Problem {
         let mut assemble = |factor: f64| {
             system.matrix.set_zero();
             let matrix = Some(&mut system.matrix);
-            self.assemble(&system.kernels, &state, factor, matrix);
+            let factors = vec![factor; self.fields.len()];
+            self.assemble(&system.kernels, &state, &factors, matrix);
             system.matrix.clone()
         };
         let stiffness = assemble(0.0);

@@ -47,6 +47,8 @@ pub enum Symbol {
     /// A length that characterizes the size of the current cell.
     CellSize,
     Time,
+    /// The time since the previous step.
+    TimeStep,
     /// 1 in the domain with this index and 0 elsewhere.
     Domain(usize),
 }

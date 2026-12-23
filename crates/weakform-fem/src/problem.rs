@@ -122,6 +122,8 @@ pub(crate) struct FieldData {
     pub stride: usize,
     /// Where the field exists, if not everywhere.
     pub domains: Option<Vec<DomainId>>,
+    /// Whether rates may jump, so that they are taken from the last step alone.
+    pub is_sudden: bool,
 }
 
 pub(crate) struct Term {
@@ -156,6 +158,8 @@ pub struct State {
     pub(crate) values: Vec<f64>,
     pub(crate) rates: Vec<f64>,
     pub time: f64,
+    /// The time since the previous step, or 1 without one.
+    pub time_step: f64,
 }
 
 /// A coupled system of partial differential equations on a mesh.
@@ -246,6 +250,7 @@ impl Problem {
             offset,
             stride,
             domains: None,
+            is_sudden: false,
         });
         Field {
             id: FieldId(self.fields.len() - 1),
@@ -256,6 +261,14 @@ impl Problem {
     /// The element that a field uses.
     pub fn element(&self, field: Field) -> Element {
         self.data(field).element
+    }
+
+    /// Declares that the rate of a field may change suddenly.
+    ///
+    /// Time steps are of first order for such a field. In return, a field whose
+    /// rate becomes zero stops at once instead of continuing for some steps.
+    pub fn expect_sudden_changes(&mut self, field: Field) {
+        self.fields[field.id.0].is_sudden = true;
     }
 
     /// Limits a field to some domains. It is zero in all others.
@@ -388,6 +401,7 @@ impl Problem {
             values: vec![0.0; self.dof_count()],
             rates: vec![0.0; self.dof_count()],
             time: 0.0,
+            time_step: 1.0,
         }
     }
 

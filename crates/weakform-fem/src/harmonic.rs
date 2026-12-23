@@ -38,6 +38,7 @@ impl Oscillation {
             values: combine(cos, -sin),
             rates: combine(-self.angular_frequency * sin, -self.angular_frequency * cos),
             time: 0.0,
+            time_step: 1.0,
         }
     }
 }
@@ -119,7 +120,12 @@ impl Problem {
         let mut assemble = |state: &State, factor: f64| {
             system.matrix.set_zero();
             let matrix = Some(&mut system.matrix);
-            let residual = self.assemble(&system.kernels, state, factor, matrix);
+            let residual = self.assemble(
+                &system.kernels,
+                state,
+                &vec![factor; self.fields.len()],
+                matrix,
+            );
             (system.matrix.values().to_vec(), residual.values)
         };
         let mut sample = |factor: f64| {
@@ -216,7 +222,7 @@ impl Problem {
         let matrix_at = |state: &State| {
             let mut matrix = system.matrix.clone();
             matrix.set_zero();
-            self.assemble(&system.kernels, state, 0.0, Some(&mut matrix));
+            self.assemble(&system.kernels, state, &self.no_rates(), Some(&mut matrix));
             matrix.values().to_vec()
         };
         let reference = matrix_at(&self.zero_state());

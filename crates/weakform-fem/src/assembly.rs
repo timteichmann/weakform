@@ -145,7 +145,7 @@ struct Job<'a> {
     points: Vec<Vec<ReferencePoint>>,
     layout: &'a Layout,
     state: &'a State,
-    rate_factor: f64,
+    rate_factors: &'a [f64],
     with_matrix: bool,
 }
 
@@ -295,6 +295,7 @@ impl Problem {
             Symbol::Normal(axis) => location.normal[axis],
             Symbol::CellSize => location.cell_size,
             Symbol::Time => state.time,
+            Symbol::TimeStep => state.time_step,
             Symbol::Domain(index) => {
                 f64::from(u8::from(self.mesh.cell_domain(side.cell).0 == index))
             }
@@ -621,7 +622,7 @@ impl Problem {
                         self.basis(layout, source, trial.slot);
                     let offset = if trial.neighbor { layout.size } else { 0 };
                     let chain = if trial.slot.part == Part::Rate {
-                        job.rate_factor
+                        job.rate_factors[trial.slot.field.0]
                     } else {
                         1.0
                     };
@@ -641,13 +642,13 @@ impl Problem {
 
     /// Assembles the residual and, if a matrix is given, adds the Jacobian to it.
     ///
-    /// `rate_factor` is the derivative of the time derivatives of the unknowns
-    /// with respect to their values, which depends on the time step.
+    /// `rate_factors` are the derivatives of the time derivatives of each field
+    /// with respect to its values, which depend on the time step.
     pub(crate) fn assemble(
         &self,
         kernels: &[Kernel],
         state: &State,
-        rate_factor: f64,
+        rate_factors: &[f64],
         mut matrix: Option<&mut CsrMatrix>,
     ) -> Residual {
         let mut residual = Residual {
@@ -663,7 +664,7 @@ impl Problem {
                 points: reference_points(&self.mesh, kernel.region, self.quadrature_degree()),
                 layout: &layout,
                 state,
-                rate_factor,
+                rate_factors,
                 with_matrix,
             };
             let process = |pieces: &[Piece]| -> Vec<Contribution> {
@@ -724,7 +725,7 @@ impl Problem {
     ) -> Result<f64, Error> {
         assert!(component < field.components());
         let kernels = self.compile_kernels(false)?;
-        let residual = self.assemble(&kernels, state, 0.0, None);
+        let residual = self.assemble(&kernels, state, &self.no_rates(), None);
         let data = self.data(field);
         Ok(self
             .boundary_nodes(data, boundary)

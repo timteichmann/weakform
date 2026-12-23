@@ -707,6 +707,46 @@ top = max: T";
 }
 
 #[test]
+fn plastic_work_heats_a_bar() {
+    let text = "
+        [geometry]
+        rectangle = 0, 0, 1, 0.2
+        [mesh]
+        divisions = 4, 1
+        [material.metal]
+        youngs_modulus = 1000
+        poisson_ratio = 0.3
+        yield_stress = 2 + 100*ep
+        density = 2
+        heat_capacity = 5
+        conductivity = 1
+        [heat]
+        [solid]
+        out_of_plane = stress
+        plasticity
+        plastic_heating = 0.9
+        [solid.x_min]
+        displacement = 0, free
+        [solid.y_min]
+        displacement = free, 0
+        [solid.x_max]
+        displacement = 0.01*t, free
+        [study]
+        end = 1
+        step = 0.01
+        [results]
+        strain = at(0.5, 0.1): ep
+        stress = at(0.5, 0.1): sxx
+        temperature = at(0.5, 0.1): T";
+    let results = solve(text);
+    let strain = (10.0 - 2.0) / 1100.0;
+    check(&results, "strain", strain, 1e-6);
+    check(&results, "stress", 2.0 + 100.0 * strain, 1e-6);
+    let work = 2.0 * strain + 50.0 * strain * strain;
+    check(&results, "temperature", 0.9 * work / 10.0, 6e-3);
+}
+
+#[test]
 fn mistakes_in_sketches_are_errors() {
     let model = |sketch: &str| {
         let text =

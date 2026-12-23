@@ -85,8 +85,9 @@ impl Problem {
                 step
             };
             let mut next = extrapolate(&previous, now + current);
+            next.time_step = current;
             let predicted = next.values.clone();
-            let rates = backward_difference(&previous, current);
+            let rates = self.rate_formula(&previous, current);
             match self.newton(&mut system, &mut next, &rates, &options.nonlinear) {
                 Ok(outcome) => report.newton_iterations += outcome.newton_iterations,
                 // A different step may help, but not with equations that have no solution.
@@ -152,7 +153,30 @@ impl Problem {
             .collect()
     }
 
-    /// Indices of the fields whose time derivative appears in the equations.
+    /// How the rates at the end of a step follow from the values.
+    fn rate_formula(&self, previous: &[State], step: f64) -> RateFormula {
+        let last_step = previous.get(1).map(|state| previous[0].time - state.time);
+        let mut factors = Vec::new();
+        let mut history = vec![0.0; self.dof_count()];
+        for field in &self.fields {
+            let last_step = last_step.filter(|_| !field.is_sudden);
+            let [new, near, far] = backward_difference(step, last_step);
+            factors.push(new);
+            for dof in self.dof_range(field) {
+                history[dof] = near * previous[0].values[dof];
+                if last_step.is_some() {
+                    history[dof] += far * previous[1].values[dof];
+                }
+            }
+        }
+        RateFormula { factors, history }
+    }
+
+    /// Indices of the fields that determine the length of the steps.
+    ///
+    /// These are the ones whose time derivative appears in the equations. Fields
+    /// with sudden changes would always demand tiny steps at the changes. They are
+    /// judged by their effect on all other fields.
     fn dynamic_fields(&self) -> Vec<usize> {
         let mut graph = Graph::default();
         let terms: Vec<_> = self
@@ -171,6 +195,10 @@ impl Problem {
             .collect();
         fields.sort_unstable();
         fields.dedup();
+        if fields.iter().any(|&field| self.fields[field].is_sudden) {
+            fields = (0..self.fields.len()).collect();
+            fields.retain(|&field| !self.fields[field].is_sudden);
+        }
         fields
     }
 }
@@ -197,26 +225,19 @@ fn extrapolate(previous: &[State], time: f64) -> State {
     result
 }
 
-/// Backward difference formula of second order, or first order in the first step.
-fn backward_difference(previous: &[State], step: f64) -> RateFormula {
-    if previous.len() == 1 {
-        return RateFormula {
-            factor: 1.0 / step,
-            history: previous[0].values.iter().map(|x| -x / step).collect(),
-        };
-    }
-    let ratio = step / (previous[0].time - previous[1].time);
-    let near = -(1.0 + ratio) / step;
-    let far = ratio * ratio / (1.0 + ratio) / step;
-    RateFormula {
-        factor: (1.0 + 2.0 * ratio) / (1.0 + ratio) / step,
-        history: previous[0]
-            .values
-            .iter()
-            .zip(&previous[1].values)
-            .map(|(a, b)| near * a + far * b)
-            .collect(),
-    }
+/// Factors of the new, the previous and the second to last values in a rate.
+///
+/// The formula is of second order, or of first order without a second to last value.
+fn backward_difference(step: f64, last_step: Option<f64>) -> [f64; 3] {
+    let Some(last_step) = last_step else {
+        return [1.0 / step, -1.0 / step, 0.0];
+    };
+    let ratio = step / last_step;
+    [
+        (1.0 + 2.0 * ratio) / (1.0 + ratio) / step,
+        -(1.0 + ratio) / step,
+        ratio * ratio / (1.0 + ratio) / step,
+    ]
 }
 
 /// Error of a step as a fraction of the correction to the extrapolated state.
@@ -237,4 +258,11 @@ fn error_factor(previous: &[State], h: f64) -> (f64, f64) {
 /// The current time as an expression.
 pub fn time() -> Expr {
     Expr::symbol(Symbol::Time)
+}
+
+/// The length of the current time step as an expression.
+///
+/// It serves to write equations for the change in a step rather than for a rate.
+pub fn time_step() -> Expr {
+    Expr::symbol(Symbol::TimeStep)
 }

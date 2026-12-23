@@ -12,12 +12,13 @@ use crate::formula::{Names, split_list};
 use crate::geometry::build_mesh;
 
 /// Properties that materials may have.
-const PROPERTIES: [&str; 12] = [
+const PROPERTIES: [&str; 13] = [
     "conductivity",
     "density",
     "heat_capacity",
     "youngs_modulus",
     "poisson_ratio",
+    "yield_stress",
     "expansion",
     "relative_permittivity",
     "electrical_conductivity",
@@ -381,6 +382,11 @@ impl<'a> Setup<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether the material in a domain has a property.
+    pub fn has_property(&self, domain: DomainId, name: &str) -> Result<bool, ModelError> {
+        Ok(self.property_entry(domain, name)?.is_some())
     }
 
     /// A property of the material in a domain, if it is given.

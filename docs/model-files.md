@@ -121,10 +121,10 @@ coefficients that vary strongly within an element; the default is 1.
 ## Materials
 
 `[material.NAME]` lists properties: `conductivity`, `density`,
-`heat_capacity`, `youngs_modulus`, `poisson_ratio`, `expansion`, `viscosity`,
-`electrical_conductivity`, `relative_permittivity`, `relative_permeability`
-(both 1 by default) and `magnetization` (a vector). `domains = a, b` limits it
-to some domains.
+`heat_capacity`, `youngs_modulus`, `poisson_ratio`, `expansion`, `yield_stress`,
+`viscosity`, `sound_speed`, `electrical_conductivity`, `relative_permittivity`,
+`relative_permeability` (both 1 by default) and `magnetization` (a vector).
+`domains = a, b` limits it to some domains.
 
 ## Physics
 
@@ -172,6 +172,14 @@ forces are in balance at all times; `large_deformation` for a rubber-like
 material that may stretch and turn by any amount. In that case stresses are
 those in the deformed shape, a `force` refers to the initial area, and a
 `pressure` follows the surface.
+
+With `plasticity`, materials with a `yield_stress` keep part of their deformation
+once the equivalent stress reaches it. This needs a study in time, since the order
+of the loads matters, but not how fast they change. The name `ep` stands for the
+sum of all plastic strain so far. A yield stress that rises with it describes
+hardening: `yield_stress = 250e6 + 2e9*ep`. `plastic_heating = 0.9` turns that
+fraction of the work into `[heat]`. Without hardening there is a largest load that
+the solid can carry, and no solution beyond it.
 
 ### Electric fields
 
