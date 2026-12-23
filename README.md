@@ -31,7 +31,7 @@ Early development. Implemented so far:
   - Flow through porous materials and settling ground
   - Diffusion, transport and reactions of substances, also of ions
   - Equations written by the user
-  - Compressible flow with shocks and friction (not coupled to others yet)
+  - Compressible flow with shocks and friction, also pushing at solids and heating them
 - A library of common materials
 - Import of STEP files with solids and assemblies, including spline surfaces
 - Sketches of planar geometry with several domains, and solids that are extruded in

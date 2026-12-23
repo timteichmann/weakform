@@ -1,0 +1,74 @@
+# Hot gas is accelerated to supersonic speed in a nozzle that is symmetric around the
+# axis r = 0. Its pressure pushes at the steel wall, which is held at the upper end of
+# the chamber.
+#
+# For one-dimensional flow, theory gives a mass flow of 2.50 kg/s.
+
+[parameters]
+chamber_pressure = 20e5
+chamber_temperature = 1500
+gas_constant = 300
+chamber_density = chamber_pressure/(gas_constant*chamber_temperature)
+length = 0.13
+
+[geometry]
+axisymmetric
+
+[sketch]
+a = point 0, 0
+b = point 0.04, 0
+c = point 0.04, 0.03
+d = point 0.02, 0.06
+e = point 0.022, 0.07
+f = point 0.04, length
+g = point 0, length
+h = point 0.044, length
+i = point 0.028, 0.065
+j = point 0.046, 0.03
+k = point 0.046, 0
+inlet = line a, b
+contour = line b, c, d, e, f
+outlet = line f, g
+axis = line g, a
+end = line f, h
+outside = line h, i, j, k
+flange = line k, b
+gas = domain inlet, contour, outlet, axis
+wall = domain contour, end, outside, flange
+
+[mesh]
+size = 3e-3
+
+[material.steel]
+domains = wall
+youngs_modulus = 210e9
+poisson_ratio = 0.3
+
+[gas]
+domains = gas
+heat_capacity_ratio = 1.3
+gas_constant = gas_constant
+initial = chamber_density*(1 - 0.9*z/length), 0, 1000*z/length, chamber_pressure*(1 - 0.95*z/length)
+
+[gas.inlet]
+state = chamber_density, 0, 100, chamber_pressure
+
+[gas.outlet]
+state = rho, vr, vz, p
+
+[solid]
+domains = wall
+
+[solid.flange]
+fixed
+
+[results]
+mass_flow = integral(outlet): rho*vz
+mach_at_outlet = average(outlet): mach
+force_on_wall = reaction(flange): uz
+largest_stress = max: von_mises
+
+[plot.nozzle]
+color = mach
+domains = gas
+arrows = vr, vz

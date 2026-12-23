@@ -13,7 +13,7 @@ use crate::ModelError;
 use crate::contact::{Interface, Stiff, add_barrier, read_contact};
 use crate::document::{Entry, Section};
 use crate::equation::{add_equations, create_equations};
-use crate::formula::Names;
+use crate::gas::{GasFlow, add_gas, create_gas};
 use crate::phases::{add_phases, create_phases};
 use crate::plot::extent;
 use crate::porous::{add_porous, biot_coefficient, create_porous};
@@ -163,9 +163,6 @@ pub(crate) fn add_physics(
             }
         }
     }
-    if setup.document.section("gas").is_some() {
-        return add_gas(setup);
-    }
     // All unknowns come first, because any formula may refer to any of them.
     let heat = create(setup, "heat", "temperature", Element::Quadratic, |_| 1)?;
     if let Some(heat) = &heat {
@@ -187,6 +184,7 @@ pub(crate) fn add_physics(
     let magnetic = create_magnetic(setup, study)?;
     let mut waves = create_waves(setup, study)?;
     let flow = create_flow(setup, study)?;
+    let gas = create_gas(setup, heat.is_some())?;
     let phases = create_phases(setup, study)?;
     let sound = create(setup, "sound", "sound_pressure", Element::Quadratic, |_| 1)?;
     if let Some(sound) = &sound {
@@ -206,13 +204,21 @@ pub(crate) fn add_physics(
             return Err(ModelError::general(message));
         }
     }
-    if setup.unknowns.is_empty() && magnetic.is_none() && waves.is_none() {
+    let has_others = magnetic.is_some() || waves.is_some() || gas.is_some();
+    if setup.unknowns.is_empty() && !has_others {
         let message = "the model needs at least one of the sections [heat], [solid], \
                        [sound], [electric], [magnetic], [waves], [flow], [porous], \
                        [phases], [species], [gas] and [equation.NAME]";
         return Err(ModelError::general(message));
     }
 
+    if let Some(gas) = &gas {
+        let others = [("heat", &heat), ("solid", &solid), ("sound", &sound)];
+        let others = others
+            .into_iter()
+            .filter_map(|(name, other)| Some((name, other.as_ref()?)));
+        check_gas(setup, gas, others, study)?;
+    }
     if let Some(flow) = &flow {
         check_flow(setup, flow, solid.as_ref(), study)?;
         let carried = [
@@ -342,6 +348,9 @@ pub(crate) fn add_physics(
     if let Some(flow) = &flow {
         add_flow(setup, flow, solid.as_ref(), &mut initial)?;
     }
+    if let Some(gas) = &gas {
+        add_gas(setup, gas, heat.as_ref(), solid.as_ref(), &mut initial)?;
+    }
     if let Some(phases) = &phases {
         let flow = flow.as_ref().map(|flow| &flow.velocity);
         add_phases(setup, phases, flow, &mut initial)?;
@@ -358,6 +367,35 @@ pub(crate) fn add_physics(
 fn shared(setup: &Setup<'_>, active: &Active<'_>, others: &[DomainId]) -> Option<String> {
     let shared = active.domains.iter().find(|domain| others.contains(domain));
     Some(setup.problem.mesh().domain_names()[shared?.0].clone())
+}
+
+/// Rejects combinations of a gas with other physics that are not possible.
+fn check_gas<'a>(
+    setup: &Setup<'a>,
+    gas: &GasFlow<'a>,
+    others: impl Iterator<Item = (&'static str, &'a Active<'a>)>,
+    study: StudyKind,
+) -> Result<(), ModelError> {
+    let section = gas.active.section;
+    if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
+        let message = "[gas] needs a stationary study or one in time";
+        return Err(ModelError::new(section.line, message));
+    }
+    for (name, other) in others {
+        if let Some(domain) = shared(setup, &gas.active, &other.domains) {
+            let message = format!(
+                "[gas] and [{name}] are both active in \"{domain}\"; use entries \"domains\""
+            );
+            return Err(ModelError::new(section.line, message));
+        }
+    }
+    for name in ["flow", "porous", "species", "phases"] {
+        if let Some(other) = setup.document.section(name) {
+            let message = format!("[{name}] cannot be combined with [gas] so far");
+            return Err(ModelError::new(other.line, message));
+        }
+    }
+    Ok(())
 }
 
 /// Rejects combinations of flow with other physics that are not possible.
@@ -2141,164 +2179,6 @@ fn domain_sides(
         .iter()
         .filter(|&&domain| touches(setup, boundary, domain));
     touching.map(|&domain| (boundary, domain)).collect()
-}
-
-/// Reads density, velocity and pressure of a gas as conserved quantities.
-fn read_gas_state(
-    entry: &Entry,
-    names: &Names,
-    gas: &Gas,
-    dimension: usize,
-) -> Result<Vec<Expr>, ModelError> {
-    let values = entry.formulas(names, dimension + 2)?;
-    let (density, pressure) = (&values[0], &values[dimension + 1]);
-    Ok(gas.conserved(density, &values[1..=dimension], pressure))
-}
-
-fn add_gas(setup: &mut Setup<'_>) -> Result<Vec<Initial>, ModelError> {
-    let document = setup.document;
-    let section = document.section("gas").expect("checked by the caller");
-    for other in ["heat", "solid", "electric", "magnetic", "flow"] {
-        if let Some(other) = document.section(other) {
-            let message = format!("[gas] cannot be combined with [{}] so far", other.name());
-            return Err(ModelError::new(other.line, message));
-        }
-    }
-    let dimension = setup.problem.dimension();
-    let gas = Gas {
-        heat_capacity_ratio: section
-            .require("heat_capacity_ratio")?
-            .number(&setup.given)?,
-        gas_constant: section.require("gas_constant")?.positive(&setup.given)?,
-    };
-    if gas.heat_capacity_ratio <= 1.0 {
-        return Err(section
-            .require("heat_capacity_ratio")?
-            .error("must be larger than 1"));
-    }
-    let element = match section.get("order") {
-        None => Element::Constant,
-        Some(entry) => match entry.value.as_str() {
-            "0" => Element::Constant,
-            "1" => Element::DiscontinuousLinear,
-            _ => return Err(entry.error("must be 0 or 1")),
-        },
-    };
-    let field = setup.problem.add_field("conserved", dimension + 2, element);
-    let (density, velocity, pressure) = gas.primitive(field);
-    let temperature = gas.temperature(field);
-    let sound = (gas.heat_capacity_ratio * &pressure / &density).sqrt();
-    let speed = magnitude(&velocity);
-    setup.define("rho", density.clone())?;
-    setup.define_vector("v", &velocity)?;
-    setup.define("p", pressure.clone())?;
-    setup.define("T", temperature.clone())?;
-    setup.define("speed", speed.clone())?;
-    setup.define("mach", &speed / &sound)?;
-    setup.output("density", vec![density]);
-    setup.output("velocity", velocity);
-    setup.output("pressure", vec![pressure]);
-    setup.output("temperature", vec![temperature]);
-    setup.output("mach_number", vec![speed / sound]);
-
-    add_compressible_flow(&mut setup.problem, field, &gas);
-    add_compressible_storage(&mut setup.problem, field);
-    let friction = read_friction(setup, section)?;
-    if let Some((viscosity, conductivity)) = &friction {
-        if element == Element::Constant {
-            let message = "friction needs an entry \"order = 1\"";
-            return Err(ModelError::new(section.line, message));
-        }
-        add_viscous_flow(&mut setup.problem, field, &gas, viscosity, conductivity);
-    }
-    let start = section.require("initial")?;
-    let initial = read_gas_state(start, &setup.given, &gas, dimension)?
-        .into_iter()
-        .enumerate()
-        .map(|(component, value)| (field, component, value))
-        .collect();
-
-    let mesh = setup.problem.mesh();
-    let is_inner = |id: BoundaryId| {
-        let mut facets = mesh.boundary_facets().iter().filter(|f| f.boundary == id);
-        facets.any(|facet| mesh.facet_sides(facet).count() > 1)
-    };
-    let (inner, mut open): (Vec<BoundaryId>, Vec<BoundaryId>) = (0..mesh.boundary_names().len())
-        .map(BoundaryId)
-        .partition(|&id| is_inner(id));
-    let mut names = setup.names.clone();
-    setup.define_normal(&mut names);
-    for (section, target) in conditions(setup, "gas")? {
-        let entries = ["state", "slip", "wall"].map(|key| section.get(key));
-        let mut given = entries.into_iter().flatten();
-        let Some(entry) = given.next() else {
-            return Err(no_condition(section, "state, slip and wall"));
-        };
-        if let Some(second) = given.next() {
-            return Err(second.error("only one condition is possible here"));
-        }
-        for &boundary in boundaries(entry, &target)? {
-            let name = &setup.problem.mesh().boundary_names()[boundary.0];
-            if inner.contains(&boundary) {
-                return Err(entry.error(format!("\"{name}\" lies inside the gas")));
-            }
-            let Some(position) = open.iter().position(|&id| id == boundary) else {
-                return Err(entry.error(format!("\"{name}\" already has a condition")));
-            };
-            open.remove(position);
-            let region = Region::Boundary(boundary);
-            let problem = &mut setup.problem;
-            match entry.key.as_str() {
-                "state" => {
-                    let outside = read_gas_state(entry, &names, &gas, dimension)?;
-                    add_compressible_boundary(problem, region, field, &gas, Some(&outside));
-                }
-                "slip" => {
-                    entry.switch()?;
-                    add_compressible_boundary(problem, region, field, &gas, None);
-                }
-                _ => {
-                    let Some((viscosity, conductivity)) = &friction else {
-                        let message = "needs a material with viscosity and conductivity; \
-                                       use \"slip\" without friction";
-                        return Err(entry.error(message));
-                    };
-                    let temperature = entry.formula(&names)?;
-                    let rest = vec![Expr::constant(0.0); dimension];
-                    let friction = (viscosity, conductivity);
-                    add_no_slip_wall(problem, region, field, &gas, friction, &rest, &temperature);
-                }
-            }
-        }
-    }
-    // Everything else is a wall along which the gas slides.
-    for boundary in open {
-        let region = Region::Boundary(boundary);
-        add_compressible_boundary(&mut setup.problem, region, field, &gas, None);
-    }
-    Ok(initial)
-}
-
-/// Viscosity and conductivity of a gas, if the model has a material.
-fn read_friction(setup: &Setup<'_>, section: &Section) -> Result<Option<(Expr, Expr)>, ModelError> {
-    if setup.document.subsections("material").next().is_none() {
-        return Ok(None);
-    }
-    if setup.problem.coordinates() == Coordinates::Axisymmetric {
-        let message = "friction in a gas is not available with axial symmetry so far; \
-                       remove the material";
-        return Err(ModelError::new(section.line, message));
-    }
-    let mut viscosities = Vec::new();
-    let mut conductivities = Vec::new();
-    for domain in setup.all_domains() {
-        viscosities.push((domain, setup.property(domain, "viscosity")?));
-        conductivities.push((domain, setup.property(domain, "conductivity")?));
-    }
-    Ok(Some((
-        setup.piecewise(&viscosities),
-        setup.piecewise(&conductivities),
-    )))
 }
 
 /// The conditions that make a potential on edge elements unique, in one region.

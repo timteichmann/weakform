@@ -495,8 +495,8 @@ all physics. A section `[equation.NAME.BOUNDARY]` prescribes the `value` or the
 ### Compressible flow
 
 `[gas]` needs `heat_capacity_ratio`, `gas_constant` and `initial`, which lists
-density, velocity and pressure. It cannot be combined with other physics yet.
-Names in formulas: `rho`, `vx`, ..., `p`, `T`, `speed`, `mach`.
+density, velocity and pressure. Names in formulas: `rho`, `vx`, ..., `p`, `T`,
+`speed`, `mach`.
 
 | Entry | Where | Meaning |
 |---|---|---|
@@ -504,10 +504,20 @@ Names in formulas: `rho`, `vx`, ..., `p`, `T`, `speed`, `mach`.
 | `state = rho, vx, ..., p` with these names | boundary | Outlet of a supersonic flow |
 | `slip` | boundary | Wall without friction, the default |
 | `wall = T` | boundary | Wall with friction at a temperature |
+| `wall = insulated` | boundary | Wall with friction that no heat passes |
+| `gravity = 0, -9.81` | `[gas]` | Weight |
 
 `order = 0` (default) captures shocks without oscillations. `order = 1` is more
 accurate for smooth flow and required for friction, which a material with
-`viscosity` and `conductivity` adds.
+`viscosity` and `conductivity` adds. It fails at strong shocks. A stationary flow is
+found more easily if `initial` resembles it: `z/length` may be used, for example, to
+describe how the pressure falls.
+
+The gas can fill some of the domains, given by `domains`, and touch others. It pushes
+at those with a `[solid]`. With friction, it exchanges heat with those with `[heat]` and
+sticks to them. The temperature of the gas is then called `T_gas`. No conditions are
+needed for this. The movement of the solid is taken to be too small to change the flow.
+`[gas]` cannot be combined with `[flow]`, `[phases]`, `[porous]` and `[species]` yet.
 
 ## Study
 

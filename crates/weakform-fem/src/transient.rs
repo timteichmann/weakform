@@ -167,6 +167,8 @@ impl Problem {
         };
         let mut step = 1.0;
         let mut last_error = None;
+        // Steps have to grow after an attempt to find the solution that failed.
+        let mut next_attempt = 0.0;
         let dynamic = self.dynamic_fields();
         for _ in 0..LARGEST_STEP_COUNT {
             let mut next = state.clone();
@@ -190,9 +192,13 @@ impl Problem {
             let changes = next.values.iter().zip(&state.values).map(|(a, b)| a - b);
             let changes = self.field_sizes(&changes.collect::<Vec<f64>>());
             let sizes = self.field_sizes(&next.values);
-            let is_close = dynamic
-                .iter()
-                .all(|&field| changes[field] <= SMALL_CHANGE * sizes[field]);
+            let is_close = step >= next_attempt
+                && dynamic
+                    .iter()
+                    .all(|&field| changes[field] <= SMALL_CHANGE * sizes[field]);
+            if is_close {
+                next_attempt = 16.0 * step;
+            }
             next.rates.fill(0.0);
             next.time_step = state.time_step;
             next.is_approaching = false;

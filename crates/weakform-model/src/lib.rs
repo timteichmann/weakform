@@ -7,6 +7,7 @@ mod contact;
 mod document;
 mod equation;
 mod formula;
+mod gas;
 mod geometry;
 mod materials;
 mod phases;

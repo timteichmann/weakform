@@ -10,6 +10,8 @@ use weakform_symbolic::{Expr, Symbol, sum};
 const AIR: Gas = Gas {
     heat_capacity_ratio: 1.4,
     gas_constant: 1.0,
+    typical_density: 1.0,
+    typical_speed: 1.0,
 };
 
 fn side(problem: &Problem, name: &str) -> Region {
@@ -20,7 +22,7 @@ fn create(mesh: Mesh, element: Element) -> (Problem, Field) {
     let mut problem = Problem::new(mesh);
     let components = problem.dimension() + 2;
     let flow = problem.add_field("flow", components, element);
-    add_compressible_flow(&mut problem, flow, &AIR);
+    add_compressible_flow(&mut problem, &GasRegions::everywhere(), flow, &AIR);
     (problem, flow)
 }
 
@@ -38,7 +40,7 @@ fn vortex_error(n: usize) -> f64 {
         rectangle_mesh([0.0; 2], [10.0; 2], [n, n]),
         Element::DiscontinuousLinear,
     );
-    add_compressible_storage(&mut problem, flow);
+    add_compressible_storage(&mut problem, Region::Volume, flow);
     let (strength, gamma) = (3.0, AIR.heat_capacity_ratio);
     let x = Expr::coordinate(0) - 4.0 - time();
     let y = Expr::coordinate(1) - 5.0;
@@ -79,7 +81,7 @@ fn moving_vortex_converges_with_second_order() {
 /// Mean error of the density in a shock tube (Sod) with a known solution.
 fn shock_tube_error(n: usize) -> f64 {
     let (mut problem, flow) = create(interval_mesh(0.0, 1.0, n), Element::Constant);
-    add_compressible_storage(&mut problem, flow);
+    add_compressible_storage(&mut problem, Region::Volume, flow);
     let step = |left: f64, right: f64| {
         // The sign function makes a jump at the middle.
         let x = Expr::coordinate(0) - 0.5;
@@ -190,7 +192,14 @@ fn friction_heats_gas_between_plates() {
         Element::DiscontinuousLinear,
     );
     let material = (&viscosity.into(), &conductivity.into());
-    add_viscous_flow(&mut problem, flow, &AIR, material.0, material.1);
+    add_viscous_flow(
+        &mut problem,
+        &GasRegions::everywhere(),
+        flow,
+        &AIR,
+        material.0,
+        material.1,
+    );
     let y = Expr::coordinate(1);
     let temperature = 1.0 + viscosity * speed * speed / (2.0 * conductivity) * &y * (1.0 - &y);
     let velocity = [speed * &y, 0.0.into()];
@@ -205,7 +214,7 @@ fn friction_heats_gas_between_plates() {
             &AIR,
             material,
             &velocity,
-            &1.0.into(),
+            Some(&1.0.into()),
         );
     }
     // The state is uniform along the plates; stress and heat work at the ends.
@@ -238,8 +247,8 @@ fn resting_gas_stays_at_rest() {
     for element in [Element::Constant, Element::DiscontinuousLinear] {
         let mut problem = Problem::axisymmetric(mesh.clone());
         let flow = problem.add_field("flow", 4, element);
-        add_compressible_flow(&mut problem, flow, &AIR);
-        add_compressible_storage(&mut problem, flow);
+        add_compressible_flow(&mut problem, &GasRegions::everywhere(), flow, &AIR);
+        add_compressible_storage(&mut problem, Region::Volume, flow);
         for name in ["x_min", "x_max", "y_min", "y_max"] {
             let side = side(&problem, name);
             add_compressible_boundary(&mut problem, side, flow, &AIR, None);
@@ -256,4 +265,61 @@ fn resting_gas_stays_at_rest() {
             .unwrap();
         assert!(motion.sqrt() < 1e-7, "{motion:e}");
     }
+}
+
+/// The largest error of the momentum and energy for a radial flow with friction
+/// that is kept up by sources.
+fn radial_flow_error(n: usize) -> f64 {
+    let viscosity = 0.5;
+    let mesh = rectangle_mesh([0.0; 2], [1.0, 0.5], [n, n / 2]);
+    let mut problem = Problem::axisymmetric(mesh);
+    let flow = problem.add_field("flow", 4, Element::DiscontinuousLinear);
+    let everywhere = GasRegions::everywhere();
+    add_compressible_flow(&mut problem, &everywhere, flow, &AIR);
+    let material = (&viscosity.into(), &0.3.into());
+    add_viscous_flow(
+        &mut problem,
+        &everywhere,
+        flow,
+        &AIR,
+        material.0,
+        material.1,
+    );
+    // The velocity r² with a uniform density and pressure.
+    let r = Expr::coordinate(0);
+    let exact = AIR.conserved(&1.0.into(), &[r.pow(2.0), 0.0.into()], &1.0.into());
+    let sources = [
+        3.0 * &r,
+        5.0 * r.pow(3.0) - 4.0 * viscosity,
+        0.0.into(),
+        3.5 * 3.0 * &r + 3.5 * r.pow(5.0) - 8.0 * viscosity * r.pow(2.0),
+    ];
+    for (i, source) in sources.iter().enumerate() {
+        problem.add_term(Region::Volume, flow.value_slot(i), -source);
+    }
+    for name in ["x_min", "x_max", "y_min", "y_max"] {
+        let side = side(&problem, name);
+        add_compressible_boundary(&mut problem, side, flow, &AIR, Some(&exact));
+        // The stress is 2 μ r along the radius and the opposite along the axis.
+        let stress = 2.0 * viscosity * &r;
+        let radial = &stress * Expr::normal(0);
+        problem.add_term(side, flow.value_slot(1), -&radial);
+        problem.add_term(side, flow.value_slot(2), stress * Expr::normal(1));
+        problem.add_term(side, flow.value_slot(3), -(radial * r.pow(2.0)));
+    }
+    let mut state = initialize(&problem, flow, &exact);
+    problem.solve(&mut state, &SolveOptions::default()).unwrap();
+    let error = sum((0..4).map(|i| (flow.value(i) - &exact[i]).pow(2.0)));
+    let error = problem
+        .integrate(&state, Region::Volume, &error, 6)
+        .unwrap();
+    error.sqrt()
+}
+
+#[test]
+fn axisymmetric_friction_converges_with_second_order() {
+    let [coarse, fine] = [6, 12].map(radial_flow_error);
+    let rate = (coarse / fine).log2();
+    println!("radial {coarse:e} {fine:e} rate {rate}");
+    assert!(rate > 1.6 && fine < 0.02, "{rate}");
 }

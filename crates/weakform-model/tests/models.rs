@@ -2305,3 +2305,105 @@ fn electric_fields_pull_at_electrodes() {
     check(&results, "r", pressure * 1e-3, 1e-6);
     check(&results, "u", -pressure * 2e-3 / 1e6, 1e-6);
 }
+
+#[test]
+fn gas_exchanges_heat_and_forces_with_walls() {
+    // Resting gas between a hot wall and a solid.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 2
+        [domains]
+        air = 0, 1
+        wall = 1, 2
+        [mesh]
+        divisions = 20
+        [material.air]
+        domains = air
+        viscosity = 0.01
+        conductivity = 0.02
+        [material.wall]
+        domains = wall
+        conductivity = 0.03
+        youngs_modulus = 1e3
+        poisson_ratio = 0
+        density = 1
+        heat_capacity = 0.1
+        [gas]
+        domains = air
+        order = 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1, 0, 1
+        [gas.x_min]
+        wall = 2
+        [heat]
+        domains = wall
+        initial = 1
+        [heat.x_max]
+        temperature = 1
+        [solid]
+        domains = wall
+        [solid.x_max]
+        fixed
+        [study]
+        end = 300
+        [results]
+        heat = reaction(x_max): T
+        surface = at(1.0001): T
+        gas = at(0.9999): T_gas
+        force = reaction(x_max): ux
+        movement = at(1.0001): ux
+        ",
+    );
+    let heat: f64 = 1.0 / (1.0 / 0.02 + 1.0 / 0.03);
+    let surface = 1.0 + heat / 0.03;
+    check(&results, "heat", -heat, 1e-3);
+    check(&results, "surface", surface, 1e-3);
+    check(&results, "gas", surface, 1e-3);
+    // The mass of the gas stays the same while it becomes warmer.
+    let pressure = (2.0 - surface) / (2.0 / surface).ln();
+    check(&results, "force", -pressure, 1e-3);
+    check(&results, "movement", pressure / 1e3, 1e-3);
+}
+
+#[test]
+fn nozzles_limit_the_mass_flow() {
+    // In units in which density, momentum and energy have very different sizes.
+    let results = solve(
+        "
+        [geometry]
+        axisymmetric
+        [sketch]
+        a = point 0, 0
+        b = point 0.03, 0
+        c = point 0.03, 0.02
+        d = point 0.02, 0.05
+        e = point 0.03, 0.12
+        f = point 0, 0.12
+        inlet = line a, b
+        wall = line b, c, d, e
+        outlet = line e, f
+        axis = line f, a
+        air = domain inlet, wall, outlet, axis
+        [mesh]
+        size = 3e-3
+        [gas]
+        heat_capacity_ratio = 1.4
+        gas_constant = 287
+        initial = 10*(1 - 0.8*z/0.12), 0, 600*z/0.12, 10e5*(1 - 0.9*z/0.12)
+        [gas.inlet]
+        # Mach 0.267, which belongs to this contraction, from gas at rest with 10e5.
+        state = 9.652, 0, 99.2, 9.516e5
+        [gas.outlet]
+        state = rho, vr, vz, p
+        [results]
+        flow = integral(outlet): rho*vz
+        mach = average(outlet): mach
+        ",
+    );
+    let flow = 0.6847 * (10e5_f64 * 10.0).sqrt() * PI * 4e-4;
+    check(&results, "flow", flow, 0.08);
+    // An area ratio of 2.25 belongs to Mach 2.33.
+    check(&results, "mach", 2.33, 0.12);
+}

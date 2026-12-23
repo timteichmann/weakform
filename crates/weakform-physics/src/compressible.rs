@@ -16,6 +16,14 @@ pub struct Gas {
     pub heat_capacity_ratio: f64,
     /// Gas constant per mass.
     pub gas_constant: f64,
+    /// Typical density, which should be close to that of the flow.
+    ///
+    /// The unknowns are stored relative to this and the typical speed. Otherwise,
+    /// their size would depend on the units, and the equations could not be solved
+    /// accurately.
+    pub typical_density: f64,
+    /// Typical speed, such as the speed of sound.
+    pub typical_speed: f64,
 }
 
 /// Conserved quantities at a point with those derived from them.
@@ -26,6 +34,29 @@ struct FlowState {
 }
 
 impl Gas {
+    /// The unit in which a conserved quantity of a flow is stored.
+    fn unit(&self, flow: Field, quantity: usize) -> f64 {
+        self.typical_density
+            * match quantity {
+                0 => 1.0,
+                _ if quantity + 1 == flow.components() => self.typical_speed.powi(2),
+                _ => self.typical_speed,
+            }
+    }
+
+    /// A conserved quantity of a flow.
+    pub fn value(&self, flow: Field, quantity: usize) -> Expr {
+        self.unit(flow, quantity) * flow.value(quantity)
+    }
+
+    /// The values of the field for given conserved quantities.
+    pub fn stored(&self, flow: Field, conserved: &[Expr]) -> Vec<Expr> {
+        let quantities = conserved.iter().enumerate();
+        quantities
+            .map(|(i, value)| value / self.unit(flow, i))
+            .collect()
+    }
+
     /// Conserved quantities for a given density, velocity and pressure.
     pub fn conserved(&self, density: &Expr, velocity: &[Expr], pressure: &Expr) -> Vec<Expr> {
         let mut result = vec![density.clone()];
@@ -37,7 +68,11 @@ impl Gas {
 
     /// Density, velocity and pressure of a flow.
     pub fn primitive(&self, flow: Field) -> (Expr, Vec<Expr>, Expr) {
-        let state = self.state((0..flow.components()).map(|i| flow.value(i)).collect());
+        let state = self.state(
+            (0..flow.components())
+                .map(|i| self.value(flow, i))
+                .collect(),
+        );
         (state.conserved[0].clone(), state.velocity, state.pressure)
     }
 
@@ -105,11 +140,19 @@ impl Gas {
     }
 
     fn inside(&self, flow: Field) -> FlowState {
-        self.state((0..flow.components()).map(|i| flow.value(i)).collect())
+        self.state(
+            (0..flow.components())
+                .map(|i| self.value(flow, i))
+                .collect(),
+        )
     }
 
     fn outside(&self, flow: Field) -> FlowState {
-        self.state((0..flow.components()).map(|i| flow.neighbor(i)).collect())
+        self.state(
+            (0..flow.components())
+                .map(|i| self.unit(flow, i) * flow.neighbor(i))
+                .collect(),
+        )
     }
 }
 
@@ -129,34 +172,106 @@ fn check(problem: &Problem, flow: Field) {
     );
 }
 
+/// Where a gas is.
+#[derive(Clone, Debug)]
+pub struct GasRegions {
+    /// Regions that consist of cells.
+    pub cells: Vec<Region>,
+    /// Regions that contain every facet between two of these cells, once from each
+    /// side.
+    pub facets: Vec<Region>,
+}
+
+impl GasRegions {
+    /// The gas fills the whole mesh.
+    pub fn everywhere() -> Self {
+        GasRegions {
+            cells: vec![Region::Volume],
+            facets: vec![Region::InnerFacets],
+        }
+    }
+}
+
+/// Adds terms for each region, one for each quantity from the first one given.
+fn add_through_facets(
+    problem: &mut Problem,
+    regions: &[Region],
+    (flow, gas): (Field, &Gas),
+    first: usize,
+    flux: &[Expr],
+) {
+    for &region in regions {
+        for (index, value) in flux.iter().enumerate() {
+            let quantity = first + index;
+            problem.add_term(
+                region,
+                flow.value_slot(quantity),
+                value / gas.unit(flow, quantity),
+            );
+        }
+    }
+}
+
+/// Adds the fluxes within cells, starting with a certain quantity.
+fn add_through_cells(
+    problem: &mut Problem,
+    regions: &[Region],
+    (flow, gas): (Field, &Gas),
+    first: usize,
+    fluxes: &[Vec<Expr>],
+) {
+    for &region in regions {
+        for (index, flux) in fluxes.iter().enumerate() {
+            for (axis, value) in flux.iter().enumerate() {
+                let test = flow.derivative_slot(first + index, axis);
+                problem.add_term(region, test, -value / gas.unit(flow, first + index));
+            }
+        }
+    }
+}
+
 /// Adds compressible flow without friction, described by the Euler equations.
 ///
 /// Every outer boundary needs a condition, given by
 /// [`add_compressible_boundary`] or [`add_no_slip_wall`].
-pub fn add_compressible_flow(problem: &mut Problem, flow: Field, gas: &Gas) {
+pub fn add_compressible_flow(problem: &mut Problem, place: &GasRegions, flow: Field, gas: &Gas) {
     check(problem, flow);
     let inside = gas.inside(flow);
-    for (quantity, flux) in gas.flux(&inside).iter().enumerate() {
-        for (axis, value) in flux.iter().enumerate() {
-            let test = flow.derivative_slot(quantity, axis);
-            problem.add_term(Region::Volume, test, -value);
-        }
-    }
+    add_through_cells(problem, &place.cells, (flow, gas), 0, &gas.flux(&inside));
     if problem.coordinates() == Coordinates::Axisymmetric {
         // The pressure on the sides of a ring sector pushes it outwards.
         let hoop = -&inside.pressure / Expr::coordinate(0);
-        problem.add_term(Region::Volume, flow.value_slot(1), hoop);
+        for &region in &place.cells {
+            problem.add_term(region, flow.value_slot(1), &hoop / gas.unit(flow, 1));
+        }
     }
     let flux = gas.facet_flux(&inside, &gas.outside(flow));
-    for (quantity, value) in flux.into_iter().enumerate() {
-        problem.add_term(Region::InnerFacets, flow.value_slot(quantity), value);
+    add_through_facets(problem, &place.facets, (flow, gas), 0, &flux);
+}
+
+/// Adds the weight of a gas for a given acceleration along each axis.
+pub fn add_gas_weight(
+    problem: &mut Problem,
+    region: Region,
+    flow: Field,
+    gas: &Gas,
+    gravity: &[Expr],
+) {
+    check(problem, flow);
+    let work = gravity.iter().enumerate();
+    let work = sum(work.map(|(axis, g)| g * gas.value(flow, axis + 1)));
+    for (axis, g) in gravity.iter().enumerate() {
+        let weight = g * gas.value(flow, 0) / gas.unit(flow, axis + 1);
+        problem.add_term(region, flow.value_slot(axis + 1), -weight);
     }
+    let last = gravity.len() + 1;
+    problem.add_term(region, flow.value_slot(last), -work / gas.unit(flow, last));
 }
 
 /// Adds the change of the conserved quantities in time.
-pub fn add_compressible_storage(problem: &mut Problem, flow: Field) {
+pub fn add_compressible_storage(problem: &mut Problem, region: Region, flow: Field) {
     for i in 0..flow.components() {
-        problem.add_term(Region::Volume, flow.value_slot(i), flow.rate(i));
+        problem.add_term(region, flow.value_slot(i), flow.rate(i));
     }
 }
 
@@ -164,13 +279,15 @@ pub fn add_compressible_storage(problem: &mut Problem, flow: Field) {
 ///
 /// Waves leave through it according to their direction, so it serves for
 /// inflow and outflow. `None` makes it a wall along which the gas slides.
+///
+/// Returns what leaves the gas: mass, momentum and energy per area.
 pub fn add_compressible_boundary(
     problem: &mut Problem,
     region: Region,
     flow: Field,
     gas: &Gas,
     outside: Option<&[Expr]>,
-) {
+) -> Vec<Expr> {
     check(problem, flow);
     let inside = gas.inside(flow);
     let outside = match outside {
@@ -187,9 +304,8 @@ pub fn add_compressible_boundary(
         }
     };
     let flux = gas.facet_flux(&inside, &gas.state(outside));
-    for (quantity, value) in flux.into_iter().enumerate() {
-        problem.add_term(region, flow.value_slot(quantity), value);
-    }
+    add_through_facets(problem, &[region], (flow, gas), 0, &flux);
+    flux
 }
 
 /// Friction and heat conduction in a gas.
@@ -204,10 +320,17 @@ struct ViscousState {
     temperature: Expr,
     velocity_gradient: Vec<Vec<Expr>>,
     temperature_gradient: Vec<Expr>,
+    /// How fast the circumference grows by motion away from an axis of symmetry.
+    hoop: Expr,
 }
 
 impl ViscousState {
-    fn new(gas: &Gas, state: &FlowState, derivative: &dyn Fn(usize, usize) -> Expr) -> Self {
+    fn new(
+        problem: &Problem,
+        gas: &Gas,
+        state: &FlowState,
+        derivative: &dyn Fn(usize, usize) -> Expr,
+    ) -> Self {
         let dimension = state.velocity.len();
         let density = &state.conserved[0];
         let velocity_gradient: Vec<Vec<Expr>> = (0..dimension)
@@ -232,7 +355,12 @@ impl ViscousState {
                 (change / density - kinetic) / heat_capacity
             })
             .collect();
+        let hoop = match problem.coordinates() {
+            Coordinates::Cartesian => 0.0.into(),
+            Coordinates::Axisymmetric => &state.velocity[0] / Expr::coordinate(0),
+        };
         ViscousState {
+            hoop,
             velocity: state.velocity.clone(),
             temperature,
             velocity_gradient,
@@ -242,11 +370,17 @@ impl ViscousState {
 }
 
 impl Viscous {
+    /// The rate at which a volume grows.
+    fn expansion(state: &ViscousState) -> Expr {
+        let gradient = state.velocity_gradient.iter().enumerate();
+        sum(gradient.map(|(i, row)| row[i].clone())) + &state.hoop
+    }
+
     /// Fluxes of momentum and energy along each axis, starting with momentum.
     fn flux(&self, state: &ViscousState) -> Vec<Vec<Expr>> {
         let dimension = state.velocity.len();
         let gradient = &state.velocity_gradient;
-        let divergence = sum((0..dimension).map(|i| gradient[i][i].clone()));
+        let divergence = Self::expansion(state);
         let mut fluxes: Vec<Vec<Expr>> = (0..dimension)
             .map(|i| {
                 (0..dimension)
@@ -298,38 +432,45 @@ impl Viscous {
 /// [`add_compressible_boundary`] are free of friction and thermally insulated.
 pub fn add_viscous_flow(
     problem: &mut Problem,
+    place: &GasRegions,
     flow: Field,
     gas: &Gas,
     viscosity: &Expr,
     conductivity: &Expr,
 ) {
     check(problem, flow);
-    assert!(
-        problem.coordinates() == Coordinates::Cartesian,
-        "friction is not available with axial symmetry"
-    );
     let viscous = Viscous {
         viscosity: viscosity.clone(),
         conductivity: conductivity.clone(),
     };
-    let inside = ViscousState::new(gas, &gas.inside(flow), &|i, j| flow.derivative(i, j));
-    let outside = ViscousState::new(gas, &gas.outside(flow), &|i, j| {
-        flow.neighbor_derivative(i, j)
+    let inside = ViscousState::new(problem, gas, &gas.inside(flow), &|i, j| {
+        gas.unit(flow, i) * flow.derivative(i, j)
+    });
+    let outside = ViscousState::new(problem, gas, &gas.outside(flow), &|i, j| {
+        gas.unit(flow, i) * flow.neighbor_derivative(i, j)
     });
     let (near, far) = (viscous.flux(&inside), viscous.flux(&outside));
     let penalty = viscous.penalty(&inside, &outside);
-    for (index, (near, far)) in near.iter().zip(&far).enumerate() {
-        let quantity = index + 1;
-        for (axis, value) in near.iter().enumerate() {
-            let test = flow.derivative_slot(quantity, axis);
-            problem.add_term(Region::Volume, test, -value);
+    add_through_cells(problem, &place.cells, (flow, gas), 1, &near);
+    if problem.coordinates() == Coordinates::Axisymmetric {
+        let stretch = 2.0 * &inside.hoop - 2.0 / 3.0 * Viscous::expansion(&inside);
+        let hoop = viscosity * stretch / Expr::coordinate(0);
+        for &region in &place.cells {
+            problem.add_term(region, flow.value_slot(1), &hoop / gas.unit(flow, 1));
         }
-        let mean = 0.5 * (through(near) + through(far)) + &penalty[index];
-        problem.add_term(Region::InnerFacets, flow.value_slot(quantity), mean);
     }
+    let sides = near.iter().zip(&far).zip(&penalty);
+    let mean: Vec<Expr> = sides
+        .map(|((near, far), penalty)| 0.5 * (through(near) + through(far)) + penalty)
+        .collect();
+    add_through_facets(problem, &place.facets, (flow, gas), 1, &mean);
 }
 
 /// Adds a wall to which the gas sticks, with a given velocity and temperature.
+///
+/// Without a temperature, no heat passes the wall.
+///
+/// Returns what leaves the gas: momentum and energy per area.
 pub fn add_no_slip_wall(
     problem: &mut Problem,
     region: Region,
@@ -337,32 +478,44 @@ pub fn add_no_slip_wall(
     gas: &Gas,
     (viscosity, conductivity): (&Expr, &Expr),
     velocity: &[Expr],
-    temperature: &Expr,
-) {
+    temperature: Option<&Expr>,
+) -> Vec<Expr> {
     check(problem, flow);
     let viscous = Viscous {
         viscosity: viscosity.clone(),
         conductivity: conductivity.clone(),
     };
     let state = gas.inside(flow);
-    let inside = ViscousState::new(gas, &state, &|i, j| flow.derivative(i, j));
+    let inside = ViscousState::new(problem, gas, &state, &|i, j| {
+        gas.unit(flow, i) * flow.derivative(i, j)
+    });
     let wall = ViscousState {
         velocity: velocity.to_vec(),
-        temperature: temperature.clone(),
+        temperature: temperature.unwrap_or(&inside.temperature).clone(),
         velocity_gradient: inside.velocity_gradient.clone(),
-        temperature_gradient: inside.temperature_gradient.clone(),
+        temperature_gradient: match temperature {
+            Some(_) => inside.temperature_gradient.clone(),
+            None => vec![0.0.into(); velocity.len()],
+        },
+        hoop: match problem.coordinates() {
+            Coordinates::Cartesian => 0.0.into(),
+            Coordinates::Axisymmetric => &velocity[0] / Expr::coordinate(0),
+        },
     };
     // Only the pressure acts on the wall; it does work if the wall moves.
     let dimension = problem.dimension();
-    for (axis, u) in velocity.iter().enumerate().take(dimension) {
-        let force = &state.pressure * Expr::normal(axis);
-        problem.add_term(region, flow.value_slot(dimension + 1), &force * u);
-        problem.add_term(region, flow.value_slot(axis + 1), force);
-    }
     let fluxes = viscous.flux(&wall);
     let penalty = viscous.penalty(&inside, &wall);
-    for (index, flux) in fluxes.iter().enumerate() {
-        let value = through(flux) + 2.0 * &penalty[index];
-        problem.add_term(region, flow.value_slot(index + 1), value);
+    let mut leaving: Vec<Expr> = fluxes
+        .iter()
+        .zip(&penalty)
+        .map(|(flux, penalty)| through(flux) + 2.0 * penalty)
+        .collect();
+    for axis in 0..dimension {
+        let force = &state.pressure * Expr::normal(axis);
+        leaving[dimension] = &leaving[dimension] + &force * &velocity[axis];
+        leaving[axis] = &leaving[axis] + force;
     }
+    add_through_facets(problem, &[region], (flow, gas), 1, &leaving);
+    leaving
 }
