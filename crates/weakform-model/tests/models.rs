@@ -2425,6 +2425,39 @@ fn gases_carry_substances() {
 }
 
 #[test]
+fn linear_elements_capture_strong_shocks() {
+    // A pressure ratio of 100. The exact solution follows from the equations of Riemann.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 200
+        [gas]
+        order = 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1, 0, 1 + 99*step(0.5 - x, 1e-9)
+        [study]
+        end = 0.03
+        [results]
+        mass = integral: rho
+        pressure = at(0.55): p
+        speed = at(0.55): vx
+        behind = at(0.71): rho
+        ahead = at(0.78): rho
+        densest = max: rho
+        ",
+    );
+    check(&results, "mass", 1.0, 1e-9);
+    check(&results, "pressure", 46.716, 0.01);
+    check(&results, "speed", 6.09497, 0.01);
+    check(&results, "behind", 5.33607, 0.05);
+    check(&results, "ahead", 1.0, 0.01);
+    assert!(results[5].1 < 5.33607 * 1.02, "{}", results[5].1);
+}
+
+#[test]
 fn detonations_have_the_speed_of_chapman_and_jouguet() {
     let unburnt = |end: f64| {
         let results = solve(&format!(

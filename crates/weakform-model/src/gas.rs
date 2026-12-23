@@ -150,6 +150,9 @@ pub(crate) fn add_gas(
             .collect(),
     };
     add_compressible_flow(&mut setup.problem, &place, field, gas);
+    if setup.problem.element(field) != Element::Constant {
+        add_shock_capturing(&mut setup.problem, &place, field, gas);
+    }
     for &region in &place.cells {
         add_compressible_storage(&mut setup.problem, region, field);
     }

@@ -4,7 +4,7 @@
 //! momentum along each axis, and total energy. Shocks are captured without
 //! oscillations by [`Element::Constant`](weakform_fem::Element::Constant);
 //! [`Element::DiscontinuousLinear`](weakform_fem::Element::DiscontinuousLinear)
-//! is more accurate for smooth flow.
+//! is more accurate, but needs [`add_shock_capturing`] at strong shocks.
 
 use weakform_fem::{Coordinates, Field, Problem, Region, cell_size};
 use weakform_symbolic::{Expr, sum};
@@ -139,6 +139,17 @@ impl Gas {
             .collect()
     }
 
+    /// How much slopes on both sides of a facet are flattened, see
+    /// [`add_shock_capturing`].
+    pub(crate) fn shock_strength(&self, flow: Field) -> Expr {
+        const STRENGTH: f64 = 1.0;
+        let (inside, outside) = (self.inside(flow), self.outside(flow));
+        let speed = self.wave_speed(&inside).max(&self.wave_speed(&outside));
+        let jump = (&inside.pressure - &outside.pressure).abs();
+        let lower = inside.pressure.min(&outside.pressure);
+        STRENGTH * cell_size().pow(2.0) * speed * jump / lower
+    }
+
     /// The mass that flows through a facet inside the gas, per area and time.
     pub(crate) fn mass_flux(&self, flow: Field) -> Expr {
         let flux = self.facet_flux(&self.inside(flow), &self.outside(flow));
@@ -253,6 +264,24 @@ pub fn add_compressible_flow(problem: &mut Problem, place: &GasRegions, flow: Fi
     }
     let flux = gas.facet_flux(&inside, &gas.outside(flow));
     add_through_facets(problem, &place.facets, (flow, gas), 0, &flux);
+}
+
+/// Keeps linear elements from overshooting at shocks.
+///
+/// The slopes within a cell are flattened in proportion to the jumps of the pressure at
+/// its facets, down to a constant value at strong shocks. In smooth flow, the jumps are
+/// much smaller than the slopes and change next to nothing. All quantities are conserved.
+pub fn add_shock_capturing(problem: &mut Problem, place: &GasRegions, flow: Field, gas: &Gas) {
+    check(problem, flow);
+    let strength = gas.shock_strength(flow);
+    for &region in &place.facets {
+        for i in 0..flow.components() {
+            for axis in 0..problem.dimension() {
+                let slope = &strength * flow.derivative(i, axis);
+                problem.add_term(region, flow.derivative_slot(i, axis), slope);
+            }
+        }
+    }
 }
 
 /// Adds the weight of a gas for a given acceleration along each axis.

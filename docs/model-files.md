@@ -841,8 +841,9 @@ density, velocity and pressure. Names in formulas: `rho`, `vx`, ..., `p`, `T`,
 | `source` | `[gas]` | Heat generated per volume and time, for example by a flame |
 
 `order = 0` (default) captures shocks without oscillations. `order = 1` is more
-accurate for smooth flow and required for friction, which a material with
-`viscosity` and `conductivity` adds. It fails at strong shocks. A stationary flow is
+accurate and required for friction, which a material with `viscosity` and `conductivity`
+adds. At shocks, it flattens the slopes in the cells to keep the solution from
+overshooting, which takes more time. A stationary flow is
 found more easily if `initial` resembles it: `z/length` may be used, for example, to
 describe how the pressure falls.
 
