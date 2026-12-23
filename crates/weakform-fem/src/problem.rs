@@ -259,7 +259,7 @@ impl Problem {
     /// have as many as there are dimensions.
     pub fn add_field(&mut self, name: &str, components: usize, element: Element) -> Field {
         assert!(components > 0);
-        let stride = if element == Element::Edge {
+        let stride = if element.is_edge() {
             assert_eq!(
                 components,
                 self.dimension(),
@@ -307,6 +307,14 @@ impl Problem {
     /// Only these domains may contribute terms to the equations of the field.
     pub fn restrict(&mut self, field: Field, domains: &[DomainId]) {
         self.fields[field.id.0].domains = Some(domains.to_vec());
+    }
+
+    /// Whether a field exists in a domain, see [`Problem::restrict`].
+    pub fn is_active(&self, field: FieldId, domain: DomainId) -> bool {
+        let domains = &self.fields[field.0].domains;
+        domains
+            .as_ref()
+            .is_none_or(|domains| domains.contains(&domain))
     }
 
     /// Lets a continuous field jump across some interfaces, whose sides get their
@@ -486,7 +494,7 @@ impl Problem {
     /// # Panics
     /// If the field does not use edge elements.
     pub fn constrain_tangential(&mut self, field: Field, boundary: BoundaryId, value: &[Expr]) {
-        assert_eq!(self.data(field).element, Element::Edge);
+        assert!(self.data(field).element.is_edge());
         assert_eq!(value.len(), field.components);
         self.constraints.push(Constraint::Tangential {
             field,
@@ -507,7 +515,7 @@ impl Problem {
         value: impl Into<Expr>,
     ) {
         assert!(component < field.components);
-        assert!(self.data(field).element != Element::Edge);
+        assert!(!self.data(field).element.is_edge());
         self.constraints.push(Constraint::Point {
             field,
             component,
@@ -568,7 +576,7 @@ impl Problem {
     ) -> Result<(), Error> {
         assert!(component < field.components);
         let data = self.data(field);
-        assert!(data.element != Element::Edge);
+        assert!(!data.element.is_edge());
         let function = PointFunction::new(value)?;
         for node in 0..self.node_count(data) {
             let position = self.node_position(data, node);
@@ -594,7 +602,7 @@ impl Problem {
     ) {
         assert!(component < field.components);
         let data = self.data(field);
-        assert!(data.element != Element::Edge);
+        assert!(!data.element.is_edge());
         for node in 0..self.node_count(data) {
             let position = self.node_position(data, node);
             state.values[data.offset + node * data.stride + component] = function(node, position);
@@ -632,19 +640,14 @@ impl Problem {
                         .iter()
                         .map(PointFunction::new)
                         .collect::<Result<Vec<_>, _>>()?;
-                    let rule = crate::quadrature::simplex(1, 5);
-                    for edge in self.boundary_nodes(data, *boundary) {
-                        let integral = rule.iter().map(|([t, ..], weight)| {
-                            let (position, tangent) = self.mesh.edge_curve(edge, *t);
-                            let along: f64 = functions
-                                .iter()
-                                .enumerate()
-                                .map(|(i, f)| f.evaluate(position, time) * tangent[i])
-                                .sum();
-                            weight * along
-                        });
-                        fixed[data.offset + edge] = true;
-                        state.values[data.offset + edge] = integral.sum();
+                    let vector = |position: Point| -> Point {
+                        std::array::from_fn(|i| {
+                            functions.get(i).map_or(0.0, |f| f.evaluate(position, time))
+                        })
+                    };
+                    for (dof, value) in self.tangential_values(data, *boundary, &vector) {
+                        fixed[dof] = true;
+                        state.values[dof] = value;
                     }
                 }
                 Constraint::Point {

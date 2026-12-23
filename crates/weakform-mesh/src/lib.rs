@@ -80,6 +80,9 @@ pub struct Mesh {
     /// Distance of the middle of each edge from its chord, or empty if all are straight.
     bends: Vec<Point>,
     cell_edges: Vec<[usize; 6]>,
+    /// Vertices of all triangles, which are the cells in two dimensions.
+    triangles: Vec<[usize; 3]>,
+    cell_triangles: Vec<[usize; 4]>,
     neighbors: Vec<[usize; 4]>,
     domains: Vec<DomainId>,
     domain_names: Vec<String>,
@@ -118,6 +121,8 @@ impl Mesh {
             edges: Vec::new(),
             bends: Vec::new(),
             cell_edges: Vec::with_capacity(cells.len()),
+            triangles: Vec::new(),
+            cell_triangles: vec![[NONE; 4]; cells.len()],
             boundary_facets: Vec::new(),
             boundary_names,
             cells,
@@ -150,6 +155,10 @@ impl Mesh {
                 match open_facets.remove(&key) {
                     None => {
                         open_facets.insert(key, (index, facet));
+                        if dimension == 3 {
+                            mesh.cell_triangles[index][facet] = mesh.triangles.len();
+                            mesh.triangles.push(key);
+                        }
                         // An interface belongs to the first of its cells.
                         if let Some(boundary) = boundary {
                             mesh.boundary_facets.push(BoundaryFacet {
@@ -165,6 +174,7 @@ impl Mesh {
                             "facet {key:?} is shared by more than two cells"
                         );
                         mesh.neighbors[index][facet] = other;
+                        mesh.cell_triangles[index][facet] = mesh.cell_triangles[other][other_facet];
                         mesh.neighbors[other][other_facet] = index;
                     }
                 }
@@ -175,6 +185,13 @@ impl Mesh {
                 classify(&key[..dimension]).is_some(),
                 "outer facet {key:?} belongs to no boundary"
             );
+        }
+        if dimension == 2 {
+            let cells = mesh.cells.iter().map(|&[a, b, c, _]| [a, b, c]);
+            mesh.triangles = cells.collect();
+            for (index, triangles) in mesh.cell_triangles.iter_mut().enumerate() {
+                triangles[0] = index;
+            }
         }
         let count = mesh.boundary_names.len();
         assert!(mesh.boundary_facets.iter().all(|f| f.boundary.0 < count));
@@ -267,6 +284,21 @@ impl Mesh {
     /// Edge indices of a cell, ordered like [`EDGE_VERTICES`].
     pub fn cell_edges(&self, cell: usize) -> &[usize] {
         &self.cell_edges[cell][..edge_count(self.dimension)]
+    }
+
+    /// Number of different triangles, which are the cells in two dimensions.
+    pub fn triangle_count(&self) -> usize {
+        self.triangles.len()
+    }
+
+    pub fn triangle_vertices(&self, triangle: usize) -> [usize; 3] {
+        self.triangles[triangle]
+    }
+
+    /// Triangle indices of a cell: its facets in three dimensions, or itself.
+    pub fn cell_triangles(&self, cell: usize) -> &[usize] {
+        let count = [0, 0, 1, 4][self.dimension];
+        &self.cell_triangles[cell][..count]
     }
 
     /// The cell on the other side of a facet, or `None` at the outer boundary.

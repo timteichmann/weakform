@@ -103,12 +103,20 @@ pub fn add_eddy_currents(
 /// the potential is prescribed. Currents must be free of sources as well; the
 /// new field takes up any that are not.
 pub fn add_gauge(problem: &mut Problem, region: Region, potential: Field) -> Field {
-    let gauge = problem.add_field("gauge", 1, Element::Linear);
+    let gauge = problem.add_field("gauge", 1, gauge_element(problem.element(potential)));
     for i in 0..problem.dimension() {
         problem.add_term(region, potential.value_slot(i), gauge.derivative(0, i));
         problem.add_term(region, gauge.derivative_slot(0, i), potential.value(i));
     }
     gauge
+}
+
+/// The element of a scalar field whose gradients a field on edges can represent.
+pub fn gauge_element(potential: Element) -> Element {
+    match potential {
+        Element::QuadraticEdge => Element::Quadratic,
+        _ => Element::Linear,
+    }
 }
 
 /// The real and imaginary part of a quantity that oscillates in time.

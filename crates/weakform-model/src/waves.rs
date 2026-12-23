@@ -1,0 +1,571 @@
+//! The section `[waves]`: electromagnetic waves of a single frequency.
+
+use std::f64::consts::{PI, TAU};
+
+use weakform_fem::{Element, Region, cell_size};
+use weakform_mesh::{DomainId, Point};
+use weakform_physics::*;
+use weakform_symbolic::{Expr, Symbol};
+
+use crate::ModelError;
+use crate::document::{Entry, Section};
+use crate::formula::Names;
+use crate::physics::{
+    Active, StudyKind, boundaries, conditions, constrain_axis, create_field, no_condition,
+    read_element, touches,
+};
+use crate::setup::{Check, Setup, Target};
+
+/// Phase in radians per cell above which the shape of a wave is not resolved.
+const LARGEST_PHASE: f64 = 1.5;
+/// How much a wave has decayed, as a natural logarithm, after it passed an
+/// absorbing layer in both directions.
+const ABSORPTION: f64 = 14.0;
+
+pub(crate) struct Waves<'a> {
+    /// The electric field, or its real part.
+    active: Active<'a>,
+    /// Without a wave, natural frequencies are computed.
+    wave: Option<Wave>,
+    /// Names of the axes of the magnetic field.
+    magnetic_axes: Vec<&'static str>,
+    /// Domains that absorb waves, with complex factors by which they are stretched.
+    layers: Vec<(DomainId, [Complex; 3])>,
+}
+
+pub(crate) fn create_waves<'a>(
+    setup: &mut Setup<'a>,
+    study: StudyKind,
+) -> Result<Option<Waves<'a>>, ModelError> {
+    let Some(section) = setup.document.section("waves") else {
+        return Ok(None);
+    };
+    let (angular_frequency, is_separate) = match (section.get("frequency"), study) {
+        (Some(entry), StudyKind::Harmonic(_)) => {
+            return Err(entry.error("[study] already has a frequency"));
+        }
+        (Some(entry), StudyKind::Modes) => {
+            return Err(entry.error("has no meaning for natural frequencies"));
+        }
+        (Some(entry), _) => (Some(TAU * entry.positive(&setup.given)?), true),
+        (None, StudyKind::Harmonic(frequency)) => (Some(frequency), false),
+        (None, StudyKind::Modes) => (None, false),
+        (None, _) => {
+            let message = "[waves] needs a \"frequency\", either here or in [study], or a study \
+                           of \"modes\"";
+            return Err(ModelError::new(section.line, message));
+        }
+    };
+    let dimension = setup.problem.dimension();
+    let is_axisymmetric = !setup.axis.is_empty() || setup.axes()[0] == "r";
+    let in_plane = match section.get("polarization") {
+        Some(entry) if dimension != 2 => {
+            return Err(entry.error("is only possible in two dimensions"));
+        }
+        Some(entry) => match entry.value.as_str() {
+            "out_of_plane" => false,
+            "in_plane" => true,
+            _ => return Err(entry.error("must be \"out_of_plane\" or \"in_plane\"")),
+        },
+        None => false,
+    };
+    let is_vector = dimension == 3 || in_plane;
+    let element = read_element(section, Element::Quadratic)?;
+    let element = match element {
+        _ if !is_vector => element,
+        Element::Linear => Element::Edge,
+        _ => Element::QuadraticEdge,
+    };
+    let count = if is_vector { dimension } else { 1 };
+    let active = create_field(setup, section, "electric_field", count, element)?;
+    let third = if is_axisymmetric { "phi" } else { "z" };
+    let (electric_axes, magnetic_axes) = match (dimension, is_vector) {
+        (1, _) => (vec!["y"], vec!["z"]),
+        (2, false) => (vec![third], setup.axes().to_vec()),
+        (2, true) => (setup.axes().to_vec(), vec![third]),
+        _ => (setup.axes().to_vec(), setup.axes().to_vec()),
+    };
+    let mut imaginary = None;
+    if is_separate {
+        imaginary = Some(create_field(setup, section, "electric_field_im", count, element)?.field);
+    }
+    for (field, suffix) in [(Some(active.field), ""), (imaginary, "_im")] {
+        let Some(field) = field else {
+            continue;
+        };
+        for (i, axis) in electric_axes.iter().enumerate() {
+            let name = format!("E{axis}{suffix}");
+            if is_vector {
+                setup.define(&name, field.value(i))?;
+            } else {
+                setup.define_unknown(&name, field, i)?;
+            }
+        }
+    }
+    let wave = angular_frequency.map(|angular_frequency| Wave {
+        field: active.field,
+        imaginary,
+        angular_frequency,
+    });
+    if let Some(wave) = &wave {
+        const FLOOR: f64 = 1e-40;
+        setup.define("E", (wave.squared_amplitude() + FLOOR).sqrt())?;
+    }
+    Ok(Some(Waves {
+        active,
+        wave,
+        magnetic_axes,
+        layers: Vec::new(),
+    }))
+}
+
+/// Adds the waves and returns the heat they generate, if this can be used.
+pub(crate) fn add_waves(
+    setup: &mut Setup<'_>,
+    waves: &mut Waves<'_>,
+) -> Result<Vec<(DomainId, Expr)>, ModelError> {
+    let section = waves.active.section;
+    let mut heating = Vec::new();
+    let mut materials = Vec::new();
+    for &domain in &waves.active.domains {
+        materials.push((domain, Material::read(setup, section, domain)?));
+    }
+    find_layers(setup, waves, &materials)?;
+    let Some(wave) = waves.wave else {
+        for (domain, material) in &materials {
+            if material.loses_energy() {
+                let message = "natural frequencies are only possible without losses";
+                return Err(ModelError::new(section.line, message));
+            }
+            // Eigenvalues are the squares of angular frequencies.
+            let unit = Wave {
+                field: waves.active.field,
+                imaginary: None,
+                angular_frequency: 0.0,
+            };
+            let region = Region::Domain(*domain);
+            let permeability = vec![material.permeability.clone().into(); 3];
+            let nothing = vec![Complex::new(0.0, 0.0); 3];
+            unit.add_propagation(&mut setup.problem, region, &permeability, &nothing);
+            let permittivity = &material.permittivity;
+            add_mass(&mut setup.problem, region, waves.active.field, permittivity);
+        }
+        if !setup.vibrating.contains(&waves.active.field) {
+            setup.vibrating.push(waves.active.field);
+        }
+        add_conditions(setup, waves, &materials)?;
+        return Ok(Vec::new());
+    };
+
+    let omega = wave.angular_frequency;
+    let (mut strengths, mut others) = (Vec::new(), Vec::new());
+    let mut fluxes = Vec::new();
+    for (domain, material) in &materials {
+        let region = Region::Domain(*domain);
+        let loss = &material.conductivity / omega + &material.permittivity * &material.loss_tangent;
+        let permittivity = Complex::new(material.permittivity.clone(), -&loss);
+        let permeability: Complex = material.permeability.clone().into();
+        let layer = waves.layers.iter().find(|(id, _)| id == domain);
+        let factors = match layer {
+            Some((_, stretch)) => absorbing_factors(stretch),
+            None => std::array::from_fn(|_| Complex::new(1.0, 0.0)),
+        };
+        let scaled = |value: &Complex, axes: &[usize]| -> Vec<Complex> {
+            axes.iter().map(|&axis| value * &factors[axis]).collect()
+        };
+        let permittivity = scaled(&permittivity, wave.electric_axes(&setup.problem));
+        let permeabilities = scaled(&permeability, wave.curl_axes(&setup.problem));
+        wave.add_propagation(&mut setup.problem, region, &permeabilities, &permittivity);
+        // The field in absorbing layers has no physical meaning.
+        if layer.is_none() {
+            let factor = if wave.imaginary.is_some() { 0.5 } else { 1.0 };
+            // Without a separate imaginary part, this is the power at a moment.
+            let square = match wave.imaginary {
+                Some(_) => wave.squared_amplitude(),
+                None => weakform_symbolic::sum(
+                    (0..wave.field.components()).map(|i| wave.field.value(i).pow(2.0)),
+                ),
+            };
+            if material.loses_energy() {
+                heating.push((*domain, factor * omega * loss * square));
+            }
+            let flux = wave.energy_flux(&setup.problem, &material.permeability);
+            fluxes.push((*domain, flux));
+        }
+        let [real, imaginary] = wave.magnetic_field(&setup.problem, &material.permeability);
+        strengths.push((*domain, real));
+        if !imaginary.is_empty() {
+            others.push((*domain, imaginary));
+        }
+        // Waves that are shorter than a few cells have the wrong speed.
+        let index = (&material.permittivity * &material.permeability).sqrt();
+        let domain_name = &setup.problem.mesh().domain_names()[domain.0];
+        setup.checks.push(Check {
+            message: format!(
+                "the mesh in \"{domain_name}\" is coarse for the wavelength; use at least \
+                 five cells per wavelength"
+            ),
+            domain: *domain,
+            value: omega * index * cell_size(),
+            limit: LARGEST_PHASE,
+        });
+    }
+    for (strengths, suffix) in [(strengths, ""), (others, "_im")] {
+        if strengths.is_empty() {
+            continue;
+        }
+        let strength = setup.piecewise_vector(&strengths);
+        for (axis, value) in waves.magnetic_axes.iter().zip(&strength) {
+            setup.define(&format!("H{axis}{suffix}"), value.clone())?;
+        }
+        setup.output(&format!("magnetic_field{suffix}"), strength);
+    }
+    let flux = setup.piecewise_vector(&fluxes);
+    setup.define_vector("S", &flux)?;
+    setup.output("energy_flux", flux);
+    let power = setup.piecewise(&heating);
+    setup.define("wave_heating", power.clone())?;
+    setup.output("wave_heating", vec![power]);
+    add_conditions(setup, waves, &materials)?;
+    if wave.imaginary.is_none() {
+        // Heat has no single frequency.
+        heating.clear();
+    }
+    Ok(heating)
+}
+
+struct Material {
+    permeability: Expr,
+    permittivity: Expr,
+    loss_tangent: Expr,
+    conductivity: Expr,
+}
+
+impl Material {
+    fn read(setup: &Setup<'_>, section: &Section, domain: DomainId) -> Result<Self, ModelError> {
+        let value = |name: &str, default: f64| -> Result<Expr, ModelError> {
+            let value = setup.optional_property(domain, name)?;
+            let value = value.unwrap_or_else(|| default.into());
+            // The parts of complex numbers are needed separately.
+            if setup.given.contains_key("i") && depends_on(&value, Symbol::Time) {
+                let message = format!(
+                    "[waves] needs a real {name}; describe losses by \"loss_tangent\" or \
+                     \"electrical_conductivity\""
+                );
+                return Err(ModelError::new(section.line, message));
+            }
+            Ok(value)
+        };
+        Ok(Material {
+            permeability: VACUUM_PERMEABILITY * value("relative_permeability", 1.0)?,
+            permittivity: VACUUM_PERMITTIVITY * value("relative_permittivity", 1.0)?,
+            loss_tangent: value("loss_tangent", 0.0)?,
+            conductivity: value("electrical_conductivity", 0.0)?,
+        })
+    }
+
+    fn loses_energy(&self) -> bool {
+        let zero = Some(0.0);
+        let parts = [&self.loss_tangent, &self.conductivity];
+        parts
+            .iter()
+            .any(|part| crate::formula::constant(part) != zero)
+    }
+
+    /// The ratio of the tangential magnetic and electric field of a plane wave.
+    fn admittance(&self) -> Expr {
+        (&self.permittivity / &self.permeability).sqrt()
+    }
+}
+
+fn depends_on(value: &Expr, symbol: Symbol) -> bool {
+    let is_found = std::cell::Cell::new(false);
+    value.substitute(&|other| {
+        if other == symbol {
+            is_found.set(true);
+        }
+        None
+    });
+    is_found.get()
+}
+
+/// Smallest and largest coordinates of some domains.
+fn extent(setup: &Setup<'_>, domains: &[DomainId]) -> [Point; 2] {
+    let mesh = setup.problem.mesh();
+    let mut result = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    for cell in 0..mesh.cell_count() {
+        if domains.contains(&mesh.cell_domain(cell)) {
+            for &vertex in mesh.cell_vertices(cell) {
+                for (axis, x) in mesh.vertices()[vertex].into_iter().enumerate() {
+                    result[0][axis] = result[0][axis].min(x);
+                    result[1][axis] = result[1][axis].max(x);
+                }
+            }
+        }
+    }
+    result
+}
+
+/// Finds domains with the condition `absorbing`.
+///
+/// Lengths in them become complex, more so with the depth in each direction
+/// beyond the box around all other domains.
+fn find_layers(
+    setup: &Setup<'_>,
+    waves: &mut Waves<'_>,
+    materials: &[(DomainId, Material)],
+) -> Result<(), ModelError> {
+    let mut found = Vec::new();
+    for (section, target) in conditions(setup, "waves")? {
+        let Some(entry) = section.get("absorbing") else {
+            continue;
+        };
+        entry.switch()?;
+        let Target::Domains(domains) = &target else {
+            return Err(entry.error("is only possible in a domain; boundaries can be \"open\""));
+        };
+        found.extend(domains.iter().map(|&domain| (domain, entry)));
+    }
+    let Some(&(_, entry)) = found.first() else {
+        return Ok(());
+    };
+    let Some(wave) = &waves.wave else {
+        return Err(entry.error("is not available for natural frequencies"));
+    };
+    let is_layer = |id: &DomainId| found.iter().any(|(domain, _)| domain == id);
+    let others = waves.active.domains.iter().filter(|id| !is_layer(id));
+    let others: Vec<DomainId> = others.copied().collect();
+    if others.is_empty() {
+        return Err(entry.error("at least one domain must not be absorbing"));
+    }
+    let [inner_low, inner_high] = extent(setup, &others);
+    let [low, high] = extent(setup, &waves.active.domains);
+    for (domain, entry) in &found {
+        let Some((_, material)) = materials.iter().find(|(id, _)| id == domain) else {
+            return Err(entry.error("[waves] is not active in this domain"));
+        };
+        let wave_number =
+            wave.angular_frequency * (&material.permittivity * &material.permeability).sqrt();
+        let mut stretch = std::array::from_fn(|_| Complex::new(1.0, 0.0));
+        for axis in 0..setup.problem.dimension() {
+            let x = Expr::coordinate(axis);
+            let sides = [
+                (inner_low[axis] - low[axis], inner_low[axis] - &x),
+                (high[axis] - inner_high[axis], &x - inner_high[axis]),
+            ];
+            for (thickness, depth) in sides {
+                if thickness <= 1e-9 * (high[axis] - low[axis]) {
+                    continue;
+                }
+                let depth = depth.max(&0.0.into());
+                // The integral over the thickness, passed twice, gives the decay.
+                let strength = 1.5 * ABSORPTION / (&wave_number * thickness.powi(3));
+                let imaginary = -&strength * depth.pow(2.0);
+                stretch[axis].imaginary = &stretch[axis].imaginary + imaginary;
+                if axis == 0 && setup.axes()[0] == "r" {
+                    // The circumference grows with the stretched radius.
+                    let added = strength * depth.pow(3.0) / 3.0;
+                    stretch[2] = Complex::new(1.0, -added / &x);
+                }
+            }
+        }
+        waves.layers.push((*domain, stretch));
+    }
+    Ok(())
+}
+
+/// The factor for a phase in degrees.
+fn read_phase(section: &Section, names: &Names) -> Result<Complex, ModelError> {
+    match section.get("phase") {
+        None => Ok(Complex::new(1.0, 0.0)),
+        Some(entry) => {
+            let phase = entry.formula(names)? * (PI / 180.0);
+            Ok(Complex::new(phase.cos(), phase.sin()))
+        }
+    }
+}
+
+fn read_amplitudes(
+    section: &Section,
+    entry: &Entry,
+    names: &Names,
+    count: usize,
+) -> Result<Vec<Complex>, ModelError> {
+    let phase = read_phase(section, names)?;
+    let values = entry.formulas(names, count)?;
+    Ok(values
+        .into_iter()
+        .map(|value| &Complex::from(value) * &phase)
+        .collect())
+}
+
+fn add_conditions(
+    setup: &mut Setup<'_>,
+    waves: &Waves<'_>,
+    materials: &[(DomainId, Material)],
+) -> Result<(), ModelError> {
+    let active = &waves.active;
+    let count = active.field.components();
+    let is_scalar = count == 1;
+    let conditions = conditions(setup, "waves")?;
+    for (section, target) in &conditions {
+        let mut any = section.get("absorbing").is_some();
+        if let Some(entry) = section.get("conductor") {
+            entry.switch()?;
+            any = true;
+            let nothing = vec![Complex::new(0.0, 0.0); count];
+            prescribe_field(setup, waves, section, entry, target, &nothing)?;
+        }
+        if let Some(entry) = section.get("electric_field") {
+            any = true;
+            require_wave(waves, entry)?;
+            let names = setup.given.clone();
+            let values = read_amplitudes(section, entry, &names, count)?;
+            prescribe_field(setup, waves, section, entry, target, &values)?;
+        }
+        if let Some(entry) = section.get("current_density") {
+            any = true;
+            let wave = require_wave(waves, entry)?;
+            let (regions, names) = setup.load_regions(section, target, &active.domains)?;
+            let density = read_amplitudes(section, entry, &names, count)?;
+            for region in regions {
+                wave.add_current(&mut setup.problem, region, &density);
+            }
+        }
+        let kinds = ["open", "impedance", "metal"].map(|key| section.get(key));
+        let mut given = kinds.iter().flatten();
+        if let Some(entry) = given.next() {
+            any = true;
+            if let Some(other) = given.next() {
+                return Err(other.error("open, impedance and metal exclude each other"));
+            }
+            let wave = require_wave(waves, entry)?;
+            add_open_boundary(setup, waves, wave, materials, section, (entry, target))?;
+        } else if let Some(entry) = section.get("incoming") {
+            return Err(entry.error("needs a boundary that is \"open\" or has an \"impedance\""));
+        }
+        if !any {
+            let known = "conductor, open, impedance, metal, electric_field, current_density and \
+                         absorbing";
+            return Err(no_condition(section, known));
+        }
+    }
+    if is_scalar && setup.problem.dimension() == 2 {
+        constrain_axis(setup, active);
+        if let Some(field) = waves.wave.and_then(|wave| wave.imaginary) {
+            for boundary in setup.axis.clone() {
+                setup.problem.constrain(field, 0, boundary, 0.0);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn require_wave<'w>(waves: &'w Waves<'_>, entry: &Entry) -> Result<&'w Wave, ModelError> {
+    let wave = waves.wave.as_ref();
+    wave.ok_or_else(|| entry.error("is not available for natural frequencies"))
+}
+
+/// Prescribes the tangential electric field on boundaries.
+fn prescribe_field(
+    setup: &mut Setup<'_>,
+    waves: &Waves<'_>,
+    section: &Section,
+    entry: &Entry,
+    target: &Target,
+    values: &[Complex],
+) -> Result<(), ModelError> {
+    let field = waves.active.field;
+    let imaginary = waves.wave.and_then(|wave| wave.imaginary);
+    let parts: Vec<Vec<Expr>> = match imaginary {
+        Some(_) => vec![
+            values.iter().map(|value| value.real.clone()).collect(),
+            values.iter().map(|value| value.imaginary.clone()).collect(),
+        ],
+        None => {
+            let unit = setup.given.get("i").cloned().unwrap_or_else(|| 0.0.into());
+            let combined = values.iter().map(|v| &v.real + &unit * &v.imaginary);
+            vec![combined.collect()]
+        }
+    };
+    for &boundary in boundaries(entry, target)? {
+        setup.sides(section, boundary, &waves.active.domains)?;
+        for (field, values) in [Some(field), imaginary].into_iter().flatten().zip(&parts) {
+            if values.len() == 1 {
+                let value = values[0].clone();
+                setup.problem.constrain(field, 0, boundary, value);
+            } else {
+                setup.problem.constrain_tangential(field, boundary, values);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Adds a boundary that waves pass, are absorbed by or enter through.
+fn add_open_boundary(
+    setup: &mut Setup<'_>,
+    waves: &Waves<'_>,
+    wave: &Wave,
+    materials: &[(DomainId, Material)],
+    section: &Section,
+    (entry, target): (&Entry, &Target),
+) -> Result<(), ModelError> {
+    let active = &waves.active;
+    let count = active.field.components();
+    let dimension = setup.problem.dimension();
+    let mut names = setup.given.clone();
+    setup.define_normal(&mut names);
+    let incoming = match section.get("incoming") {
+        Some(entry) => Some(read_amplitudes(section, entry, &names, count)?),
+        None => None,
+    };
+    let direction = match section.get("direction") {
+        Some(entry) if incoming.is_none() => {
+            return Err(entry.error("needs an \"incoming\" wave"));
+        }
+        Some(entry) => {
+            let values = entry.formulas(&names, dimension)?;
+            let length = crate::setup::magnitude(&values);
+            Some(
+                values
+                    .iter()
+                    .map(|value| value / &length)
+                    .collect::<Vec<_>>(),
+            )
+        }
+        None => None,
+    };
+    let ids = boundaries(entry, target)?.to_vec();
+    for id in ids {
+        setup.sides(section, id, &active.domains)?;
+        for (domain, material) in materials {
+            // Every domain has its own impedance.
+            if !touches(setup, id, *domain) {
+                continue;
+            }
+            let admittance: Complex = match entry.key.as_str() {
+                "open" => {
+                    entry.switch()?;
+                    material.admittance().into()
+                }
+                "impedance" => (1.0 / entry.formula(&names)?).into(),
+                _ => {
+                    // The field decays within a thin skin of the metal.
+                    let conductivity = entry.formula(&names)?;
+                    let square = 2.0 / (wave.angular_frequency * &conductivity);
+                    let depth = (square / VACUUM_PERMEABILITY).sqrt();
+                    let half = 0.5 * conductivity * depth;
+                    Complex::new(half.clone(), -half)
+                }
+            };
+            let side = Region::Side(id, *domain);
+            wave.add_admittance(&mut setup.problem, side, &admittance);
+            if let Some(incoming) = &incoming {
+                let direction = direction.as_deref();
+                wave.add_incoming(&mut setup.problem, side, &admittance, incoming, direction);
+            }
+        }
+    }
+    Ok(())
+}

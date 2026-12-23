@@ -1,0 +1,79 @@
+# A quarter-wave antenna: a rod above a metal plate, fed by a coaxial cable from
+# below. The model shows a half plane that is rotated around the rod.
+
+[parameters]
+f = 1e9
+# Radii of the rod and of the cable around it, and length above the plate.
+inner = 0.003
+outer = 0.0069
+rod = 0.069
+# Where the layer that absorbs the waves begins and ends.
+near = 0.3
+far = 0.42
+
+[geometry]
+axisymmetric
+
+[sketch]
+feed_in = point inner, -0.06
+feed_out = point outer, -0.06
+gap = point outer, 0
+tip = point inner, rod
+top = point 0, rod
+plate_near = point near, 0
+plate_far = point far, 0
+corner_near = point near, near
+corner_far = point far, far
+axis_near = point 0, near
+axis_far = point 0, far
+feed = line feed_in, feed_out
+metal = line feed_in, tip, top
+plate = line feed_out, gap, plate_near
+plate_outside = line plate_near, plate_far
+inside = line plate_near, corner_near, axis_near
+outside = line plate_far, corner_far, axis_far
+axis = line axis_near, top
+axis_outside = line axis_near, axis_far
+air = domain feed, metal, axis, inside, plate
+layer = domain plate_outside, outside, axis_outside, inside
+
+[mesh]
+size = 0.02
+
+[mesh.curves]
+feed = 0.001
+metal = 0.004
+
+[material.air]
+
+[waves]
+polarization = in_plane
+
+[waves.layer]
+absorbing
+
+[waves.walls]
+boundaries = metal, plate, plate_outside
+conductor
+
+[waves.feed]
+open
+# The field of a wave in a coaxial cable falls with the distance from the axis.
+incoming = 1/r, 0
+
+[study]
+frequency = f
+
+[results]
+incoming_power = integral(feed): 1/(2*r^2*376.73)
+accepted_power = integral(feed): Sz
+radiated_power = integral(inside): Sr*nr + Sz*nz
+
+[plot.antenna]
+title = Magnetic field in A/m at phase zero
+color = Hphi
+domains = air
+range = -0.01, 0.01
+
+[output]
+file = antenna.vtu

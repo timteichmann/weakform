@@ -3,7 +3,7 @@
 use weakform_linalg::{CsrMatrix, GmresOptions, SparseLu, gmres, norm};
 use weakform_symbolic::{Expr, Symbol};
 
-use crate::solve::{System, scaling};
+use crate::solve::System;
 use crate::{Error, Problem, State};
 
 /// The imaginary unit in the equations of oscillating quantities.
@@ -191,7 +191,11 @@ impl Problem {
                 };
             }
         }
-        let scale: Vec<f64> = scaling(&magnitude).iter().flat_map(|&s| [s; 2]).collect();
+        let scale: Vec<f64> = self
+            .scaling(&magnitude)
+            .iter()
+            .flat_map(|&s| [s; 2])
+            .collect();
         matrix.scale_symmetrically(&scale);
         for ((value, scale), fixed) in right.iter_mut().zip(&scale).zip(&fixed) {
             *value *= if *fixed { 1.0 / scale } else { *scale };

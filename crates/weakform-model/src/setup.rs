@@ -13,7 +13,7 @@ use crate::geometry::build_mesh;
 use crate::physics::TurbulenceStart;
 
 /// Properties that materials may have.
-pub(crate) const PROPERTIES: [&str; 20] = [
+pub(crate) const PROPERTIES: [&str; 21] = [
     "conductivity",
     "density",
     "heat_capacity",
@@ -24,6 +24,7 @@ pub(crate) const PROPERTIES: [&str; 20] = [
     "relative_permittivity",
     "electrical_conductivity",
     "relative_permeability",
+    "loss_tangent",
     "viscosity",
     "sound_speed",
     "magnetization",
@@ -35,6 +36,15 @@ pub(crate) const PROPERTIES: [&str; 20] = [
     "fluid_heat_capacity",
     "diffusivity",
 ];
+
+/// A value that must not become too large anywhere in a domain.
+pub(crate) struct Check {
+    /// What is wrong otherwise.
+    pub message: String,
+    pub domain: DomainId,
+    pub value: Expr,
+    pub limit: f64,
+}
 
 /// What a section below a physics applies to.
 pub(crate) enum Target {
@@ -58,9 +68,10 @@ pub(crate) struct Setup<'a> {
     pub outputs: Vec<weakform_fem::Output>,
     /// Boundaries on the axis of an axisymmetric model.
     pub axis: Vec<BoundaryId>,
-    /// How much faster a flow transports something through a cell than diffusion
-    /// spreads it, with the section and domain, where nothing stabilizes it.
-    pub transport_ratios: Vec<(String, DomainId, Expr)>,
+    /// Conditions for accurate solutions.
+    pub checks: Vec<Check>,
+    /// Fields that oscillate in a study of natural frequencies.
+    pub vibrating: Vec<Field>,
     /// Whether the equations allow to approach a stationary solution step by step,
     /// see [`Problem::solve_gradually`].
     pub can_approach: bool,
@@ -166,7 +177,8 @@ impl<'a> Setup<'a> {
             unknowns: Vec::new(),
             outputs: Vec::new(),
             axis,
-            transport_ratios: Vec::new(),
+            checks: Vec::new(),
+            vibrating: Vec::new(),
             can_approach: false,
             turbulence: None,
         };

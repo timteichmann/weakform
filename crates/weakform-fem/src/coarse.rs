@@ -49,8 +49,9 @@ impl Problem {
                     dofs: Vec::new(),
                     modes: vec![Vec::new(); mode_count(field)],
                 };
-                if field.element == Element::Edge {
-                    // Constant vectors, integrated along each edge.
+                if field.element.is_edge() {
+                    // Constant vectors, integrated along each edge. For the second
+                    // order, these are the first values.
                     let edges = part.iter().filter_map(|n| n.checked_sub(vertices.len()));
                     for edge in edges {
                         let dof = field.offset + edge;

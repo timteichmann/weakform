@@ -14,6 +14,7 @@ mod output;
 mod problem;
 mod quadrature;
 mod solve;
+mod tangential;
 mod transient;
 
 pub use basis::Element;

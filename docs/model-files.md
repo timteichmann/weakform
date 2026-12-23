@@ -125,7 +125,8 @@ coefficients that vary strongly within an element; the default is 1.
 `[material.NAME]` lists properties: `conductivity`, `density`,
 `heat_capacity`, `youngs_modulus`, `poisson_ratio`, `expansion`, `yield_stress`,
 `viscosity`, `sound_speed`, `electrical_conductivity`, `relative_permittivity`,
-`relative_permeability` (both 1 by default) and `magnetization` (a vector), and
+`relative_permeability` (both 1 by default), `loss_tangent` and `magnetization`
+(a vector), and
 those listed with the physics below. `domains = a, b` limits it to some domains.
 
 `like = steel` takes all other properties from a library, which
@@ -237,6 +238,51 @@ with a `phase` in degrees. `A`, `Bx`, `Hx`, ... are the real parts and `A_im`,
 `Bx_im`, `Hx_im`, ... the imaginary parts, `B` is the amplitude and
 `induction_heating` the mean over time. Materials may depend on `T` and `B`; one
 that depends on `B` is taken to be linear with the permeability for the amplitude.
+
+In three dimensions, `order = 1` selects elements with a constant flux density per
+cell. They need fewer unknowns for the same mesh but many more for the same
+accuracy.
+
+### Electromagnetic waves
+
+`[waves]` describes microwaves, radio waves and light of a single `frequency`. This
+is that of `[study]`, or an entry in `[waves]` if everything else is steady or
+changes slowly, as in microwave heating. A study with `modes` and `near_frequency`
+finds the resonances of cavities without losses, and the cut-off frequencies of
+waveguides in two dimensions.
+
+Unknown: the amplitude of the electric field. In three dimensions its components
+are `Ex`, `Ey` and `Ez`. In two dimensions, `polarization = out_of_plane` (default)
+has `Ez`, or `Ephi` with axial symmetry, and `polarization = in_plane` has the
+others. In one dimension the field is `Ey`. Derived: its strength `E`, the magnetic
+field strength `Hx`, ..., the flux of energy `Sx`, ... and `wave_heating`, which
+acts on `[heat]`. With a separate `frequency`, `Ex_im`, `Hx_im`, ... are the
+imaginary parts, and `Sx` and `wave_heating` means over time.
+
+Materials may have a `relative_permittivity`, a `relative_permeability`, a
+`loss_tangent` and an `electrical_conductivity`.
+
+| Entry | Where | Meaning |
+|---|---|---|
+| `conductor` | boundary | Metal without losses |
+| `metal = 5.8e7` | boundary | Metal with this conductivity and a thin skin |
+| `open` | boundary | Waves leave without reflection at a right angle |
+| `impedance` | boundary | Ratio of the electric and magnetic field along the boundary |
+| `incoming = 0, 1` | with `open` or `impedance` | Electric field of a wave that enters |
+| `direction = 1, 0` | with `incoming` | Its direction, by default at a right angle |
+| `electric_field` | boundary | Prescribed field along the boundary |
+| `current_density` | anywhere | Currents of a source, per width on boundaries |
+| `phase` | with a source | Phase in degrees, possibly a formula |
+| `absorbing` | domain | Layer that absorbs waves of all directions |
+
+Other boundaries reflect like planes of symmetry with the electric field along them.
+
+An `absorbing` layer surrounds the box that contains all other domains. Half a
+wavelength of thickness and five cells across are sufficient.
+
+In a waveguide the impedance differs from that of the material. If the electric
+field is perpendicular to the waveguide, it is `377/sqrt(1 - (fc/f)^2)` in air,
+where `fc` is the cut-off frequency.
 
 ### Sound
 
@@ -388,7 +434,7 @@ Without `[study]`, or without `end`, the stationary state is computed.
 | `first_step`, `largest_step` | Limits of the time step, `end`/10000 and `end`/10 |
 | `iterations` | Largest number of Newton iterations, 25 |
 | `linear_solver` | `automatic`, `direct` or `iterative`, which needs less memory for large volumes |
-| `modes` | Number of natural frequencies of a solid to compute instead |
+| `modes` | Number of natural frequencies to compute instead |
 | `near_frequency` | Finds those closest to this frequency instead of the lowest |
 | `frequency` | Everything oscillates with this frequency |
 
@@ -406,8 +452,8 @@ multiplied, and derived quantities like stresses leave such losses out. Results
 have an amplitude and a phase; those that oscillate twice as fast, like a power,
 have a mean value. Files contain the real and the imaginary part.
 
-Natural frequencies are found for `[solid]` or `[sound]`, but not for both
-together.
+Natural frequencies are found for `[solid]`, `[sound]` or `[waves]`, but not for
+several of them together.
 
 `[sweep]` solves the model for several values of a parameter: `load = 0, 5, 10`.
 Each stationary solution starts from the previous one, so a sweep also helps if a

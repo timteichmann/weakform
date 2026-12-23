@@ -16,12 +16,16 @@ use crate::equation::{add_equations, create_equations};
 use crate::formula::Names;
 use crate::plot::extent;
 use crate::porous::{add_porous, biot_coefficient, create_porous};
-use crate::setup::{Setup, Target, components, magnitude};
+use crate::setup::{Check, Setup, Target, components, magnitude};
 use crate::species::{Drift, add_species, create_species};
+use crate::waves::{add_waves, create_waves};
 
 /// Viscosity in the turbulence model of a fluid that enters, compared to its own.
 const INCOMING_TURBULENCE: f64 = 3.0;
 const TURBULENT_PRANDTL_NUMBER: f64 = 0.9;
+/// Transport through a cell compared to diffusion above which a solution with
+/// sharp changes may oscillate visibly.
+const LARGEST_TRANSPORT_RATIO: f64 = 50.0;
 
 /// A physics that is part of the model, with its unknowns.
 pub(crate) struct Active<'a> {
@@ -180,6 +184,7 @@ pub(crate) fn add_physics(
     }
     let electric = create_electric(setup)?;
     let magnetic = create_magnetic(setup, study)?;
+    let mut waves = create_waves(setup, study)?;
     let flow = create_flow(setup, study)?;
     let sound = create(setup, "sound", "sound_pressure", Element::Quadratic, |_| 1)?;
     if let Some(sound) = &sound {
@@ -188,14 +193,21 @@ pub(crate) fn add_physics(
     let porous = create_porous(setup, solid.is_some())?;
     let species = create_species(setup)?;
     let equations = create_equations(setup)?;
-    if matches!(study, StudyKind::Modes) && solid.is_some() == sound.is_some() {
-        let message = "natural frequencies need either [solid] or [sound]";
-        return Err(ModelError::general(message));
+    if matches!(study, StudyKind::Modes) {
+        let vibrating = [&solid, &sound]
+            .into_iter()
+            .flatten()
+            .map(|part| part.field);
+        setup.vibrating = vibrating.collect();
+        if setup.vibrating.len() + usize::from(waves.is_some()) != 1 {
+            let message = "natural frequencies need one of [solid], [sound] and [waves]";
+            return Err(ModelError::general(message));
+        }
     }
-    if setup.unknowns.is_empty() && magnetic.is_none() {
+    if setup.unknowns.is_empty() && magnetic.is_none() && waves.is_none() {
         let message = "the model needs at least one of the sections [heat], [solid], \
-                       [sound], [electric], [magnetic], [flow], [porous], [species], \
-                       [gas] and [equation.NAME]";
+                       [sound], [electric], [magnetic], [waves], [flow], [porous], \
+                       [species], [gas] and [equation.NAME]";
         return Err(ModelError::general(message));
     }
 
@@ -243,6 +255,9 @@ pub(crate) fn add_physics(
             // Heat has no single frequency, as it depends on squares.
             heating.clear();
         }
+    }
+    if let Some(waves) = &mut waves {
+        heating.extend(add_waves(setup, waves)?);
     }
     let mut fluids = Fluids::default();
     if let Some(flow) = &flow {
@@ -572,7 +587,7 @@ pub(crate) fn prescribe(
 }
 
 /// Keeps the radial or only component of a field zero on the axis of symmetry.
-fn constrain_axis(setup: &mut Setup<'_>, active: &Active<'_>) {
+pub(crate) fn constrain_axis(setup: &mut Setup<'_>, active: &Active<'_>) {
     for boundary in setup.axis.clone() {
         setup.problem.constrain(active.field, 0, boundary, 0.0);
     }
@@ -652,7 +667,16 @@ pub(crate) fn stabilize(
     } else {
         let ratio = capacity * magnitude(velocity) * cell_size() / diffusivity;
         let section = active.section.name();
-        setup.transport_ratios.push((section, domain, ratio));
+        let name = &setup.problem.mesh().domain_names()[domain.0];
+        setup.checks.push(Check {
+            message: format!(
+                "the mesh in \"{name}\" is coarse for this flow; if the results oscillate, use \
+                 a smaller size or the entry \"stabilized\" in [{section}]"
+            ),
+            domain,
+            value: ratio,
+            limit: LARGEST_TRANSPORT_RATIO,
+        });
     }
     Ok(())
 }
@@ -1211,7 +1235,7 @@ fn add_sound_waves(
 }
 
 /// Whether a boundary has facets at a domain.
-fn touches(setup: &Setup<'_>, boundary: BoundaryId, domain: DomainId) -> bool {
+pub(crate) fn touches(setup: &Setup<'_>, boundary: BoundaryId, domain: DomainId) -> bool {
     let mesh = setup.problem.mesh();
     let mut facets = mesh
         .boundary_facets()
@@ -1410,12 +1434,20 @@ fn create_magnetic_part<'a>(
             })
         }
         _ => {
-            let potential = create_field(setup, section, &name, 3, Element::Edge)?;
+            let element = match section.get("order") {
+                None => Element::QuadraticEdge,
+                Some(entry) => match entry.value.as_str() {
+                    "1" => Element::Edge,
+                    "2" => Element::QuadraticEdge,
+                    _ => return Err(entry.error("must be 1 or 2")),
+                },
+            };
+            let potential = create_field(setup, section, &name, 3, element)?;
             for (i, axis) in setup.axes().iter().enumerate() {
                 setup.define(&format!("A{axis}{suffix}"), potential.field.value(i))?;
             }
             let name = format!("gauge{suffix}");
-            let gauge = setup.problem.add_field(&name, 1, Element::Linear);
+            let gauge = setup.problem.add_field(&name, 1, gauge_element(element));
             if potential.domains.len() < setup.all_domains().len() {
                 setup.problem.restrict(gauge, &potential.domains);
             }

@@ -2,7 +2,7 @@
 
 use std::f64::consts::PI;
 
-use weakform_fem::{Element, Field, Problem, Region, SolveOptions, State};
+use weakform_fem::{EigenOptions, Element, Field, Problem, Region, SolveOptions, State};
 use weakform_geometry::Sketch;
 use weakform_mesh::{Mesh, MeshOptions, mesh_sketch, mesh_solid};
 use weakform_physics::*;
@@ -165,4 +165,40 @@ fn identities_hold_on_curved_cells() {
         };
         assert!((volume / exact - 1.0).abs() < 2e-3);
     }
+}
+
+#[test]
+fn resonance_of_a_round_cavity() {
+    // The lowest three modes have the same frequency, with k r = 2.743707.
+    let radius = 0.01;
+    let errors = [true, false].map(|curved| {
+        let mut problem = Problem::new(ball(0.6, curved));
+        let e = problem.add_field("electric_field", 3, Element::QuadraticEdge);
+        add_magnetic_field(&mut problem, Region::Volume, e, &curl(e));
+        add_mass(&mut problem, Region::Volume, e, &1.0.into());
+        for name in problem.mesh().boundary_names().to_vec() {
+            let side = problem.mesh().boundary(&name).unwrap();
+            problem.constrain_tangential(e, side, &[0.0, 0.0, 0.0].map(Expr::constant));
+        }
+        let expected = (2.743_707_f64 / radius).powi(2);
+        let options = EigenOptions {
+            near: 0.9 * expected,
+            ..EigenOptions::smallest(3)
+        };
+        let modes = problem
+            .solve_eigen(&problem.zero_state(), &options)
+            .unwrap();
+        let errors = modes.iter().map(|mode| mode.eigenvalue / expected - 1.0);
+        println!(
+            "{} unknowns: {:?}",
+            problem.dof_count(),
+            errors.clone().collect::<Vec<_>>()
+        );
+        assert_eq!(modes.len(), 3);
+        errors.map(f64::abs).fold(0.0, f64::max)
+    });
+    assert!(
+        errors[0] < 4e-3 && errors[1] > 5.0 * errors[0],
+        "{errors:?}"
+    );
 }

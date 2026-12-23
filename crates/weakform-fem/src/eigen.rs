@@ -2,7 +2,7 @@
 
 use weakform_linalg::{CsrMatrix, GmresOptions, SparseLu, dot, gmres, norm, symmetric_eigen};
 
-use crate::solve::{System, eliminate, scaling};
+use crate::solve::{System, eliminate};
 use crate::{Error, Field, Problem, State};
 
 /// Which eigenvalues to compute.
@@ -154,7 +154,7 @@ impl Problem {
             }
         }
         eliminate(&mut matrix, &fixed);
-        let scale = scaling(&matrix);
+        let scale = self.scaling(&matrix);
         matrix.scale_symmetrically(&scale);
         let inverse = Inverse {
             factors: SparseLu::new(&matrix),

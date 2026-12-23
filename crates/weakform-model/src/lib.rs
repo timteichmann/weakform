@@ -15,16 +15,15 @@ mod porous;
 mod results;
 mod setup;
 mod species;
+mod waves;
 
 use std::f64::consts::FRAC_PI_2;
 use std::path::Path;
 
 use weakform_fem::{
-    DomainId, EigenOptions, Error, Field, LinearSolver, Oscillation, Output, Problem, Region,
-    SolveOptions, State, TransientOptions, write_vtu,
+    EigenOptions, Error, LinearSolver, Oscillation, Output, Problem, Region, SolveOptions, State,
+    TransientOptions, write_vtu,
 };
-
-use weakform_symbolic::Expr;
 
 pub use document::ModelError;
 use document::{Document, Section};
@@ -36,7 +35,7 @@ pub use plot::draw_mesh;
 use plot::{Plot, read_plots};
 pub use results::OscillatingResult;
 use results::{Quantity, read_results};
-use setup::{Setup, check_name};
+use setup::{Check, Setup, check_name};
 
 /// A model that is ready to be solved.
 pub struct Simulation {
@@ -44,7 +43,7 @@ pub struct Simulation {
     initial: Vec<Initial>,
     solver: SolveOptions,
     kind: Kind,
-    transport_ratios: Vec<(String, DomainId, Expr)>,
+    checks: Vec<Check>,
     turbulence: Option<TurbulenceStart>,
     /// Whether a stationary solution can be approached step by step.
     can_approach: bool,
@@ -66,10 +65,6 @@ enum Kind {
     /// Oscillations with an angular frequency.
     Harmonic(f64),
 }
-
-/// Transport through a cell compared to diffusion above which a solution with
-/// sharp changes may oscillate visibly.
-const LARGEST_TRANSPORT_RATIO: f64 = 50.0;
 
 /// A solution of a model.
 pub struct Solution {
@@ -130,10 +125,7 @@ impl Simulation {
         let initial = add_physics(&mut setup, study)?;
         if let Kind::Modes(options) = &mut kind {
             // Everything else, such as temperatures, stays as it is.
-            let unknowns = setup.unknowns.iter();
-            let vibrating = unknowns.filter(|(name, ..)| matches!(&name[..], "ux" | "ur" | "p"));
-            let fields: Vec<Field> = vibrating.map(|&(_, field, _)| field).collect();
-            options.fields = fields;
+            options.fields = std::mem::take(&mut setup.vibrating);
         }
         if let Some(section) = document.section("fields") {
             for entry in section.all() {
@@ -155,7 +147,7 @@ impl Simulation {
             initial,
             solver,
             kind,
-            transport_ratios: std::mem::take(&mut setup.transport_ratios),
+            checks: std::mem::take(&mut setup.checks),
             turbulence: setup.turbulence.take(),
             can_approach: setup.can_approach,
             results,
@@ -224,18 +216,14 @@ impl Simulation {
     /// Reasons why a solution may be inaccurate.
     pub fn warnings(&self, state: &State) -> Result<Vec<String>, ModelError> {
         let mut warnings = Vec::new();
-        for (section, domain, ratio) in &self.transport_ratios {
+        for check in &self.checks {
+            let region = Region::Domain(check.domain);
             let values = self
                 .problem
-                .nodal_average(state, Region::Domain(*domain), ratio)
+                .nodal_average(state, region, &check.value)
                 .map_err(|error| ModelError::general(error.to_string()))?;
-            let largest = values.into_iter().fold(0.0, f64::max);
-            if largest > LARGEST_TRANSPORT_RATIO {
-                let name = &self.problem.mesh().domain_names()[domain.0];
-                warnings.push(format!(
-                    "the mesh in \"{name}\" is coarse for this flow; if the results \
-                     oscillate, use a smaller size or the entry \"stabilized\" in [{section}]"
-                ));
+            if values.into_iter().fold(0.0, f64::max) > check.limit {
+                warnings.push(check.message.clone());
             }
         }
         Ok(warnings)

@@ -14,6 +14,9 @@ const NEGLIGIBLE_STEP: f64 = 1e-12;
 const DIRECT_LIMIT: usize = 60_000;
 /// Number of unknowns of the parts that are solved exactly by the iterative solver.
 const PART_SIZE: usize = 5000;
+/// Smaller diagonal entries of gradients, relative to those of other functions on
+/// the same edge, are rounding errors.
+const ROUNDED_DIAGONAL: f64 = 1e-12;
 /// Smallest fraction of a Newton step that is taken.
 const SMALLEST_DAMPING: f64 = 1.0 / 64.0;
 
@@ -173,7 +176,7 @@ impl Problem {
                 // Fields on edges lead to sparse factors but slow iterations.
                 self.dimension() < 3
                     || system.matrix.size() < DIRECT_LIMIT
-                    || self.fields.iter().any(|f| f.element == Element::Edge)
+                    || self.fields.iter().any(|f| f.element.is_edge())
             }
         };
         for iteration in 0.. {
@@ -224,7 +227,7 @@ impl Problem {
             eliminate(matrix, &fixed);
             // Fields may differ by many orders of magnitude. Scaling the diagonal
             // to one makes their residuals comparable.
-            let scale = scaling(matrix);
+            let scale = self.scaling(matrix);
             matrix.scale_symmetrically(&scale);
             // Right-hand side for a residual and a fraction of the gap that remains.
             let right_hand_side = |residual: &Residual, remaining: f64| -> Vec<f64> {
@@ -334,6 +337,58 @@ impl Problem {
         ))
     }
 
+    /// Factors that bring the diagonal of a matrix to one.
+    ///
+    /// Rows without a diagonal entry, such as those of a pressure, are scaled by
+    /// their largest entry after the scaling of the columns.
+    pub(crate) fn scaling(&self, matrix: &CsrMatrix) -> Vec<f64> {
+        let size = matrix.size();
+        let diagonal: Vec<f64> = (0..size).map(|row| matrix.get(row, row).abs()).collect();
+        // Gradients have no curl. Without other terms, all that is left on their
+        // diagonal are rounding errors, compared to the other function of the edge.
+        let mut is_rounded = vec![false; size];
+        let edges = self.mesh.edges().len();
+        for field in self
+            .fields
+            .iter()
+            .filter(|f| f.element == Element::QuadraticEdge)
+        {
+            for first in field.offset..field.offset + edges {
+                let second = first + edges;
+                is_rounded[second] = diagonal[second] <= ROUNDED_DIAGONAL * diagonal[first];
+            }
+        }
+        let mut scale = vec![1.0; size];
+        for row in (0..size).filter(|&row| diagonal[row] > 0.0 && !is_rounded[row]) {
+            scale[row] = diagonal[row].sqrt().recip();
+        }
+        // Largest entry of a row in the columns that are scaled already.
+        let largest = |row: usize, scale: &[f64], is_scaled: &dyn Fn(usize) -> bool| {
+            let (columns, values) = matrix.row(row);
+            let entries = columns.iter().map(|&column| column as usize).zip(values);
+            entries
+                .filter(|&(column, _)| is_scaled(column))
+                .map(|(column, value)| value.abs() * scale[column])
+                .fold(0.0, f64::max)
+        };
+        let is_empty = |row: usize| diagonal[row] == 0.0 && !is_rounded[row];
+        for row in (0..size).filter(|&row| is_empty(row)) {
+            let largest = largest(row, &scale, &|j| diagonal[j] > 0.0 && !is_rounded[j]);
+            if largest > 0.0 {
+                scale[row] = largest.recip();
+            }
+        }
+        for row in (0..size).filter(|&row| is_rounded[row]) {
+            let largest = largest(row, &scale, &is_empty);
+            if largest > 0.0 {
+                scale[row] = largest.recip();
+            } else if diagonal[row] > 0.0 {
+                scale[row] = diagonal[row].sqrt().recip();
+            }
+        }
+        scale
+    }
+
     /// Name and relative residual of the field that is furthest from convergence.
     fn worst_field(
         &self,
@@ -377,31 +432,6 @@ fn advance(state: &mut State, old: &[f64], step: &[f64], scale: &[f64], damping:
     for (i, value) in state.values.iter_mut().enumerate() {
         *value = old[i] + damping * step[i] * scale[i];
     }
-}
-
-/// Factors that bring the diagonal to one.
-///
-/// Rows without a diagonal entry, such as those of a pressure, are scaled by
-/// their largest entry after the scaling of the columns.
-pub(crate) fn scaling(matrix: &CsrMatrix) -> Vec<f64> {
-    let diagonal: Vec<f64> = (0..matrix.size())
-        .map(|row| matrix.get(row, row).abs())
-        .collect();
-    (0..matrix.size())
-        .map(|row| {
-            if diagonal[row] > 0.0 {
-                return diagonal[row].sqrt().recip();
-            }
-            let (columns, values) = matrix.row(row);
-            let largest = columns
-                .iter()
-                .zip(values)
-                .filter(|(column, _)| diagonal[**column as usize] > 0.0)
-                .map(|(&column, value)| value.abs() / diagonal[column as usize].sqrt())
-                .fold(0.0, f64::max);
-            if largest > 0.0 { largest.recip() } else { 1.0 }
-        })
-        .collect()
 }
 
 /// Replaces the rows and columns of fixed unknowns by those of the identity.

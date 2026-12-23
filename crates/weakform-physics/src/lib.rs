@@ -21,6 +21,7 @@ mod porous;
 mod sound;
 mod species;
 mod turbulence;
+mod waves;
 
 pub use compressible::{
     Gas, add_compressible_boundary, add_compressible_flow, add_compressible_storage,
@@ -46,7 +47,7 @@ pub use heat::{
 pub use large_strain::Deformation;
 pub use magnetic::{
     Harmonic, VACUUM_PERMEABILITY, add_current, add_eddy_currents, add_gauge,
-    add_harmonic_magnetic_field, add_magnetic_field, curl, flux_density,
+    add_harmonic_magnetic_field, add_magnetic_field, curl, flux_density, gauge_element,
 };
 pub use motion::Motion;
 pub use moving::{MovingMesh, add_flow_contact};
@@ -58,3 +59,4 @@ pub use porous::{add_consolidation, add_porous_flow, add_seepage_contact, seepag
 pub use sound::{add_sound, add_sound_absorption, add_sound_contact, add_sound_source};
 pub use species::{FARADAY, GAS_CONSTANT, diffusive_flux, migration_flux};
 pub use turbulence::Turbulence;
+pub use waves::{Complex, Wave, absorbing_factors};

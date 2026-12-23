@@ -1,0 +1,62 @@
+# A piece of wood in a rectangular waveguide is heated by microwaves. Warm wood
+# absorbs more, so the waves and the temperature depend on each other.
+
+[parameters]
+f = 2.45e9
+power = 10
+# Cross-section of the waveguide.
+a = 0.0864
+b = 0.0432
+# Phase per length and impedance of the wave in the waveguide.
+beta = sqrt((2*pi*f/299792458)^2 - (pi/a)^2)
+Z = 2*pi*f*4e-7*pi/beta
+
+[geometry]
+box = 0, 0, 0, 0.24, a, b
+
+[domains]
+wood = 0.08, a/4, 0, 0.16, 3*a/4, b/2
+
+[mesh]
+divisions = 24, 8, 4
+
+[material.air]
+domains = rest
+
+[material.wood]
+domains = wood
+relative_permittivity = 2
+loss_tangent = 0.05*(1 + (T - 293)/200)
+conductivity = 0.2
+
+[waves]
+frequency = f
+
+[waves.walls]
+boundaries = y_min, y_max, z_min, z_max
+conductor
+
+[waves.x_min]
+impedance = Z
+incoming = 0, 0, sqrt(4*Z*power/(a*b))*sin(pi*y/a)
+
+[waves.x_max]
+impedance = Z
+
+[heat]
+domains = wood
+initial = 293
+
+[heat.surface]
+boundaries = rest/wood
+convection = 30, 293
+
+[results]
+entering = integral(x_min): -Sx*nx
+leaving = integral(x_max): Sx*nx
+heating = integral(wood): wave_heating
+coldest = min: T
+hottest = max: T
+
+[output]
+file = microwave.vtu

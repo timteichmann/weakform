@@ -1473,3 +1473,261 @@ fn a_current_heats_a_poor_contact() {
     check(&results, "heat_2", -12.5, 1e-9);
     check(&results, "amount", 3.0 / 3.0, 1e-9);
 }
+
+/// Impedance of vacuum.
+const VACUUM_IMPEDANCE: f64 = 376.730_313;
+const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+
+#[test]
+fn light_passes_a_pane() {
+    let results = oscillate(
+        "
+        [geometry]
+        interval = 0, 2
+        [domains]
+        glass = 0.8, 1.1
+        [mesh]
+        divisions = 400
+        [material.glass]
+        domains = glass
+        relative_permittivity = 4
+        [material.air]
+        domains = rest
+        [waves]
+        [waves.x_min]
+        open
+        incoming = 1
+        [waves.x_max]
+        open
+        [study]
+        frequency = 3e8
+        [results]
+        entering = integral(x_min): -Sx*nx
+        leaving = integral(x_max): Sx*nx
+        field = at(2): Ey
+        ",
+    );
+    // Many reflections between both surfaces of the glass.
+    let reflection = (1.0_f64 / 3.0).powi(2);
+    let phase = 2.0 * PI * 3e8 / SPEED_OF_LIGHT * 2.0 * 0.3;
+    let transmission =
+        1.0 / (1.0 + 4.0 * reflection / (1.0 - reflection).powi(2) * phase.sin().powi(2));
+    let value = |name: &str| results.iter().find(|(n, _)| n == name).unwrap().1;
+    let power = transmission / (2.0 * VACUUM_IMPEDANCE);
+    assert!((value("field")[1] / transmission.sqrt() - 1.0).abs() < 1e-5);
+    assert!((value("entering")[0] / power - 1.0).abs() < 2e-4);
+    assert!((value("leaving")[0] / power - 1.0).abs() < 2e-4);
+}
+
+/// Checks a plane wave that crosses a square or cube at an angle.
+fn check_oblique_wave(geometry: &str, polarization: &str, values: [&str; 3], result: (&str, f64)) {
+    let [direction, incoming, path] = values;
+    let (name, size) = result;
+    let results = oscillate(&format!(
+        "
+        [geometry]
+        {geometry}
+        [material.air]
+        [waves]
+        {polarization}
+        [waves.all]
+        open
+        incoming = {incoming}
+        direction = {direction}
+        phase = -360*({path})
+        [study]
+        frequency = {SPEED_OF_LIGHT}
+        [results]
+        average = average: {name}
+        square = average: {name}^2
+        "
+    ));
+    // The mean square over space and time, which no reflection may change.
+    let mean = results[1].1[0];
+    assert!(
+        (mean / (size * size / 2.0) - 1.0).abs() < 0.02,
+        "{name}: {mean}"
+    );
+}
+
+#[test]
+fn oblique_waves_are_not_reflected() {
+    let square = "rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 12, 12";
+    let sides = "boundaries = x_min, x_max, y_min, y_max";
+    let path = "0.6*x + 0.8*y";
+    let (first, second) = ("polarization = out_of_plane", "polarization = in_plane");
+    let direction = format!("0.6, 0.8\n{sides}");
+    check_oblique_wave(square, first, [&direction, "1", path], ("Ez", 1.0));
+    check_oblique_wave(square, second, [&direction, "0.8, -0.6", path], ("Ex", 0.8));
+    check_oblique_wave(square, second, [&direction, "0.8, -0.6", path], ("Ey", 0.6));
+    let cube = "box = 0, 0, 0, 0.5, 0.5, 0.5
+        [mesh]
+        divisions = 5, 5, 5";
+    let direction = format!("0.6, 0, 0.8\n{sides}, z_min, z_max");
+    let values = [&direction[..], "0.8, 0, -0.6", "0.6*x + 0.8*z"];
+    check_oblique_wave(cube, "", values, ("Ex", 0.8));
+}
+
+/// A wire in the middle of a square, surrounded by an absorbing layer.
+const WIRE: &str = "
+    [geometry]
+    [sketch]
+    o0 = point -1.5, -1.5
+    o1 = point 1.5, -1.5
+    o2 = point 1.5, 1.5
+    o3 = point -1.5, 1.5
+    i0 = point -1, -1
+    i1 = point 1, -1
+    i2 = point 1, 1
+    i3 = point -1, 1
+    outside = line o0, o1, o2, o3, o0
+    inside = line i0, i1, i2, i3, i0
+    surface = circle 0, 0, 0.05
+    layer = domain outside; inside
+    air = domain inside; surface
+    wire = domain surface
+    [mesh]
+    size = 0.1
+    [waves]
+    [waves.layer]
+    absorbing
+    [waves.wire]
+    current_density = 1000
+    ";
+
+#[test]
+fn a_wire_radiates_waves() {
+    let results = oscillate(&format!(
+        "{WIRE}
+        [material.air]
+        [study]
+        frequency = {SPEED_OF_LIGHT}
+        [results]
+        near = at(0.5, 0): Ez
+        far = at(0.6, 0.6): Ez
+        "
+    ));
+    // The Hankel function H0 of 2 pi r, and the mean of J0 over the wire.
+    let current = 1000.0 * PI * 0.05_f64.powi(2) * 0.987_71;
+    let factor = 2.0 * PI * VACUUM_IMPEDANCE / 4.0 * current;
+    for ((_, [_, amplitude, _]), hankel) in results.iter().zip([0.447_65, 0.344_83]) {
+        assert!(
+            (amplitude / (factor * hankel) - 1.0).abs() < 2e-3,
+            "{amplitude}"
+        );
+    }
+}
+
+#[test]
+fn waves_heat_a_lossy_material() {
+    // Both ways to describe the oscillation must agree, and heat is conserved.
+    let materials = "
+        [material.air]
+        domains = layer, wire
+        [material.water]
+        domains = air
+        relative_permittivity = 2
+        loss_tangent = 0.1
+        electrical_conductivity = 1e-3
+        conductivity = 1
+        ";
+    let fields = "
+        field = at(0.5, 0): E
+        heat = integral(air): wave_heating
+        out = integral(inside, air): Sx*nx + Sy*ny
+        in = integral(surface, air): -(Sx*nx + Sy*ny)
+        ";
+    let frequency = format!("frequency = {SPEED_OF_LIGHT}");
+    let first = oscillate(&format!(
+        "{WIRE} {materials}
+        [study]
+        {frequency}
+        [results] {fields}"
+    ));
+    let model = WIRE.replace("[waves]\n", &format!("[waves]\n{frequency}\n"));
+    let second = solve(&format!(
+        "{model} {materials}
+        [heat]
+        domains = air
+        [heat.inside]
+        temperature = 300
+        [results] {fields}
+        lost = reaction(inside): T
+        coldest = min: T
+        "
+    ));
+    for (name, [mean, ..]) in &first {
+        check(&second, name, *mean, 1e-8);
+    }
+    let heat = first[1].1[0];
+    check(&second, "lost", -heat, 1e-6);
+    check(&second, "heat", first[3].1[0] - first[2].1[0], 0.05);
+    check(&second, "coldest", 300.0, 1e-6);
+}
+
+#[test]
+fn waves_in_a_coaxial_cable() {
+    let results = oscillate(&format!(
+        "
+        [geometry]
+        axisymmetric
+        rectangle = 0.1, 0, 0.3, 1.5
+        [domains]
+        layer = 0.1, 1, 0.3, 1.5
+        [mesh]
+        divisions = 10, 45
+        [material.air]
+        [waves]
+        polarization = in_plane
+        [waves.layer]
+        absorbing
+        [waves.walls]
+        boundaries = x_min, x_max
+        conductor
+        [waves.y_min]
+        open
+        incoming = 0.1/r, 0
+        [study]
+        frequency = {SPEED_OF_LIGHT}
+        [results]
+        field = at(0.2, 0.75): Er
+        power = integral(rest/layer, rest): Sz
+        "
+    ));
+    let [_, amplitude, phase] = results[0].1;
+    assert!((amplitude - 0.5).abs() < 2e-3, "{amplitude}");
+    // Three quarters of a wavelength from the start.
+    assert!((phase - PI / 2.0).abs() < 5e-3, "{phase}");
+    let power = 2.0 * PI * 0.01 * 3.0_f64.ln() / (2.0 * VACUUM_IMPEDANCE);
+    let [mean, ..] = results[1].1;
+    assert!((mean / power - 1.0).abs() < 5e-3, "{mean}");
+}
+
+#[test]
+fn resonances_of_a_closed_box() {
+    let text = "
+        [geometry]
+        box = 0, 0, 0, 0.3, 0.2, 0.25
+        [mesh]
+        divisions = 6, 4, 5
+        [material.air]
+        [waves]
+        [waves.walls]
+        boundaries = x_min, x_max, y_min, y_max, z_min, z_max
+        conductor
+        [study]
+        modes = 3
+        near_frequency = 8e8
+        ";
+    let simulation = Simulation::new(text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
+    let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+    let expected = [(0.3, 0.25), (0.3, 0.2), (0.2, 0.25)]
+        .map(|(a, b): (f64, f64)| SPEED_OF_LIGHT / 2.0 * a.recip().hypot(b.recip()));
+    assert_eq!(solutions.len(), 3);
+    for (solution, expected) in solutions.iter().zip(expected) {
+        let frequency = solution.frequency.unwrap();
+        assert!((frequency / expected - 1.0).abs() < 1e-3, "{frequency}");
+    }
+}

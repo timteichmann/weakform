@@ -3,8 +3,8 @@
 use std::f64::consts::TAU;
 
 use weakform_fem::{Field, Oscillation, Problem, Region, State};
-use weakform_mesh::{BoundaryId, Point};
-use weakform_symbolic::Expr;
+use weakform_mesh::{BoundaryId, DomainId, Point};
+use weakform_symbolic::{Expr, Symbol};
 
 use crate::ModelError;
 use crate::document::Entry;
@@ -128,6 +128,12 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
         }
     }
     let expr = parse(formula, &names).map_err(|message| entry.error(message))?;
+    // Without a selection, only domains count in which the quantity has a meaning.
+    let regions = if arguments.is_empty() && kind != "integral" {
+        meaningful(setup, &expr).unwrap_or(regions)
+    } else {
+        regions
+    };
     match kind {
         "max" => Ok(Operation::Largest(regions, expr)),
         "min" => Ok(Operation::Smallest(regions, expr)),
@@ -140,6 +146,32 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             )))
         }
     }
+}
+
+/// Domains in which all fields of a formula exist, unless this is not clear.
+fn meaningful(setup: &Setup<'_>, expr: &Expr) -> Option<Vec<Region>> {
+    let symbols = std::cell::RefCell::new(Vec::new());
+    expr.substitute(&|symbol| {
+        symbols.borrow_mut().push(symbol);
+        None
+    });
+    let symbols = symbols.into_inner();
+    if symbols
+        .iter()
+        .any(|symbol| matches!(symbol, Symbol::Domain(_)))
+    {
+        // Composed of different formulas for each domain.
+        return None;
+    }
+    let is_defined = |domain: &DomainId| {
+        symbols.iter().all(|symbol| match symbol {
+            Symbol::Field(slot) => setup.problem.is_active(slot.field, *domain),
+            _ => true,
+        })
+    };
+    let domains = setup.all_domains().into_iter().filter(is_defined);
+    let regions: Vec<Region> = domains.map(Region::Domain).collect();
+    (!regions.is_empty()).then_some(regions)
 }
 
 /// The value of a result that oscillates.

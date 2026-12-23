@@ -1,4 +1,4 @@
-use weakform_mesh::{EDGE_VERTICES, Mesh, Point, facet_vertices};
+use weakform_mesh::{EDGE_VERTICES, FACE_VERTICES, Mesh, Point, facet_vertices};
 use weakform_symbolic::Part;
 
 /// Shape functions used to represent a field.
@@ -15,9 +15,16 @@ pub enum Element {
     /// Vector field with continuous tangential components, as needed for
     /// electric and magnetic fields; one value per edge.
     Edge,
+    /// Like [`Element::Edge`], but complete up to linear functions; two values per
+    /// edge and per triangle. The error of the field and of its curl falls with
+    /// the square of the cell size.
+    QuadraticEdge,
 }
 
+/// Largest number of basis functions of the continuous elements in a cell.
 pub(crate) const MAX_NODES: usize = 10;
+/// Largest number of basis functions of any element in a cell.
+pub(crate) const MAX_FUNCTIONS: usize = 20;
 
 /// Basis functions at one point: values in row 0, derivatives in rows 1 to 3.
 pub(crate) type Table = [[f64; MAX_NODES]; 4];
@@ -30,6 +37,7 @@ enum Carrier {
     Cells,
     CellVertices,
     Edges,
+    EdgesAndFaces,
 }
 
 impl Element {
@@ -40,6 +48,7 @@ impl Element {
             Element::Constant => Carrier::Cells,
             Element::DiscontinuousLinear => Carrier::CellVertices,
             Element::Edge => Carrier::Edges,
+            Element::QuadraticEdge => Carrier::EdgesAndFaces,
         }
     }
 
@@ -48,10 +57,15 @@ impl Element {
         matches!(self, Element::Linear | Element::Quadratic)
     }
 
+    /// Whether the element represents vectors, whose values belong to edges.
+    pub(crate) fn is_edge(self) -> bool {
+        matches!(self, Element::Edge | Element::QuadraticEdge)
+    }
+
     pub(crate) fn degree(self) -> usize {
         match self {
             Element::Constant => 0,
-            Element::Quadratic => 2,
+            Element::Quadratic | Element::QuadraticEdge => 2,
             _ => 1,
         }
     }
@@ -64,6 +78,7 @@ impl Element {
             Carrier::VerticesAndEdges => vertices + edges,
             Carrier::Cells => 1,
             Carrier::Edges => edges,
+            Carrier::EdgesAndFaces => 2 * (edges + face_count(dimension)),
         }
     }
 
@@ -75,6 +90,7 @@ impl Element {
             Carrier::Cells => mesh.cell_count(),
             Carrier::CellVertices => mesh.cell_count() * (mesh.dimension() + 1),
             Carrier::Edges => mesh.edges().len(),
+            Carrier::EdgesAndFaces => 2 * (mesh.edges().len() + mesh.triangle_count()),
         }
     }
 
@@ -89,6 +105,18 @@ impl Element {
             Carrier::Cells => cell,
             Carrier::CellVertices => cell * vertices + local,
             Carrier::Edges => mesh.cell_edges(cell)[local],
+            // First all edges, then all edges again, then pairs for the triangles.
+            Carrier::EdgesAndFaces => {
+                let edges = mesh.cell_edges(cell);
+                match local.checked_sub(2 * edges.len()) {
+                    Some(rest) => {
+                        let triangle = mesh.cell_triangles(cell)[rest / 2];
+                        2 * (mesh.edges().len() + triangle) + rest % 2
+                    }
+                    None if local < edges.len() => edges[local],
+                    None => mesh.edges().len() + edges[local - edges.len()],
+                }
+            }
         }
     }
 
@@ -111,6 +139,15 @@ impl Element {
                 .chain(edges.map(|e| e + dimension + 1))
                 .collect(),
             Carrier::Edges => edges.collect(),
+            Carrier::EdgesAndFaces => {
+                let count = dimension * (dimension + 1) / 2;
+                let mut nodes: Vec<usize> = edges.collect();
+                nodes.extend(nodes.clone().iter().map(|edge| edge + count));
+                if dimension == 3 {
+                    nodes.extend([0, 1].map(|k| 2 * (count + facet) + k));
+                }
+                nodes
+            }
             Carrier::Cells | Carrier::CellVertices => Vec::new(),
         }
     }
@@ -135,6 +172,13 @@ impl Element {
                 mesh.vertices()[mesh.cell_vertices(node / corners)[node % corners]]
             }
             Carrier::Edges => mesh.edge_middle(node),
+            Carrier::EdgesAndFaces => {
+                let edges = mesh.edges().len();
+                match node.checked_sub(2 * edges) {
+                    None => mesh.edge_middle(node % edges),
+                    Some(rest) => average(&mesh.triangle_vertices(rest / 2)),
+                }
+            }
         }
     }
 }
@@ -188,21 +232,21 @@ impl Tables {
         component: usize,
         part: Part,
         vertices: &[usize],
-    ) -> [f64; MAX_NODES] {
+    ) -> [f64; MAX_FUNCTIONS] {
         let row = match part {
             Part::Value | Part::Rate => 0,
             Part::Derivative(axis) | Part::DerivativeRate(axis) => axis + 1,
         };
         match element {
-            Element::Linear | Element::DiscontinuousLinear => self.linear[row],
-            Element::Quadratic => self.quadratic[row],
+            Element::Linear | Element::DiscontinuousLinear => extended(&self.linear[row]),
+            Element::Quadratic => extended(&self.quadratic[row]),
             Element::Constant => {
-                let mut values = [0.0; MAX_NODES];
+                let mut values = [0.0; MAX_FUNCTIONS];
                 values[0] = if row == 0 { 1.0 } else { 0.0 };
                 values
             }
-            Element::Edge => {
-                let mut values = [0.0; MAX_NODES];
+            Element::Edge | Element::QuadraticEdge => {
+                let mut values = [0.0; MAX_FUNCTIONS];
                 let dimension = vertices.len() - 1;
                 let edges = dimension * (dimension + 1) / 2;
                 let (l, along) = (&self.linear[row], &self.linear[component + 1]);
@@ -211,10 +255,46 @@ impl Tables {
                     let sign = if vertices[a] < vertices[b] { 1.0 } else { -1.0 };
                     values[e] = sign * (l[a] * along[b] - l[b] * along[a]);
                 }
+                if element == Element::Edge {
+                    return values;
+                }
+                for (e, [a, b]) in EDGE_VERTICES.into_iter().take(edges).enumerate() {
+                    // The gradient of the product of both barycentric coordinates.
+                    values[edges + e] = l[a] * along[b] + l[b] * along[a];
+                }
+                // Products of a barycentric coordinate and the edge function between
+                // the other two corners. The third product depends on these.
+                let position = &self.linear[0];
+                for face in 0..face_count(dimension) {
+                    let mut corners = match dimension {
+                        2 => [0, 1, 2],
+                        _ => FACE_VERTICES[face],
+                    };
+                    corners.sort_unstable_by_key(|&corner| vertices[corner]);
+                    for k in 0..2 {
+                        let [a, b, c] = [0, 1, 2].map(|i| corners[(i + k) % 3]);
+                        let edge = |l: &[f64; MAX_NODES]| l[b] * along[c] - l[c] * along[b];
+                        values[2 * (edges + face) + k] = match row {
+                            0 => l[a] * edge(l),
+                            _ => l[a] * edge(position) + position[a] * edge(l),
+                        };
+                    }
+                }
                 values
             }
         }
     }
+}
+
+fn extended(values: &[f64; MAX_NODES]) -> [f64; MAX_FUNCTIONS] {
+    let mut result = [0.0; MAX_FUNCTIONS];
+    result[..MAX_NODES].copy_from_slice(values);
+    result
+}
+
+/// Number of triangles of a cell with two or three dimensions.
+fn face_count(dimension: usize) -> usize {
+    if dimension == 3 { 4 } else { 1 }
 }
 
 /// Reference coordinates of the vertices followed by the edge midpoints.
@@ -261,6 +341,64 @@ mod tests {
     }
 
     #[test]
+    fn edge_functions_of_second_order_represent_linear_fields() {
+        // A least-squares fit must be exact, and the functions independent.
+        for dimension in [2, 3] {
+            let count = Element::QuadraticEdge.local_count(dimension);
+            let vertices = [7, 2, 9, 4];
+            let vertices = &vertices[..=dimension];
+            let points = crate::quadrature::simplex(dimension, 4);
+            for target in 0..dimension * (dimension + 1) {
+                let field = |component: usize, position: Point| -> f64 {
+                    if target / (dimension + 1) != component {
+                        return 0.0;
+                    }
+                    match target % (dimension + 1) {
+                        0 => 1.0,
+                        axis => position[axis - 1],
+                    }
+                };
+                let mut normal = vec![vec![0.0; count + 1]; count];
+                for (position, weight) in &points {
+                    let tables = Tables::reference(dimension, *position);
+                    for component in 0..dimension {
+                        let element = Element::QuadraticEdge;
+                        let values = tables.functions(element, component, Part::Value, vertices);
+                        for i in 0..count {
+                            for j in 0..count {
+                                normal[i][j] += weight * values[i] * values[j];
+                            }
+                            normal[i][count] += weight * values[i] * field(component, *position);
+                        }
+                    }
+                }
+                for k in 0..count {
+                    let pivot = normal[k][k];
+                    assert!(pivot > 1e-8, "function {k} depends on others");
+                    for i in (0..count).filter(|&i| i != k) {
+                        let factor = normal[i][k] / pivot;
+                        for j in k..=count {
+                            normal[i][j] -= factor * normal[k][j];
+                        }
+                    }
+                }
+                let factors: Vec<f64> = (0..count)
+                    .map(|k| normal[k][count] / normal[k][k])
+                    .collect();
+                for (position, _) in &points {
+                    let tables = Tables::reference(dimension, *position);
+                    for component in 0..dimension {
+                        let element = Element::QuadraticEdge;
+                        let values = tables.functions(element, component, Part::Value, vertices);
+                        let sum: f64 = values.iter().zip(&factors).map(|(a, b)| a * b).sum();
+                        assert!((sum - field(component, *position)).abs() < 1e-10);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn edge_functions_have_unit_circulation() {
         // On edge k only function k has a tangential component, with integral 1.
         let vertices = [0, 1, 2, 3];
@@ -268,7 +406,7 @@ mod tests {
         for (k, [a, b]) in EDGE_VERTICES.into_iter().enumerate() {
             let (a, b) = (a.min(b), a.max(b));
             let tables = Tables::reference(3, corners[4 + k]);
-            let mut circulation = [0.0; MAX_NODES];
+            let mut circulation = [0.0; MAX_FUNCTIONS];
             for component in 0..3 {
                 let along = corners[b][component] - corners[a][component];
                 let values = tables.functions(Element::Edge, component, Part::Value, &vertices);

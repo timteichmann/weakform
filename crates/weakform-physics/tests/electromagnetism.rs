@@ -195,7 +195,7 @@ fn magnetic_field_of_solenoid() {
 }
 
 /// Errors of the potential and its curl for a manufactured field in a cube.
-fn edge_element_errors(n: usize) -> [f64; 2] {
+fn edge_element_errors(element: Element, n: usize) -> [f64; 2] {
     let mut mesh: Mesh = box_mesh([1.0; 3], [n; 3]);
     mesh.move_interior_vertices(|index, point| {
         std::array::from_fn(|axis| {
@@ -204,7 +204,7 @@ fn edge_element_errors(n: usize) -> [f64; 2] {
     });
     let mut problem = Problem::new(mesh);
     problem.set_coefficient_degree(3);
-    let a = problem.add_field("potential", 3, Element::Edge);
+    let a = problem.add_field("potential", 3, element);
     let gauge = add_gauge(&mut problem, Region::Volume, a);
     let b = curl(a);
     let permeability = 1.0 + 0.5 * Expr::coordinate(0);
@@ -242,11 +242,13 @@ fn edge_element_errors(n: usize) -> [f64; 2] {
 
 #[test]
 fn edge_elements_converge() {
-    let [coarse, fine] = [4, 8].map(edge_element_errors);
-    let rates = [0, 1].map(|i| (coarse[i] / fine[i]).log2());
-    println!("{coarse:?} -> {fine:?}, rates {rates:?}");
-    // Edge elements of lowest order are of first order in the field and its curl.
-    assert!(rates.iter().all(|&rate| rate > 0.85), "{rates:?}");
+    // Both the field and its curl are of this order.
+    for (element, order) in [(Element::Edge, 1.0), (Element::QuadraticEdge, 2.0)] {
+        let [coarse, fine] = [3, 6].map(|n| edge_element_errors(element, n));
+        let rates = [0, 1].map(|i| (coarse[i] / fine[i]).log2());
+        println!("{coarse:?} -> {fine:?}, rates {rates:?}");
+        assert!(rates.iter().all(|&rate| rate > order - 0.2), "{rates:?}");
+    }
 }
 
 /// Relative error of the field against the decay in a conducting half space.
@@ -321,12 +323,12 @@ fn transient_eddy_currents_agree_with_skin_depth() {
 }
 
 /// Error of a plane wave that enters a waveguide and leaves it without reflection.
-fn wave_error(n: usize) -> f64 {
+fn wave_error(element: Element, n: usize) -> f64 {
     // Units in which the speed of light is one.
     let (omega, length) = (2.0 * PI, 1.5);
     let mesh = box_mesh([length, 0.25, 0.25], [6 * n, n, n]);
     let mut problem = Problem::new(mesh);
-    let a = Harmonic::add_field(&mut problem, "potential", 3, Element::Edge);
+    let a = Harmonic::add_field(&mut problem, "potential", 3, element);
     let (one, zero): (Expr, Expr) = (1.0.into(), 0.0.into());
     add_harmonic_magnetic_field(&mut problem, Region::Volume, a, omega, &one, &zero, &one);
     // The field points along y and travels along x. Perfect conductors at y
@@ -359,7 +361,10 @@ fn wave_error(n: usize) -> f64 {
 
 #[test]
 fn electromagnetic_wave_propagates() {
-    let [coarse, fine] = [2, 4].map(wave_error);
+    let [coarse, fine] = [2, 4].map(|n| wave_error(Element::Edge, n));
     println!("wave errors {coarse} {fine}");
     assert!(fine < 0.15 && fine < coarse / 1.8);
+    let [coarse, fine] = [2, 4].map(|n| wave_error(Element::QuadraticEdge, n));
+    println!("second order: {coarse} {fine}");
+    assert!(fine < 0.01 && fine < coarse / 3.4);
 }

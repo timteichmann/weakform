@@ -8,7 +8,7 @@ use weakform_linalg::{CsrMatrix, thread_count};
 use weakform_mesh::{BoundaryId, Mesh, Point, facet_vertices};
 use weakform_symbolic::{Expr, Graph, NodeId, Program, Slot, Symbol};
 
-use crate::basis::{Element, MAX_NODES, Table, Tables, reference_nodes};
+use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES, Table, Tables, reference_nodes};
 use crate::problem::Coordinates;
 use crate::{Error, Field, Problem, Region, State, quadrature};
 
@@ -38,7 +38,7 @@ fn uses_neighbors(program: &Program) -> bool {
 /// Affine map from the reference tetrahedron to a cell, or the linear part of a
 /// curved map at one point.
 #[derive(Clone)]
-struct Geometry {
+pub(crate) struct Geometry {
     origin: Point,
     /// Column `d` is the image of reference axis `d`.
     columns: [Point; 3],
@@ -88,6 +88,11 @@ impl Geometry {
         })
     }
 
+    /// The physical direction that belongs to one of the reference cell.
+    pub(crate) fn along(&self, reference: Point) -> Point {
+        std::array::from_fn(|i| (0..3).map(|d| self.columns[d][i] * reference[d]).sum())
+    }
+
     fn unmap(&self, position: Point) -> Point {
         let offset = std::array::from_fn(|i| position[i] - self.origin[i]);
         self.inverse.map(|row| dot(row, offset))
@@ -106,7 +111,7 @@ impl Geometry {
         table
     }
 
-    fn physical_tables(&self, reference: &Tables) -> Tables {
+    pub(crate) fn physical_tables(&self, reference: &Tables) -> Tables {
         Tables {
             linear: self.physical(&reference.linear),
             quadratic: self.physical(&reference.quadratic),
@@ -115,14 +120,14 @@ impl Geometry {
 }
 
 /// The map from the reference simplex to a cell, which may have curved sides.
-struct Shape {
+pub(crate) struct Shape {
     dimension: usize,
     straight: Geometry,
     bends: Option<[Point; 6]>,
 }
 
 impl Shape {
-    fn new(mesh: &Mesh, cell: usize) -> Self {
+    pub(crate) fn new(mesh: &Mesh, cell: usize) -> Self {
         Shape {
             dimension: mesh.dimension(),
             straight: Geometry::new(mesh.cell_points(cell)),
@@ -137,7 +142,7 @@ impl Shape {
 
     /// The position and the linear part of the map at a point of the reference
     /// simplex with its basis functions there.
-    fn at(&self, reference: Point, tables: &Tables) -> (Point, Cow<'_, Geometry>) {
+    pub(crate) fn at(&self, reference: Point, tables: &Tables) -> (Point, Cow<'_, Geometry>) {
         let mut position = self.straight.map(reference);
         let Some(bends) = &self.bends else {
             return (position, Cow::Borrowed(&self.straight));
@@ -337,13 +342,13 @@ impl Problem {
         layout: &Layout,
         side: &Side,
         slot: Slot,
-    ) -> ([f64; MAX_NODES], usize, usize, usize) {
+    ) -> ([f64; MAX_FUNCTIONS], usize, usize, usize) {
         let field = &self.fields[slot.field.0];
         let vertices = self.mesh.cell_vertices(side.cell);
         let values = side
             .tables
             .functions(field.element, slot.component, slot.part, vertices);
-        let component = if field.element == Element::Edge {
+        let component = if field.element.is_edge() {
             0
         } else {
             slot.component

@@ -19,7 +19,8 @@ Early development. Implemented so far:
   - Contact with friction, press fits and gaps
   - Induction heating
   - Electrostatics, electric currents and Joule heating
-  - Magnetic fields, eddy currents and electromagnetic waves
+  - Magnetic fields and eddy currents
+  - Microwaves, antennas and light, with absorbing layers and heating
   - Sound, also coupled to vibrating solids
   - Incompressible flow, also carrying heat and moving solids
   - Turbulence with wall functions
