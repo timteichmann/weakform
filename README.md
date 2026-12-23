@@ -35,6 +35,7 @@ Early development. Implemented so far:
   - Equations written by the user, for fields and for single numbers such as those of
     controllers and electric circuits
   - Compressible flow with shocks and friction, also pushing at solids and heating them
+- Thin films on surfaces that conduct heat and currents or carry loads
 - Structures that repeat periodically
 - Optimization of parameters and fits to measured values
 - A library of common materials

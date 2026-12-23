@@ -29,6 +29,44 @@ pub(crate) fn build_mesh(
     names: &Names,
     directory: &Path,
 ) -> Result<Mesh, ModelError> {
+    let mut mesh = mesh_geometry(document, names, directory)?;
+    let Some(section) = document.section("boundaries") else {
+        return Ok(mesh);
+    };
+    for entry in section.all() {
+        name_part(&mut mesh, entry)?;
+    }
+    Ok(mesh)
+}
+
+/// Names the part of boundaries next to some domains, such as `top of chip`.
+fn name_part(mesh: &mut Mesh, entry: &Entry) -> Result<(), ModelError> {
+    let (boundaries, domains) = entry
+        .value
+        .split_once(" of ")
+        .ok_or_else(|| entry.error("expected boundaries and domains, such as \"top of chip\""))?;
+    let boundaries = crate::formula::split_list(boundaries);
+    let boundaries = boundaries.into_iter().map(|name| {
+        let id = mesh.boundary(name);
+        id.ok_or_else(|| entry.error(unknown("boundary", name, mesh.boundary_names())))
+    });
+    let boundaries = boundaries.collect::<Result<Vec<_>, _>>()?;
+    let domains = crate::formula::split_list(domains).into_iter().map(|name| {
+        let id = mesh.domain(name);
+        id.ok_or_else(|| entry.error(unknown("domain", name, mesh.domain_names())))
+    });
+    let domains = domains.collect::<Result<Vec<_>, _>>()?;
+    if mesh.boundary(&entry.key).is_some() || mesh.domain(&entry.key).is_some() {
+        return Err(entry.error("this name exists already"));
+    }
+    match mesh.split_boundary(&entry.key, &boundaries, &domains) {
+        [0, _] => Err(entry.error("these boundaries and domains do not touch")),
+        [_, 0] => Err(entry.error("this is all of the boundary, which has a name already")),
+        _ => Ok(()),
+    }
+}
+
+fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result<Mesh, ModelError> {
     let geometry = document
         .section("geometry")
         .ok_or_else(|| ModelError::general("the section [geometry] is missing"))?;

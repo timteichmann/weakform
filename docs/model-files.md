@@ -141,6 +141,16 @@ plate = domain ground, side, top; hole
 A line may connect more than two points. A domain is given by its outline and
 its holes, separated by semicolons. Neighboring domains share curves.
 
+**Parts of boundaries** get names of their own in `[boundaries]`. This selects what lies
+next to certain domains, such as the top of one part of an extruded sketch:
+
+```
+[boundaries]
+pads = top of pad_1, pad_2
+```
+
+The original boundary keeps the rest.
+
 **Solids from sketches:** `extrude = 0.01` in `[geometry]` moves the sketch along
 `z`, and `revolve = 360` turns it around the axis `x = 0`, by an angle in degrees.
 `y` of the sketch becomes `z` of a turned solid. Sides are named after the curves,
@@ -331,6 +341,30 @@ the solid can carry, and no solution beyond it.
 
 Materials that depend on the direction cannot be used with `large_deformation`,
 `plasticity` or `[porous]` so far.
+
+### Thin films
+
+Foils, coatings and traces on circuit boards are too thin for a mesh. A film adds what
+they do to a boundary or interface instead:
+
+```
+[film.copper]
+boundaries = trace
+thickness = 35e-6
+like = copper
+```
+
+It has the same properties as a material. Along the boundary it
+
+- conducts and stores heat with `[heat]`; `source` is heat generated in it per volume,
+- conducts currents and becomes warm with `[electric]` of `kind = currents`, if it has an
+  `electrical_conductivity`,
+- stretches with a `[solid]` if it has a `youngs_modulus`, but does not resist bending.
+  `prestress` is its stress without deformation, and `copper_von_mises` the equivalent
+  stress on its boundaries. It takes part in `inertia`.
+
+Fields do not change across the thickness of a film. For films that resist heat or
+currents, use `contact_conductance`. Films cannot follow large deformations so far.
 
 ### Electric fields
 

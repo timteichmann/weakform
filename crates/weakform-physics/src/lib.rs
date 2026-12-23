@@ -11,6 +11,7 @@ mod contact;
 mod elasticity;
 mod electric;
 mod field_stress;
+mod film;
 mod flow;
 mod heat;
 mod large_strain;
@@ -42,6 +43,7 @@ pub use electric::{
     add_electrostatics, electric_field, joule_heating,
 };
 pub use field_stress::{add_field_forces, add_outer_field_forces, field_stress};
+pub use film::{Film, add_film_conduction, tangential};
 pub use flow::{
     add_advection, add_incompressible_flow, add_momentum_storage, add_transport_stabilization,
     flow_stress, material_rate,

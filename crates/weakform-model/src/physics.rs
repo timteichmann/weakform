@@ -14,6 +14,7 @@ use crate::ModelError;
 use crate::contact::{Interface, Stiff, add_barrier, read_contact};
 use crate::document::{Entry, Section};
 use crate::equation::{add_equations, create_equations};
+use crate::film::{Fields, add_films};
 use crate::gas::{GasFlow, add_gas, create_gas};
 use crate::global::{add_globals, create_globals};
 use crate::moving_mesh::{add_moving_mesh, check_moving_mesh, convert_names, create_moving_mesh};
@@ -414,6 +415,15 @@ pub(crate) fn add_physics(
     if let (Some(solid), Some(body)) = (&solid, &body) {
         load_solid(setup, solid, body, study)?;
     }
+    let fields = Fields {
+        heat: heat.as_ref(),
+        electric: electric
+            .as_ref()
+            .filter(|electric| electric.is_conducting)
+            .map(|electric| &electric.potential),
+        solid: solid.as_ref().zip(body.as_ref()),
+    };
+    add_films(setup, &fields, has_rates)?;
     add_surface_radiation(setup, heat.as_ref(), study)?;
     add_globals(setup, &globals, has_rates, &mut initial)?;
     // Now all fields have their nodes.
@@ -1015,8 +1025,8 @@ fn add_wall_layers(
 }
 
 /// How the material of a solid behaves.
-struct Body {
-    motion: Option<Motion>,
+pub(crate) struct Body {
+    pub motion: Option<Motion>,
     /// Electric displacement that stresses cause.
     charges: Vec<(DomainId, [Expr; 3])>,
     materials: Vec<Stiff>,

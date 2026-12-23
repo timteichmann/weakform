@@ -3383,3 +3383,168 @@ fn drawings_become_planar_and_solid_parts() {
         .replace("out_of_plane = stress", "");
     check(&run(&solid), "support", -10e3, 1e-3);
 }
+
+#[test]
+fn thin_films_conduct_heat_and_currents() {
+    let results = solve(
+        "[geometry]
+         box = 0, 0, 0, 0.1, 0.02, 0.002
+         [mesh]
+         divisions = 10, 4, 2
+         [material.board]
+         conductivity = 0.3
+         electrical_conductivity = 1e-3
+         [film.trace]
+         boundaries = z_max
+         thickness = 35e-6
+         conductivity = 400
+         electrical_conductivity = 5.8e7
+         [electric]
+         kind = currents
+         [electric.x_min]
+         potential = 0.01
+         [electric.x_max]
+         potential = 0
+         [heat]
+         [heat.x_min]
+         temperature = 0
+         [heat.x_max]
+         temperature = 0
+         [results]
+         i = reaction(x_min): V
+         p = reaction(x_min): T
+         tmax = max: T",
+    );
+    let sheet = 5.8e7 * 35e-6;
+    let current = (sheet * 0.02 + 1e-3 * 0.02 * 0.002) * 0.01 / 0.1;
+    check(&results, "i", current, 1e-6);
+    // Half of the power leaves at each end.
+    check(&results, "p", -current * 0.01 / 2.0, 1e-6);
+    let along = 400.0 * 35e-6 * 0.02 + 0.3 * 0.02 * 0.002;
+    check(&results, "tmax", current * 0.01 * 0.1 / 8.0 / along, 1e-3);
+
+    let results = solve(
+        "[geometry]
+         box = 0, 0, 0, 0.01, 0.01, 0.001
+         [mesh]
+         divisions = 2, 2, 2
+         [material.a]
+         conductivity = 100
+         density = 1000
+         heat_capacity = 1000
+         [film.f]
+         boundaries = z_max
+         thickness = 1e-4
+         conductivity = 100
+         density = 8000
+         heat_capacity = 500
+         source = 1e9
+         [heat]
+         [study]
+         end = 1
+         [results]
+         t = average: T",
+    );
+    check(&results, "t", 1e5 / (1e3 + 4e2), 2e-3);
+}
+
+#[test]
+fn thin_films_carry_loads() {
+    // A balloon with a soft lining.
+    let results = solve(
+        "[geometry]
+         revolve = 90
+         [sketch]
+         o = point 0, 0
+         a = point 0.09, 0
+         b = point 0.1, 0
+         c = point 0, 0.1
+         d = point 0, 0.09
+         lower = line a, b
+         outer = arc o, b, c
+         left = line c, d
+         inner = arc o, a, d
+         ring = domain lower, outer, left, inner
+         [mesh]
+         size = 0.02
+         [material.a]
+         youngs_modulus = 1e3
+         poisson_ratio = 0
+         [film.f]
+         boundaries = outer
+         thickness = 1e-3
+         youngs_modulus = 2e11
+         poisson_ratio = 0.3
+         [solid]
+         [solid.lower]
+         displacement = free, free, 0
+         [solid.start]
+         displacement = free, 0, free
+         [solid.end]
+         displacement = 0, free, free
+         [solid.outer]
+         pressure = -1e5
+         [results]
+         u = average(outer): ux*nx + uy*ny + uz*nz
+         s = average(outer): f_von_mises",
+    );
+    let stress = 1e5 * 0.1 / 2e-3;
+    check(&results, "s", stress, 1e-3);
+    check(&results, "u", stress * 0.7 / 2e11 * 0.1, 1e-3);
+
+    // A coating under tension bends a wafer according to Stoney.
+    let results = solve(
+        "[geometry]
+         rectangle = 0, 0, 0.02, 0.0005
+         axisymmetric
+         [mesh]
+         divisions = 80, 4
+         [material.wafer]
+         youngs_modulus = 170e9
+         poisson_ratio = 0.28
+         [film.metal]
+         boundaries = y_max
+         thickness = 1e-7
+         youngs_modulus = 70e9
+         poisson_ratio = 0.3
+         prestress = 200e6
+         [solid]
+         [solid.x_max]
+         displacement = free, 0
+         [results]
+         w = max: abs(uz)
+         s = average(y_max): metal_von_mises",
+    );
+    let curvature = 6.0 * 200e6 * 1e-7 * (1.0 - 0.28) / (170e9 * 0.0005f64.powi(2));
+    check(&results, "w", curvature * 0.02f64.powi(2) / 2.0, 2e-3);
+}
+
+#[test]
+fn parts_of_boundaries_have_names() {
+    let text = |parts: &str| {
+        format!(
+            "[geometry]\nrectangle = 0, 0, 1, 1\n[mesh]\ndivisions = 4, 2\n[domains]\n\
+             left = 0, 0, 0.25, 1\n[boundaries]\n{parts}\n[material.all]\nconductivity = 1\n\
+             [heat]\n[heat.hot]\nflux = 1\n[heat.y_max]\ntemperature = 0\n\
+             [results]\nq = reaction(y_max): T"
+        )
+    };
+    check(&solve(&text("hot = y_min of left")), "q", -0.25, 1e-9);
+    check(
+        &solve(&text("hot = y_min, x_min of left")),
+        "q",
+        -1.25,
+        1e-9,
+    );
+    for wrong in [
+        "hot = y_min",
+        "hot = x_max of left",
+        "hot = x_min of left",
+        "left = y_min of left",
+    ] {
+        assert!(
+            Simulation::new(&text(wrong), Path::new(""), &[]).is_err(),
+            "{wrong}"
+        );
+    }
+}

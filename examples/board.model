@@ -1,0 +1,77 @@
+# A copper trace on a circuit board heats up. The copper is only 35 micrometers thick
+# and enters the model as a film on the surface instead of being meshed.
+
+[parameters]
+current = 8
+
+[geometry]
+extrude = 1.6e-3
+divisions = 2
+
+[sketch]
+a = point 0, 0
+b = point 0.05, 0
+c = point 0.05, 0.03
+d = point 0, 0.03
+e = point 0, 0.012
+f = point 0.02, 0.012
+g = point 0.02, 0.014
+h = point 0.032, 0.014
+i = point 0.032, 0.012
+j = point 0.05, 0.012
+k = point 0.05, 0.018
+l = point 0.032, 0.018
+m = point 0.032, 0.016
+n = point 0.02, 0.016
+o = point 0.02, 0.018
+p = point 0, 0.018
+front = line a, b
+right = line b, j
+outlet = line j, k
+right_2 = line k, c
+back = line c, d
+left = line d, p
+inlet = line p, e
+left_2 = line e, a
+lower = line e, f, g, h, i, j
+upper = line k, l, m, n, o, p
+under_trace = domain outlet, upper, inlet, lower
+board = domain front, right, lower, left_2; right_2, back, left, upper
+
+[mesh]
+size = 0.002
+
+[boundaries]
+trace = top of under_trace
+
+[material.fr4]
+conductivity = 0.3
+electrical_conductivity = 1e-9
+
+[film.copper]
+boundaries = trace
+thickness = 35e-6
+like = copper
+
+[electric]
+kind = currents
+
+[electric.inlet]
+current = current
+
+[electric.outlet]
+potential = 0
+
+[heat]
+
+[heat.surface]
+boundaries = top, trace, bottom
+convection = 10, 293
+
+[results]
+voltage = average(inlet): V
+hottest = max: T
+
+[plot.board]
+title = Temperature in K
+color = T

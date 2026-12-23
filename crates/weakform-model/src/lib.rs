@@ -6,6 +6,7 @@
 mod contact;
 mod document;
 mod equation;
+mod film;
 mod formula;
 mod gas;
 mod geometry;

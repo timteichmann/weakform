@@ -248,6 +248,35 @@ impl Mesh {
         self
     }
 
+    /// Moves the facets of some boundaries that touch some domains to a new boundary.
+    ///
+    /// Returns how many were moved and how many remain.
+    pub fn split_boundary(
+        &mut self,
+        name: &str,
+        boundaries: &[BoundaryId],
+        domains: &[DomainId],
+    ) -> [usize; 2] {
+        let moves: Vec<bool> = self
+            .boundary_facets
+            .iter()
+            .filter(|facet| boundaries.contains(&facet.boundary))
+            .map(|facet| {
+                let mut sides = self.facet_sides(facet);
+                sides.any(|(cell, _)| domains.contains(&self.cell_domain(cell)))
+            })
+            .collect();
+        let count = moves.iter().filter(|&&moves| moves).count();
+        let new = BoundaryId(self.boundary_names.len());
+        self.boundary_names.push(name.to_owned());
+        let facets = self.boundary_facets.iter_mut();
+        let facets = facets.filter(|facet| boundaries.contains(&facet.boundary));
+        for (facet, _) in facets.zip(&moves).filter(|(_, moves)| **moves) {
+            facet.boundary = new;
+        }
+        [count, moves.len() - count]
+    }
+
     /// Makes one boundary of all those with the same name.
     fn with_united_boundaries(mut self) -> Self {
         let mut names: Vec<String> = Vec::new();
