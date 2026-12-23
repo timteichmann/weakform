@@ -10,12 +10,14 @@ Weakform is written from scratch in Rust and has no third-party dependencies.
 Early development. Implemented so far:
 
 - Models in one, two and three dimensions and with axial symmetry
-- Physics that can be coupled freely, stationary or changing in time:
+- Physics that can be coupled freely, stationary, changing in time or oscillating
+  with a given frequency:
   - Heat conduction, convection and radiation
   - Linear elasticity, thermal expansion and vibrations
   - Large deformations of rubber-like solids, natural frequencies and buckling
   - Electrostatics, electric currents and Joule heating
   - Magnetic fields, eddy currents and electromagnetic waves
+  - Sound, also coupled to vibrating solids
   - Incompressible flow, also carrying heat and moving solids
   - Compressible flow with shocks and friction (not coupled to others yet)
 - Import of STEP files with solids and assemblies, including spline surfaces

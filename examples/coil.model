@@ -1,0 +1,53 @@
+# A coil above an aluminium plate, with a current of 50 Hz. The induced currents
+# push the field out of the plate, the more the higher the frequency.
+
+[parameters]
+f = 50
+# Amplitude of the current density in the coil.
+density = 2e6
+
+[geometry]
+axisymmetric
+rectangle = 0, -0.05, 0.1, 0.05
+
+[domains]
+plate = 0, -0.02, 0.08, -0.01
+coil = 0.02, 0, 0.04, 0.01
+
+[mesh]
+divisions = 50, 50
+
+[material.aluminium]
+domains = plate
+electrical_conductivity = 3.5e7
+
+[material.copper]
+# Made of thin wires, in which no other currents are induced.
+domains = coil
+
+[material.air]
+domains = rest
+
+[magnetic]
+
+[magnetic.outside]
+boundaries = x_max, y_min, y_max
+insulated
+
+[magnetic.coil]
+current_density = density
+
+[study]
+frequency = f
+
+[fields]
+# Minus the time derivative of the potential drives the currents.
+heating = 3.5e7*(2*pi*f)^2*A^2
+
+[results]
+field_above_plate = at(0.001, -0.005): Bz
+field_below_plate = at(0.001, -0.025): Bz
+heat_in_plate = integral(plate): heating
+
+[output]
+file = coil.vtu

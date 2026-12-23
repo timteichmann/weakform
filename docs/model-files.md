@@ -193,6 +193,21 @@ Conditions are `insulated` on boundaries that no flux passes, and
 `current_density` in domains, with one or three components. In two dimensions,
 changing fields induce currents in materials with an `electrical_conductivity`.
 
+### Sound
+
+Unknown: the sound pressure `p`. Needs `density` and `sound_speed`, and a study in
+time, of modes or with a frequency.
+
+| Entry | Where | Meaning |
+|---|---|---|
+| `pressure` | boundary | Prescribed pressure, zero for an opening |
+| `velocity` | boundary | Velocity of a vibrating wall towards the inside |
+| `open` | boundary | Waves leave without reflection |
+| `impedance` | boundary | Pressure divided by velocity of an absorbing wall |
+
+Other boundaries are hard walls. A solid with `inertia` and the sound at its
+surface act on each other.
+
 ### Incompressible flow
 
 Unknowns: velocity `vx`, ... and pressure `p`. Derived: `speed`. Needs `density`
@@ -250,12 +265,24 @@ Without `[study]`, or without `end`, the stationary state is computed.
 | `linear_solver` | `automatic`, `direct` or `iterative` |
 | `modes` | Number of natural frequencies of a solid to compute instead |
 | `near_frequency` | Finds those closest to this frequency instead of the lowest |
+| `frequency` | Everything oscillates with this frequency |
 
 Errors of the steps add up, so accurate results in time need a small tolerance.
 
 Natural frequencies are those around the stationary state, which matters for
 large deformations: compression lowers them, and a negative frequency means that
 the state is unstable, for example because a column buckles.
+
+With a `frequency`, the equations must be linear. All loads and prescribed values
+are amplitudes, complex ones if needed: `force = 10 + 5*i`, where the oscillation
+is the real part of the amplitude times `exp(i*2*pi*frequency*t)`. Materials can
+have losses, such as `youngs_modulus = 2e9*(1 + 0.02*i)`, but `i` can only be
+multiplied, and derived quantities like stresses leave such losses out. Results
+have an amplitude and a phase; those that oscillate twice as fast, like a power,
+have a mean value. Files contain the real and the imaginary part.
+
+Natural frequencies are found for `[solid]` or `[sound]`, but not for both
+together.
 
 `[sweep]` solves the model for several values of a parameter: `load = 0, 5, 10`.
 Each stationary solution starts from the previous one, so a sweep also helps if a

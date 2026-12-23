@@ -13,7 +13,7 @@ use weakform_fem::{
 };
 use weakform_geometry::Solid;
 use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_solid, quality};
-use weakform_model::{Simulation, read_sweep};
+use weakform_model::{OscillatingResult, Simulation, read_sweep};
 use weakform_physics::{
     Elasticity, add_elasticity, add_heat_conduction, thermal_strain, von_mises,
 };
@@ -248,6 +248,13 @@ impl RunCommand {
             for warning in warnings.map_err(|e| in_file(&e))? {
                 println!("Warning: {warning}");
             }
+            if let Some(oscillation) = &solution.oscillation {
+                let results = simulation.oscillating_results(oscillation);
+                for (name, value) in results.map_err(|e| in_file(&e))? {
+                    println!("{name} = {}", describe(value));
+                }
+                continue;
+            }
             let results = simulation.results(&solution.state);
             for (name, value) in results.map_err(|e| in_file(&e))? {
                 println!("{name} = {value:.6e}");
@@ -258,6 +265,30 @@ impl RunCommand {
         Ok(last
             .filter(|solution| solution.frequency.is_none())
             .map(|solution| solution.state))
+    }
+}
+
+/// Describes an oscillating result, leaving out what vanishes.
+fn describe(result: OscillatingResult) -> String {
+    let (mean, amplitude, phase) = match result {
+        OscillatingResult::Extreme(value) => return format!("{value:.6e} at some time"),
+        OscillatingResult::Wave {
+            mean,
+            amplitude,
+            phase,
+        } => (mean, amplitude, phase),
+    };
+    let wave = format!(
+        "amplitude {amplitude:.6e}, phase {:.2} degrees",
+        phase.to_degrees()
+    );
+    let mean_text = format!("mean {mean:.6e}");
+    if mean.abs() <= 1e-9 * amplitude {
+        wave
+    } else if amplitude <= 1e-9 * mean.abs() {
+        mean_text
+    } else {
+        format!("{mean_text}, {wave}")
     }
 }
 

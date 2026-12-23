@@ -1,6 +1,7 @@
 use weakform_fem::{Coordinates, Field, Problem, Region};
 use weakform_symbolic::{Expr, sum};
 
+use crate::motion::Motion;
 use crate::operators::{Tensor, add_tensor_flux, gradient};
 
 /// What happens in directions that a one- or two-dimensional model leaves out.
@@ -111,18 +112,7 @@ pub fn add_inertia(
     velocity: Field,
     density: &Expr,
 ) {
-    for i in 0..displacement.components() {
-        problem.add_term(
-            region,
-            displacement.value_slot(i),
-            density * velocity.rate(i),
-        );
-        problem.add_term(
-            region,
-            velocity.value_slot(i),
-            density * (velocity.value(i) - displacement.rate(i)),
-        );
-    }
+    Motion::Transient(velocity).add_inertia(problem, region, displacement, density);
 }
 
 /// Adds the mass of a body for the computation of its natural frequencies.
@@ -131,10 +121,7 @@ pub fn add_inertia(
 /// effect on stationary solutions and is not suited for changes in time, which
 /// need [`add_inertia`].
 pub fn add_mass(problem: &mut Problem, region: Region, displacement: Field, density: &Expr) {
-    for i in 0..displacement.components() {
-        let term = density * displacement.rate(i);
-        problem.add_term(region, displacement.value_slot(i), term);
-    }
+    Motion::Modes.add_inertia(problem, region, displacement, density);
 }
 
 /// The von Mises equivalent stress.

@@ -79,12 +79,12 @@ impl CsrMatrix {
         &self.columns
     }
 
-    pub(crate) fn values_mut(&mut self) -> &mut [f64] {
-        &mut self.values
+    pub fn values(&self) -> &[f64] {
+        &self.values
     }
 
-    pub(crate) fn values(&self) -> &[f64] {
-        &self.values
+    pub fn values_mut(&mut self) -> &mut [f64] {
+        &mut self.values
     }
 
     /// The column indices and values stored in `row`.

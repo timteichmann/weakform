@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 use std::path::Path;
 
-use weakform_model::Simulation;
+use weakform_model::{OscillatingResult, Simulation};
 
 fn solve(text: &str) -> Vec<(String, f64)> {
     let simulation = Simulation::new(text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
@@ -498,6 +498,148 @@ fn fast_transport_is_stabilized_or_warned_of() {
         assert_eq!(warnings.len(), usize::from(!is_stabilized));
         assert_eq!(largest < 0.05, is_stabilized, "{largest}");
     }
+}
+
+/// Solves a model with a frequency and returns mean, amplitude and phase of each result.
+fn oscillate(text: &str) -> Vec<(String, [f64; 3])> {
+    let simulation = Simulation::new(text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
+    let (solutions, _) = simulation
+        .run(None, |_| ())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let oscillation = solutions[0].oscillation.as_ref().unwrap();
+    let results = simulation.oscillating_results(oscillation).unwrap();
+    let values = results.into_iter().map(|(name, result)| match result {
+        OscillatingResult::Extreme(value) => (name, [value, 0.0, 0.0]),
+        OscillatingResult::Wave {
+            mean,
+            amplitude,
+            phase,
+        } => (name, [mean, amplitude, phase]),
+    });
+    values.collect()
+}
+
+#[test]
+fn induced_currents_in_a_solid_block() {
+    // A current sheet at x = 0 next to air, and metal behind it.
+    let text = "
+        [geometry]
+        box = 0, 0, 0, 1, 0.2, 0.2
+        [domains]
+        air = 0, 0, 0, 0.5, 0.2, 0.2
+        metal = 0.5, 0, 0, 1, 0.2, 0.2
+        [mesh]
+        divisions = 40, 2, 2
+        [material.air]
+        domains = air
+        [material.metal]
+        domains = metal
+        electrical_conductivity = 1e6
+        [magnetic]
+        [magnetic.walls]
+        boundaries = x_max, y_min, y_max
+        insulated
+        [magnetic.x_min]
+        current_density = 0, 1000, 0
+        [results]
+        in_air = at(0.26, 0.1, 0.1): Ay
+        in_metal = at(0.61, 0.1, 0.1): Ay
+        [study]
+        ";
+    let permeability = 4e-7 * PI;
+    let frequency = 2.0 / (permeability * 1e6 * 0.04) / (2.0 * PI);
+    let results = oscillate(&format!("{text}frequency = {frequency}"));
+    // A = K sinh(g (1 - x)) / (g cosh(g / 2)) in the metal, with g = (1 + i) / depth.
+    let g = 1.0 / 0.2;
+    let hyperbolic = |x: f64| {
+        let (sin, cos) = (g * x).sin_cos();
+        let sine = [(g * x).sinh() * cos, (g * x).cosh() * sin];
+        let cosine = [(g * x).cosh() * cos, (g * x).sinh() * sin];
+        [sine, cosine]
+    };
+    let divide = |[a, b]: [f64; 2], [c, d]: [f64; 2]| {
+        let square = c * c + d * d;
+        [(a * c + b * d) / square, (b * c - a * d) / square]
+    };
+    let metal = |x: f64| {
+        let ratio = divide(hyperbolic(1.0 - x)[0], hyperbolic(0.5)[1]);
+        divide(ratio, [g, g]).map(|value| 1000.0 * permeability * value)
+    };
+    let mut air = metal(0.5);
+    air[0] += 1000.0 * permeability * (0.5 - 0.26);
+    for ((name, [mean, amplitude, phase]), exact) in results.iter().zip([air, metal(0.61)]) {
+        let found = [amplitude * phase.cos(), amplitude * phase.sin()];
+        let error = (found[0] - exact[0]).hypot(found[1] - exact[1]);
+        let size = exact[0].hypot(exact[1]);
+        // Edge elements of lowest order are not very accurate at single points.
+        assert!(error < 0.04 * size, "{name}: {found:?} {exact:?}");
+        assert!(mean.abs() < 1e-9 * size);
+    }
+    // After a long time the currents in the metal have decayed.
+    let results = solve(&format!("{text}end = 20"));
+    let expected = 1000.0 * permeability * (1.0 - 0.61);
+    check(&results, "in_metal", expected, 0.02);
+}
+
+#[test]
+fn sound_in_a_box_and_in_a_tube() {
+    let text = "
+        [geometry]
+        rectangle = 0, 0, 2, 1.5
+        [mesh]
+        divisions = 12, 9
+        [material.air]
+        density = 1.2
+        sound_speed = 340
+        [sound]
+        [study]
+        modes = 4
+        ";
+    let simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+    let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+    let found: Vec<f64> = solutions.iter().filter_map(|s| s.frequency).collect();
+    let mode = |m: f64, n: f64| 170.0 * (m / 2.0).hypot(n / 1.5);
+    let expected = [0.0, mode(1.0, 0.0), mode(0.0, 1.0), mode(1.0, 1.0)];
+    for (found, expected) in found.iter().zip(expected) {
+        assert!((found - expected).abs() < 0.05, "{found} {expected}");
+    }
+
+    let results = oscillate(
+        "
+        [geometry]
+        rectangle = 0, 0, 2, 0.2
+        [mesh]
+        divisions = 40, 4
+        [material.air]
+        density = 1.2
+        sound_speed = 340
+        [sound]
+        [sound.x_min]
+        velocity = 0.01*i
+        [sound.x_max]
+        open
+        [study]
+        frequency = 500
+        [results]
+        start = at(0, 0.1): p
+        middle = at(1, 0.1): p
+        intensity = average: p^2
+        largest = max: p
+        ",
+    );
+    let pressure = 1.2 * 340.0 * 0.01;
+    let delay = 2.0 * PI * 500.0 / 340.0;
+    for (index, phase) in [0.5 * PI, 0.5 * PI - delay].into_iter().enumerate() {
+        let (name, [_, amplitude, found]) = &results[index];
+        assert!((amplitude / pressure - 1.0).abs() < 1e-3, "{name}");
+        assert!(
+            (found - phase).sin().abs() < 1e-2,
+            "{name}: {found} {phase}"
+        );
+        assert!((found - phase).cos() > 0.0);
+    }
+    assert!((results[2].1[0] / (0.5 * pressure * pressure) - 1.0).abs() < 1e-3);
+    assert!((results[3].1[0] / pressure - 1.0).abs() < 5e-3);
 }
 
 /// Checks that a mistake is reported in the right line.

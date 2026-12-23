@@ -1,9 +1,9 @@
 //! The physics that sections of a model file add to a problem.
 
-use weakform_fem::{Coordinates, Element, Field, Region, cell_size};
+use weakform_fem::{Coordinates, Element, Field, Region, cell_size, imaginary_unit};
 use weakform_mesh::{BoundaryId, DomainId};
 use weakform_physics::*;
-use weakform_symbolic::Expr;
+use weakform_symbolic::{Expr, Symbol};
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
@@ -35,12 +35,22 @@ struct Magnetic<'a> {
     gauge: Option<Field>,
 }
 
-/// What the physics must provide besides a stationary state.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct StudyKind {
-    pub is_transient: bool,
-    /// Whether natural frequencies are computed.
-    pub has_modes: bool,
+/// What is computed, which decides on the terms that the physics add.
+#[derive(Clone, Copy)]
+pub(crate) enum StudyKind {
+    Stationary,
+    Transient,
+    /// Natural frequencies.
+    Modes,
+    /// Oscillations with an angular frequency.
+    Harmonic(f64),
+}
+
+impl StudyKind {
+    /// Whether time derivatives matter.
+    fn has_rates(self) -> bool {
+        matches!(self, StudyKind::Transient | StudyKind::Harmonic(_))
+    }
 }
 
 /// Initial values: a formula for a component of a field.
@@ -51,10 +61,15 @@ pub(crate) fn add_physics(
     setup: &mut Setup<'_>,
     study: StudyKind,
 ) -> Result<Vec<Initial>, ModelError> {
-    let is_transient = study.is_transient;
-    if study.has_modes && setup.document.section("solid").is_none() {
-        let message = "natural frequencies need a section [solid]";
-        return Err(ModelError::general(message));
+    let has_rates = study.has_rates();
+    if let StudyKind::Harmonic(_) = study {
+        for section in ["flow", "gas"] {
+            if let Some(section) = setup.document.section(section) {
+                let message =
+                    "flow does not oscillate with a single frequency; use a study in time";
+                return Err(ModelError::new(section.line, message));
+            }
+        }
     }
     if setup.document.section("gas").is_some() {
         return add_gas(setup);
@@ -73,14 +88,23 @@ pub(crate) fn add_physics(
     let electric = create_electric(setup)?;
     let magnetic = create_magnetic(setup)?;
     let flow = create_flow(setup)?;
+    let sound = create(setup, "sound", "sound_pressure", |_| 1)?;
+    if let Some(sound) = &sound {
+        setup.define_unknown("p", sound.field, 0)?;
+    }
+    if matches!(study, StudyKind::Modes) && solid.is_some() == sound.is_some() {
+        let message = "natural frequencies need either [solid] or [sound]";
+        return Err(ModelError::general(message));
+    }
     if heat.is_none()
         && solid.is_none()
         && electric.is_none()
         && magnetic.is_none()
         && flow.is_none()
+        && sound.is_none()
     {
         let message = "the model needs at least one of the sections \
-                       [heat], [solid], [electric], [magnetic], [flow] and [gas]";
+                       [heat], [solid], [sound], [electric], [magnetic], [flow] and [gas]";
         return Err(ModelError::general(message));
     }
 
@@ -91,10 +115,10 @@ pub(crate) fn add_physics(
     let mut initial = Vec::new();
     // Physics whose results others depend on come first.
     if let Some(electric) = &electric {
-        add_electric(setup, electric, &mut initial)?;
+        add_electric(setup, electric, study, &mut initial)?;
     }
     if let Some(magnetic) = &magnetic {
-        add_magnetic(setup, magnetic, is_transient, &mut initial)?;
+        add_magnetic(setup, magnetic, has_rates, &mut initial)?;
     }
     if let Some(heat) = &heat {
         add_heat(
@@ -102,15 +126,20 @@ pub(crate) fn add_physics(
             heat,
             electric.as_ref(),
             flow.as_ref(),
-            is_transient,
+            has_rates,
             &mut initial,
         )?;
     }
-    if let Some(solid) = &solid {
-        add_solid(setup, solid, heat.as_ref(), study, &mut initial)?;
+    let motion = match &solid {
+        Some(solid) => add_solid(setup, solid, heat.as_ref(), study, &mut initial)?,
+        None => None,
+    };
+    if let Some(sound) = &sound {
+        let solid = solid.as_ref().zip(motion);
+        add_sound_waves(setup, sound, solid, study, &mut initial)?;
     }
     if let Some(flow) = &flow {
-        add_flow(setup, flow, solid.as_ref(), is_transient, &mut initial)?;
+        add_flow(setup, flow, solid.as_ref(), has_rates, &mut initial)?;
     }
     Ok(initial)
 }
@@ -133,7 +162,7 @@ fn check_flow(
         let message = format!("[flow] and [solid] are both active in \"{domain}\"");
         return Err(ModelError::new(section.line, message));
     }
-    if study.has_modes {
+    if matches!(study, StudyKind::Modes) {
         let message = "natural frequencies are not available together with [flow]";
         return Err(ModelError::new(section.line, message));
     }
@@ -150,8 +179,35 @@ fn check_flow(
     Ok(())
 }
 
+/// Boundaries between some domains and all others in a second list.
+fn domain_contacts(
+    setup: &Setup<'_>,
+    first: &[DomainId],
+    second: &[DomainId],
+) -> Vec<(BoundaryId, DomainId)> {
+    let mesh = setup.problem.mesh();
+    let mut contacts = Vec::new();
+    for facet in mesh.boundary_facets() {
+        let sides: Vec<DomainId> = mesh
+            .facet_sides(facet)
+            .map(|(cell, _)| mesh.cell_domain(cell))
+            .collect();
+        let [a, b] = sides[..] else {
+            continue;
+        };
+        for (inner, outer) in [(a, b), (b, a)] {
+            let is_contact =
+                first.contains(&inner) && second.contains(&outer) && !first.contains(&outer);
+            if is_contact && !contacts.contains(&(facet.boundary, inner)) {
+                contacts.push((facet.boundary, inner));
+            }
+        }
+    }
+    contacts
+}
+
 /// Boundaries at which a fluid touches a solid, with the domain of the fluid.
-fn flow_contacts(
+fn find_contacts(
     setup: &Setup<'_>,
     flow: &Active<'_>,
     solid: &Active<'_>,
@@ -429,7 +485,7 @@ fn add_heat(
     heat: &Active<'_>,
     electric: Option<&Electric<'_>>,
     flow: Option<&Flow<'_>>,
-    is_transient: bool,
+    has_rates: bool,
     initial: &mut Vec<Initial>,
 ) -> Result<(), ModelError> {
     let temperature = heat.field;
@@ -443,10 +499,10 @@ fn add_heat(
             .collect();
         fluxes.push((domain, flux));
         let flow = flow.filter(|flow| flow.velocity.domains.contains(&domain));
-        if is_transient || flow.is_some() {
+        if has_rates || flow.is_some() {
             let capacity =
                 setup.property(domain, "density")? * setup.property(domain, "heat_capacity")?;
-            if is_transient {
+            if has_rates {
                 add_heat_storage(&mut setup.problem, region, temperature, &capacity);
             }
             if let Some(flow) = flow {
@@ -537,7 +593,7 @@ fn add_solid(
     heat: Option<&Active<'_>>,
     study: StudyKind,
     initial: &mut Vec<Initial>,
-) -> Result<(), ModelError> {
+) -> Result<Option<Motion>, ModelError> {
     let displacement = solid.field;
     let dimension = setup.problem.dimension();
     let out_of_plane = match solid.section.get("out_of_plane") {
@@ -564,19 +620,14 @@ fn add_solid(
         }
     };
     constrain_axis(setup, solid);
-    let velocity = match solid.section.get("inertia") {
+    let motion = match solid.section.get("inertia") {
+        None if matches!(study, StudyKind::Modes) => Some(Motion::Modes),
         None => None,
-        Some(entry) if !study.is_transient => {
-            return Err(entry.error("needs a study with an \"end\""));
-        }
         Some(entry) => {
             entry.switch()?;
-            let element = setup.problem.element(displacement);
-            let field = setup.problem.add_field("velocity", dimension, element);
-            if solid.domains.len() < setup.all_domains().len() {
-                setup.problem.restrict(field, &solid.domains);
-            }
-            Some(field)
+            let motion = create_motion(setup, solid, "velocity", study);
+            let message = "needs a study with an \"end\", \"modes\" or a \"frequency\"";
+            Some(motion.ok_or_else(|| entry.error(message))?)
         }
     };
     let mut stresses: Vec<(DomainId, Vec<Expr>)> = Vec::new();
@@ -608,13 +659,9 @@ fn add_solid(
         if let Some(deformation) = &deformation {
             stress = deformation.true_stress(&stress);
         }
-        if study.has_modes {
+        if let Some(motion) = motion {
             let density = setup.property(domain, "density")?;
-            add_mass(&mut setup.problem, region, displacement, &density);
-        }
-        if let Some(velocity) = velocity {
-            let density = setup.property(domain, "density")?;
-            add_inertia(&mut setup.problem, region, displacement, velocity, &density);
+            motion.add_inertia(&mut setup.problem, region, displacement, &density);
         }
         stresses.push((domain, stress.iter().flatten().cloned().collect()));
         equivalent.push((domain, von_mises(&stress)));
@@ -664,7 +711,154 @@ fn add_solid(
             return Err(no_condition(section, known));
         }
     }
+    Ok(motion)
+}
+
+/// How a quantity with inertia changes in the study, if it does.
+fn create_motion(
+    setup: &mut Setup<'_>,
+    active: &Active<'_>,
+    rate_name: &str,
+    study: StudyKind,
+) -> Option<Motion> {
+    match study {
+        StudyKind::Stationary => None,
+        StudyKind::Modes => Some(Motion::Modes),
+        StudyKind::Harmonic(frequency) => Some(Motion::Harmonic(frequency)),
+        StudyKind::Transient => {
+            let element = setup.problem.element(active.field);
+            let count = active.field.components();
+            let rate = setup.problem.add_field(rate_name, count, element);
+            if active.domains.len() < setup.all_domains().len() {
+                setup.problem.restrict(rate, &active.domains);
+            }
+            Some(Motion::Transient(rate))
+        }
+    }
+}
+
+/// Adds sound, which acts on solids that have inertia.
+fn add_sound_waves(
+    setup: &mut Setup<'_>,
+    sound: &Active<'_>,
+    solid: Option<(&Active<'_>, Motion)>,
+    study: StudyKind,
+    initial: &mut Vec<Initial>,
+) -> Result<(), ModelError> {
+    let pressure = sound.field;
+    let Some(motion) = create_motion(setup, sound, "sound_pressure_rate", study) else {
+        let message = "[sound] needs a study with an \"end\", \"modes\" or a \"frequency\"";
+        return Err(ModelError::new(sound.section.line, message));
+    };
+    for &domain in &sound.domains {
+        let density = setup.property(domain, "density")?;
+        let speed = setup.property(domain, "sound_speed")?;
+        let region = Region::Domain(domain);
+        add_sound(
+            &mut setup.problem,
+            region,
+            pressure,
+            motion,
+            &density,
+            &speed,
+        );
+    }
+    read_initial(setup, sound, initial)?;
+    let mut contacts = Vec::new();
+    if let Some((solid, motion_of_solid)) = solid {
+        if let Some(domain) = sound.domains.iter().find(|id| solid.domains.contains(id)) {
+            let name = &setup.problem.mesh().domain_names()[domain.0];
+            let message = format!("[sound] and [solid] are both active in \"{name}\"");
+            return Err(ModelError::new(sound.section.line, message));
+        }
+        contacts = find_contacts(setup, sound, solid)?;
+        for &(boundary, domain) in &contacts {
+            let side = Region::Side(boundary, domain);
+            let displacement = solid.field;
+            add_sound_contact(
+                &mut setup.problem,
+                side,
+                pressure,
+                displacement,
+                motion_of_solid,
+            );
+        }
+    }
+    for (section, target) in conditions(setup, "sound")? {
+        let mut any = false;
+        if let Target::Boundaries(ids) = &target
+            && contacts.iter().any(|(contact, _)| ids.contains(contact))
+        {
+            let message = "the sound acts on a solid here without a condition";
+            return Err(ModelError::new(section.line, message));
+        }
+        if let Some(entry) = section.get("pressure") {
+            any = true;
+            let value = Some(entry.formula(&setup.given)?);
+            prescribe(setup, sound, section, boundaries(entry, &target)?, &[value])?;
+        }
+        if let Some(entry) = section.get("velocity") {
+            any = true;
+            boundaries(entry, &target)?;
+            let (regions, _) = setup.load_regions(section, &target, &sound.domains)?;
+            let mut names = setup.given.clone();
+            setup.define_normal(&mut names);
+            let velocity = entry.formula(&names)?;
+            let acceleration = match study {
+                StudyKind::Harmonic(frequency) => frequency * imaginary_unit() * velocity,
+                _ => velocity.derivative(Symbol::Time),
+            };
+            for region in regions {
+                add_sound_source(&mut setup.problem, region, pressure, &acceleration);
+            }
+        }
+        let open = section.get("open");
+        if let Some(entry) = open.or(section.get("impedance")) {
+            any = true;
+            boundaries(entry, &target)?;
+            let Target::Boundaries(ids) = &target else {
+                continue;
+            };
+            if matches!(study, StudyKind::Modes) {
+                return Err(entry.error("is not available for natural frequencies"));
+            }
+            for &id in ids {
+                for &domain in &sound.domains {
+                    // Every domain has its own impedance.
+                    if !touches(setup, id, domain) {
+                        continue;
+                    }
+                    let impedance = if open.is_some() {
+                        entry.switch()?;
+                        let density = setup.property(domain, "density")?;
+                        density * setup.property(domain, "sound_speed")?
+                    } else {
+                        entry.formula(&setup.given)?
+                    };
+                    let side = Region::Side(id, domain);
+                    add_sound_absorption(&mut setup.problem, side, pressure, &impedance);
+                }
+            }
+        }
+        if !any {
+            let known = "pressure, velocity, open and impedance";
+            return Err(no_condition(section, known));
+        }
+    }
     Ok(())
+}
+
+/// Whether a boundary has facets at a domain.
+fn touches(setup: &Setup<'_>, boundary: BoundaryId, domain: DomainId) -> bool {
+    let mesh = setup.problem.mesh();
+    let mut facets = mesh
+        .boundary_facets()
+        .iter()
+        .filter(|f| f.boundary == boundary);
+    facets.any(|facet| {
+        mesh.facet_sides(facet)
+            .any(|(cell, _)| mesh.cell_domain(cell) == domain)
+    })
 }
 
 fn create_electric<'a>(setup: &mut Setup<'a>) -> Result<Option<Electric<'a>>, ModelError> {
@@ -691,6 +885,7 @@ fn create_electric<'a>(setup: &mut Setup<'a>) -> Result<Option<Electric<'a>>, Mo
 fn add_electric(
     setup: &mut Setup<'_>,
     electric: &Electric<'_>,
+    study: StudyKind,
     initial: &mut Vec<Initial>,
 ) -> Result<(), ModelError> {
     let active = &electric.potential;
@@ -701,7 +896,18 @@ fn add_electric(
         let region = Region::Domain(domain);
         let factor = if electric.is_conducting {
             let conductivity = setup.property(domain, "electrical_conductivity")?;
-            add_electric_currents(&mut setup.problem, region, active.field, &conductivity);
+            // Changing fields also cause a displacement current.
+            let total = match (
+                study,
+                setup.optional_property(domain, "relative_permittivity")?,
+            ) {
+                (StudyKind::Harmonic(frequency), Some(relative)) => {
+                    let permittivity = VACUUM_PERMITTIVITY * relative;
+                    &conductivity + frequency * imaginary_unit() * permittivity
+                }
+                _ => conductivity.clone(),
+            };
+            add_electric_currents(&mut setup.problem, region, active.field, &total);
             let power = joule_heating(&setup.problem, active.field, &conductivity);
             powers.push((domain, power));
             conductivity
@@ -802,14 +1008,23 @@ fn create_magnetic<'a>(setup: &mut Setup<'a>) -> Result<Option<Magnetic<'a>>, Mo
 fn add_magnetic(
     setup: &mut Setup<'_>,
     magnetic: &Magnetic<'_>,
-    is_transient: bool,
+    has_rates: bool,
     initial: &mut Vec<Initial>,
 ) -> Result<(), ModelError> {
     let active = &magnetic.potential;
     let dimension = setup.problem.dimension();
-    if is_transient && dimension == 3 {
-        let message = "changing magnetic fields are only available in two dimensions so far";
-        return Err(ModelError::new(active.section.line, message));
+    // Where currents are induced, they make the potential unique, and the gauge
+    // would contradict them.
+    let mut insulators = Vec::new();
+    for &domain in &active.domains {
+        let conductivity = setup.optional_property(domain, "electrical_conductivity")?;
+        if !has_rates || conductivity.is_none() {
+            insulators.push(domain);
+        }
+    }
+    let gauge = magnetic.gauge;
+    if let Some(gauge) = gauge {
+        setup.problem.restrict(gauge, &insulators);
     }
     let flux_density = flux_density(&setup.problem, active.field);
     let mut strengths = Vec::new();
@@ -829,10 +1044,10 @@ fn add_magnetic(
         }
         add_magnetic_field(&mut setup.problem, region, active.field, &strength);
         strengths.push((domain, strength));
-        if let Some(gauge) = magnetic.gauge {
+        if let Some(gauge) = gauge.filter(|_| insulators.contains(&domain)) {
             add_gauge_terms(&mut setup.problem, region, active.field, gauge);
         }
-        if is_transient
+        if has_rates
             && let Some(conductivity) =
                 setup.optional_property(domain, "electrical_conductivity")?
         {
@@ -855,7 +1070,7 @@ fn add_magnetic(
             (any, has_insulation) = (true, true);
             for &boundary in boundaries(entry, &target)? {
                 setup.sides(section, boundary, &active.domains)?;
-                match magnetic.gauge {
+                match gauge {
                     None => setup.problem.constrain(active.field, 0, boundary, 0.0),
                     Some(gauge) => {
                         let zero = [0.0; 3].map(Expr::constant);
@@ -880,7 +1095,13 @@ fn add_magnetic(
             return Err(no_condition(section, "insulated and current_density"));
         }
     }
-    if let Some(gauge) = magnetic.gauge
+    if let Some(gauge) = gauge {
+        for (id, _) in domain_contacts(setup, &insulators, &active.domains) {
+            has_insulation = true;
+            setup.problem.constrain(gauge, 0, id, 0.0);
+        }
+    }
+    if let Some(gauge) = gauge
         && !has_insulation
     {
         setup.problem.constrain_point(gauge, 0, [0.0; 3], 0.0);
@@ -931,7 +1152,7 @@ fn add_flow(
     setup: &mut Setup<'_>,
     flow: &Flow<'_>,
     solid: Option<&Active<'_>>,
-    is_transient: bool,
+    has_rates: bool,
     initial: &mut Vec<Initial>,
 ) -> Result<(), ModelError> {
     let active = &flow.velocity;
@@ -958,13 +1179,13 @@ fn add_flow(
             &viscosity,
         );
         stabilize(setup, active, domain, active.field, &density, &viscosity)?;
-        if is_transient {
+        if has_rates {
             add_momentum_storage(&mut setup.problem, region, active.field, &density);
         }
     }
     read_initial(setup, active, initial)?;
     let contacts = match solid {
-        Some(solid) => flow_contacts(setup, active, solid)?,
+        Some(solid) => find_contacts(setup, active, solid)?,
         None => Vec::new(),
     };
     if let Some(solid) = solid {

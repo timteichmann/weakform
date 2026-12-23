@@ -1,0 +1,50 @@
+# Sound passes through a wide chamber in a pipe, which reflects much of it. The
+# chamber blocks best when its length is a quarter of the wavelength.
+
+[parameters]
+f = 425
+c = 340
+
+[geometry]
+axisymmetric
+
+[sketch]
+a = point 0, 0
+b = point 0.02, 0
+d = point 0.02, 0.1
+e = point 0.06, 0.1
+g = point 0.06, 0.3
+h = point 0.02, 0.3
+k = point 0.02, 0.4
+l = point 0, 0.4
+inlet = line a, b
+walls = line b, d, e, g, h, k
+outlet = line k, l
+axis = line l, a
+air = domain inlet, walls, outlet, axis
+
+[mesh]
+size = 0.008
+
+[material.air]
+density = 1.2
+sound_speed = c
+
+[sound]
+
+[sound.inlet]
+# A wave with an amplitude of 1 Pa enters, and reflections leave.
+velocity = 2/(1.2*c)
+open
+
+[sound.outlet]
+open
+
+[study]
+frequency = f
+
+[sweep]
+f = 100, 200, 300, 425, 600, 850
+
+[results]
+transmitted = average(outlet): p

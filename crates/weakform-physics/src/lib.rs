@@ -12,8 +12,10 @@ mod flow;
 mod heat;
 mod large_strain;
 mod magnetic;
+mod motion;
 mod moving;
 mod operators;
+mod sound;
 
 pub use compressible::{
     Gas, add_compressible_boundary, add_compressible_flow, add_compressible_storage,
@@ -40,5 +42,7 @@ pub use magnetic::{
     Harmonic, VACUUM_PERMEABILITY, add_current, add_eddy_currents, add_gauge,
     add_harmonic_magnetic_field, add_magnetic_field, curl, flux_density,
 };
+pub use motion::Motion;
 pub use moving::{MovingMesh, add_flow_contact};
 pub use operators::{Tensor, add_flux, add_tensor_flux, divergence, gradient, trace};
+pub use sound::{add_sound, add_sound_absorption, add_sound_contact, add_sound_source};

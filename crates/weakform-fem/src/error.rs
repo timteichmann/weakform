@@ -17,6 +17,10 @@ pub enum Error {
     },
     /// The time step became too small to continue.
     StepTooSmall { time: f64 },
+    /// The equations depend on the solution where only linear ones are possible.
+    NotLinear,
+    /// The equations are not polynomials of the imaginary unit.
+    ImaginaryUnit,
     /// Eigenvalues cannot be computed for the given reason.
     Eigenvalues(String),
 }
@@ -33,6 +37,14 @@ impl std::fmt::Display for Error {
                 )
             }
             Error::Eigenvalues(message) => write!(f, "eigenvalues cannot be found: {message}"),
+            Error::NotLinear => write!(
+                f,
+                "oscillations need linear equations, but these depend on the solution"
+            ),
+            Error::ImaginaryUnit => write!(
+                f,
+                "the imaginary unit may only be multiplied, up to its third power"
+            ),
             Error::Singular => write!(f, "the linear system has no solution; {HINT}"),
             Error::NotConverged {
                 iterations,

@@ -10,11 +10,12 @@ mod physics;
 mod results;
 mod setup;
 
+use std::f64::consts::FRAC_PI_2;
 use std::path::Path;
 
 use weakform_fem::{
-    DomainId, EigenOptions, Field, LinearSolver, Output, Problem, Region, SolveOptions, State,
-    TransientOptions, write_vtu,
+    DomainId, EigenOptions, Field, LinearSolver, Oscillation, Output, Problem, Region,
+    SolveOptions, State, TransientOptions, write_vtu,
 };
 
 use weakform_symbolic::Expr;
@@ -23,6 +24,7 @@ pub use document::ModelError;
 use document::{Document, Section};
 use formula::Names;
 use physics::{Initial, StudyKind, add_physics};
+pub use results::OscillatingResult;
 use results::{Quantity, read_results};
 use setup::{Setup, check_name};
 
@@ -47,6 +49,8 @@ enum Kind {
     /// Natural frequencies around the stationary state, by the squares of
     /// angular frequencies, for the given displacement.
     Modes(EigenOptions),
+    /// Oscillations with an angular frequency.
+    Harmonic(f64),
 }
 
 /// Transport through a cell compared to diffusion above which a solution with
@@ -58,7 +62,20 @@ pub struct Solution {
     /// The natural frequency in Hz if the solution is a mode of vibration. It is
     /// negative if the stationary state is unstable.
     pub frequency: Option<f64>,
+    /// For oscillations, the state at a phase of zero.
     pub state: State,
+    /// Oscillations with a given frequency.
+    pub oscillation: Option<Oscillation>,
+}
+
+impl Solution {
+    fn new(state: State) -> Self {
+        Solution {
+            frequency: None,
+            state,
+            oscillation: None,
+        }
+    }
 }
 
 /// What happened during the solution.
@@ -89,16 +106,18 @@ impl Simulation {
         }
         let study = document.section("study");
         let (solver, mut kind) = read_study(study, &setup.given)?;
-        let study = StudyKind {
-            is_transient: matches!(kind, Kind::Transient(_)),
-            has_modes: matches!(kind, Kind::Modes(_)),
+        let study = match kind {
+            Kind::Stationary => StudyKind::Stationary,
+            Kind::Transient(_) => StudyKind::Transient,
+            Kind::Modes(_) => StudyKind::Modes,
+            Kind::Harmonic(frequency) => StudyKind::Harmonic(frequency),
         };
         let initial = add_physics(&mut setup, study)?;
         if let Kind::Modes(options) = &mut kind {
             // Everything else, such as temperatures, stays as it is.
             let unknowns = setup.unknowns.iter();
-            let displacement = unknowns.filter(|(name, ..)| matches!(&name[..], "ux" | "ur"));
-            let fields: Vec<Field> = displacement.map(|&(_, field, _)| field).collect();
+            let vibrating = unknowns.filter(|(name, ..)| matches!(&name[..], "ux" | "ur" | "p"));
+            let fields: Vec<Field> = vibrating.map(|&(_, field, _)| field).collect();
             options.fields = fields;
         }
         if let Some(section) = document.section("fields") {
@@ -169,6 +188,20 @@ impl Simulation {
         &self.problem
     }
 
+    /// Evaluates the results of an oscillating solution.
+    pub fn oscillating_results(
+        &self,
+        oscillation: &Oscillation,
+    ) -> Result<Vec<(String, OscillatingResult)>, ModelError> {
+        let results = self.results.iter();
+        results
+            .map(|result| {
+                let value = result.evaluate_oscillation(&self.problem, oscillation)?;
+                Ok((result.name.clone(), value))
+            })
+            .collect()
+    }
+
     /// Reasons why a solution may be inaccurate.
     pub fn warnings(&self, state: &State) -> Result<Vec<String>, ModelError> {
         let mut warnings = Vec::new();
@@ -221,6 +254,22 @@ impl Simulation {
                 .interpolate(&mut state, *field, *component, value)
                 .map_err(|e| failed(&e))?;
         }
+        if let Kind::Harmonic(frequency) = self.kind {
+            let oscillation = self.problem.solve_harmonic(frequency);
+            let oscillation = oscillation.map_err(|e| failed(&e))?;
+            if let Some(path) = &self.output_file {
+                let stem = path.strip_suffix(".vtu").unwrap_or(path);
+                for (part, phase) in [("real", 0.0), ("imaginary", -FRAC_PI_2)] {
+                    let state = oscillation.at_phase(phase);
+                    self.write_fields(&format!("{stem}_{part}.vtu"), &state)?;
+                }
+            }
+            let solution = Solution {
+                oscillation: Some(oscillation.clone()),
+                ..Solution::new(oscillation.at_phase(0.0))
+            };
+            return Ok((vec![solution], Report::default()));
+        }
         let Kind::Transient(options) = &self.kind else {
             if let Some(start) = start.filter(|start| self.problem.fits(start)) {
                 state = start.clone();
@@ -239,8 +288,7 @@ impl Simulation {
             if let Some(path) = &self.output_file {
                 self.write_fields(path, &state)?;
             }
-            let frequency = None;
-            return Ok((vec![Solution { frequency, state }], report));
+            return Ok((vec![Solution::new(state)], report));
         };
 
         let mut recorder = Recorder::new(self);
@@ -263,8 +311,7 @@ impl Simulation {
             steps: report.steps,
             newton_iterations: report.newton_iterations,
         };
-        let frequency = None;
-        Ok((vec![Solution { frequency, state }], report))
+        Ok((vec![Solution::new(state)], report))
     }
 
     fn find_modes(
@@ -287,7 +334,7 @@ impl Simulation {
             .into_iter()
             .map(|mode| Solution {
                 frequency: Some(frequency(mode.eigenvalue)),
-                state: mode.state,
+                ..Solution::new(mode.state)
             })
             .collect())
     }
@@ -426,6 +473,10 @@ fn read_study(
             "iterative" => LinearSolver::Iterative,
             _ => return Err(entry.error("must be \"automatic\", \"direct\" or \"iterative\"")),
         };
+    }
+    if let Some(entry) = section.get("frequency") {
+        let frequency = entry.positive(names)? * std::f64::consts::TAU;
+        return Ok((solver, Kind::Harmonic(frequency)));
     }
     if let Some(entry) = section.get("modes") {
         let mut options = EigenOptions::smallest(entry.count(names)?);

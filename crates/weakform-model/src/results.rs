@@ -1,6 +1,8 @@
 //! Numbers that are computed from a solution.
 
-use weakform_fem::{Field, Problem, Region, State};
+use std::f64::consts::TAU;
+
+use weakform_fem::{Field, Oscillation, Problem, Region, State};
 use weakform_mesh::{BoundaryId, Point};
 use weakform_symbolic::Expr;
 
@@ -140,7 +142,58 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
     }
 }
 
+/// The value of a result that oscillates.
+#[derive(Clone, Copy, Debug)]
+pub enum OscillatingResult {
+    /// The largest or smallest value at any time.
+    Extreme(f64),
+    /// `mean + amplitude cos(ω t + phase)`. Quantities such as a power, which
+    /// oscillate twice as fast, have a mean but no amplitude.
+    Wave {
+        mean: f64,
+        amplitude: f64,
+        /// In radians.
+        phase: f64,
+    },
+}
+
 impl Quantity {
+    pub fn evaluate_oscillation(
+        &self,
+        problem: &Problem,
+        oscillation: &Oscillation,
+    ) -> Result<OscillatingResult, ModelError> {
+        let values = |count: u32| -> Result<Vec<(f64, f64)>, ModelError> {
+            (0..count)
+                .map(|step| {
+                    let phase = TAU * f64::from(step) / f64::from(count);
+                    let value = self.evaluate(problem, &oscillation.at_phase(phase))?;
+                    Ok((phase, value))
+                })
+                .collect()
+        };
+        let pick: fn(f64, f64) -> f64 = match self.operation {
+            Operation::Largest(..) => f64::max,
+            Operation::Smallest(..) => f64::min,
+            _ => {
+                // Enough for polynomials up to degree 6 of oscillating quantities.
+                let values = values(8)?;
+                let average = |weight: &dyn Fn(f64) -> f64| {
+                    let products = values.iter().map(|&(phase, value)| weight(phase) * value);
+                    products.sum::<f64>() / values.len() as f64
+                };
+                let (cos, sin) = (2.0 * average(&f64::cos), 2.0 * average(&f64::sin));
+                return Ok(OscillatingResult::Wave {
+                    mean: average(&|_| 1.0),
+                    amplitude: cos.hypot(sin),
+                    phase: (-sin).atan2(cos),
+                });
+            }
+        };
+        let values = values(36)?.into_iter().map(|(_, value)| value);
+        Ok(OscillatingResult::Extreme(values.fold(f64::NAN, pick)))
+    }
+
     pub fn evaluate(&self, problem: &Problem, state: &State) -> Result<f64, ModelError> {
         let failed = |message: String| ModelError::general(format!("{}: {message}", self.name));
         self.compute(problem, state)

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use weakform_fem::{Field, Problem, Region, time};
+use weakform_fem::{Field, Problem, Region, imaginary_unit, time};
 use weakform_mesh::{BoundaryId, DomainId};
 use weakform_symbolic::{Expr, Symbol, sum};
 
@@ -12,7 +12,7 @@ use crate::formula::{Names, split_list};
 use crate::geometry::build_mesh;
 
 /// Properties that materials may have.
-const PROPERTIES: [&str; 11] = [
+const PROPERTIES: [&str; 12] = [
     "conductivity",
     "density",
     "heat_capacity",
@@ -23,6 +23,7 @@ const PROPERTIES: [&str; 11] = [
     "electrical_conductivity",
     "relative_permeability",
     "viscosity",
+    "sound_speed",
     "magnetization",
 ];
 
@@ -77,7 +78,13 @@ impl<'a> Setup<'a> {
             None => None,
         };
         let mut given = Names::new();
-        given.insert("t".to_owned(), time());
+        let study = document.section("study");
+        if study.is_some_and(|study| study.get("frequency").is_some()) {
+            // All quantities are complex amplitudes.
+            given.insert("i".to_owned(), imaginary_unit());
+        } else {
+            given.insert("t".to_owned(), time());
+        }
         for (axis, name) in axis_names(axisymmetric.is_some()).iter().enumerate() {
             given.insert((*name).to_owned(), Expr::coordinate(axis));
         }
