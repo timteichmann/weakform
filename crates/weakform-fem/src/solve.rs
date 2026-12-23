@@ -472,7 +472,10 @@ impl Problem {
         scale: &[f64],
     ) -> Box<dyn Preconditioner + 'a> {
         // Often sufficient, and it needs the least memory.
-        let is_simple = self.fields.iter().all(|f| f.element.is_nodal())
+        let is_simple = self
+            .fields
+            .iter()
+            .all(|f| f.element.is_nodal() || f.element == Element::Uniform)
             && self.terms.iter().all(|t| !t.region.is_inner())
             && (0..matrix.size()).all(|row| matrix.get(row, row) != 0.0);
         let incomplete =

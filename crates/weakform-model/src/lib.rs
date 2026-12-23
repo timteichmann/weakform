@@ -9,6 +9,7 @@ mod equation;
 mod formula;
 mod gas;
 mod geometry;
+mod global;
 mod materials;
 mod moving_mesh;
 mod optimization;

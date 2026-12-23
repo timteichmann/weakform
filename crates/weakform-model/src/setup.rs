@@ -75,6 +75,8 @@ pub(crate) struct Setup<'a> {
     pub given: Names,
     /// All names that are defined so far, including fields.
     pub names: Names,
+    /// Global unknowns, which are also part of `names`.
+    pub global_names: Names,
     /// Names that are only defined on boundaries.
     boundary_names: Names,
     /// Scalar unknowns by their name in formulas.
@@ -216,6 +218,7 @@ impl<'a> Setup<'a> {
             names: given.clone(),
             given,
             boundary_names: Names::new(),
+            global_names: Names::new(),
             unknowns: Vec::new(),
             main_fields: Vec::new(),
             outputs: Vec::new(),

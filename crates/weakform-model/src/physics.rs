@@ -15,6 +15,7 @@ use crate::contact::{Interface, Stiff, add_barrier, read_contact};
 use crate::document::{Entry, Section};
 use crate::equation::{add_equations, create_equations};
 use crate::gas::{GasFlow, add_gas, create_gas};
+use crate::global::{add_globals, create_globals};
 use crate::moving_mesh::{add_moving_mesh, check_moving_mesh, convert_names, create_moving_mesh};
 use crate::periodic::{add_periodic_boundaries, total_area};
 use crate::phases::{add_phases, create_phases};
@@ -220,6 +221,7 @@ pub(crate) fn add_physics(
     let porous = create_porous(setup, solid.is_some())?;
     let species = create_species(setup)?;
     let equations = create_equations(setup)?;
+    let globals = create_globals(setup)?;
     if matches!(study, StudyKind::Modes) {
         let vibrating = [&solid, &sound]
             .into_iter()
@@ -235,7 +237,7 @@ pub(crate) fn add_physics(
     if setup.unknowns.is_empty() && !has_others {
         let message = "the model needs at least one of the sections [heat], [solid], \
                        [sound], [electric], [magnetic], [waves], [flow], [porous], \
-                       [phases], [species], [gas] and [equation.NAME]";
+                       [phases], [species], [gas], [equation.NAME] and [global.NAME]";
         return Err(ModelError::general(message));
     }
 
@@ -413,6 +415,7 @@ pub(crate) fn add_physics(
         load_solid(setup, solid, body, study)?;
     }
     add_surface_radiation(setup, heat.as_ref(), study)?;
+    add_globals(setup, &globals, has_rates, &mut initial)?;
     // Now all fields have their nodes.
     for (field, boundaries) in std::mem::take(&mut setup.conductors) {
         setup.problem.unite(field, &boundaries);
@@ -588,7 +591,7 @@ pub(crate) fn create_field<'a>(
         && let Some(real) = setup.main_fields.last_mut()
     {
         real.parts.push(field);
-    } else if name != "mesh_displacement" {
+    } else if name != "mesh_displacement" && element != Element::Uniform {
         setup.main_fields.push(MainField {
             physics: section.name(),
             parts: vec![field],
@@ -1790,6 +1793,8 @@ fn add_electrode(
         regions.extend(setup.sides(section.line, boundary, &active.domains)?);
     }
     let area = total_area(setup, &regions)?;
+    let mut names = setup.given.clone();
+    names.extend(setup.global_names.clone());
     let supply = match entry.key.as_str() {
         "floating" => {
             entry.switch()?;
@@ -1799,10 +1804,10 @@ fn add_electrode(
             if !electric.is_conducting {
                 return Err(entry.error("needs \"kind = currents\""));
             }
-            let values = entry.formulas(&setup.given, 2)?;
+            let values = entry.formulas(&names, 2)?;
             Some((&values[0] - active.field.value(0)) / &values[1])
         }
-        _ => Some(entry.formula(&setup.given)?),
+        _ => Some(entry.formula(&names)?),
     };
     setup.conductors.push((active.field, targets.to_vec()));
     if let Some(supply) = supply {

@@ -216,7 +216,7 @@ fn field_force(setup: &Setup<'_>, is_torque: bool, axis: &str) -> Result<Vec<Exp
 ///
 /// Only domains count in which its fields exist. Cells of other domains know
 /// fields only at the nodes they share.
-fn regions(
+pub(crate) fn regions(
     setup: &Setup<'_>,
     entry: &Entry,
     expr: &Expr,

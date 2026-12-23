@@ -3278,3 +3278,82 @@ fn magnetic_fields_enter_plates_in_one_dimension() {
         / ((2.0 * s).cosh() + (2.0 * s).cos());
     check(&results, "heat", losses, 1e-4);
 }
+
+/// A bar with a resistance of 0.2 in series with a coil and a capacitor.
+fn resonant_circuit(study: &str) -> String {
+    format!(
+        "
+        [geometry]
+        rectangle = 0, 0, 2, 1
+        [mesh]
+        divisions = 4, 2
+        [material.a]
+        electrical_conductivity = 10
+        [electric]
+        kind = currents
+        [electric.x_min]
+        current = current
+        [electric.x_max]
+        potential = 0
+        [global.current]
+        storage = 1e-3
+        source = 10 - capacitor
+        [global.current.x_min]
+        average = -V
+        [global.capacitor]
+        storage = 1e-3
+        source = current
+        [study]
+        {study}
+        [results]
+        current = average: current
+        capacitor = average: capacitor
+        "
+    )
+}
+
+#[test]
+fn circuits_oscillate() {
+    let results = solve(&resonant_circuit("end = 5e-3\ntolerance = 1e-5"));
+    let (damping, time) = (0.2 / 2e-3, 5e-3);
+    let frequency = (1e6f64 - damping * damping).sqrt();
+    let decay = (-damping * time).exp();
+    let (sin, cos) = (frequency * time).sin_cos();
+    check(&results, "current", 1e4 / frequency * decay * sin, 3e-3);
+    let voltage = 10.0 * (1.0 - decay * (cos + damping / frequency * sin));
+    check(&results, "capacitor", voltage, 3e-3);
+
+    let results = oscillate(&resonant_circuit("frequency = 200"));
+    let frequency = std::f64::consts::TAU * 200.0;
+    let reactance = frequency * 1e-3 - 1.0 / (frequency * 1e-3);
+    let expected = 10.0 / 0.2f64.hypot(reactance);
+    let amplitude = results[0].1[1];
+    assert!((amplitude / expected - 1.0).abs() < 1e-9, "{amplitude}");
+}
+
+#[test]
+fn controllers_reach_their_target() {
+    let results = solve(
+        "
+        [geometry]
+        box = 0, 0, 0, 1, 1, 1
+        [mesh]
+        divisions = 2, 2, 2
+        [material.a]
+        conductivity = 1
+        [heat]
+        [heat.x_min]
+        flux = power
+        [heat.x_max]
+        convection = 5, 300
+        [global.power]
+        [global.power.x_min]
+        average = 350 - T
+        [results]
+        power = average: power
+        reached = average(x_min): T
+        ",
+    );
+    check(&results, "power", 50.0 / 1.2, 1e-9);
+    check(&results, "reached", 350.0, 1e-9);
+}

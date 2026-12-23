@@ -1,0 +1,78 @@
+# A room with a heater below the window. A thermostat at the opposite wall sets the
+# power of the heater, and the air outside gets colder during the night.
+
+[parameters]
+wanted = 294
+
+[geometry]
+
+[sketch]
+a = point 0, 0
+b = point 4, 0
+c = point 4, 1
+d = point 4, 2
+e = point 4, 2.5
+f = point 0, 2.5
+g = point 0, 1.6
+h = point 0, 1.4
+floor = line a, b
+below = line b, c
+window = line c, d
+above = line d, e
+ceiling = line e, f
+wall_1 = line f, g
+sensor = line g, h
+wall_2 = line h, a
+heater = circle 3.7, 0.4, 0.15
+room = domain floor, below, window, above, ceiling, wall_1, sensor, wall_2; heater
+
+[mesh]
+size = 0.25
+
+[mesh.curves]
+sensor = 0.1
+heater = 0.08
+
+# Stirred air: it moves by itself, which spreads heat much better than conduction.
+[material.air]
+conductivity = 20
+density = 1.2
+heat_capacity = 1005
+
+[heat]
+initial = 290
+
+[heat.window]
+convection = 3, 283 - 8*sin(2*pi*t/86400)
+
+[heat.walls]
+boundaries = below, above, wall_1, wall_2, floor, ceiling
+convection = 0.3, 285
+
+[heat.heater]
+flux = power/(2*pi*0.15)
+
+# The power grows as long as it is too cold, and faster if it gets colder.
+[global.integral]
+
+[global.integral.sensor]
+average = wanted - T
+
+[global.power]
+storage = 5
+
+[global.power.sensor]
+average = 60*(wanted - T) + 0.1*integral - power
+
+[study]
+end = 21600
+
+[output]
+table = thermostat.csv
+
+[results]
+at_sensor = average(sensor): T
+power = average: power
+
+[plot.thermostat]
+color = T

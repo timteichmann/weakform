@@ -32,7 +32,8 @@ Early development. Implemented so far:
   - Two fluids with surface tension: drops, bubbles and contact angles
   - Flow through porous materials and settling ground
   - Diffusion, transport and reactions of substances, also of ions
-  - Equations written by the user
+  - Equations written by the user, for fields and for single numbers such as those of
+    controllers and electric circuits
   - Compressible flow with shocks and friction, also pushing at solids and heating them
 - Structures that repeat periodically
 - Optimization of parameters and fits to measured values

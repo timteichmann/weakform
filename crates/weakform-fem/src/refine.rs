@@ -174,7 +174,7 @@ impl Problem {
                 let corners = &refinement.corners[cell];
                 for local in 0..new.element.local_count(dimension) {
                     let node = match new.element {
-                        Element::Constant => [1.0 / (dimension as f64 + 1.0); 3],
+                        Element::Constant | Element::Uniform => [1.0 / (dimension as f64 + 1.0); 3],
                         _ => nodes[local],
                     };
                     let place = std::array::from_fn(|i| {

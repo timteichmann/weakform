@@ -10,6 +10,8 @@ pub enum Element {
     Quadratic,
     /// One value per cell.
     Constant,
+    /// A single value for the whole mesh.
+    Uniform,
     /// Linear in each cell without continuity between cells.
     DiscontinuousLinear,
     /// Vector field with continuous tangential components, as needed for
@@ -35,6 +37,8 @@ enum Carrier {
     Vertices,
     VerticesAndEdges,
     Cells,
+    /// The mesh as a whole.
+    Mesh,
     CellVertices,
     Edges,
     EdgesAndFaces,
@@ -46,6 +50,7 @@ impl Element {
             Element::Linear => Carrier::Vertices,
             Element::Quadratic => Carrier::VerticesAndEdges,
             Element::Constant => Carrier::Cells,
+            Element::Uniform => Carrier::Mesh,
             Element::DiscontinuousLinear => Carrier::CellVertices,
             Element::Edge => Carrier::Edges,
             Element::QuadraticEdge => Carrier::EdgesAndFaces,
@@ -64,7 +69,7 @@ impl Element {
 
     pub(crate) fn degree(self) -> usize {
         match self {
-            Element::Constant => 0,
+            Element::Constant | Element::Uniform => 0,
             Element::Quadratic | Element::QuadraticEdge => 2,
             _ => 1,
         }
@@ -76,7 +81,7 @@ impl Element {
         match self.carrier() {
             Carrier::Vertices | Carrier::CellVertices => vertices,
             Carrier::VerticesAndEdges => vertices + edges,
-            Carrier::Cells => 1,
+            Carrier::Cells | Carrier::Mesh => 1,
             Carrier::Edges => edges,
             Carrier::EdgesAndFaces => 2 * (edges + face_count(dimension)),
         }
@@ -88,6 +93,7 @@ impl Element {
             Carrier::Vertices => mesh.vertices().len(),
             Carrier::VerticesAndEdges => mesh.vertices().len() + mesh.edges().len(),
             Carrier::Cells => mesh.cell_count(),
+            Carrier::Mesh => 1,
             Carrier::CellVertices => mesh.cell_count() * (mesh.dimension() + 1),
             Carrier::Edges => mesh.edges().len(),
             Carrier::EdgesAndFaces => 2 * (mesh.edges().len() + mesh.triangle_count()),
@@ -103,6 +109,7 @@ impl Element {
             }
             Carrier::Vertices | Carrier::VerticesAndEdges => mesh.cell_vertices(cell)[local],
             Carrier::Cells => cell,
+            Carrier::Mesh => 0,
             Carrier::CellVertices => cell * vertices + local,
             Carrier::Edges => mesh.cell_edges(cell)[local],
             // First all edges, then all edges again, then pairs for the triangles.
@@ -148,7 +155,7 @@ impl Element {
                 }
                 nodes
             }
-            Carrier::Cells | Carrier::CellVertices => Vec::new(),
+            Carrier::Cells | Carrier::Mesh | Carrier::CellVertices => Vec::new(),
         }
     }
 
@@ -168,6 +175,8 @@ impl Element {
                 Some(edge) => mesh.edge_middle(edge),
             },
             Carrier::Cells => average(mesh.cell_vertices(node)),
+            // No place is better than any other.
+            Carrier::Mesh => mesh.vertices()[0],
             Carrier::CellVertices => {
                 mesh.vertices()[mesh.cell_vertices(node / corners)[node % corners]]
             }
@@ -240,7 +249,7 @@ impl Tables {
         match element {
             Element::Linear | Element::DiscontinuousLinear => extended(&self.linear[row]),
             Element::Quadratic => extended(&self.quadratic[row]),
-            Element::Constant => {
+            Element::Constant | Element::Uniform => {
                 let mut values = [0.0; MAX_FUNCTIONS];
                 values[0] = if row == 0 { 1.0 } else { 0.0 };
                 values

@@ -584,6 +584,34 @@ all physics. A section `[equation.NAME.BOUNDARY]` prescribes the `value` or the
 `inflow`, which is the flux towards the inside. In `[equation.NAME.DOMAIN]`,
 `flux`, `source` and `storage` replace the general ones.
 
+### Global unknowns
+
+`[global.NAME]` adds a single number that changes in time and follows
+
+    storage * d(NAME)/dt = source
+
+Without a study in time, the source vanishes. Sections below it add the `integral` or
+the `average` of a formula over a boundary or a domain to the source. This describes
+controllers, electric circuits, or bodies that need no mesh:
+
+```
+[global.power]                  # of a heater, for example in "flux = power/area"
+storage = 100
+
+[global.power.sensor]
+average = 293 - T
+```
+
+| Entry | Meaning |
+|---|---|
+| `source` | Formula, 0 by default |
+| `storage` | Formula, 1 by default |
+| `initial` | Value at the start |
+
+The name can be used in all formulas for sources, fluxes and materials, and in `current`
+and `circuit` of electrodes, but not for prescribed values such as `temperature`.
+`average: NAME` in `[results]` gives its value.
+
 ### Compressible flow
 
 `[gas]` needs `heat_capacity_ratio`, `gas_constant` and `initial`, which lists
