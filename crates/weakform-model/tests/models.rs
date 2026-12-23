@@ -3617,3 +3617,41 @@ fn beams_bend_and_buckle() {
     let without = 5.0 * 50.0 * 16.0 / 384.0 / bending;
     check(&results, "top", 2.0 * without, 1e-2);
 }
+
+#[test]
+fn tables_and_functions_describe_materials() {
+    let text = |table: &str, functions: &str| {
+        format!(
+            "[geometry]\ninterval = 0, 1\n[mesh]\ndivisions = 40\n[parameters]\nk0 = 5\n\
+             [table.k]\n{table}\n[functions]\n{functions}\n[material.m]\n\
+             conductivity = flow(T, 0.5)\n[heat]\n[heat.x_min]\ntemperature = 0\n\
+             [heat.x_max]\ntemperature = 200\n[results]\nq = reaction(x_max): T"
+        )
+    };
+    let points = "x = 0, 100, 200\ny = 2*k0, 20, 40\ninterpolation = linear";
+    let functions = "twice(a) = 2*a\nflow(T, s) = twice(k(T))*s";
+    check(&solve(&text(points, functions)), "q", 4500.0, 1e-4);
+    for (table, functions) in [
+        ("x = 0, 100\ny = 1", functions),
+        ("x = 100, 0\ny = 1, 2", functions),
+        ("file = missing.csv", functions),
+        (points, "flow(T, s) = k(T, s)"),
+        (points, "flow(T) = k(T)"),
+        (points, "flow = k(T)"),
+        (points, "flow(a, s) = T"),
+    ] {
+        let model = Simulation::new(&text(table, functions), Path::new(""), &[]);
+        assert!(model.is_err(), "{table} {functions}");
+    }
+
+    let directory = std::env::temp_dir().join(format!("weakform-table-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let content = "T;unused;k\n0;1;10\n100;1;20\n\n200;1;40\n";
+    std::fs::write(directory.join("k.csv"), content).unwrap();
+    let file = "file = k.csv\ncolumns = 1, 3\ninterpolation = linear";
+    let mut simulation = Simulation::new(&text(file, functions), &directory, &[]).unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
+    let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+    let results = simulation.results(&solutions[0].state).unwrap();
+    check(&results, "q", 4500.0, 1e-4);
+}

@@ -1,7 +1,7 @@
 use std::ops::{Add, Div, Mul, Neg, Sub};
 use std::sync::Arc;
 
-use crate::{Graph, Symbol};
+use crate::{Graph, Symbol, Table};
 
 /// An immutable scalar expression. Cloning is cheap.
 #[derive(Clone, Debug)]
@@ -12,6 +12,8 @@ pub(crate) enum Node {
     Constant(f64),
     Symbol(Symbol),
     Unary(Unary, Expr),
+    /// A derivative of the given order of a table.
+    Table(Arc<Table>, u8, Expr),
     Power(Expr, f64),
     Add(Expr, Expr),
     Mul(Expr, Expr),
@@ -80,6 +82,11 @@ impl Expr {
 
     pub fn ln(&self) -> Self {
         Expr::new(Node::Unary(Unary::Ln, self.clone()))
+    }
+
+    /// The value that a table has for this expression.
+    pub fn look_up(&self, table: &Arc<Table>) -> Self {
+        Expr::new(Node::Table(table.clone(), 0, self.clone()))
     }
 
     pub fn abs(&self) -> Self {

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::expr::{Node, Unary};
-use crate::{Expr, Symbol};
+use crate::{Expr, Symbol, Table};
 
 /// Refers to a node of a [`Graph`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -14,6 +14,8 @@ enum Operation {
     Constant(u64),
     Symbol(Symbol),
     Unary(Unary, NodeId),
+    /// The number of a table and the order of the derivative.
+    Table(usize, u8, NodeId),
     Power(NodeId, u64),
     Add(NodeId, NodeId),
     Mul(NodeId, NodeId),
@@ -26,6 +28,7 @@ enum Operation {
 pub struct Graph {
     operations: Vec<Operation>,
     ids: HashMap<Operation, NodeId>,
+    tables: Vec<Arc<Table>>,
 }
 
 impl Graph {
@@ -60,6 +63,18 @@ impl Graph {
             Node::Unary(function, x) => {
                 let x = self.insert_node(x, replacement, visited);
                 self.unary(*function, x)
+            }
+            Node::Table(table, order, x) => {
+                let x = self.insert_node(x, replacement, visited);
+                let known = self
+                    .tables
+                    .iter()
+                    .position(|known| Arc::ptr_eq(known, table));
+                let table = known.unwrap_or_else(|| {
+                    self.tables.push(table.clone());
+                    self.tables.len() - 1
+                });
+                self.look_up(table, *order, x)
             }
             Node::Power(x, exponent) => {
                 let x = self.insert_node(x, replacement, visited);
@@ -111,6 +126,13 @@ impl Graph {
         }
     }
 
+    fn look_up(&mut self, table: usize, order: u8, x: NodeId) -> NodeId {
+        match self.constant_value(x) {
+            Some(value) => self.constant(self.tables[table].evaluate(value, order)),
+            None => self.intern(Operation::Table(table, order, x)),
+        }
+    }
+
     fn power(&mut self, x: NodeId, exponent: f64) -> NodeId {
         if exponent == 0.0 {
             self.constant(1.0)
@@ -153,7 +175,9 @@ impl Graph {
             }
             match self.operations[index] {
                 Operation::Constant(_) | Operation::Symbol(_) => {}
-                Operation::Unary(_, x) | Operation::Power(x, _) => needed[x.0] = true,
+                Operation::Unary(_, x) | Operation::Table(_, _, x) | Operation::Power(x, _) => {
+                    needed[x.0] = true;
+                }
                 Operation::Add(a, b) | Operation::Mul(a, b) => {
                     needed[a.0] = true;
                     needed[b.0] = true;
@@ -194,6 +218,14 @@ impl Graph {
                     };
                     self.mul(outer, inner)
                 }
+                Operation::Table(table, order, x) => {
+                    let inner = derivatives[x.0];
+                    if self.is_zero(inner) {
+                        continue;
+                    }
+                    let outer = self.look_up(table, order + 1, x);
+                    self.mul(outer, inner)
+                }
                 Operation::Power(x, bits) => {
                     let inner = derivatives[x.0];
                     if self.is_zero(inner) {
@@ -229,6 +261,9 @@ impl Graph {
                 Operation::Constant(bits) => Node::Constant(f64::from_bits(bits)),
                 Operation::Symbol(symbol) => Node::Symbol(symbol),
                 Operation::Unary(function, x) => Node::Unary(function, get(x)),
+                Operation::Table(table, order, x) => {
+                    Node::Table(self.tables[table].clone(), order, get(x))
+                }
                 Operation::Power(x, bits) => Node::Power(get(x), f64::from_bits(bits)),
                 Operation::Add(a, b) => Node::Add(get(a), get(b)),
                 Operation::Mul(a, b) => Node::Mul(get(a), get(b)),
@@ -256,6 +291,9 @@ impl Graph {
                     Instruction::Input(symbols.len() - 1)
                 }
                 Operation::Unary(function, x) => Instruction::Unary(function, registers[x.0]),
+                Operation::Table(table, order, x) => {
+                    Instruction::Table(table, order, registers[x.0])
+                }
                 Operation::Power(x, bits) => {
                     Instruction::Power(registers[x.0], f64::from_bits(bits))
                 }
@@ -267,6 +305,7 @@ impl Graph {
             symbols,
             instructions,
             outputs: outputs.iter().map(|id| registers[id.0]).collect(),
+            tables: self.tables.clone(),
         }
     }
 }
@@ -286,6 +325,7 @@ enum Instruction {
     Constant(f64),
     Input(usize),
     Unary(Unary, usize),
+    Table(usize, u8, usize),
     Power(usize, f64),
     Add(usize, usize),
     Mul(usize, usize),
@@ -297,6 +337,7 @@ pub struct Program {
     symbols: Vec<Symbol>,
     instructions: Vec<Instruction>,
     outputs: Vec<usize>,
+    tables: Vec<Arc<Table>>,
 }
 
 impl Program {
@@ -315,6 +356,9 @@ impl Program {
                 Instruction::Constant(value) => value,
                 Instruction::Input(index) => inputs[index],
                 Instruction::Unary(function, x) => function.apply(registers[x]),
+                Instruction::Table(table, order, x) => {
+                    self.tables[table].evaluate(registers[x], order)
+                }
                 Instruction::Power(x, exponent) => power(registers[x], exponent),
                 Instruction::Add(a, b) => registers[a] + registers[b],
                 Instruction::Mul(a, b) => registers[a] * registers[b],
@@ -366,6 +410,26 @@ mod tests {
                 (exact - approximate).abs() < 1e-8,
                 "axis {axis}: {exact} vs {approximate}"
             );
+        }
+    }
+
+    #[test]
+    fn tables_have_exact_derivatives() {
+        use crate::Outside;
+        let table = Table::smooth(vec![0.0, 1.0, 3.0], vec![1.0, 4.0, 5.0], Outside::Linear);
+        let table = Arc::new(table.unwrap());
+        let expr = (Expr::coordinate(0) * Expr::coordinate(1)).look_up(&table);
+        let derivative = expr.derivative(Symbol::Coordinate(0));
+        let mixed = derivative.derivative(Symbol::Coordinate(1));
+        let (a, step) = ([0.8, 2.1, 0.0], 1e-5);
+        for (expr, derivative, axis) in [(&expr, &derivative, 0), (&derivative, &mixed, 1)] {
+            let moved = [-step, step].map(|step| {
+                let mut point = a;
+                point[axis] += step;
+                evaluate(expr, point)
+            });
+            let slope = (moved[1] - moved[0]) / (2.0 * step);
+            assert!((slope - evaluate(derivative, a)).abs() < 1e-7);
         }
     }
 

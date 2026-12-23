@@ -52,6 +52,37 @@ Prescribed and initial values may only depend on parameters, position and time.
 
 Vectors are lists with one value for each dimension of the model.
 
+### Functions and tables
+
+`[functions]` defines functions of any number of values. They may use parameters,
+coordinates and functions above them, but unknowns only as their arguments:
+
+```
+[functions]
+arrhenius(T, E) = exp(-E/(8.314*T))
+```
+
+`[table.NAME]` makes a function of one value from measured points:
+
+```
+[table.k]
+file = conductivity.csv
+
+[material.sample]
+conductivity = k(T)
+```
+
+| Entry | Meaning |
+|---|---|
+| `file` | Text file with columns separated by commas, semicolons, tabs or spaces. Lines that do not start with a number are skipped |
+| `columns = 1, 2` | Which columns contain the points and their values |
+| `x`, `y` | The points and their values as lists instead of a file |
+| `interpolation` | `smooth` (default), which does not rise or fall where the points do not, or `linear` |
+| `outside` | `constant` (default) keeps the last value beyond the points, `linear` goes on with the last slope |
+
+With a table `h` of the magnetic field strength for each flux density, which should be
+`outside = linear`, iron has `relative_permeability = (B + 1e-6)/(4e-7*pi*h(B + 1e-6))`.
+
 ## Parameters
 
 Entries of `[parameters]` define names. `weakform run FILE --set NAME=VALUE`

@@ -8,6 +8,7 @@ mod document;
 mod equation;
 mod film;
 mod formula;
+mod functions;
 mod gas;
 mod geometry;
 mod global;

@@ -39,7 +39,7 @@ Early development. Implemented so far:
 - Thin films on surfaces that conduct heat and currents or carry loads
 - Structures that repeat periodically
 - Optimization of parameters and fits to measured values
-- A library of common materials
+- A library of common materials, tables of measured properties and functions of the user
 - Import of STEP files with solids and assemblies, including spline surfaces
 - Import of STL files
 - Import of DXF drawings, whose enclosed regions are found automatically

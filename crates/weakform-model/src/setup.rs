@@ -10,6 +10,7 @@ use weakform_symbolic::{Expr, Symbol, sum};
 use crate::ModelError;
 use crate::document::{Document, Entry, Section};
 use crate::formula::{Names, split_list};
+use crate::functions::define_functions;
 use crate::geometry::build_mesh;
 use crate::physics::TurbulenceStart;
 
@@ -212,6 +213,7 @@ impl<'a> Setup<'a> {
         {
             given.remove(*name);
         }
+        define_functions(document, &mut given, directory)?;
         let setup = Setup {
             document,
             problem,

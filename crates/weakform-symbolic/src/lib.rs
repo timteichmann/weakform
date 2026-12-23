@@ -8,9 +8,11 @@
 
 mod expr;
 mod graph;
+mod table;
 
 pub use expr::{Expr, sum};
 pub use graph::{Graph, NodeId, Program};
+pub use table::{Outside, Table};
 
 /// Identifies a field (unknown function) of a problem.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

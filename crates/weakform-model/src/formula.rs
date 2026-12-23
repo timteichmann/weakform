@@ -6,9 +6,15 @@ use weakform_symbolic::Expr;
 
 use crate::ModelError;
 use crate::document::Entry;
+use crate::functions::argument;
 
 /// Named quantities that formulas can refer to.
 pub(crate) type Names = HashMap<String, Expr>;
+
+/// The key under which a function of the user is stored among the names.
+pub(crate) fn function_key(name: &str, count: usize) -> String {
+    format!("{name}({count}")
+}
 
 /// Bounds recursion so that nested parentheses cannot overflow the stack.
 const MAX_DEPTH: usize = 100;
@@ -276,6 +282,12 @@ impl Parser<'_> {
             arguments.push(self.sum()?);
         }
         self.close()?;
+        if let Some(function) = self.names.get(&function_key(name, arguments.len())) {
+            return Ok(function.substitute(&|symbol| {
+                let index = (0..arguments.len()).find(|&index| argument(index) == symbol);
+                index.map(|index| arguments[index].clone())
+            }));
+        }
         let [x, others @ ..] = arguments.as_slice() else {
             return Err(format!("{name} needs an argument"));
         };
