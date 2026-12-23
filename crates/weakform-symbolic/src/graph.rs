@@ -1,0 +1,396 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::expr::{Node, Unary};
+use crate::{Expr, Symbol};
+
+/// Refers to a node of a [`Graph`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId(usize);
+
+/// Constants are stored as bit patterns so that operations can be hashed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Operation {
+    Constant(u64),
+    Symbol(Symbol),
+    Unary(Unary, NodeId),
+    Power(NodeId, u64),
+    Add(NodeId, NodeId),
+    Mul(NodeId, NodeId),
+}
+
+/// Expressions in which every distinct subexpression is stored once.
+///
+/// Operands always precede the operations that use them.
+#[derive(Default)]
+pub struct Graph {
+    operations: Vec<Operation>,
+    ids: HashMap<Operation, NodeId>,
+}
+
+impl Graph {
+    pub fn insert(&mut self, expr: &Expr) -> NodeId {
+        self.insert_with(expr, &|_| None)
+    }
+
+    pub(crate) fn insert_with(
+        &mut self,
+        expr: &Expr,
+        replacement: &dyn Fn(Symbol) -> Option<Expr>,
+    ) -> NodeId {
+        self.insert_node(expr, replacement, &mut HashMap::new())
+    }
+
+    fn insert_node(
+        &mut self,
+        expr: &Expr,
+        replacement: &dyn Fn(Symbol) -> Option<Expr>,
+        visited: &mut HashMap<*const Node, NodeId>,
+    ) -> NodeId {
+        let address = Arc::as_ptr(&expr.0);
+        if let Some(&id) = visited.get(&address) {
+            return id;
+        }
+        let id = match &*expr.0 {
+            Node::Constant(value) => self.constant(*value),
+            Node::Symbol(symbol) => match replacement(*symbol) {
+                Some(new) => self.insert(&new),
+                None => self.intern(Operation::Symbol(*symbol)),
+            },
+            Node::Unary(function, x) => {
+                let x = self.insert_node(x, replacement, visited);
+                self.unary(*function, x)
+            }
+            Node::Power(x, exponent) => {
+                let x = self.insert_node(x, replacement, visited);
+                self.power(x, *exponent)
+            }
+            Node::Add(a, b) => {
+                let a = self.insert_node(a, replacement, visited);
+                let b = self.insert_node(b, replacement, visited);
+                self.add(a, b)
+            }
+            Node::Mul(a, b) => {
+                let a = self.insert_node(a, replacement, visited);
+                let b = self.insert_node(b, replacement, visited);
+                self.mul(a, b)
+            }
+        };
+        visited.insert(address, id);
+        id
+    }
+
+    fn intern(&mut self, operation: Operation) -> NodeId {
+        *self.ids.entry(operation).or_insert_with(|| {
+            self.operations.push(operation);
+            NodeId(self.operations.len() - 1)
+        })
+    }
+
+    fn constant(&mut self, value: f64) -> NodeId {
+        // Adding zero turns -0.0 into 0.0, so both share one node.
+        self.intern(Operation::Constant((value + 0.0).to_bits()))
+    }
+
+    fn constant_value(&self, id: NodeId) -> Option<f64> {
+        match self.operations[id.0] {
+            Operation::Constant(bits) => Some(f64::from_bits(bits)),
+            _ => None,
+        }
+    }
+
+    /// Whether the node is known to be zero for all inputs.
+    pub fn is_zero(&self, id: NodeId) -> bool {
+        self.constant_value(id) == Some(0.0)
+    }
+
+    fn unary(&mut self, function: Unary, x: NodeId) -> NodeId {
+        match self.constant_value(x) {
+            Some(value) => self.constant(function.apply(value)),
+            None => self.intern(Operation::Unary(function, x)),
+        }
+    }
+
+    fn power(&mut self, x: NodeId, exponent: f64) -> NodeId {
+        if exponent == 0.0 {
+            self.constant(1.0)
+        } else if exponent == 1.0 {
+            x
+        } else if let Some(value) = self.constant_value(x) {
+            self.constant(power(value, exponent))
+        } else {
+            self.intern(Operation::Power(x, exponent.to_bits()))
+        }
+    }
+
+    fn add(&mut self, a: NodeId, b: NodeId) -> NodeId {
+        match (self.constant_value(a), self.constant_value(b)) {
+            (Some(x), Some(y)) => self.constant(x + y),
+            (Some(0.0), _) => b,
+            (_, Some(0.0)) => a,
+            _ => self.intern(Operation::Add(a.min(b), a.max(b))),
+        }
+    }
+
+    fn mul(&mut self, a: NodeId, b: NodeId) -> NodeId {
+        match (self.constant_value(a), self.constant_value(b)) {
+            (Some(x), Some(y)) => self.constant(x * y),
+            (Some(0.0), _) | (_, Some(0.0)) => self.constant(0.0),
+            (Some(1.0), _) => b,
+            (_, Some(1.0)) => a,
+            _ => self.intern(Operation::Mul(a.min(b), a.max(b))),
+        }
+    }
+
+    fn mark_needed(&self, roots: &[NodeId]) -> Vec<bool> {
+        let mut needed = vec![false; self.operations.len()];
+        for root in roots {
+            needed[root.0] = true;
+        }
+        for index in (0..needed.len()).rev() {
+            if !needed[index] {
+                continue;
+            }
+            match self.operations[index] {
+                Operation::Constant(_) | Operation::Symbol(_) => {}
+                Operation::Unary(_, x) | Operation::Power(x, _) => needed[x.0] = true,
+                Operation::Add(a, b) | Operation::Mul(a, b) => {
+                    needed[a.0] = true;
+                    needed[b.0] = true;
+                }
+            }
+        }
+        needed
+    }
+
+    /// Adds the partial derivative of `root` with respect to `symbol`.
+    pub fn derivative(&mut self, root: NodeId, symbol: Symbol) -> NodeId {
+        let needed = self.mark_needed(&[root]);
+        let zero = self.constant(0.0);
+        let mut derivatives = vec![zero; root.0 + 1];
+        for index in 0..=root.0 {
+            if !needed[index] {
+                continue;
+            }
+            derivatives[index] = match self.operations[index] {
+                Operation::Constant(_) => zero,
+                Operation::Symbol(other) => self.constant(if other == symbol { 1.0 } else { 0.0 }),
+                Operation::Unary(function, x) => {
+                    let inner = derivatives[x.0];
+                    if self.is_zero(inner) {
+                        continue;
+                    }
+                    let outer = match function {
+                        Unary::Sin => self.unary(Unary::Cos, x),
+                        Unary::Cos => {
+                            let sin = self.unary(Unary::Sin, x);
+                            let minus_one = self.constant(-1.0);
+                            self.mul(minus_one, sin)
+                        }
+                        Unary::Exp => NodeId(index),
+                        Unary::Ln => self.power(x, -1.0),
+                    };
+                    self.mul(outer, inner)
+                }
+                Operation::Power(x, bits) => {
+                    let inner = derivatives[x.0];
+                    if self.is_zero(inner) {
+                        continue;
+                    }
+                    let exponent = f64::from_bits(bits);
+                    let factor = self.constant(exponent);
+                    let reduced = self.power(x, exponent - 1.0);
+                    let outer = self.mul(factor, reduced);
+                    self.mul(outer, inner)
+                }
+                Operation::Add(a, b) => self.add(derivatives[a.0], derivatives[b.0]),
+                Operation::Mul(a, b) => {
+                    let left = self.mul(derivatives[a.0], b);
+                    let right = self.mul(a, derivatives[b.0]);
+                    self.add(left, right)
+                }
+            };
+        }
+        derivatives[root.0]
+    }
+
+    /// Converts a node back into a standalone expression.
+    pub fn expression(&self, root: NodeId) -> Expr {
+        let needed = self.mark_needed(&[root]);
+        let mut exprs: Vec<Option<Expr>> = vec![None; root.0 + 1];
+        for index in 0..=root.0 {
+            if !needed[index] {
+                continue;
+            }
+            let get = |id: NodeId| exprs[id.0].clone().expect("operands precede their users");
+            let node = match self.operations[index] {
+                Operation::Constant(bits) => Node::Constant(f64::from_bits(bits)),
+                Operation::Symbol(symbol) => Node::Symbol(symbol),
+                Operation::Unary(function, x) => Node::Unary(function, get(x)),
+                Operation::Power(x, bits) => Node::Power(get(x), f64::from_bits(bits)),
+                Operation::Add(a, b) => Node::Add(get(a), get(b)),
+                Operation::Mul(a, b) => Node::Mul(get(a), get(b)),
+            };
+            exprs[index] = Some(Expr::new(node));
+        }
+        exprs[root.0].take().expect("the root is always needed")
+    }
+
+    /// Compiles the nodes in `outputs` into a program that evaluates them all.
+    pub fn compile(&self, outputs: &[NodeId]) -> Program {
+        let needed = self.mark_needed(outputs);
+        let mut registers = vec![usize::MAX; self.operations.len()];
+        let mut symbols = Vec::new();
+        let mut instructions = Vec::new();
+        for (index, operation) in self.operations.iter().enumerate() {
+            if !needed[index] {
+                continue;
+            }
+            registers[index] = instructions.len();
+            instructions.push(match *operation {
+                Operation::Constant(bits) => Instruction::Constant(f64::from_bits(bits)),
+                Operation::Symbol(symbol) => {
+                    symbols.push(symbol);
+                    Instruction::Input(symbols.len() - 1)
+                }
+                Operation::Unary(function, x) => Instruction::Unary(function, registers[x.0]),
+                Operation::Power(x, bits) => {
+                    Instruction::Power(registers[x.0], f64::from_bits(bits))
+                }
+                Operation::Add(a, b) => Instruction::Add(registers[a.0], registers[b.0]),
+                Operation::Mul(a, b) => Instruction::Mul(registers[a.0], registers[b.0]),
+            });
+        }
+        Program {
+            symbols,
+            instructions,
+            outputs: outputs.iter().map(|id| registers[id.0]).collect(),
+        }
+    }
+}
+
+fn power(x: f64, exponent: f64) -> f64 {
+    if exponent == 0.5 {
+        x.sqrt()
+    } else if exponent.fract() == 0.0 && exponent.abs() <= 64.0 {
+        x.powi(exponent as i32)
+    } else {
+        x.powf(exponent)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Instruction {
+    Constant(f64),
+    Input(usize),
+    Unary(Unary, usize),
+    Power(usize, f64),
+    Add(usize, usize),
+    Mul(usize, usize),
+}
+
+/// A compiled list of expressions; each instruction writes one register.
+#[derive(Clone, Debug)]
+pub struct Program {
+    symbols: Vec<Symbol>,
+    instructions: Vec<Instruction>,
+    outputs: Vec<usize>,
+}
+
+impl Program {
+    /// The symbols whose values [`Program::evaluate`] expects, in order.
+    pub fn symbols(&self) -> &[Symbol] {
+        &self.symbols
+    }
+
+    /// Evaluates all outputs. `registers` is scratch space that can be reused.
+    pub fn evaluate(&self, inputs: &[f64], registers: &mut Vec<f64>, outputs: &mut [f64]) {
+        assert_eq!(inputs.len(), self.symbols.len());
+        assert_eq!(outputs.len(), self.outputs.len());
+        registers.clear();
+        for instruction in &self.instructions {
+            let value = match *instruction {
+                Instruction::Constant(value) => value,
+                Instruction::Input(index) => inputs[index],
+                Instruction::Unary(function, x) => function.apply(registers[x]),
+                Instruction::Power(x, exponent) => power(registers[x], exponent),
+                Instruction::Add(a, b) => registers[a] + registers[b],
+                Instruction::Mul(a, b) => registers[a] * registers[b],
+            };
+            registers.push(value);
+        }
+        for (output, &register) in outputs.iter_mut().zip(&self.outputs) {
+            *output = registers[register];
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn evaluate(expr: &Expr, point: [f64; 3]) -> f64 {
+        let mut graph = Graph::default();
+        let root = graph.insert(expr);
+        let program = graph.compile(&[root]);
+        let inputs: Vec<f64> = program
+            .symbols()
+            .iter()
+            .map(|symbol| match symbol {
+                Symbol::Coordinate(axis) => point[*axis],
+                other => panic!("unexpected symbol {other:?}"),
+            })
+            .collect();
+        let mut output = [0.0];
+        program.evaluate(&inputs, &mut Vec::new(), &mut output);
+        output[0]
+    }
+
+    #[test]
+    fn derivatives_match_finite_differences() {
+        let [x, y, z] = [0, 1, 2].map(Expr::coordinate);
+        let expr = (&x * &y).sin() * (&z / &x).exp() + (1.0 + &x * &x).ln() * y.cos()
+            - (&x + &z).sqrt() / (2.0 + z.pow(3.0));
+        let point = [0.7, 1.3, 0.4];
+        for axis in 0..3 {
+            let exact = evaluate(&expr.derivative(Symbol::Coordinate(axis)), point);
+            let step = 1e-5;
+            let (mut low, mut high) = (point, point);
+            low[axis] -= step;
+            high[axis] += step;
+            let approximate = (evaluate(&expr, high) - evaluate(&expr, low)) / (2.0 * step);
+            assert!(
+                (exact - approximate).abs() < 1e-8,
+                "axis {axis}: {exact} vs {approximate}"
+            );
+        }
+    }
+
+    #[test]
+    fn common_subexpressions_are_shared() {
+        let x = Expr::coordinate(0);
+        let mut graph = Graph::default();
+        let a = graph.insert(&(x.sin() * 2.0));
+        let b = graph.insert(&(2.0 * Expr::coordinate(0).sin()));
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn independent_derivative_is_structurally_zero() {
+        let mut graph = Graph::default();
+        let root = graph.insert(&(Expr::coordinate(0).exp() * 3.0));
+        let derivative = graph.derivative(root, Symbol::Coordinate(1));
+        assert!(graph.is_zero(derivative));
+    }
+
+    #[test]
+    fn substitution_enables_total_derivatives() {
+        // d/dy of x^2 with x replaced by 3y is 18y.
+        let square = Expr::coordinate(0).pow(2.0);
+        let replaced = square.substitute(&|symbol| {
+            (symbol == Symbol::Coordinate(0)).then(|| 3.0 * Expr::coordinate(1))
+        });
+        let derivative = replaced.derivative(Symbol::Coordinate(1));
+        assert!((evaluate(&derivative, [9.0, 2.0, 0.0]) - 36.0).abs() < 1e-12);
+    }
+}

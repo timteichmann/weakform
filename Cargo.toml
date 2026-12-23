@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Only crates from this repository belong here: the project has no third-party dependencies.
+[workspace.dependencies]
+weakform-symbolic = { path = "crates/weakform-symbolic" }
+weakform-linalg = { path = "crates/weakform-linalg" }
+weakform-mesh = { path = "crates/weakform-mesh" }
+weakform-fem = { path = "crates/weakform-fem" }
+weakform-physics = { path = "crates/weakform-physics" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# Finite element code is unusably slow without optimization, so tests get it too.
+[profile.dev]
+opt-level = 2

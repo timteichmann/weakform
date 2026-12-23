@@ -1,0 +1,9 @@
+[package]
+name = "weakform-linalg"
+description = "Sparse matrices and linear solvers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "weakform-physics"
+description = "Physics expressed as weak form contributions"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+weakform-symbolic.workspace = true
+weakform-fem.workspace = true
+
+[dev-dependencies]
+weakform-mesh.workspace = true

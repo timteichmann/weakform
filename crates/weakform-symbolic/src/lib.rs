@@ -1,0 +1,43 @@
+//! Scalar expressions used to describe physics.
+//!
+//! An [`Expr`] is built with ordinary operators from constants and [`Symbol`]s.
+//! It can be differentiated exactly with respect to any symbol and compiled
+//! into a [`Program`] for fast repeated evaluation. Couplings between physics
+//! need no special support: one field simply appears in the expression of
+//! another, and differentiation finds the resulting Jacobian block.
+
+mod expr;
+mod graph;
+
+pub use expr::{Expr, sum};
+pub use graph::{Graph, NodeId, Program};
+
+/// Identifies a field (unknown function) of a problem.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FieldId(pub usize);
+
+/// What is taken of a field component: its value or a partial derivative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Part {
+    Value,
+    /// Partial derivative along coordinate axis 0, 1 or 2.
+    Derivative(usize),
+}
+
+/// The value or a partial derivative of one component of a field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Slot {
+    pub field: FieldId,
+    pub component: usize,
+    pub part: Part,
+}
+
+/// A quantity whose value is only known at evaluation time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Symbol {
+    /// Spatial coordinate along axis 0, 1 or 2.
+    Coordinate(usize),
+    /// Component of the outward unit normal; only defined on boundaries.
+    Normal(usize),
+    Field(Slot),
+}
