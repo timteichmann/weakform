@@ -1,7 +1,7 @@
 use std::f64::consts::PI;
 
 use weakform_geometry::{Body, Face, Frame, Solid, Surface};
-use weakform_mesh::{Mesh, MeshOptions, mesh_solid, quality};
+use weakform_mesh::{BoundaryId, BoundaryLayers, Mesh, MeshOptions, mesh_solid, quality};
 use weakform_step::read_step;
 
 const PLATE: &str = include_str!("../../weakform-step/tests/data/plate_with_hole.step");
@@ -336,4 +336,31 @@ fn ball_inside_of_a_shell() {
     solid.faces.remove(1);
     solid.bodies = vec![body("shell", &[0]), body("core", &[1])];
     assert!(mesh_solid(&solid, &options).is_err());
+}
+
+#[test]
+fn layers_follow_curved_walls() {
+    for name in ["ball", "elbow", "vase", "drilled", "wedge"] {
+        let text = std::fs::read_to_string(format!(
+            "{}/../weakform-step/tests/data/{name}.step",
+            env!("CARGO_MANIFEST_DIR")
+        ));
+        let solid = read_step(text.unwrap().as_bytes()).unwrap();
+        let mesh = mesh_solid(&solid, &MeshOptions::with_size(solid.diagonal() / 20.0)).unwrap();
+        let height = solid.diagonal() / 1000.0;
+        for count in [1, mesh.boundary_names().len()] {
+            let layers = BoundaryLayers {
+                boundaries: (0..count).map(BoundaryId).collect(),
+                domains: Vec::new(),
+                heights: vec![height, 1.5 * height, 2.0 * height, 3.0 * height],
+            };
+            let new = mesh.with_layers(&layers).unwrap();
+            let change = volume(&new) / volume(&mesh) - 1.0;
+            assert!(change.abs() < 1e-3, "{name}: {change:.1e}");
+            for id in (0..mesh.boundary_names().len()).map(BoundaryId) {
+                let change = new.boundary_measure(id) / mesh.boundary_measure(id) - 1.0;
+                assert!(change.abs() < 1e-3, "{name}, {id:?}: {change:.1e}");
+            }
+        }
+    }
 }

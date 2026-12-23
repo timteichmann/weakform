@@ -6,8 +6,8 @@ use std::path::Path;
 use weakform_dxf::{Selection, read_dxf};
 use weakform_geometry::Sketch;
 use weakform_mesh::{
-    Layer, Mesh, MeshOptions, box_mesh, extrude, interval_mesh, mesh_sketch, mesh_solid,
-    rectangle_mesh, revolve,
+    BoundaryLayers, Layer, Mesh, MeshOptions, box_mesh, extrude, interval_mesh, mesh_sketch,
+    mesh_solid, rectangle_mesh, revolve,
 };
 use weakform_msh::read_msh;
 use weakform_step::read_step;
@@ -31,13 +31,65 @@ pub(crate) fn build_mesh(
     directory: &Path,
 ) -> Result<Mesh, ModelError> {
     let mut mesh = mesh_geometry(document, names, directory)?;
-    let Some(section) = document.section("boundaries") else {
-        return Ok(mesh);
-    };
-    for entry in section.all() {
-        name_part(&mut mesh, entry)?;
+    if let Some(section) = document.section("boundaries") {
+        for entry in section.all() {
+            name_part(&mut mesh, entry)?;
+        }
     }
-    Ok(mesh)
+    let mut sections = document.subsections("mesh");
+    match sections.find(|section| section.path[1] == "layers") {
+        Some(section) => add_layers(&mesh, section, names),
+        None => Ok(mesh),
+    }
+}
+
+/// Resolves steep changes next to walls with thin layers of cells.
+fn add_layers(mesh: &Mesh, section: &Section, names: &Names) -> Result<Mesh, ModelError> {
+    let entry = section.require("boundaries")?;
+    let boundaries = crate::formula::split_list(&entry.value).into_iter();
+    let boundaries = boundaries.map(|name| {
+        let id = mesh.boundary(name);
+        id.ok_or_else(|| entry.error(unknown("boundary", name, mesh.boundary_names())))
+    });
+    let boundaries = boundaries.collect::<Result<Vec<_>, _>>()?;
+    let mut domains = Vec::new();
+    if let Some(entry) = section.get("domains") {
+        for name in crate::formula::split_list(&entry.value) {
+            let id = mesh.domain(name);
+            domains
+                .push(id.ok_or_else(|| entry.error(unknown("domain", name, mesh.domain_names())))?);
+        }
+    }
+    let count = match section.get("count") {
+        Some(entry) => entry.count(names)?,
+        None => 8,
+    };
+    let growth = match section.get("growth") {
+        Some(entry) => entry.positive(names)?,
+        None => 1.3,
+    };
+    let mut heights: Vec<f64> = (0..count).map(|layer| growth.powi(layer as i32)).collect();
+    let factor = match (section.get("first"), section.get("thickness")) {
+        (Some(_), Some(entry)) => {
+            return Err(entry.error("cannot be combined with \"first\""));
+        }
+        (Some(entry), None) => entry.positive(names)?,
+        (None, Some(entry)) => entry.positive(names)? / heights.iter().sum::<f64>(),
+        (None, None) => {
+            let message = "needs an entry \"first\" or \"thickness\"";
+            return Err(ModelError::new(section.line, message));
+        }
+    };
+    for height in &mut heights {
+        *height *= factor;
+    }
+    let layers = BoundaryLayers {
+        boundaries,
+        domains,
+        heights,
+    };
+    let new = mesh.with_layers(&layers);
+    new.map_err(|error| entry.error(error))
 }
 
 /// Names the part of boundaries next to some domains, such as `top of chip`.
@@ -237,11 +289,14 @@ fn import_drawing(
 fn curve_sizes(document: &Document) -> Result<Vec<&Entry>, ModelError> {
     let mut entries = Vec::new();
     for section in document.subsections("mesh") {
-        if section.path[1] != "curves" {
-            let message = "only [mesh.curves] is possible here";
-            return Err(ModelError::new(section.line, message));
+        match section.path[1].as_str() {
+            "curves" => entries.extend(section.all()),
+            "layers" => {}
+            _ => {
+                let message = "only [mesh.curves] and [mesh.layers] are possible here";
+                return Err(ModelError::new(section.line, message));
+            }
         }
-        entries.extend(section.all());
     }
     Ok(entries)
 }

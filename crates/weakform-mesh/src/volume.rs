@@ -51,6 +51,8 @@ pub enum MeshError {
         face: String,
         reason: String,
     },
+    /// Layers along walls do not fit into the mesh.
+    NoRoom,
     /// Two curves of a sketch cross at a point.
     Crossing {
         curves: [String; 2],
@@ -68,6 +70,7 @@ impl std::fmt::Display for MeshError {
             MeshError::InvalidOptions => write!(f, "mesh sizes must be positive numbers"),
             MeshError::InvalidSolid(message) => write!(f, "invalid solid: {message}"),
             MeshError::Face { face, reason } => write!(f, "cannot mesh {face}: {reason}"),
+            MeshError::NoRoom => write!(f, "there is not enough room for the layers of the mesh"),
             MeshError::Crossing {
                 curves: [a, b],
                 point: [x, y],
