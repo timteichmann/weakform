@@ -255,6 +255,9 @@ pub(crate) struct Residual {
     pub magnitudes: Vec<f64>,
 }
 
+/// Number of pieces that a thread processes at a time.
+const PART: usize = 128;
+
 /// Quadrature points for each facet, or for the whole cell.
 pub(crate) struct Rules {
     pub straight: Vec<Vec<ReferencePoint>>,
@@ -833,30 +836,34 @@ impl Problem {
         let program = self.compile_single(integrand, region)?;
         let layout = self.layout();
         let points = self.rules(region, degree, 2 * degree + self.dimension());
-        let (mut inputs, mut registers) = (Vec::new(), Vec::new());
-        let mut parts = Vec::new();
         let is_boundary = matches!(region, Region::Boundary(_) | Region::Side(..));
-        for piece in self.pieces(region, uses_neighbors(&program)) {
-            let mut total = 0.0;
-            let mut side = self.side(piece.cell);
-            let mut neighbor = piece.neighbor.map(|cell| self.side(cell));
-            self.visit_points(
-                piece,
-                is_boundary,
-                &points,
-                &mut side,
-                &mut neighbor,
-                |weight, location, side, neighbor| {
-                    let sides = (side, neighbor);
-                    self.gather_inputs(&program, &layout, location, sides, state, &mut inputs);
-                    let mut value = [0.0];
-                    program.evaluate(&inputs, &mut registers, &mut value);
-                    total += weight * value[0];
-                },
-            );
-            parts.push((piece.cell, total));
-        }
-        Ok(parts)
+        let pieces = self.pieces(region, uses_neighbors(&program));
+        let parts = map(pieces.len().div_ceil(PART), |index| {
+            let (mut inputs, mut registers) = (Vec::new(), Vec::new());
+            let integrate = |piece: &Piece| {
+                let mut total = 0.0;
+                let mut side = self.side(piece.cell);
+                let mut neighbor = piece.neighbor.map(|cell| self.side(cell));
+                self.visit_points(
+                    *piece,
+                    is_boundary,
+                    &points,
+                    &mut side,
+                    &mut neighbor,
+                    |weight, location, side, neighbor| {
+                        let sides = (side, neighbor);
+                        self.gather_inputs(&program, &layout, location, sides, state, &mut inputs);
+                        let mut value = [0.0];
+                        program.evaluate(&inputs, &mut registers, &mut value);
+                        total += weight * value[0];
+                    },
+                );
+                (piece.cell, total)
+            };
+            let pieces = pieces[index * PART..].iter().take(PART);
+            pieces.map(integrate).collect::<Vec<_>>()
+        });
+        Ok(parts.concat())
     }
 
     /// Integrates a flux through a closed surface around some domains, from outside to
@@ -1000,7 +1007,6 @@ impl Problem {
         let mut sums = vec![vec![0.0; count]; exprs.len()];
         let mut weights = vec![0.0; count];
         let pieces = self.pieces(region, false);
-        const PART: usize = 256;
         let results = map(pieces.len().div_ceil(PART), |index| {
             compute(&pieces[index * PART..((index + 1) * PART).min(pieces.len())])
         });

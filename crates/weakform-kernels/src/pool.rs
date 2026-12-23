@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 /// Number of times a thread looks for work before it sleeps.
-const PATIENCE: usize = 2000;
+const PATIENCE: usize = 500;
 /// Longest sleep of a thread that waits for something else than work.
 const NAP: Duration = Duration::from_micros(200);
 

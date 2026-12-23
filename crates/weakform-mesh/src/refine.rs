@@ -34,14 +34,20 @@ impl Refinement {
 
     /// Divides cells of the refined mesh. The result refers to the original mesh.
     pub fn refined(&self, cells: &[usize]) -> Self {
+        self.refined_with_origins(cells).0
+    }
+
+    /// Like [`Refinement::refined`], with the cell of this mesh that contains each new one.
+    pub fn refined_with_origins(&self, cells: &[usize]) -> (Self, Vec<usize>) {
         let mut next = self.mesh.refined(cells);
+        let origins = next.parents.clone();
         for (parent, corners) in next.parents.iter_mut().zip(&mut next.corners) {
             for corner in corners {
                 *corner = self.place(*parent, *corner);
             }
             *parent = self.parents[*parent];
         }
-        next
+        (next, origins)
     }
 
     /// Reference coordinates in the original cell of a point given by those in a new one.

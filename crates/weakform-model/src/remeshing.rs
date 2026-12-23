@@ -4,6 +4,7 @@
 //! mesh that is too coarse for the solution, or much finer than necessary.
 
 use weakform_fem::{Decision, Problem, State, TransientOptions};
+use weakform_kernels::map;
 use weakform_mesh::{Mesh, Refinement as Parts};
 
 use crate::refinement::{Errors, Refinement};
@@ -147,12 +148,9 @@ impl Refinement {
         let volumes = wanted_volumes(&old.mesh, errors, limit);
         let children = old.children(base.cell_count());
         let mut parts = Parts::none(base);
-        let find_all = |parts: &Parts| -> Vec<Vec<usize>> {
-            (0..parts.mesh.cell_count())
-                .map(|cell| overlapping(parts, cell, old, &children[parts.parents[cell]]))
-                .collect()
-        };
-        let mut below = find_all(&parts);
+        let mut below = map(base.cell_count(), |cell| {
+            overlapping(&parts, cell, old, &children[cell])
+        });
         for _ in 0..self.steps {
             let cells: Vec<usize> = (0..parts.mesh.cell_count())
                 .filter(|&cell| {
@@ -164,8 +162,20 @@ impl Refinement {
             if cells.is_empty() || parts.mesh.cell_count() > self.limit {
                 break;
             }
-            parts = parts.refined(&cells);
-            below = find_all(&parts);
+            let (next, origins) = parts.refined_with_origins(&cells);
+            let mut counts = vec![0; below.len()];
+            for &origin in &origins {
+                counts[origin] += 1;
+            }
+            below = map(origins.len(), |cell| {
+                let candidates = &below[origins[cell]];
+                if counts[origins[cell]] == 1 {
+                    // This cell has not been divided.
+                    return candidates.clone();
+                }
+                overlapping(&next, cell, old, candidates)
+            });
+            parts = next;
         }
         let mut error = 0.0;
         for (cell, others) in below.iter().enumerate() {
