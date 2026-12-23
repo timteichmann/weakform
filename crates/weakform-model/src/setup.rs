@@ -1,0 +1,480 @@
+//! Translation of a document into a problem.
+
+use std::path::Path;
+
+use weakform_fem::{Field, Problem, Region, time};
+use weakform_mesh::{BoundaryId, DomainId};
+use weakform_symbolic::{Expr, Symbol, sum};
+
+use crate::ModelError;
+use crate::document::{Document, Entry, Section};
+use crate::formula::{Names, split_list};
+use crate::geometry::build_mesh;
+
+/// Properties that materials may have.
+const PROPERTIES: [&str; 11] = [
+    "conductivity",
+    "density",
+    "heat_capacity",
+    "youngs_modulus",
+    "poisson_ratio",
+    "expansion",
+    "relative_permittivity",
+    "electrical_conductivity",
+    "relative_permeability",
+    "viscosity",
+    "magnetization",
+];
+
+/// What a section below a physics applies to.
+pub(crate) enum Target {
+    Boundaries(Vec<BoundaryId>),
+    Domains(Vec<DomainId>),
+}
+
+/// A problem under construction with everything needed to read further sections.
+pub(crate) struct Setup<'a> {
+    pub document: &'a Document,
+    pub problem: Problem,
+    /// Names that only depend on position and time.
+    pub given: Names,
+    /// All names that are defined so far, including fields.
+    pub names: Names,
+    /// Scalar unknowns by their name in formulas.
+    pub unknowns: Vec<(String, Field, usize)>,
+    /// Derived quantities that are written to result files.
+    pub outputs: Vec<weakform_fem::Output>,
+    /// Boundaries on the axis of an axisymmetric model.
+    pub axis: Vec<BoundaryId>,
+}
+
+/// Names of the coordinates.
+pub(crate) fn axis_names(is_axisymmetric: bool) -> &'static [&'static str] {
+    if is_axisymmetric {
+        &["r", "z"]
+    } else {
+        &["x", "y", "z"]
+    }
+}
+
+impl<'a> Setup<'a> {
+    pub fn new(
+        document: &'a Document,
+        overrides: &[(String, f64)],
+        directory: &Path,
+    ) -> Result<Self, ModelError> {
+        let axisymmetric = match document
+            .section("geometry")
+            .and_then(|s| s.get("axisymmetric"))
+        {
+            Some(entry) => {
+                entry.switch()?;
+                Some(entry)
+            }
+            None => None,
+        };
+        let mut given = Names::new();
+        given.insert("t".to_owned(), time());
+        for (axis, name) in axis_names(axisymmetric.is_some()).iter().enumerate() {
+            given.insert((*name).to_owned(), Expr::coordinate(axis));
+        }
+        let mut unused: Vec<&str> = overrides.iter().map(|(name, _)| name.as_str()).collect();
+        if let Some(section) = document.section("parameters") {
+            for entry in section.all() {
+                if given.contains_key(&entry.key) || entry.key == "pi" {
+                    return Err(entry.error("the name is already in use"));
+                }
+                check_name(entry)?;
+                let replaced = overrides.iter().rfind(|(name, _)| *name == entry.key);
+                unused.retain(|name| *name != entry.key);
+                let value = match replaced {
+                    Some((_, value)) => Expr::constant(*value),
+                    None => entry.formula(&given)?,
+                };
+                given.insert(entry.key.clone(), value);
+            }
+        }
+        if let Some(name) = unused.first() {
+            let message = format!("there is no parameter \"{name}\" to change");
+            return Err(ModelError::general(message));
+        }
+        let mesh = build_mesh(document, &given, directory)?;
+        let mut axis = Vec::new();
+        if let Some(entry) = axisymmetric {
+            if mesh.dimension() != 2 {
+                return Err(entry.error("needs a rectangle or a sketch"));
+            }
+            if mesh.vertices().iter().any(|v| v[0] < 0.0) {
+                return Err(entry.error("the distance r from the axis must not be negative"));
+            }
+            axis = (0..mesh.boundary_names().len())
+                .map(BoundaryId)
+                .filter(|&id| {
+                    let mut facets = mesh.boundary_facets().iter().filter(|f| f.boundary == id);
+                    facets.all(|facet| {
+                        let vertices = mesh.cell_vertices(facet.cell);
+                        weakform_mesh::facet_vertices(2, facet.facet)
+                            .iter()
+                            .all(|&v| mesh.vertices()[vertices[v]][0] == 0.0)
+                    })
+                })
+                .collect();
+        }
+        let problem = if axisymmetric.is_some() {
+            Problem::axisymmetric(mesh)
+        } else {
+            Problem::new(mesh)
+        };
+        for name in axis_names(axisymmetric.is_some())
+            .iter()
+            .skip(problem.dimension())
+        {
+            given.remove(*name);
+        }
+        let setup = Setup {
+            document,
+            problem,
+            names: given.clone(),
+            given,
+            unknowns: Vec::new(),
+            outputs: Vec::new(),
+            axis,
+        };
+        setup.check_materials()?;
+        Ok(setup)
+    }
+
+    pub fn axes(&self) -> &'static [&'static str] {
+        let is_axisymmetric = self.problem.coordinates() == weakform_fem::Coordinates::Axisymmetric;
+        &axis_names(is_axisymmetric)[..self.problem.dimension()]
+    }
+
+    pub fn all_domains(&self) -> Vec<DomainId> {
+        (0..self.problem.mesh().domain_names().len())
+            .map(DomainId)
+            .collect()
+    }
+
+    /// Defines a name for formulas that follow.
+    pub fn define(&mut self, name: &str, value: Expr) -> Result<(), ModelError> {
+        if self.names.insert(name.to_owned(), value).is_some() {
+            let message = format!("the name \"{name}\" has two meanings; rename the parameter");
+            return Err(ModelError::general(message));
+        }
+        Ok(())
+    }
+
+    /// Defines one name per axis, such as `vx` and `vy`.
+    pub fn define_vector(&mut self, prefix: &str, values: &[Expr]) -> Result<(), ModelError> {
+        for (axis, value) in self.axes().iter().zip(values) {
+            self.define(&format!("{prefix}{axis}"), value.clone())?;
+        }
+        Ok(())
+    }
+
+    /// Makes a component of a field and its derivatives available to formulas.
+    pub fn define_unknown(
+        &mut self,
+        name: &str,
+        field: Field,
+        component: usize,
+    ) -> Result<(), ModelError> {
+        self.define(name, field.value(component))?;
+        for (index, axis) in self.axes().iter().enumerate() {
+            self.define(
+                &format!("{name}_{axis}"),
+                field.derivative(component, index),
+            )?;
+        }
+        self.unknowns.push((name.to_owned(), field, component));
+        Ok(())
+    }
+
+    pub fn output(&mut self, name: &str, components: Vec<Expr>) {
+        self.outputs.push(weakform_fem::Output {
+            name: name.to_owned(),
+            components,
+        });
+    }
+
+    /// The domains in which a physics is active.
+    pub fn active_domains(&self, section: &Section) -> Result<Vec<DomainId>, ModelError> {
+        match section.get("domains") {
+            None => Ok(self.all_domains()),
+            Some(entry) => self.domain_list(entry),
+        }
+    }
+
+    pub fn domain_list(&self, entry: &Entry) -> Result<Vec<DomainId>, ModelError> {
+        split_list(&entry.value)
+            .into_iter()
+            .map(|name| {
+                let mesh = self.problem.mesh();
+                mesh.domain(name)
+                    .ok_or_else(|| entry.error(unknown("domain", name, mesh.domain_names())))
+            })
+            .collect()
+    }
+
+    /// Finds out what a section such as `[heat.left]` applies to.
+    pub fn target(&self, section: &Section) -> Result<Target, ModelError> {
+        let mesh = self.problem.mesh();
+        match (section.get("boundaries"), section.get("domains")) {
+            (Some(_), Some(entry)) => {
+                Err(entry.error("a section applies either to boundaries or to domains"))
+            }
+            (None, Some(entry)) => self.domain_list(entry).map(Target::Domains),
+            (Some(entry), None) => split_list(&entry.value)
+                .into_iter()
+                .map(|name| {
+                    mesh.boundary(name).ok_or_else(|| {
+                        entry.error(unknown("boundary", name, mesh.boundary_names()))
+                    })
+                })
+                .collect::<Result<_, _>>()
+                .map(Target::Boundaries),
+            (None, None) => {
+                let name = &section.path[1];
+                if let Some(id) = mesh.boundary(name) {
+                    return Ok(Target::Boundaries(vec![id]));
+                }
+                if let Some(id) = mesh.domain(name) {
+                    return Ok(Target::Domains(vec![id]));
+                }
+                let names = [mesh.boundary_names(), mesh.domain_names()].concat();
+                let message = unknown("boundary or domain", name, &names);
+                Err(ModelError::new(section.line, message))
+            }
+        }
+    }
+
+    /// Regions that cover a boundary once, seen from the given domains.
+    pub fn sides(
+        &self,
+        section: &Section,
+        boundary: BoundaryId,
+        domains: &[DomainId],
+    ) -> Result<Vec<Region>, ModelError> {
+        let mesh = self.problem.mesh();
+        let (mut all_first, mut any_both) = (true, false);
+        let mut touching: Vec<DomainId> = Vec::new();
+        for facet in mesh
+            .boundary_facets()
+            .iter()
+            .filter(|f| f.boundary == boundary)
+        {
+            let sides: Vec<DomainId> = mesh
+                .facet_sides(facet)
+                .map(|(cell, _)| mesh.cell_domain(cell))
+                .collect();
+            all_first &= domains.contains(&sides[0]);
+            any_both |= sides.len() == 2 && sides.iter().all(|side| domains.contains(side));
+            for side in sides {
+                if domains.contains(&side) && !touching.contains(&side) {
+                    touching.push(side);
+                }
+            }
+        }
+        let name = &mesh.boundary_names()[boundary.0];
+        if touching.is_empty() {
+            let message = format!("\"{name}\" does not touch a domain with this physics");
+            return Err(ModelError::new(section.line, message));
+        }
+        if all_first {
+            return Ok(vec![Region::Boundary(boundary)]);
+        }
+        if any_both {
+            let message = format!(
+                "\"{name}\" lies partly inside and partly at the edge of the domains with \
+                 this physics; use different names for these parts"
+            );
+            return Err(ModelError::new(section.line, message));
+        }
+        Ok(touching
+            .into_iter()
+            .map(|domain| Region::Side(boundary, domain))
+            .collect())
+    }
+
+    /// The regions on which a load acts, and the names its formulas may use.
+    pub fn load_regions(
+        &self,
+        section: &Section,
+        target: &Target,
+        domains: &[DomainId],
+    ) -> Result<(Vec<Region>, Names), ModelError> {
+        let mut names = self.names.clone();
+        match target {
+            Target::Domains(targets) => {
+                if let Some(other) = targets.iter().find(|id| !domains.contains(id)) {
+                    let name = &self.problem.mesh().domain_names()[other.0];
+                    let message = format!("this physics is not active in \"{name}\"");
+                    return Err(ModelError::new(section.line, message));
+                }
+                Ok((
+                    targets.iter().map(|&id| Region::Domain(id)).collect(),
+                    names,
+                ))
+            }
+            Target::Boundaries(targets) => {
+                self.define_normal(&mut names);
+                let mut regions = Vec::new();
+                for &boundary in targets {
+                    regions.extend(self.sides(section, boundary, domains)?);
+                }
+                Ok((regions, names))
+            }
+        }
+    }
+
+    pub fn define_normal(&self, names: &mut Names) {
+        for (index, axis) in self.axes().iter().enumerate() {
+            names.insert(format!("n{axis}"), Expr::normal(index));
+        }
+    }
+
+    fn materials(&self) -> impl Iterator<Item = &'a Section> {
+        self.document.subsections("material")
+    }
+
+    fn check_materials(&self) -> Result<(), ModelError> {
+        let mut described: Vec<DomainId> = Vec::new();
+        for section in self.materials() {
+            for domain in self.active_domains(section)? {
+                if described.contains(&domain) {
+                    let name = &self.problem.mesh().domain_names()[domain.0];
+                    let message = format!("the domain \"{name}\" already has a material");
+                    return Err(ModelError::new(section.line, message));
+                }
+                described.push(domain);
+            }
+            // Properties without use are fine, so that materials can be copied.
+            for entry in section.all().filter(|entry| entry.key != "domains") {
+                if !PROPERTIES.contains(&entry.key.as_str()) {
+                    let known = PROPERTIES.join(", ");
+                    return Err(entry.error(format!("not a known property; there are {known}")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn property_entry(
+        &self,
+        domain: DomainId,
+        name: &str,
+    ) -> Result<Option<&'a Entry>, ModelError> {
+        for section in self.materials() {
+            if self.active_domains(section)?.contains(&domain) {
+                return Ok(section.get(name));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A property of the material in a domain, if it is given.
+    pub fn optional_property(
+        &self,
+        domain: DomainId,
+        name: &str,
+    ) -> Result<Option<Expr>, ModelError> {
+        self.property_entry(domain, name)?
+            .map(|entry| entry.formula(&self.names))
+            .transpose()
+    }
+
+    /// A property of the material in a domain that the model cannot do without.
+    pub fn property(&self, domain: DomainId, name: &str) -> Result<Expr, ModelError> {
+        self.optional_property(domain, name)?.ok_or_else(|| {
+            let domain = &self.problem.mesh().domain_names()[domain.0];
+            ModelError::general(format!(
+                "the material of the domain \"{domain}\" needs an entry \"{name}\""
+            ))
+        })
+    }
+
+    /// A property with one component per axis.
+    pub fn vector_property(
+        &self,
+        domain: DomainId,
+        name: &str,
+        count: usize,
+    ) -> Result<Option<Vec<Expr>>, ModelError> {
+        self.property_entry(domain, name)?
+            .map(|entry| entry.formulas(&self.names, count))
+            .transpose()
+    }
+
+    /// Combines quantities that are defined separately in each domain.
+    ///
+    /// The result is zero in domains that are not listed.
+    pub fn piecewise(&self, parts: &[(DomainId, Expr)]) -> Expr {
+        if let [(_, value)] = parts
+            && self.problem.mesh().domain_names().len() == 1
+        {
+            return value.clone();
+        }
+        sum(parts
+            .iter()
+            .map(|(domain, value)| Expr::symbol(Symbol::Domain(domain.0)) * value))
+    }
+
+    /// Combines vectors that are defined separately in each domain.
+    pub fn piecewise_vector(&self, parts: &[(DomainId, Vec<Expr>)]) -> Vec<Expr> {
+        let count = parts.first().map_or(0, |(_, values)| values.len());
+        (0..count)
+            .map(|i| {
+                let component: Vec<(DomainId, Expr)> = parts
+                    .iter()
+                    .map(|(domain, values)| (*domain, values[i].clone()))
+                    .collect();
+                self.piecewise(&component)
+            })
+            .collect()
+    }
+}
+
+/// The length of a vector, with a derivative that is defined at zero.
+pub(crate) fn magnitude(components: &[Expr]) -> Expr {
+    const FLOOR: f64 = 1e-40;
+    (sum(components.iter().map(|c| c.pow(2.0))) + FLOOR).sqrt()
+}
+
+/// Parses a list in which components may be `free`.
+pub(crate) fn components(
+    entry: &Entry,
+    names: &Names,
+    count: usize,
+) -> Result<Vec<Option<Expr>>, ModelError> {
+    let parts = split_list(&entry.value);
+    if parts.len() != count {
+        return Err(entry.error(format!("expected {count} values separated by commas")));
+    }
+    parts
+        .into_iter()
+        .map(|part| match part {
+            "free" => Ok(None),
+            _ => crate::formula::parse(part, names)
+                .map(Some)
+                .map_err(|message| entry.error(message)),
+        })
+        .collect()
+}
+
+pub(crate) fn unknown(kind: &str, name: &str, available: &[String]) -> String {
+    format!(
+        "there is no {kind} \"{name}\"; there are {}",
+        available.join(", ")
+    )
+}
+
+/// Checks that a name can be used in formulas.
+pub(crate) fn check_name(entry: &Entry) -> Result<(), ModelError> {
+    let name = &entry.key;
+    let starts_well = name.starts_with(|c: char| c.is_alphabetic() || c == '_');
+    if starts_well && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        Ok(())
+    } else {
+        Err(entry.error("a name may only consist of letters, digits and underscores"))
+    }
+}

@@ -102,7 +102,7 @@ fn joule_heating_is_coupled_both_ways() {
             .unwrap();
         problem.solve(&mut state, &SolveOptions::default()).unwrap();
         let hottest = problem
-            .nodal_average(&state, &t.value(0))
+            .nodal_average(&state, Region::Volume, &t.value(0))
             .unwrap()
             .into_iter()
             .fold(0.0, f64::max);

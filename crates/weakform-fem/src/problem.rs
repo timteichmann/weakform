@@ -14,6 +14,9 @@ pub enum Region {
     /// The facets of a boundary or interface. At an interface, fields are taken
     /// from the cell that its normal points out of.
     Boundary(BoundaryId),
+    /// The facets of a boundary or interface that touch a domain, seen from
+    /// that domain.
+    Side(BoundaryId, DomainId),
     /// All facets between two cells, visited once from each side.
     ///
     /// Test functions and fields belong to the current side, and
@@ -108,6 +111,8 @@ pub(crate) struct FieldData {
     pub offset: usize,
     /// Number of degrees of freedom per node.
     pub stride: usize,
+    /// Where the field exists, if not everywhere.
+    pub domains: Option<Vec<DomainId>>,
 }
 
 pub(crate) struct Term {
@@ -231,11 +236,41 @@ impl Problem {
             element,
             offset,
             stride,
+            domains: None,
         });
         Field {
             id: FieldId(self.fields.len() - 1),
             components,
         }
+    }
+
+    /// The element that a field uses.
+    pub fn element(&self, field: Field) -> Element {
+        self.data(field).element
+    }
+
+    /// Limits a field to some domains. It is zero in all others.
+    ///
+    /// Only these domains may contribute terms to the equations of the field.
+    pub fn restrict(&mut self, field: Field, domains: &[DomainId]) {
+        self.fields[field.id.0].domains = Some(domains.to_vec());
+    }
+
+    /// Whether each node of a field belongs to a domain in which the field exists.
+    fn active_nodes(&self, field: &FieldData) -> Vec<bool> {
+        let count = field.element.node_count(&self.mesh);
+        let Some(domains) = &field.domains else {
+            return vec![true; count];
+        };
+        let mut active = vec![false; count];
+        for cell in 0..self.mesh.cell_count() {
+            if domains.contains(&self.mesh.cell_domain(cell)) {
+                for local in 0..field.element.local_count(self.dimension()) {
+                    active[field.element.node(&self.mesh, cell, local)] = true;
+                }
+            }
+        }
+        active
     }
 
     /// Adds the integral of `coefficient * test` over `region` to the residual.
@@ -428,13 +463,24 @@ impl Problem {
                         let p = data.element.node_position(&self.mesh, *node);
                         (0..3).map(|i| (p[i] - position[i]).powi(2)).sum::<f64>()
                     };
-                    let node = (0..data.element.node_count(&self.mesh))
+                    let active = self.active_nodes(data);
+                    let node = (0..active.len())
+                        .filter(|&node| active[node])
                         .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-                        .expect("a mesh has nodes");
+                        .expect("a field exists somewhere");
                     let dof = data.offset + node * data.stride + component;
                     let position = data.element.node_position(&self.mesh, node);
                     fixed[dof] = true;
                     state.values[dof] = PointFunction::new(value)?.evaluate(position, time);
+                }
+            }
+        }
+        for data in self.fields.iter().filter(|data| data.domains.is_some()) {
+            for (node, active) in self.active_nodes(data).into_iter().enumerate() {
+                if !active {
+                    let first = data.offset + node * data.stride;
+                    fixed[first..first + data.stride].fill(true);
+                    state.values[first..first + data.stride].fill(0.0);
                 }
             }
         }

@@ -1,0 +1,36 @@
+# A steel bracket that is bolted to a warm wall and carries a load.
+# "weakform mesh" lists the names of the faces.
+
+[geometry]
+step = ../crates/weakform-step/tests/data/bracket.step
+
+[material.steel]
+conductivity = 50
+youngs_modulus = 2e11
+poisson_ratio = 0.3
+expansion = 1.2e-5
+
+[heat]
+
+[heat.face_1]
+temperature = 350
+
+[heat.face_2]
+convection = 20, 293
+
+[solid]
+reference_temperature = 293
+
+[solid.face_1]
+fixed
+
+[solid.face_2]
+pressure = 1e5
+
+[results]
+largest_stress = max: von_mises
+largest_displacement = max: sqrt(ux^2 + uy^2 + uz^2)
+heat_flow = reaction(face_1): T
+
+[output]
+file = bracket.vtu

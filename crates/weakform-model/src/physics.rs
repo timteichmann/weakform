@@ -1,0 +1,960 @@
+//! The physics that sections of a model file add to a problem.
+
+use weakform_fem::{Coordinates, Element, Field, Region};
+use weakform_mesh::{BoundaryId, DomainId};
+use weakform_physics::*;
+use weakform_symbolic::Expr;
+
+use crate::ModelError;
+use crate::document::{Entry, Section};
+use crate::formula::Names;
+use crate::setup::{Setup, Target, components, magnitude};
+
+/// A physics that is part of the model, with its unknowns.
+struct Active<'a> {
+    section: &'a Section,
+    domains: Vec<DomainId>,
+    field: Field,
+}
+
+struct Flow<'a> {
+    velocity: Active<'a>,
+    pressure: Field,
+}
+
+struct Electric<'a> {
+    potential: Active<'a>,
+    /// Whether currents flow, rather than charges being at rest.
+    is_conducting: bool,
+}
+
+struct Magnetic<'a> {
+    potential: Active<'a>,
+    gauge: Option<Field>,
+}
+
+/// Initial values: a formula for a component of a field.
+pub(crate) type Initial = (Field, usize, Expr);
+
+/// Adds all physics of the document to the problem.
+pub(crate) fn add_physics(
+    setup: &mut Setup<'_>,
+    is_transient: bool,
+) -> Result<Vec<Initial>, ModelError> {
+    if setup.document.section("gas").is_some() {
+        return add_gas(setup);
+    }
+    // All unknowns come first, because any formula may refer to any of them.
+    let heat = create(setup, "heat", "temperature", |_| 1)?;
+    if let Some(heat) = &heat {
+        setup.define_unknown("T", heat.field, 0)?;
+    }
+    let solid = create(setup, "solid", "displacement", |dimension| dimension)?;
+    if let Some(solid) = &solid {
+        for (i, axis) in setup.axes().iter().enumerate() {
+            setup.define_unknown(&format!("u{axis}"), solid.field, i)?;
+        }
+    }
+    let electric = create_electric(setup)?;
+    let magnetic = create_magnetic(setup)?;
+    let flow = create_flow(setup)?;
+    if heat.is_none()
+        && solid.is_none()
+        && electric.is_none()
+        && magnetic.is_none()
+        && flow.is_none()
+    {
+        let message = "the model needs at least one of the sections \
+                       [heat], [solid], [electric], [magnetic], [flow] and [gas]";
+        return Err(ModelError::general(message));
+    }
+
+    let mut initial = Vec::new();
+    // Physics whose results others depend on come first.
+    if let Some(electric) = &electric {
+        add_electric(setup, electric, &mut initial)?;
+    }
+    if let Some(magnetic) = &magnetic {
+        add_magnetic(setup, magnetic, is_transient, &mut initial)?;
+    }
+    if let Some(heat) = &heat {
+        add_heat(
+            setup,
+            heat,
+            electric.as_ref(),
+            flow.as_ref(),
+            is_transient,
+            &mut initial,
+        )?;
+    }
+    if let Some(solid) = &solid {
+        add_solid(setup, solid, heat.as_ref(), is_transient, &mut initial)?;
+    }
+    if let Some(flow) = &flow {
+        add_flow(setup, flow, is_transient, &mut initial)?;
+    }
+    Ok(initial)
+}
+
+/// Creates the field of a physics if the model has a section for it.
+fn create<'a>(
+    setup: &mut Setup<'a>,
+    section: &str,
+    field: &str,
+    components: impl Fn(usize) -> usize,
+) -> Result<Option<Active<'a>>, ModelError> {
+    let Some(section) = setup.document.section(section) else {
+        return Ok(None);
+    };
+    let element = match section.get("order") {
+        None => Element::Quadratic,
+        Some(entry) => match entry.value.as_str() {
+            "1" => Element::Linear,
+            "2" => Element::Quadratic,
+            _ => return Err(entry.error("must be 1 or 2")),
+        },
+    };
+    let count = components(setup.problem.dimension());
+    create_field(setup, section, field, count, element).map(Some)
+}
+
+fn create_field<'a>(
+    setup: &mut Setup<'a>,
+    section: &'a Section,
+    name: &str,
+    components: usize,
+    element: Element,
+) -> Result<Active<'a>, ModelError> {
+    let domains = setup.active_domains(section)?;
+    let field = setup.problem.add_field(name, components, element);
+    if domains.len() < setup.all_domains().len() {
+        setup.problem.restrict(field, &domains);
+    }
+    Ok(Active {
+        section,
+        domains,
+        field,
+    })
+}
+
+/// Reads the initial values of a field, which are zero by default.
+fn read_initial(
+    setup: &Setup<'_>,
+    active: &Active<'_>,
+    initial: &mut Vec<Initial>,
+) -> Result<(), ModelError> {
+    if let Some(entry) = active.section.get("initial") {
+        let values = entry.formulas(&setup.given, active.field.components())?;
+        for (component, value) in values.into_iter().enumerate() {
+            initial.push((active.field, component, value));
+        }
+    }
+    Ok(())
+}
+
+/// The conditions below a physics, with what they apply to.
+fn conditions<'a>(
+    setup: &Setup<'a>,
+    physics: &str,
+) -> Result<Vec<(&'a Section, Target)>, ModelError> {
+    setup
+        .document
+        .subsections(physics)
+        .map(|section| Ok((section, setup.target(section)?)))
+        .collect()
+}
+
+/// The boundaries of a condition that makes no sense in a domain.
+fn boundaries<'t>(entry: &Entry, target: &'t Target) -> Result<&'t [BoundaryId], ModelError> {
+    match target {
+        Target::Boundaries(ids) => Ok(ids),
+        Target::Domains(_) => Err(entry.error("is only possible on a boundary")),
+    }
+}
+
+/// Prescribes components of a vector field, except for those that are `None`.
+fn prescribe(
+    setup: &mut Setup<'_>,
+    active: &Active<'_>,
+    section: &Section,
+    targets: &[BoundaryId],
+    values: &[Option<Expr>],
+) -> Result<(), ModelError> {
+    for &boundary in targets {
+        setup.sides(section, boundary, &active.domains)?;
+        for (component, value) in values.iter().enumerate() {
+            if let Some(value) = value {
+                setup
+                    .problem
+                    .constrain(active.field, component, boundary, value.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Keeps the radial or only component of a field zero on the axis of symmetry.
+fn constrain_axis(setup: &mut Setup<'_>, active: &Active<'_>) {
+    for boundary in setup.axis.clone() {
+        setup.problem.constrain(active.field, 0, boundary, 0.0);
+    }
+}
+
+fn add_force_everywhere(
+    setup: &mut Setup<'_>,
+    active: &Active<'_>,
+    regions: &[Region],
+    force: &[Expr],
+) {
+    for &region in regions {
+        add_force(&mut setup.problem, region, active.field, force);
+    }
+}
+
+/// Reads forces and pressures, which solids and fluids have in common.
+///
+/// Returns whether there was any.
+fn read_forces(
+    setup: &mut Setup<'_>,
+    active: &Active<'_>,
+    section: &Section,
+    target: &Target,
+) -> Result<bool, ModelError> {
+    let (force, pressure) = (section.get("force"), section.get("pressure"));
+    if force.is_none() && pressure.is_none() {
+        return Ok(false);
+    }
+    let (regions, names) = setup.load_regions(section, target, &active.domains)?;
+    let dimension = setup.problem.dimension();
+    if let Some(entry) = force {
+        let force = entry.formulas(&names, dimension)?;
+        add_force_everywhere(setup, active, &regions, &force);
+    }
+    if let Some(entry) = pressure {
+        boundaries(entry, target)?;
+        let pressure = entry.formula(&names)?;
+        let force: Vec<Expr> = (0..dimension)
+            .map(|axis| -&pressure * Expr::normal(axis))
+            .collect();
+        add_force_everywhere(setup, active, &regions, &force);
+    }
+    Ok(true)
+}
+
+fn no_condition(section: &Section, known: &str) -> ModelError {
+    let message = format!(
+        "[{}] has no effect; it needs one of {known}",
+        section.name()
+    );
+    ModelError::new(section.line, message)
+}
+
+fn add_heat(
+    setup: &mut Setup<'_>,
+    heat: &Active<'_>,
+    electric: Option<&Electric<'_>>,
+    flow: Option<&Flow<'_>>,
+    is_transient: bool,
+    initial: &mut Vec<Initial>,
+) -> Result<(), ModelError> {
+    let temperature = heat.field;
+    let mut fluxes = Vec::new();
+    for &domain in &heat.domains {
+        let region = Region::Domain(domain);
+        let conductivity = setup.property(domain, "conductivity")?;
+        add_heat_conduction(&mut setup.problem, region, temperature, &conductivity);
+        let flux: Vec<Expr> = (0..setup.problem.dimension())
+            .map(|axis| -&conductivity * temperature.derivative(0, axis))
+            .collect();
+        fluxes.push((domain, flux));
+        let flow = flow.filter(|flow| flow.velocity.domains.contains(&domain));
+        if is_transient || flow.is_some() {
+            let capacity =
+                setup.property(domain, "density")? * setup.property(domain, "heat_capacity")?;
+            if is_transient {
+                add_heat_storage(&mut setup.problem, region, temperature, &capacity);
+            }
+            if let Some(flow) = flow {
+                let velocity = flow.velocity.field;
+                add_advection(&mut setup.problem, region, velocity, temperature, &capacity);
+            }
+        }
+        if let Some(electric) = electric
+            && electric.is_conducting
+            && electric.potential.domains.contains(&domain)
+        {
+            let conductivity = setup.property(domain, "electrical_conductivity")?;
+            let power = joule_heating(&setup.problem, electric.potential.field, &conductivity);
+            add_heat_source(&mut setup.problem, region, temperature, &power);
+        }
+    }
+    let flux = setup.piecewise_vector(&fluxes);
+    setup.define_vector("q", &flux)?;
+    setup.output("heat_flux", flux);
+    read_initial(setup, heat, initial)?;
+
+    if let Some(entry) = heat.section.get("source") {
+        let power = entry.formula(&setup.names)?;
+        for &domain in &heat.domains {
+            add_heat_source(
+                &mut setup.problem,
+                Region::Domain(domain),
+                temperature,
+                &power,
+            );
+        }
+    }
+    for (section, target) in conditions(setup, "heat")? {
+        let mut any = false;
+        if let Some(entry) = section.get("temperature") {
+            any = true;
+            let value = Some(entry.formula(&setup.given)?);
+            prescribe(setup, heat, section, boundaries(entry, &target)?, &[value])?;
+        }
+        let entries = ["source", "flux", "convection", "radiation"].map(|key| section.get(key));
+        if entries.iter().any(Option::is_some) {
+            any = true;
+            let (regions, names) = setup.load_regions(section, &target, &heat.domains)?;
+            let [source, flux, convection, radiation] = entries;
+            if let (Some(entry), Target::Boundaries(_)) = (source, &target) {
+                return Err(entry.error("is only possible in a domain; use \"flux\" instead"));
+            }
+            for entry in [source, flux].into_iter().flatten() {
+                if entry.key == "flux" {
+                    boundaries(entry, &target)?;
+                }
+                let power = entry.formula(&names)?;
+                for &region in &regions {
+                    add_heat_source(&mut setup.problem, region, temperature, &power);
+                }
+            }
+            for entry in [convection, radiation].into_iter().flatten() {
+                boundaries(entry, &target)?;
+                let values = entry.formulas(&names, 2)?;
+                let add = if entry.key == "convection" {
+                    add_convection
+                } else {
+                    add_radiation
+                };
+                for &region in &regions {
+                    add(
+                        &mut setup.problem,
+                        region,
+                        temperature,
+                        &values[0],
+                        &values[1],
+                    );
+                }
+            }
+        }
+        if !any {
+            let known = "temperature, flux, convection, radiation and source";
+            return Err(no_condition(section, known));
+        }
+    }
+    Ok(())
+}
+
+fn add_solid(
+    setup: &mut Setup<'_>,
+    solid: &Active<'_>,
+    heat: Option<&Active<'_>>,
+    is_transient: bool,
+    initial: &mut Vec<Initial>,
+) -> Result<(), ModelError> {
+    let displacement = solid.field;
+    let dimension = setup.problem.dimension();
+    let out_of_plane = match solid.section.get("out_of_plane") {
+        None => OutOfPlane::Strain,
+        Some(entry)
+            if dimension == 3 || setup.problem.coordinates() == Coordinates::Axisymmetric =>
+        {
+            return Err(entry.error("only applies to models in one or two dimensions"));
+        }
+        Some(entry) => match entry.value.as_str() {
+            "strain" => OutOfPlane::Strain,
+            "stress" => OutOfPlane::Stress,
+            _ => return Err(entry.error("must be \"strain\" or \"stress\"")),
+        },
+    };
+    constrain_axis(setup, solid);
+    let velocity = match solid.section.get("inertia") {
+        None => None,
+        Some(entry) if !is_transient => {
+            return Err(entry.error("needs a study with an \"end\""));
+        }
+        Some(entry) => {
+            entry.switch()?;
+            let element = setup.problem.element(displacement);
+            let field = setup.problem.add_field("velocity", dimension, element);
+            if solid.domains.len() < setup.all_domains().len() {
+                setup.problem.restrict(field, &solid.domains);
+            }
+            Some(field)
+        }
+    };
+    let mut stresses: Vec<(DomainId, Vec<Expr>)> = Vec::new();
+    let mut equivalent = Vec::new();
+    for &domain in &solid.domains {
+        let region = Region::Domain(domain);
+        let mut material = Elasticity::new(
+            setup.property(domain, "youngs_modulus")?,
+            setup.property(domain, "poisson_ratio")?,
+        )
+        .with_out_of_plane(out_of_plane);
+        if let Some(heat) = heat.filter(|heat| heat.domains.contains(&domain))
+            && let Some(expansion) = setup.optional_property(domain, "expansion")?
+        {
+            let reference = solid
+                .section
+                .require("reference_temperature")?
+                .formula(&setup.given)?;
+            let strain = thermal_strain(&expansion, &heat.field.value(0), &reference);
+            material = material.with_free_strain(strain);
+        }
+        let stress = material.stress(&setup.problem, displacement);
+        add_elasticity(&mut setup.problem, region, displacement, &stress);
+        if let Some(velocity) = velocity {
+            let density = setup.property(domain, "density")?;
+            add_inertia(&mut setup.problem, region, displacement, velocity, &density);
+        }
+        stresses.push((domain, stress.iter().flatten().cloned().collect()));
+        equivalent.push((domain, von_mises(&stress)));
+    }
+    let stress = setup.piecewise_vector(&stresses);
+    let labels = match setup.problem.coordinates() {
+        Coordinates::Cartesian => ["x", "y", "z"],
+        Coordinates::Axisymmetric => ["r", "z", "t"],
+    };
+    for i in 0..3 {
+        for j in i..3 {
+            let name = format!("s{}{}", labels[i], labels[j]);
+            setup.define(&name, stress[3 * i + j].clone())?;
+        }
+    }
+    let equivalent = setup.piecewise(&equivalent);
+    setup.define("von_mises", equivalent.clone())?;
+    setup.output("stress", stress);
+    setup.output("von_mises_stress", vec![equivalent]);
+    read_initial(setup, solid, initial)?;
+
+    if let Some(entry) = solid.section.get("force") {
+        let force = entry.formulas(&setup.names, dimension)?;
+        let regions: Vec<Region> = solid.domains.iter().map(|&d| Region::Domain(d)).collect();
+        add_force_everywhere(setup, solid, &regions, &force);
+    }
+    for (section, target) in conditions(setup, "solid")? {
+        let mut any = false;
+        let mut values = None;
+        if let Some(entry) = section.get("fixed") {
+            entry.switch()?;
+            values = Some((entry, vec![Some(Expr::constant(0.0)); dimension]));
+        }
+        if let Some(entry) = section.get("displacement") {
+            if values.is_some() {
+                return Err(entry.error("cannot be combined with \"fixed\""));
+            }
+            values = Some((entry, components(entry, &setup.given, dimension)?));
+        }
+        if let Some((entry, values)) = values {
+            any = true;
+            prescribe(setup, solid, section, boundaries(entry, &target)?, &values)?;
+        }
+        any |= read_forces(setup, solid, section, &target)?;
+        if !any {
+            let known = "fixed, displacement, force and pressure";
+            return Err(no_condition(section, known));
+        }
+    }
+    Ok(())
+}
+
+fn create_electric<'a>(setup: &mut Setup<'a>) -> Result<Option<Electric<'a>>, ModelError> {
+    let Some(potential) = create(setup, "electric", "electric_potential", |_| 1)? else {
+        return Ok(None);
+    };
+    let kind = potential.section.require("kind")?;
+    let is_conducting = match kind.value.as_str() {
+        "currents" => true,
+        "static" => false,
+        _ => return Err(kind.error("must be \"currents\" or \"static\"")),
+    };
+    setup.define_unknown("V", potential.field, 0)?;
+    let field = electric_field(&setup.problem, potential.field);
+    setup.define_vector("E", &field)?;
+    setup.define("E", magnitude(&field))?;
+    setup.output("electric_field", field);
+    Ok(Some(Electric {
+        potential,
+        is_conducting,
+    }))
+}
+
+fn add_electric(
+    setup: &mut Setup<'_>,
+    electric: &Electric<'_>,
+    initial: &mut Vec<Initial>,
+) -> Result<(), ModelError> {
+    let active = &electric.potential;
+    let field = electric_field(&setup.problem, active.field);
+    let mut fluxes = Vec::new();
+    let mut powers = Vec::new();
+    for &domain in &active.domains {
+        let region = Region::Domain(domain);
+        let factor = if electric.is_conducting {
+            let conductivity = setup.property(domain, "electrical_conductivity")?;
+            add_electric_currents(&mut setup.problem, region, active.field, &conductivity);
+            let power = joule_heating(&setup.problem, active.field, &conductivity);
+            powers.push((domain, power));
+            conductivity
+        } else {
+            let relative = setup
+                .optional_property(domain, "relative_permittivity")?
+                .unwrap_or_else(|| 1.0.into());
+            let permittivity = VACUUM_PERMITTIVITY * relative;
+            add_electrostatics(&mut setup.problem, region, active.field, &permittivity);
+            permittivity
+        };
+        fluxes.push((domain, field.iter().map(|e| &factor * e).collect()));
+    }
+    let flux = setup.piecewise_vector(&fluxes);
+    if electric.is_conducting {
+        setup.define_vector("J", &flux)?;
+        setup.output("current_density", flux);
+        let power = setup.piecewise(&powers);
+        setup.define("joule_heating", power)?;
+    } else {
+        setup.define_vector("D", &flux)?;
+        setup.output("electric_displacement", flux);
+    }
+    read_initial(setup, active, initial)?;
+
+    // Sources are charges or currents, depending on the kind.
+    let (key, wrong_key) = if electric.is_conducting {
+        ("current_density", "charge_density")
+    } else {
+        ("charge_density", "current_density")
+    };
+    for (section, target) in conditions(setup, "electric")? {
+        let mut any = false;
+        if let Some(entry) = section.get("potential") {
+            any = true;
+            let value = Some(entry.formula(&setup.given)?);
+            prescribe(
+                setup,
+                active,
+                section,
+                boundaries(entry, &target)?,
+                &[value],
+            )?;
+        }
+        if let Some(entry) = section.get(wrong_key) {
+            return Err(entry.error(format!("this kind of model uses \"{key}\"")));
+        }
+        if let Some(entry) = section.get(key) {
+            any = true;
+            let (regions, names) = setup.load_regions(section, &target, &active.domains)?;
+            let density = entry.formula(&names)?;
+            for region in regions {
+                add_charge(&mut setup.problem, region, active.field, &density);
+            }
+        }
+        if !any {
+            return Err(no_condition(section, &format!("potential and {key}")));
+        }
+    }
+    Ok(())
+}
+
+fn create_magnetic<'a>(setup: &mut Setup<'a>) -> Result<Option<Magnetic<'a>>, ModelError> {
+    const NAME: &str = "magnetic_potential";
+    let Some(section) = setup.document.section("magnetic") else {
+        return Ok(None);
+    };
+    let (potential, gauge) = match setup.problem.dimension() {
+        1 => {
+            let message = "[magnetic] needs a model in two or three dimensions";
+            return Err(ModelError::new(section.line, message));
+        }
+        2 => {
+            let potential = create(setup, "magnetic", NAME, |_| 1)?;
+            let potential = potential.expect("the section exists");
+            setup.define_unknown("A", potential.field, 0)?;
+            (potential, None)
+        }
+        _ => {
+            let potential = create_field(setup, section, NAME, 3, Element::Edge)?;
+            for (i, axis) in setup.axes().iter().enumerate() {
+                setup.define(&format!("A{axis}"), potential.field.value(i))?;
+            }
+            let gauge = setup.problem.add_field("gauge", 1, Element::Linear);
+            if potential.domains.len() < setup.all_domains().len() {
+                setup.problem.restrict(gauge, &potential.domains);
+            }
+            (potential, Some(gauge))
+        }
+    };
+    let flux_density = flux_density(&setup.problem, potential.field);
+    setup.define_vector("B", &flux_density)?;
+    setup.define("B", magnitude(&flux_density))?;
+    setup.output("magnetic_flux_density", flux_density);
+    Ok(Some(Magnetic { potential, gauge }))
+}
+
+fn add_magnetic(
+    setup: &mut Setup<'_>,
+    magnetic: &Magnetic<'_>,
+    is_transient: bool,
+    initial: &mut Vec<Initial>,
+) -> Result<(), ModelError> {
+    let active = &magnetic.potential;
+    let dimension = setup.problem.dimension();
+    if is_transient && dimension == 3 {
+        let message = "changing magnetic fields are only available in two dimensions so far";
+        return Err(ModelError::new(active.section.line, message));
+    }
+    let flux_density = flux_density(&setup.problem, active.field);
+    let mut strengths = Vec::new();
+    for &domain in &active.domains {
+        let region = Region::Domain(domain);
+        let relative = setup
+            .optional_property(domain, "relative_permeability")?
+            .unwrap_or_else(|| 1.0.into());
+        let permeability = VACUUM_PERMEABILITY * relative;
+        let mut strength: Vec<Expr> = flux_density.iter().map(|b| b / &permeability).collect();
+        if let Some(magnetization) = setup.vector_property(domain, "magnetization", dimension)? {
+            // The magnetization is that without a field, so it adds to the flux
+            // density as the permeability of vacuum does.
+            for (h, m) in strength.iter_mut().zip(magnetization) {
+                *h = &*h - VACUUM_PERMEABILITY * m / &permeability;
+            }
+        }
+        add_magnetic_field(&mut setup.problem, region, active.field, &strength);
+        strengths.push((domain, strength));
+        if let Some(gauge) = magnetic.gauge {
+            add_gauge_terms(&mut setup.problem, region, active.field, gauge);
+        }
+        if is_transient
+            && let Some(conductivity) =
+                setup.optional_property(domain, "electrical_conductivity")?
+        {
+            add_eddy_currents(&mut setup.problem, region, active.field, &conductivity);
+        }
+    }
+    let strength = setup.piecewise_vector(&strengths);
+    setup.define_vector("H", &strength)?;
+    setup.output("magnetic_field", strength);
+    if dimension == 2 {
+        constrain_axis(setup, active);
+        read_initial(setup, active, initial)?;
+    }
+
+    let mut has_insulation = false;
+    for (section, target) in conditions(setup, "magnetic")? {
+        let mut any = false;
+        if let Some(entry) = section.get("insulated") {
+            entry.switch()?;
+            (any, has_insulation) = (true, true);
+            for &boundary in boundaries(entry, &target)? {
+                setup.sides(section, boundary, &active.domains)?;
+                match magnetic.gauge {
+                    None => setup.problem.constrain(active.field, 0, boundary, 0.0),
+                    Some(gauge) => {
+                        let zero = [0.0; 3].map(Expr::constant);
+                        setup
+                            .problem
+                            .constrain_tangential(active.field, boundary, &zero);
+                        setup.problem.constrain(gauge, 0, boundary, 0.0);
+                    }
+                }
+            }
+        }
+        if let Some(entry) = section.get("current_density") {
+            any = true;
+            let count = active.field.components();
+            let (regions, names) = setup.load_regions(section, &target, &active.domains)?;
+            let density = entry.formulas(&names, count)?;
+            for region in regions {
+                add_current(&mut setup.problem, region, active.field, &density);
+            }
+        }
+        if !any {
+            return Err(no_condition(section, "insulated and current_density"));
+        }
+    }
+    if let Some(gauge) = magnetic.gauge
+        && !has_insulation
+    {
+        setup.problem.constrain_point(gauge, 0, [0.0; 3], 0.0);
+    }
+    Ok(())
+}
+
+fn create_flow<'a>(setup: &mut Setup<'a>) -> Result<Option<Flow<'a>>, ModelError> {
+    let Some(section) = setup.document.section("flow") else {
+        return Ok(None);
+    };
+    let dimension = setup.problem.dimension();
+    if dimension == 1 {
+        let message = "[flow] needs a model in two or three dimensions";
+        return Err(ModelError::new(section.line, message));
+    }
+    let velocity = create_field(
+        setup,
+        section,
+        "flow_velocity",
+        dimension,
+        Element::Quadratic,
+    )?;
+    let pressure = create_field(setup, section, "pressure", 1, Element::Linear)?.field;
+    for (i, axis) in setup.axes().iter().enumerate() {
+        setup.define_unknown(&format!("v{axis}"), velocity.field, i)?;
+    }
+    setup.define_unknown("p", pressure, 0)?;
+    let components: Vec<Expr> = (0..dimension).map(|i| velocity.field.value(i)).collect();
+    setup.define("speed", magnitude(&components))?;
+    Ok(Some(Flow { velocity, pressure }))
+}
+
+fn add_flow(
+    setup: &mut Setup<'_>,
+    flow: &Flow<'_>,
+    is_transient: bool,
+    initial: &mut Vec<Initial>,
+) -> Result<(), ModelError> {
+    let active = &flow.velocity;
+    let dimension = setup.problem.dimension();
+    constrain_axis(setup, active);
+    for &domain in &active.domains {
+        let region = Region::Domain(domain);
+        let density = setup.property(domain, "density")?;
+        let viscosity = setup.property(domain, "viscosity")?;
+        add_incompressible_flow(
+            &mut setup.problem,
+            region,
+            active.field,
+            flow.pressure,
+            &density,
+            &viscosity,
+        );
+        if is_transient {
+            add_momentum_storage(&mut setup.problem, region, active.field, &density);
+        }
+    }
+    read_initial(setup, active, initial)?;
+    if let Some(entry) = active.section.get("force") {
+        let force = entry.formulas(&setup.names, dimension)?;
+        let regions: Vec<Region> = active.domains.iter().map(|&d| Region::Domain(d)).collect();
+        add_force_everywhere(setup, active, &regions, &force);
+    }
+    if let Some(entry) = active.section.get("zero_pressure_at") {
+        let values = entry.numbers(&setup.given, dimension)?;
+        let position = std::array::from_fn(|i| values.get(i).copied().unwrap_or(0.0));
+        setup
+            .problem
+            .constrain_point(flow.pressure, 0, position, 0.0);
+    }
+    for (section, target) in conditions(setup, "flow")? {
+        let mut any = false;
+        let mut values = None;
+        if let Some(entry) = section.get("wall") {
+            entry.switch()?;
+            values = Some((entry, vec![Some(Expr::constant(0.0)); dimension]));
+        }
+        if let Some(entry) = section.get("velocity") {
+            if values.is_some() {
+                return Err(entry.error("cannot be combined with \"wall\""));
+            }
+            values = Some((entry, components(entry, &setup.given, dimension)?));
+        }
+        if let Some((entry, values)) = values {
+            any = true;
+            prescribe(setup, active, section, boundaries(entry, &target)?, &values)?;
+        }
+        any |= read_forces(setup, active, section, &target)?;
+        if !any {
+            let known = "wall, velocity, pressure and force";
+            return Err(no_condition(section, known));
+        }
+    }
+    Ok(())
+}
+
+/// Reads density, velocity and pressure of a gas as conserved quantities.
+fn read_gas_state(
+    entry: &Entry,
+    names: &Names,
+    gas: &Gas,
+    dimension: usize,
+) -> Result<Vec<Expr>, ModelError> {
+    let values = entry.formulas(names, dimension + 2)?;
+    let (density, pressure) = (&values[0], &values[dimension + 1]);
+    Ok(gas.conserved(density, &values[1..=dimension], pressure))
+}
+
+fn add_gas(setup: &mut Setup<'_>) -> Result<Vec<Initial>, ModelError> {
+    let document = setup.document;
+    let section = document.section("gas").expect("checked by the caller");
+    for other in ["heat", "solid", "electric", "magnetic", "flow"] {
+        if let Some(other) = document.section(other) {
+            let message = format!("[gas] cannot be combined with [{}] so far", other.name());
+            return Err(ModelError::new(other.line, message));
+        }
+    }
+    let dimension = setup.problem.dimension();
+    let gas = Gas {
+        heat_capacity_ratio: section
+            .require("heat_capacity_ratio")?
+            .number(&setup.given)?,
+        gas_constant: section.require("gas_constant")?.positive(&setup.given)?,
+    };
+    if gas.heat_capacity_ratio <= 1.0 {
+        return Err(section
+            .require("heat_capacity_ratio")?
+            .error("must be larger than 1"));
+    }
+    let element = match section.get("order") {
+        None => Element::Constant,
+        Some(entry) => match entry.value.as_str() {
+            "0" => Element::Constant,
+            "1" => Element::DiscontinuousLinear,
+            _ => return Err(entry.error("must be 0 or 1")),
+        },
+    };
+    let field = setup.problem.add_field("conserved", dimension + 2, element);
+    let (density, velocity, pressure) = gas.primitive(field);
+    let temperature = gas.temperature(field);
+    let sound = (gas.heat_capacity_ratio * &pressure / &density).sqrt();
+    let speed = magnitude(&velocity);
+    setup.define("rho", density.clone())?;
+    setup.define_vector("v", &velocity)?;
+    setup.define("p", pressure.clone())?;
+    setup.define("T", temperature.clone())?;
+    setup.define("speed", speed.clone())?;
+    setup.define("mach", &speed / &sound)?;
+    setup.output("density", vec![density]);
+    setup.output("velocity", velocity);
+    setup.output("pressure", vec![pressure]);
+    setup.output("temperature", vec![temperature]);
+    setup.output("mach_number", vec![speed / sound]);
+
+    add_compressible_flow(&mut setup.problem, field, &gas);
+    add_compressible_storage(&mut setup.problem, field);
+    let friction = read_friction(setup, section)?;
+    if let Some((viscosity, conductivity)) = &friction {
+        if element == Element::Constant {
+            let message = "friction needs an entry \"order = 1\"";
+            return Err(ModelError::new(section.line, message));
+        }
+        add_viscous_flow(&mut setup.problem, field, &gas, viscosity, conductivity);
+    }
+    let start = section.require("initial")?;
+    let initial = read_gas_state(start, &setup.given, &gas, dimension)?
+        .into_iter()
+        .enumerate()
+        .map(|(component, value)| (field, component, value))
+        .collect();
+
+    let mesh = setup.problem.mesh();
+    let is_inner = |id: BoundaryId| {
+        let mut facets = mesh.boundary_facets().iter().filter(|f| f.boundary == id);
+        facets.any(|facet| mesh.facet_sides(facet).count() > 1)
+    };
+    let (inner, mut open): (Vec<BoundaryId>, Vec<BoundaryId>) = (0..mesh.boundary_names().len())
+        .map(BoundaryId)
+        .partition(|&id| is_inner(id));
+    let mut names = setup.names.clone();
+    setup.define_normal(&mut names);
+    for (section, target) in conditions(setup, "gas")? {
+        let entries = ["state", "slip", "wall"].map(|key| section.get(key));
+        let mut given = entries.into_iter().flatten();
+        let Some(entry) = given.next() else {
+            return Err(no_condition(section, "state, slip and wall"));
+        };
+        if let Some(second) = given.next() {
+            return Err(second.error("only one condition is possible here"));
+        }
+        for &boundary in boundaries(entry, &target)? {
+            let name = &setup.problem.mesh().boundary_names()[boundary.0];
+            if inner.contains(&boundary) {
+                return Err(entry.error(format!("\"{name}\" lies inside the gas")));
+            }
+            let Some(position) = open.iter().position(|&id| id == boundary) else {
+                return Err(entry.error(format!("\"{name}\" already has a condition")));
+            };
+            open.remove(position);
+            let region = Region::Boundary(boundary);
+            let problem = &mut setup.problem;
+            match entry.key.as_str() {
+                "state" => {
+                    let outside = read_gas_state(entry, &names, &gas, dimension)?;
+                    add_compressible_boundary(problem, region, field, &gas, Some(&outside));
+                }
+                "slip" => {
+                    entry.switch()?;
+                    add_compressible_boundary(problem, region, field, &gas, None);
+                }
+                _ => {
+                    let Some((viscosity, conductivity)) = &friction else {
+                        let message = "needs a material with viscosity and conductivity; \
+                                       use \"slip\" without friction";
+                        return Err(entry.error(message));
+                    };
+                    let temperature = entry.formula(&names)?;
+                    let rest = vec![Expr::constant(0.0); dimension];
+                    let friction = (viscosity, conductivity);
+                    add_no_slip_wall(problem, region, field, &gas, friction, &rest, &temperature);
+                }
+            }
+        }
+    }
+    // Everything else is a wall along which the gas slides.
+    for boundary in open {
+        let region = Region::Boundary(boundary);
+        add_compressible_boundary(&mut setup.problem, region, field, &gas, None);
+    }
+    Ok(initial)
+}
+
+/// Viscosity and conductivity of a gas, if the model has a material.
+fn read_friction(setup: &Setup<'_>, section: &Section) -> Result<Option<(Expr, Expr)>, ModelError> {
+    if setup.document.subsections("material").next().is_none() {
+        return Ok(None);
+    }
+    if setup.problem.coordinates() == Coordinates::Axisymmetric {
+        let message = "friction in a gas is not available with axial symmetry so far; \
+                       remove the material";
+        return Err(ModelError::new(section.line, message));
+    }
+    let mut viscosities = Vec::new();
+    let mut conductivities = Vec::new();
+    for domain in setup.all_domains() {
+        viscosities.push((domain, setup.property(domain, "viscosity")?));
+        conductivities.push((domain, setup.property(domain, "conductivity")?));
+    }
+    Ok(Some((
+        setup.piecewise(&viscosities),
+        setup.piecewise(&conductivities),
+    )))
+}
+
+/// The conditions that make a potential on edge elements unique, in one region.
+fn add_gauge_terms(
+    problem: &mut weakform_fem::Problem,
+    region: Region,
+    potential: Field,
+    gauge: Field,
+) {
+    for axis in 0..3 {
+        problem.add_term(
+            region,
+            potential.value_slot(axis),
+            gauge.derivative(0, axis),
+        );
+        problem.add_term(
+            region,
+            gauge.derivative_slot(0, axis),
+            potential.value(axis),
+        );
+    }
+}

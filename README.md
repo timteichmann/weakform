@@ -9,19 +9,31 @@ Weakform is written from scratch in Rust and has no third-party dependencies.
 ## Status
 Early development. Implemented so far:
 
+- Models in one, two and three dimensions and with axial symmetry
+- Physics that can be coupled freely, stationary or changing in time:
+  - Heat conduction, convection and radiation
+  - Linear elasticity, thermal expansion and vibrations
+  - Electrostatics, electric currents and Joule heating
+  - Magnetic fields, eddy currents and electromagnetic waves
+  - Incompressible flow, also carrying heat
+  - Compressible flow with shocks and friction (not coupled to others yet)
 - Import of STEP files with single solids bounded by planes and cylinders
-- Tetrahedral meshing of such solids, graded towards small features
-- Linear and quadratic Lagrange elements
+- Sketches of planar geometry with several domains
+- Triangular and tetrahedral meshing, graded towards small features
 - Physics in weak form, with exact Jacobians derived automatically, including
   those of couplings
-- Heat conduction, linear elasticity and thermal expansion
-- Newton's method with a preconditioned GMRES linear solver
+- Newton's method with a direct sparse solver and preconditioned GMRES
+- Time integration with steps that adapt to the error
 - Output in VTK format, e.g. for ParaView
 
 ## Usage
+Simulations are described in text files, see
+[docs/model-files.md](docs/model-files.md) and the directory `examples`:
+
 ```
+cargo run --release -- run examples/fuse.model
+cargo run --release -- run examples/electromagnet.model --set current_density=4e7
 cargo run --release -- mesh part.step --output mesh.vtu
-cargo run --release -- thermal-stress --geometry part.step --clamped-face face_1 --free-face face_2
 cargo run --release -- --help
 ```
 
@@ -36,6 +48,7 @@ cargo run --release -- --help
 | `weakform-mesh` | Meshes and mesh generation |
 | `weakform-fem` | Discretization, assembly, nonlinear solution, output |
 | `weakform-physics` | Weak forms of the individual physics |
+| `weakform-model` | Simulations described by text files |
 | `weakform-cli` | The `weakform` command |
 
 ## Tests

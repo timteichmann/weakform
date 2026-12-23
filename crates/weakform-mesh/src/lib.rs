@@ -181,6 +181,53 @@ impl Mesh {
         self
     }
 
+    /// Adds a boundary for every pair of touching domains, named like `a/b`.
+    ///
+    /// Names follow the order of the domains. Facets that already belong to a
+    /// boundary keep it.
+    pub fn with_interfaces(mut self) -> Self {
+        let mut taken = vec![[false; 4]; self.cells.len()];
+        for facet in &self.boundary_facets {
+            for (cell, side) in self.facet_sides(facet) {
+                taken[cell][side] = true;
+            }
+        }
+        for cell in 0..self.cells.len() {
+            for (facet, &taken) in taken[cell].iter().enumerate().take(self.dimension + 1) {
+                let Some(neighbor) = self.neighbor(cell, facet) else {
+                    continue;
+                };
+                let (first, second) = (self.domains[cell].0, self.domains[neighbor].0);
+                // Every facet is found from both sides and added from the first domain.
+                if taken || first >= second {
+                    continue;
+                }
+                let [a, b] = [first, second].map(|domain| &self.domain_names[domain]);
+                let name = format!("{a}/{b}");
+                let boundary = self.boundary(&name).unwrap_or_else(|| {
+                    self.boundary_names.push(name);
+                    BoundaryId(self.boundary_names.len() - 1)
+                });
+                self.boundary_facets.push(BoundaryFacet {
+                    cell,
+                    facet,
+                    boundary,
+                });
+            }
+        }
+        self
+    }
+
+    /// The cells that share a facet, each with its own number of the facet.
+    pub fn facet_sides(&self, facet: &BoundaryFacet) -> impl Iterator<Item = (usize, usize)> {
+        let first = (facet.cell, facet.facet);
+        let other = self.neighbor(facet.cell, facet.facet).and_then(|cell| {
+            let back = |&side: &usize| self.neighbor(cell, side) == Some(facet.cell);
+            Some((cell, (0..=self.dimension).find(back)?))
+        });
+        std::iter::once(first).chain(other)
+    }
+
     fn check_orientation(&self) {
         for cell in 0..self.cells.len() {
             let measure = self.cell_measure(cell);

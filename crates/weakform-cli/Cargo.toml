@@ -19,3 +19,4 @@ weakform-mesh.workspace = true
 weakform-step.workspace = true
 weakform-fem.workspace = true
 weakform-physics.workspace = true
+weakform-model.workspace = true

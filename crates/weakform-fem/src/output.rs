@@ -4,7 +4,7 @@ use weakform_mesh::{Mesh, facet_vertices};
 use weakform_symbolic::Expr;
 
 use crate::basis::Element;
-use crate::{Field, Problem, State};
+use crate::{Field, Problem, Region, State};
 
 /// An additional quantity to write, with one expression per component.
 pub struct Output {
@@ -65,7 +65,7 @@ pub fn write_vtu(
     let mut write = |name: &str, components: &[Expr]| -> io::Result<()> {
         let mut values = components
             .iter()
-            .map(|expr| problem.nodal_average(state, expr))
+            .map(|expr| problem.nodal_average(state, Region::Volume, expr))
             .collect::<Result<Vec<_>, _>>()
             .map_err(io::Error::other)?;
         if values.len() == 2 {

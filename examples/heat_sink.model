@@ -1,0 +1,60 @@
+# Air flows through a channel over a heated block.
+
+[parameters]
+inflow = 0.03
+length = 0.1
+height = 0.02
+rho = 1.2
+mu = 1.8e-5
+
+[geometry]
+rectangle = 0, 0, length, height
+
+[domains]
+block = 0.03, 0, 0.05, 0.01
+air = 0, 0.01, length, height
+before = 0, 0, 0.03, 0.01
+behind = 0.05, 0, length, 0.01
+
+[mesh]
+divisions = 60, 16
+
+[material.aluminium]
+domains = block
+conductivity = 200
+
+[material.air]
+domains = air, before, behind
+conductivity = 0.026
+density = rho
+heat_capacity = 1005
+viscosity = mu
+
+[flow]
+domains = air, before, behind
+
+[flow.walls]
+boundaries = y_min, y_max, block/air, block/before, block/behind
+velocity = 0, 0
+
+[flow.x_min]
+velocity = 6*inflow*y*(height - y)/height^2, 0
+
+[flow.x_max]
+velocity = free, 0
+
+[heat]
+
+[heat.x_min]
+temperature = 293
+
+[heat.block]
+source = 1e5
+
+[results]
+block_temperature = average(block): T
+pressure_drop = at(0, 0.01): p
+power_carried_away = integral(x_max): rho*1005*vx*(T - 293)
+
+[output]
+file = heat_sink.vtu

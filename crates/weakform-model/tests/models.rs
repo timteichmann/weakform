@@ -1,0 +1,470 @@
+//! Models whose results are known in closed form.
+
+use std::f64::consts::PI;
+use std::path::Path;
+
+use weakform_model::Simulation;
+
+fn solve(text: &str) -> Vec<(String, f64)> {
+    let simulation = Simulation::new(text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
+    let (state, _) = simulation.run(|_| ()).unwrap_or_else(|e| panic!("{e}"));
+    simulation.results(&state).unwrap()
+}
+
+fn check(results: &[(String, f64)], name: &str, expected: f64, tolerance: f64) {
+    let (_, value) = results.iter().find(|(n, _)| n == name).unwrap();
+    assert!(
+        (value - expected).abs() <= tolerance * expected.abs(),
+        "{name}: {value} instead of {expected}"
+    );
+}
+
+#[test]
+fn heat_through_two_layers() {
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 3
+        [domains]
+        left_layer = 0, 1
+        right_layer = 1, 3
+        [mesh]
+        divisions = 6
+        [material.a]
+        domains = left_layer
+        conductivity = 2
+        [material.b]
+        domains = right_layer
+        conductivity = 1
+        [heat]
+        [heat.x_min]
+        temperature = 100
+        [heat.x_max]
+        temperature = 0
+        [results]
+        interface = at(1): T
+        inflow = reaction(x_min): T
+        flux = integral(left_layer/right_layer): qx*nx
+        ",
+    );
+    // Thermal resistances of 0.5 and 2.
+    check(&results, "interface", 80.0, 1e-9);
+    check(&results, "inflow", 40.0, 1e-9);
+    check(&results, "flux", 40.0, 1e-9);
+}
+
+#[test]
+fn current_heats_a_plate_that_is_clamped() {
+    let results = solve(
+        "
+        [parameters]
+        voltage = 0.2
+        [geometry]
+        rectangle = 0, 0, 1, 0.1
+        [mesh]
+        divisions = 20, 2
+        [material.metal]
+        electrical_conductivity = 1e4
+        conductivity = 10
+        youngs_modulus = 1e9
+        poisson_ratio = 0.3
+        expansion = 1e-5
+        [electric]
+        kind = currents
+        [electric.x_min]
+        potential = voltage
+        [electric.x_max]
+        potential = 0
+        [heat]
+        [heat.ends]
+        boundaries = x_min, x_max
+        temperature = 300
+        [solid]
+        out_of_plane = stress
+        reference_temperature = 300
+        [solid.ends]
+        boundaries = x_min, x_max
+        displacement = 0, free
+        [solid.y_min]
+        displacement = free, 0
+        [results]
+        hottest = max: T
+        current = reaction(x_min): V
+        force = reaction(x_max): ux
+        ",
+    );
+    check(&results, "hottest", 300.0 + 1e4 * 0.04 / (8.0 * 10.0), 1e-9);
+    check(&results, "current", 1e4 * 0.2 * 0.1, 1e-9);
+    // The mean temperature rise is two thirds of the largest.
+    check(
+        &results,
+        "force",
+        -1e9 * 1e-5 * (2.0 / 3.0 * 5.0) * 0.1,
+        0.01,
+    );
+}
+
+#[test]
+fn magnetic_field_of_a_wire() {
+    let results = solve(
+        "
+        [parameters]
+        radius = 0.01
+        [geometry]
+        [sketch]
+        surface = circle 0, 0, radius
+        outside = circle 0, 0, 10*radius
+        wire = domain surface
+        air = domain outside; surface
+        [mesh]
+        size = 0.005
+        max_angle = 0.15
+        [magnetic]
+        [magnetic.outside]
+        insulated
+        [magnetic.wire]
+        current_density = 1e6
+        [results]
+        near = average(surface): B
+        far = at(0.05, 0): By
+        ",
+    );
+    let current = 1e6 * PI * 1e-4;
+    check(
+        &results,
+        "near",
+        4e-7 * PI * current / (2.0 * PI * 0.01),
+        0.02,
+    );
+    check(
+        &results,
+        "far",
+        4e-7 * PI * current / (2.0 * PI * 0.05),
+        0.02,
+    );
+}
+
+#[test]
+fn flow_through_a_pipe_cools_its_wall() {
+    // The wall is heated from outside, and the flow carries all heat away.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 0.015, 0.1
+        axisymmetric
+        [domains]
+        water = 0, 0, 0.01, 0.1
+        wall = 0.01, 0, 0.015, 0.1
+        [mesh]
+        divisions = 12, 20
+        [material.water]
+        domains = water
+        density = 1000
+        viscosity = 0.1
+        conductivity = 10
+        heat_capacity = 100
+        [material.steel]
+        domains = wall
+        conductivity = 20
+        [flow]
+        domains = water
+        [flow.water/wall]
+        wall
+        [flow.inlet]
+        boundaries = y_min
+        pressure = 8
+        [flow.outlet]
+        boundaries = y_max
+        velocity = 0, free
+        [flow.inlet_direction]
+        boundaries = y_min
+        velocity = 0, free
+        [heat]
+        [heat.y_min]
+        temperature = 300
+        [heat.x_max]
+        flux = 1000
+        [results]
+        flow_rate = integral(y_max, water): vz
+        fastest = max: vz
+        carried = integral(y_max, water): 1000*100*vz*(T - 300)
+        conducted = reaction(y_min): T
+        wall_speed = max(wall): speed
+        ",
+    );
+    let radius: f64 = 0.01;
+    let rate = PI * radius.powi(4) * 8.0 / (8.0 * 0.1 * 0.1);
+    check(&results, "flow_rate", rate, 1e-6);
+    check(
+        &results,
+        "fastest",
+        8.0 * radius.powi(2) / (4.0 * 0.1 * 0.1),
+        1e-6,
+    );
+    let heating = 1000.0 * 2.0 * PI * 0.015 * 0.1;
+    let conducted = results.iter().find(|(n, _)| n == "conducted").unwrap().1;
+    check(&results, "carried", heating + conducted, 1e-3);
+    assert!(conducted < 0.0);
+}
+
+#[test]
+fn a_body_cools_down() {
+    let directory = std::env::temp_dir().join(format!("weakform-model-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let file = |name: &str| directory.join(name).display().to_string();
+    let text = format!(
+        "
+        [geometry]
+        interval = 0, 0.001
+        [mesh]
+        divisions = 2
+        [material.all]
+        conductivity = 1000
+        density = 1000
+        heat_capacity = 1
+        [heat]
+        initial = 400
+        [heat.x_max]
+        convection = 1, 300
+        [study]
+        end = 1
+        tolerance = 1e-7
+        [output]
+        file = {}
+        interval = 0.25
+        table = {}
+        [results]
+        final = average: T
+        ",
+        file("cooling.vtu"),
+        file("cooling.csv")
+    );
+    let results = solve(&text);
+    check(&results, "final", 300.0 + 100.0 * (-1.0f64).exp(), 1e-5);
+    let table = std::fs::read_to_string(file("cooling.csv")).unwrap();
+    let first = table.lines().nth(1).unwrap().split(',');
+    let first: Vec<f64> = first.map(|value| value.parse().unwrap()).collect();
+    assert!(table.starts_with("time,final\n"), "{table}");
+    assert!(first[0] == 0.0 && (first[1] - 400.0).abs() < 1e-9);
+    let collection = std::fs::read_to_string(file("cooling.pvd")).unwrap();
+    assert_eq!(collection.matches("DataSet").count(), 5, "{collection}");
+    assert!(directory.join("cooling_0004.vtu").exists());
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn gas_reaches_the_state_behind_a_shock() {
+    // Gas that hits a wall is compressed by a shock running back.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 200
+        [gas]
+        heat_capacity_ratio = 1.4
+        gas_constant = 287
+        initial = 1, 1, 1
+        [gas.x_min]
+        state = 1, 1, 1
+        [study]
+        end = 0.4
+        step = 0.002
+        [results]
+        pressure = at(0.95): p
+        mass = integral: rho
+        ",
+    );
+    // The shock speed s in the laboratory follows from mass and momentum
+    // balance, ρ₂ = ρ₁ (u + s) / s and p₂ = p₁ + ρ₁ u (u + s).
+    let g: f64 = 1.4;
+    let a = (g + 1.0) / 4.0;
+    let relative = a + (a * a + g).sqrt();
+    check(&results, "pressure", 1.0 + relative, 0.01);
+    check(&results, "mass", 1.4, 1e-6);
+}
+
+#[test]
+fn pressure_acts_on_the_side_with_the_physics() {
+    // The normal of the interface points out of the first domain, which is not
+    // the solid one here.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 2
+        [domains]
+        fluid = 0, 1
+        body = 1, 2
+        [mesh]
+        divisions = 4
+        [material.body]
+        domains = body
+        youngs_modulus = 100
+        poisson_ratio = 0
+        [solid]
+        domains = body
+        [solid.fluid/body]
+        pressure = 5
+        [solid.x_max]
+        fixed
+        [results]
+        shift = at(1): ux
+        ",
+    );
+    check(&results, "shift", 0.05, 1e-9);
+}
+
+#[test]
+fn three_dimensional_field_of_a_current() {
+    // Current along x between insulated walls at y = 0 and 1.
+    let results = solve(
+        "
+        [geometry]
+        box = 0, 0, 0, 1, 1, 1
+        [mesh]
+        divisions = 2, 8, 2
+        [magnetic]
+        [magnetic.conductors]
+        boundaries = x_min, x_max, y_min, y_max
+        insulated
+        [magnetic.domain_1]
+        current_density = 1, 0, 0
+        [results]
+        energy = integral: B^2
+        ",
+    );
+    // The flux density is μ₀ (1/2 - y). The error falls with the square of the
+    // mesh size: 4 % for 4 divisions, 1 % for 8 and 0.25 % for 16.
+    check(&results, "energy", (4e-7 * PI).powi(2) / 12.0, 0.011);
+}
+
+#[test]
+fn parameters_can_be_changed() {
+    let text = "
+        [parameters]
+        k = 1
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 1
+        [material.a]
+        conductivity = k
+        [heat]
+        [heat.x_min]
+        temperature = 0
+        [heat.x_max]
+        flux = 6
+        [results]
+        end = at(1): T
+        ";
+    let overrides = [("k".to_owned(), 3.0)];
+    let simulation = Simulation::new(text, Path::new(""), &overrides).unwrap();
+    let (state, _) = simulation.run(|_| ()).unwrap();
+    check(&simulation.results(&state).unwrap(), "end", 2.0, 1e-9);
+    let unknown = [("q".to_owned(), 3.0)];
+    assert!(Simulation::new(text, Path::new(""), &unknown).is_err());
+}
+
+/// Checks that a mistake is reported in the right line.
+#[test]
+fn mistakes_are_located() {
+    let valid = "[geometry]
+rectangle = 0, 0, 1, 1
+[mesh]
+divisions = 2, 2
+[material.a]
+conductivity = 1
+[heat]
+source = 1
+[heat.x_min]
+temperature = 0
+[results]
+top = max: T";
+    assert!(Simulation::new(valid, Path::new(""), &[]).is_ok());
+    for (old, new, line, message) in [
+        ("[geometry]", "geometry", 1, "expected a section"),
+        ("0, 0, 1, 1", "0, 0, 0, 1", 2, "lowest corner"),
+        ("0, 0, 1, 1", "0, 0, x, 1", 2, "constant"),
+        ("2, 2", "2, 1.5", 4, "whole"),
+        ("divisions", "division", 3, "divisions"),
+        ("conductivity", "conductvity", 6, "not a known property"),
+        ("source = 1", "source = 1 +", 8, "incomplete"),
+        ("source = 1", "source = U", 8, "\"U\" is not known"),
+        ("source = 1", "sauce = 1", 8, "sauce"),
+        (
+            "[heat.x_min]",
+            "[heat.left]",
+            9,
+            "x_min, x_max, y_min, y_max",
+        ),
+        ("[heat.x_min]", "[heat.domain_1]", 10, "on a boundary"),
+        (
+            "temperature = 0",
+            "temperature = T",
+            10,
+            "\"T\" is not known",
+        ),
+        (
+            "temperature = 0",
+            "temperature = z",
+            10,
+            "\"z\" is not known",
+        ),
+        ("temperature = 0", "", 9, "has no effect"),
+        ("temperature = 0", "convection = 1", 10, "2 values"),
+        ("max: T", "maximum: T", 12, "no operation"),
+        ("max: T", "max(x_min): T", 12, "only possible in domains"),
+        ("max: T", "at(1): T", 12, "2 coordinates"),
+        ("max: T", "reaction(x_min): q", 12, "there are T"),
+        ("[results]", "[result]", 11, "not known"),
+    ] {
+        assert!(valid.contains(old), "{old}");
+        let text = valid.replacen(old, new, 1);
+        let error = match Simulation::new(&text, Path::new(""), &[]) {
+            Ok(_) => panic!("{new} is accepted"),
+            Err(error) => error,
+        };
+        assert_eq!(error.line, Some(line), "{new}: {error}");
+        assert!(error.message.contains(message), "{new}: {error}");
+    }
+}
+
+#[test]
+fn mistakes_in_sketches_are_errors() {
+    let model = |sketch: &str| {
+        let text =
+            format!("[geometry]\n[sketch]\n{sketch}\n[heat]\n[material.a]\nconductivity = 1");
+        Simulation::new(&text, Path::new(""), &[]).map(|_| ())
+    };
+    let points = "a = point 0, 0\nb = point 1, 0\nc = point 1, 1\n";
+    model(&format!("{points}l = line a, b, c, a\nd = domain l")).unwrap();
+    for rest in [
+        "",
+        "l = line a, b, c\nd = domain l",
+        "l = line a, a\nd = domain l",
+        "l = line a, e\nd = domain l",
+        "l = arc b, a, a\nd = domain l",
+        "l = arc a, b, c\nd = domain l",
+        "l = circle 0, 0, -1\nd = domain l",
+        "l = line a, b, c, a\nd = domain m",
+        "l = spline a, b",
+        "l = line a, b, c, a\nd = domain l; l",
+    ] {
+        assert!(model(&format!("{points}{rest}")).is_err(), "{rest}");
+    }
+}
+
+#[test]
+fn examples_are_valid() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut count = 0;
+    for entry in std::fs::read_dir(&directory).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        if let Err(error) = Simulation::new(&text, &directory, &[]) {
+            panic!("{}: {error}", path.display());
+        }
+        count += 1;
+    }
+    assert!(count >= 5);
+}

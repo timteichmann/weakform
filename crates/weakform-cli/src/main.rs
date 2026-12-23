@@ -3,6 +3,7 @@
 use std::error::Error;
 use std::fs::File;
 use std::io::{BufWriter, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Instant;
@@ -10,6 +11,7 @@ use std::time::Instant;
 use weakform_fem::{Element, Output, Problem, Region, SolveOptions, write_mesh_vtu, write_vtu};
 use weakform_geometry::Solid;
 use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_solid, quality};
+use weakform_model::Simulation;
 use weakform_physics::{
     Elasticity, add_elasticity, add_heat_conduction, thermal_strain, von_mises,
 };
@@ -20,6 +22,12 @@ const HELP: &str = "\
 Usage: weakform <COMMAND> [OPTIONS]
 
 All quantities are in SI units.
+
+weakform run FILE [OPTIONS]
+
+Solves the model described in a file, see docs/model-files.md.
+
+  --set NAME=VALUE        Changes a parameter of the model; can be repeated
 
 weakform mesh FILE [OPTIONS]
 
@@ -122,6 +130,74 @@ impl MeshCommand {
             write_mesh_vtu(&mut writer, &mesh).map_err(in_file)?;
             writer.flush().map_err(in_file)?;
             println!("Wrote {path}");
+        }
+        Ok(())
+    }
+}
+
+struct RunCommand {
+    file: String,
+    overrides: Vec<(String, f64)>,
+}
+
+impl RunCommand {
+    fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut file = None;
+        let mut overrides = Vec::new();
+        while let Some(name) = arguments.next() {
+            if name == "--set" {
+                let value = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name}: missing value"))?;
+                let (parameter, value) = value
+                    .split_once('=')
+                    .ok_or_else(|| format!("{name}: expected NAME=VALUE"))?;
+                overrides.push((parameter.to_owned(), parse_number(parameter, value)?));
+            } else if !name.starts_with('-') && file.is_none() {
+                file = Some(name);
+            } else {
+                return Err(format!("unknown option \"{name}\""));
+            }
+        }
+        Ok(RunCommand {
+            file: file.ok_or("the model file is missing")?,
+            overrides,
+        })
+    }
+
+    fn run(&self) -> Result<(), Box<dyn Error>> {
+        let start = Instant::now();
+        let in_file = |error: &dyn Error| format!("{}: {error}", self.file);
+        let text = std::fs::read_to_string(&self.file).map_err(|e| in_file(&e))?;
+        let directory = Path::new(&self.file).parent().unwrap_or(Path::new(""));
+        let simulation =
+            Simulation::new(&text, directory, &self.overrides).map_err(|e| in_file(&e))?;
+        let problem = simulation.problem();
+        println!(
+            "Mesh: {} cells, {} unknowns",
+            problem.mesh().cell_count(),
+            problem.dof_count()
+        );
+        let mut last_message = Instant::now();
+        let (state, report) = simulation
+            .run(|time| {
+                if last_message.elapsed().as_secs() >= 5 {
+                    println!("Time {time:.4e}");
+                    last_message = Instant::now();
+                }
+            })
+            .map_err(|e| in_file(&e))?;
+        let steps = match report.steps {
+            0 => String::new(),
+            steps => format!("{steps} time steps and "),
+        };
+        println!(
+            "Solved in {:.2} s: {steps}{} Newton iterations",
+            start.elapsed().as_secs_f64(),
+            report.newton_iterations
+        );
+        for (name, value) in simulation.results(&state).map_err(|e| in_file(&e))? {
+            println!("{name} = {value:.6e}");
         }
         Ok(())
     }
@@ -318,7 +394,7 @@ impl ThermalStress {
             ("displacement", "m", &magnitude),
             ("von Mises stress", "Pa", &equivalent),
         ] {
-            let values = problem.nodal_average(&state, expr)?;
+            let values = problem.nodal_average(&state, Region::Volume, expr)?;
             let largest = values.into_iter().fold(0.0, f64::max);
             println!("Largest {name}: {largest:.4e} {unit}");
         }
@@ -350,6 +426,9 @@ fn main() -> ExitCode {
     }
     let result: Result<(), Box<dyn Error>> = match arguments[0].as_str() {
         "mesh" => MeshCommand::parse(arguments.into_iter().skip(1))
+            .map_err(Into::into)
+            .and_then(|command| command.run()),
+        "run" => RunCommand::parse(arguments.into_iter().skip(1))
             .map_err(Into::into)
             .and_then(|command| command.run()),
         "thermal-stress" => ThermalStress::parse(arguments.into_iter().skip(1))

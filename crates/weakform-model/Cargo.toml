@@ -1,0 +1,17 @@
+[package]
+name = "weakform-model"
+description = "Simulation models described by text files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+weakform-symbolic.workspace = true
+weakform-geometry.workspace = true
+weakform-step.workspace = true
+weakform-mesh.workspace = true
+weakform-fem.workspace = true
+weakform-physics.workspace = true

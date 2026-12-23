@@ -191,7 +191,7 @@ fn reference_points(mesh: &Mesh, region: Region, degree: usize) -> Vec<Vec<Refer
                 .map(|(position, weight)| point(position, weight))
                 .collect(),
         ],
-        Region::Boundary(_) | Region::InnerFacets => {
+        Region::Boundary(_) | Region::Side(..) | Region::InnerFacets => {
             let corners = reference_nodes(dimension);
             (0..=dimension)
                 .map(|facet| {
@@ -295,6 +295,9 @@ impl Problem {
             Symbol::Normal(axis) => location.normal[axis],
             Symbol::CellSize => location.cell_size,
             Symbol::Time => state.time,
+            Symbol::Domain(index) => {
+                f64::from(u8::from(self.mesh.cell_domain(side.cell).0 == index))
+            }
             Symbol::Field(slot) => self.evaluate_slot(layout, side, slot, state),
             Symbol::Neighbor(slot) => {
                 let neighbor = neighbor.expect("checked when the program was compiled");
@@ -305,7 +308,10 @@ impl Problem {
 
     /// Checks that all symbols of a program are defined in a region.
     fn check_symbols(&self, program: &Program, region: Region) -> Result<(), Error> {
-        let on_facet = matches!(region, Region::Boundary(_) | Region::InnerFacets);
+        let on_facet = matches!(
+            region,
+            Region::Boundary(_) | Region::Side(..) | Region::InnerFacets
+        );
         for symbol in program.symbols() {
             let valid = match symbol {
                 Symbol::Normal(_) => on_facet,
@@ -471,6 +477,19 @@ impl Problem {
                 .map(|facet| Piece {
                     cell: facet.cell,
                     facet: Some(facet.facet),
+                    neighbor: None,
+                })
+                .collect(),
+            Region::Side(boundary, domain) => self
+                .mesh
+                .boundary_facets()
+                .iter()
+                .filter(|facet| facet.boundary == boundary)
+                .flat_map(|facet| self.mesh.facet_sides(facet))
+                .filter(|&(cell, _)| self.mesh.cell_domain(cell) == domain)
+                .map(|(cell, facet)| Piece {
+                    cell,
+                    facet: Some(facet),
                     neighbor: None,
                 })
                 .collect(),
@@ -755,9 +774,22 @@ impl Problem {
     /// Evaluates an expression at all vertices and edge midpoints.
     ///
     /// Quantities that jump between cells are averaged over the adjacent cells,
-    /// weighted by their size.
-    pub fn nodal_average(&self, state: &State, expr: &Expr) -> Result<Vec<f64>, Error> {
-        let program = self.compile_single(expr, Region::Volume)?;
+    /// weighted by their size. Only cells of `region` are considered; the result
+    /// is NaN at points outside of it.
+    ///
+    /// # Panics
+    /// If the region does not consist of cells.
+    pub fn nodal_average(
+        &self,
+        state: &State,
+        region: Region,
+        expr: &Expr,
+    ) -> Result<Vec<f64>, Error> {
+        assert!(
+            matches!(region, Region::Volume | Region::Domain(_)),
+            "values are averaged over cells"
+        );
+        let program = self.compile_single(expr, region)?;
         let layout = self.layout();
         let dimension = self.dimension();
         // Expressions may contain a division by the distance from the axis, so
@@ -779,7 +811,7 @@ impl Problem {
         let count = Element::Quadratic.node_count(&self.mesh);
         let (mut sums, mut weights) = (vec![0.0; count], vec![0.0; count]);
         let (mut inputs, mut registers) = (Vec::new(), Vec::new());
-        for cell in 0..self.mesh.cell_count() {
+        for Piece { cell, .. } in self.pieces(region) {
             let mut side = self.side(cell);
             let size = side.geometry.determinant;
             for (local, (point, tables)) in points.iter().enumerate() {
@@ -805,6 +837,56 @@ impl Problem {
             }
         }
         Ok(sums.iter().zip(&weights).map(|(s, w)| s / w).collect())
+    }
+
+    /// Evaluates an expression at a position, or returns `None` outside the mesh.
+    pub fn evaluate(
+        &self,
+        state: &State,
+        expr: &Expr,
+        position: Point,
+    ) -> Result<Option<f64>, Error> {
+        // Positions on the surface may lie outside by rounding.
+        const TOLERANCE: f64 = 1e-9;
+        let program = self.compile_single(expr, Region::Volume)?;
+        let dimension = self.dimension();
+        // The smallest barycentric coordinate is negative outside a cell.
+        let depth = |cell: usize| {
+            let reference = Geometry::new(self.mesh.cell_points(cell)).unmap(position);
+            let rest = 1.0 - reference[..dimension].iter().sum::<f64>();
+            reference[..dimension].iter().copied().fold(rest, f64::min)
+        };
+        let (mut best, mut cell) = (f64::NEG_INFINITY, 0);
+        for candidate in 0..self.mesh.cell_count() {
+            let value = depth(candidate);
+            if value > best {
+                (best, cell) = (value, candidate);
+            }
+        }
+        if best < -TOLERANCE || position[dimension..].iter().any(|&x| x != 0.0) {
+            return Ok(None);
+        }
+        let mut side = self.side(cell);
+        let tables = Tables::reference(dimension, side.geometry.unmap(position));
+        side.tables = side.geometry.physical_tables(&tables);
+        let location = Location {
+            position,
+            normal: [f64::NAN; 3],
+            cell_size: side.geometry.determinant.powf(1.0 / dimension as f64),
+        };
+        let mut inputs = Vec::new();
+        let layout = self.layout();
+        self.gather_inputs(
+            &program,
+            &layout,
+            &location,
+            (&side, None),
+            state,
+            &mut inputs,
+        );
+        let mut value = [0.0];
+        program.evaluate(&inputs, &mut Vec::new(), &mut value);
+        Ok(Some(value[0]))
     }
 }
 

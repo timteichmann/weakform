@@ -9,6 +9,7 @@ dependencies = [
  "weakform-fem",
  "weakform-geometry",
  "weakform-mesh",
+ "weakform-model",
  "weakform-physics",
  "weakform-step",
  "weakform-symbolic",
@@ -37,6 +38,18 @@ version = "0.1.0"
 dependencies = [
  "weakform-geometry",
  "weakform-step",
+]
+
+[[package]]
+name = "weakform-model"
+version = "0.1.0"
+dependencies = [
+ "weakform-fem",
+ "weakform-geometry",
+ "weakform-mesh",
+ "weakform-physics",
+ "weakform-step",
+ "weakform-symbolic",
 ]
 
 [[package]]

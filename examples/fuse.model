@@ -1,0 +1,64 @@
+# A copper strip with a narrow part that heats up when a current flows.
+# The resistance rises with the temperature.
+
+[parameters]
+voltage = 0.05
+thickness = 0.001
+
+[geometry]
+
+[sketch]
+a = point 0, 0
+b = point 0.04, 0
+c = point 0.04, 0.01
+d = point 0.025, 0.01
+e = point 0.022, 0.003
+f = point 0.018, 0.003
+g = point 0.015, 0.01
+h = point 0, 0.01
+symmetry = line a, b
+right = line b, c
+top = line c, d, e, f, g, h
+left = line h, a
+strip = domain symmetry, right, top, left
+
+[mesh]
+size = 0.001
+
+[material.copper]
+electrical_conductivity = 5.8e7 / (1 + 0.0039*(T - 293))
+conductivity = 390
+density = 8960
+heat_capacity = 385
+
+[electric]
+kind = currents
+
+[electric.left]
+potential = voltage
+
+[electric.right]
+potential = 0
+
+[heat]
+initial = 293
+
+# Both faces of the strip lose heat to the air.
+source = -2*10*(T - 293)/thickness
+
+[heat.ends]
+boundaries = left, right
+temperature = 293
+
+[study]
+end = 5
+
+[results]
+hottest = max: T
+# Only half of the strip is modelled, per meter of thickness.
+half_current = reaction(left): V
+
+[output]
+file = fuse.vtu
+interval = 1
+table = fuse.csv

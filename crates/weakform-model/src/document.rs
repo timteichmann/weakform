@@ -1,0 +1,172 @@
+//! Syntax of model files: sections with entries, one per line.
+
+use std::cell::Cell;
+
+/// An error in a model file, with its line if it is known.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelError {
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+impl ModelError {
+    pub(crate) fn new(line: usize, message: impl Into<String>) -> Self {
+        ModelError {
+            line: Some(line),
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn general(message: impl Into<String>) -> Self {
+        ModelError {
+            line: None,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "line {line}: {}", self.message),
+            None => write!(f, "{}", self.message),
+        }
+    }
+}
+
+impl std::error::Error for ModelError {}
+
+pub(crate) struct Entry {
+    pub line: usize,
+    pub key: String,
+    pub value: String,
+    /// Whether the entry was looked up, to find misspelled ones.
+    used: Cell<bool>,
+}
+
+pub(crate) struct Section {
+    pub line: usize,
+    /// Name in brackets, such as `heat` or `heat.left`, split at dots.
+    pub path: Vec<String>,
+    pub entries: Vec<Entry>,
+    used: Cell<bool>,
+}
+
+impl Section {
+    pub fn name(&self) -> String {
+        self.path.join(".")
+    }
+
+    /// Looks up an entry, which must not be repeated.
+    pub fn get(&self, key: &str) -> Option<&Entry> {
+        let entry = self.entries.iter().find(|entry| entry.key == key)?;
+        entry.used.set(true);
+        Some(entry)
+    }
+
+    pub fn require(&self, key: &str) -> Result<&Entry, ModelError> {
+        self.get(key).ok_or_else(|| {
+            ModelError::new(
+                self.line,
+                format!("[{}] needs an entry \"{key}\"", self.name()),
+            )
+        })
+    }
+
+    /// All entries, for sections in which every key is allowed.
+    pub fn all(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().inspect(|entry| entry.used.set(true))
+    }
+}
+
+pub(crate) struct Document {
+    sections: Vec<Section>,
+}
+
+impl Document {
+    pub fn parse(text: &str) -> Result<Self, ModelError> {
+        let mut sections: Vec<Section> = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            let number = index + 1;
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(name) = line.strip_prefix('[') {
+                let name = name
+                    .strip_suffix(']')
+                    .ok_or_else(|| ModelError::new(number, "expected \"]\" at the end"))?;
+                let path: Vec<String> = name.split('.').map(|p| p.trim().to_owned()).collect();
+                if path.iter().any(String::is_empty) {
+                    return Err(ModelError::new(number, "a section needs a name"));
+                }
+                if let Some(other) = sections.iter().find(|s| s.path == path) {
+                    let message = format!("[{name}] already exists in line {}", other.line);
+                    return Err(ModelError::new(number, message));
+                }
+                sections.push(Section {
+                    line: number,
+                    path,
+                    entries: Vec::new(),
+                    used: Cell::new(false),
+                });
+                continue;
+            }
+            let section = sections
+                .last_mut()
+                .ok_or_else(|| ModelError::new(number, "expected a section like [geometry]"))?;
+            // Entries without a value are switches, such as "fixed".
+            let (key, value) = line.split_once('=').unwrap_or((line, ""));
+            let key = key.trim().to_owned();
+            if key.is_empty() {
+                return Err(ModelError::new(number, "expected a name before \"=\""));
+            }
+            if section.entries.iter().any(|entry| entry.key == key) {
+                return Err(ModelError::new(number, format!("\"{key}\" is given twice")));
+            }
+            section.entries.push(Entry {
+                line: number,
+                key,
+                value: value.trim().to_owned(),
+                used: Cell::new(false),
+            });
+        }
+        Ok(Document { sections })
+    }
+
+    pub fn section(&self, name: &str) -> Option<&Section> {
+        let section = self.sections.iter().find(|s| s.path == [name])?;
+        section.used.set(true);
+        Some(section)
+    }
+
+    /// Sections below a name: `heat.left` and `heat.right` for `heat`.
+    pub fn subsections(&self, name: &str) -> impl Iterator<Item = &Section> {
+        self.sections
+            .iter()
+            .filter(move |s| s.path.len() == 2 && s.path[0] == name)
+            .inspect(|section| section.used.set(true))
+    }
+
+    /// Reports the first section or entry that has not been looked up.
+    pub fn check_unused(&self) -> Result<(), ModelError> {
+        for section in &self.sections {
+            if !section.used.get() {
+                let message = format!(
+                    "the section [{}] is not known or has no effect here",
+                    section.name()
+                );
+                return Err(ModelError::new(section.line, message));
+            }
+            if let Some(entry) = section.entries.iter().find(|entry| !entry.used.get()) {
+                let message = format!(
+                    "\"{}\" is not known or has no effect in [{}]",
+                    entry.key,
+                    section.name()
+                );
+                return Err(ModelError::new(entry.line, message));
+            }
+        }
+        Ok(())
+    }
+}

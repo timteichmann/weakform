@@ -1,0 +1,45 @@
+# Air at Mach 2.5 hits a ramp of 15 degrees and forms an oblique shock.
+
+[parameters]
+# The speed of sound is 1 in the units chosen here.
+inflow_speed = 2.5
+slope = tan(15*pi/180)
+
+[geometry]
+
+[sketch]
+a = point -0.5, 0
+b = point 0, 0
+c = point 1, slope
+d = point 1, 1.2
+e = point -0.5, 1.2
+ramp = line a, b, c
+outlet = line c, d
+inlet = line d, e, a
+air = domain ramp, outlet, inlet
+
+[mesh]
+size = 0.05
+
+[gas]
+heat_capacity_ratio = 1.4
+gas_constant = 287
+initial = 1.4, inflow_speed, 0, 1
+
+[gas.open]
+boundaries = inlet
+state = 1.4, inflow_speed, 0, 1
+
+[gas.outlet]
+state = rho, vx, vy, p
+
+[study]
+end = 3
+step = 0.05
+
+[results]
+# Theory gives 2.4675 behind the shock.
+ramp_pressure = at(0.7, 0.7*slope + 0.02): p
+
+[output]
+file = wedge.vtu

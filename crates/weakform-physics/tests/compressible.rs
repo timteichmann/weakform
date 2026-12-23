@@ -110,7 +110,9 @@ fn shock_tube_error(n: usize) -> f64 {
             _ => 0.125,
         }
     };
-    let values = problem.nodal_average(&state, &flow.value(0)).unwrap();
+    let values = problem
+        .nodal_average(&state, Region::Volume, &flow.value(0))
+        .unwrap();
     let middle = &values[n + 1..];
     let total: f64 = (0..n)
         .map(|i| (middle[i] - exact((i as f64 + 0.5) / n as f64)).abs())
