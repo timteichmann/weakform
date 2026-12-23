@@ -7,6 +7,7 @@
 mod assembly;
 mod basis;
 mod coarse;
+mod distant;
 mod eigen;
 mod error;
 mod harmonic;
@@ -19,6 +20,7 @@ mod tangential;
 mod transient;
 
 pub use basis::Element;
+pub use distant::DistantSource;
 pub use eigen::{EigenOptions, Mode};
 pub use error::Error;
 pub use harmonic::{Oscillation, imaginary_unit};

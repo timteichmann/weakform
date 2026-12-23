@@ -20,6 +20,7 @@ use crate::periodic::{add_periodic_boundaries, total_area};
 use crate::phases::{add_phases, create_phases};
 use crate::plot::extent;
 use crate::porous::{add_porous, biot_coefficient, create_porous};
+use crate::radiation::add_surface_radiation;
 use crate::setup::{Check, MainField, Setup, Target, components, magnitude};
 use crate::species::{Drift, add_species, create_species};
 use crate::waves::{add_waves, create_waves};
@@ -397,6 +398,7 @@ pub(crate) fn add_physics(
     if let (Some(solid), Some(body)) = (&solid, &body) {
         load_solid(setup, solid, body, study)?;
     }
+    add_surface_radiation(setup, heat.as_ref(), study)?;
     // Now all fields have their nodes.
     for (field, boundaries) in std::mem::take(&mut setup.conductors) {
         setup.problem.unite(field, &boundaries);

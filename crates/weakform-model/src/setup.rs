@@ -236,8 +236,7 @@ impl<'a> Setup<'a> {
     }
 
     pub fn axes(&self) -> &'static [&'static str] {
-        let is_axisymmetric = self.problem.coordinates() == weakform_fem::Coordinates::Axisymmetric;
-        &axis_names(is_axisymmetric)[..self.problem.dimension()]
+        &axis_names(self.is_axisymmetric())[..self.problem.dimension()]
     }
 
     pub fn all_domains(&self) -> Vec<DomainId> {
@@ -307,6 +306,21 @@ impl<'a> Setup<'a> {
             .collect()
     }
 
+    pub fn boundary_list(&self, entry: &Entry) -> Result<Vec<BoundaryId>, ModelError> {
+        let mesh = self.problem.mesh();
+        let names = split_list(&entry.value).into_iter();
+        names
+            .map(|name| {
+                let id = mesh.boundary(name);
+                id.ok_or_else(|| entry.error(unknown("boundary", name, mesh.boundary_names())))
+            })
+            .collect()
+    }
+
+    pub fn is_axisymmetric(&self) -> bool {
+        self.problem.coordinates() == weakform_fem::Coordinates::Axisymmetric
+    }
+
     /// Finds out what a section such as `[heat.left]` applies to.
     pub fn target(&self, section: &Section) -> Result<Target, ModelError> {
         let mesh = self.problem.mesh();
@@ -315,15 +329,7 @@ impl<'a> Setup<'a> {
                 Err(entry.error("a section applies either to boundaries or to domains"))
             }
             (None, Some(entry)) => self.domain_list(entry).map(Target::Domains),
-            (Some(entry), None) => split_list(&entry.value)
-                .into_iter()
-                .map(|name| {
-                    mesh.boundary(name).ok_or_else(|| {
-                        entry.error(unknown("boundary", name, mesh.boundary_names()))
-                    })
-                })
-                .collect::<Result<_, _>>()
-                .map(Target::Boundaries),
+            (Some(entry), None) => self.boundary_list(entry).map(Target::Boundaries),
             (None, None) => {
                 let name = section.path.last().expect("a section has a name");
                 if let Some(id) = mesh.boundary(name) {

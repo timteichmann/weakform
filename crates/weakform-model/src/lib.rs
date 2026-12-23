@@ -17,6 +17,7 @@ mod phases;
 mod physics;
 mod plot;
 mod porous;
+mod radiation;
 mod refinement;
 mod results;
 mod setup;

@@ -5,6 +5,7 @@ use weakform_symbolic::{Expr, FieldId, Graph, Part, Program, Slot, Symbol};
 
 use crate::Error;
 use crate::basis::Element;
+use crate::distant::PreparedSource;
 
 /// Part of the mesh over which a term is integrated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,6 +200,7 @@ pub struct Problem {
     pub(crate) fields: Vec<FieldData>,
     pub(crate) terms: Vec<Term>,
     constraints: Vec<Constraint>,
+    pub(crate) distant: Vec<PreparedSource>,
     pub(crate) extra_degree: usize,
 }
 
@@ -231,6 +233,7 @@ impl Problem {
             fields: Vec::new(),
             terms: Vec::new(),
             constraints: Vec::new(),
+            distant: Vec::new(),
             extra_degree: 1,
         }
     }

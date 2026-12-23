@@ -190,7 +190,7 @@ impl Shape {
 }
 
 /// A cell with everything needed to evaluate fields in it.
-struct Side {
+pub(crate) struct Side {
     cell: usize,
     shape: Shape,
     /// Degrees of freedom of all fields.
@@ -199,7 +199,7 @@ struct Side {
 }
 
 /// A point of the reference cell with precomputed basis functions.
-struct ReferencePoint {
+pub(crate) struct ReferencePoint {
     position: Point,
     weight: f64,
     tables: Tables,
@@ -207,21 +207,21 @@ struct ReferencePoint {
 
 /// A cell, or one of its facets, that is integrated over.
 #[derive(Clone, Copy)]
-struct Piece {
-    cell: usize,
-    facet: Option<usize>,
-    neighbor: Option<usize>,
+pub(crate) struct Piece {
+    pub cell: usize,
+    pub facet: Option<usize>,
+    pub neighbor: Option<usize>,
 }
 
 /// Quantities at the current evaluation point besides the fields.
-struct Location {
+pub(crate) struct Location {
     position: Point,
     normal: Point,
     cell_size: f64,
 }
 
 /// Position of the degrees of freedom of each field within those of a cell.
-struct Layout {
+pub(crate) struct Layout {
     offsets: Vec<usize>,
     size: usize,
 }
@@ -265,7 +265,7 @@ pub(crate) struct Residual {
 const BATCH: usize = 512;
 
 /// Quadrature points for each facet, or for the whole cell.
-struct Rules {
+pub(crate) struct Rules {
     straight: Vec<Vec<ReferencePoint>>,
     /// The map of curved cells adds to the degree of the integrands.
     curved: Vec<Vec<ReferencePoint>>,
@@ -310,7 +310,7 @@ fn reference_points(mesh: &Mesh, region: Region, degree: usize) -> Vec<Vec<Refer
 }
 
 impl Problem {
-    fn layout(&self) -> Layout {
+    pub(crate) fn layout(&self) -> Layout {
         let mut offsets = Vec::with_capacity(self.fields.len());
         let mut size = 0;
         for field in &self.fields {
@@ -320,7 +320,7 @@ impl Problem {
         Layout { offsets, size }
     }
 
-    fn side(&self, cell: usize) -> Side {
+    pub(crate) fn side(&self, cell: usize) -> Side {
         let mut dofs = Vec::new();
         for field in &self.fields {
             self.cell_dofs(field, cell, &mut dofs);
@@ -337,7 +337,7 @@ impl Problem {
     }
 
     /// Basis values for a slot with the local position and stride of its unknowns.
-    fn basis(
+    pub(crate) fn basis(
         &self,
         layout: &Layout,
         side: &Side,
@@ -539,6 +539,7 @@ impl Problem {
                 inner_regions.iter().any(is_inside).then_some(neighbor)
             })
         };
+        let distant = self.distant_couplings();
         let size = self.dof_count();
         let mut row_starts = Vec::with_capacity(size + 1);
         row_starts.push(0);
@@ -576,6 +577,12 @@ impl Problem {
                         }
                     }
                 }
+                let first = data.offset + node * data.stride;
+                for group in &distant {
+                    if group.binary_search(&first).is_ok() {
+                        dofs.extend(group);
+                    }
+                }
                 dofs.sort_unstable();
                 dofs.dedup();
                 for _ in 0..data.stride {
@@ -591,7 +598,7 @@ impl Problem {
     }
 
     /// Polynomial degree integrated exactly in the assembly.
-    fn quadrature_degree(&self) -> usize {
+    pub(crate) fn quadrature_degree(&self) -> usize {
         let largest = self.fields.iter().map(|f| f.element.degree()).max();
         2 * largest.unwrap_or(1) + self.extra_degree
     }
@@ -673,7 +680,7 @@ impl Problem {
         reference
     }
 
-    fn rules(&self, region: Region, degree: usize, curved_degree: usize) -> Rules {
+    pub(crate) fn rules(&self, region: Region, degree: usize, curved_degree: usize) -> Rules {
         let points = |degree| reference_points(&self.mesh, region, degree);
         Rules {
             straight: points(degree),
@@ -686,7 +693,7 @@ impl Problem {
     }
 
     /// Calls `visit` with the integration weight at each quadrature point of a piece.
-    fn visit_points(
+    pub(crate) fn visit_points(
         &self,
         piece: Piece,
         is_boundary: bool,
@@ -898,6 +905,7 @@ impl Problem {
                 }
             }
         }
+        self.add_distant_sources(state, &mut residual, matrix);
         residual
     }
 

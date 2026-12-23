@@ -9,10 +9,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+weakform-geometry.workspace = true
+weakform-linalg.workspace = true
 weakform-mesh.workspace = true
 weakform-symbolic.workspace = true
 weakform-fem.workspace = true
 
 [dev-dependencies]
-weakform-geometry.workspace = true
 weakform-step.workspace = true

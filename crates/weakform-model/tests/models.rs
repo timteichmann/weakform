@@ -3082,3 +3082,161 @@ fn optimization_fits_measured_temperatures() {
     );
     assert!((deviations[1] - 0.25).abs() < 5e-3, "{deviations:?}");
 }
+
+/// The heat between black or gray surfaces at 1000 K and 300 K.
+fn black_exchange() -> f64 {
+    5.670_374_419e-8 * (1000f64.powi(4) - 300f64.powi(4))
+}
+
+const GRAY_GAP: &str = "
+    [material.m]
+    conductivity = 1e6
+    [heat]
+    initial = 500
+    [heat.hot]
+    temperature = 1000
+    [heat.cold]
+    temperature = 300
+    [radiation.gap]
+    boundaries = inside, outside
+    emissivity = 0.8
+    [radiation.gap.outside]
+    emissivity = 0.5
+    [results]
+    hot = reaction(hot): T
+    cold = reaction(cold): T
+    ";
+
+#[test]
+fn heat_radiates_between_cylinders_and_spheres() {
+    let cylinders = "
+        [geometry]
+        [sketch]
+        cold = circle 0, 0, 0.12
+        outside = circle 0, 0, 0.1
+        inside = circle 0, 0, 0.05
+        hot = circle 0, 0, 0.03
+        outer = domain cold; outside
+        inner = domain inside; hot
+        [mesh]
+        size = 0.01
+        ";
+    let results = solve(&format!("{cylinders}{GRAY_GAP}"));
+    let resistance = |ratio: f64| 1.0 / 0.8 + ratio * (1.0 / 0.5 - 1.0);
+    let expected = std::f64::consts::TAU * 0.05 * black_exchange() / resistance(0.5);
+    check(&results, "hot", expected, 1e-3);
+    check(&results, "cold", -expected, 1e-3);
+
+    let spheres = "
+        [geometry]
+        axisymmetric
+        [sketch]
+        m = point 0, 0
+        a1 = point 0, -0.12
+        a2 = point 0, -0.1
+        a3 = point 0, -0.05
+        a4 = point 0, -0.03
+        b1 = point 0, 0.12
+        b2 = point 0, 0.1
+        b3 = point 0, 0.05
+        b4 = point 0, 0.03
+        cold = arc m, a1, b1
+        outside = arc m, a2, b2
+        inside = arc m, a3, b3
+        hot = arc m, a4, b4
+        x1 = line a1, a2
+        x2 = line b1, b2
+        x3 = line a3, a4
+        x4 = line b3, b4
+        outer = domain cold, x2, outside, x1
+        inner = domain inside, x4, hot, x3
+        [mesh]
+        size = 0.012
+        ";
+    let results = solve(&format!("{spheres}{GRAY_GAP}"));
+    let area = 4.0 * std::f64::consts::PI * 0.05 * 0.05;
+    let expected = area * black_exchange() / resistance(0.25);
+    check(&results, "hot", expected, 2e-3);
+    check(&results, "cold", -expected, 2e-3);
+}
+
+#[test]
+fn heat_radiates_across_a_cube() {
+    // The other sides are insulated. As they emit all that they receive in random
+    // directions, a random walk of 2 million rays tells that 0.53657 of them arrive.
+    let results = solve(
+        "
+        [geometry]
+        box = 0, 0, 0, 1, 1, 1
+        [mesh]
+        divisions = 6, 6, 6
+        [material.m]
+        conductivity = 1e-6
+        [heat]
+        initial = 500
+        [heat.z_max]
+        temperature = 1000
+        [heat.z_min]
+        temperature = 300
+        [radiation.inside]
+        domains = domain_1
+        boundaries = x_min, x_max, y_min, y_max, z_min, z_max
+        emissivity = 1
+        [results]
+        hot = reaction(z_max): T
+        cold = reaction(z_min): T
+        ",
+    );
+    // The error halves with the size of the mesh, due to the jump at the edges.
+    check(&results, "hot", 0.53657 * black_exchange(), 4e-2);
+    let hot = results.iter().find(|(name, _)| name == "hot").unwrap().1;
+    check(&results, "cold", -hot, 1e-6);
+}
+
+#[test]
+fn heat_radiates_into_the_surroundings() {
+    // Two endless strips of width 1 at a distance of 1, of which one is a mirror image.
+    // They see 0.414 of each other. The edges of the strip only see the surroundings.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 0.05
+        [mesh]
+        divisions = 20, 1
+        [material.m]
+        conductivity = 1e6
+        [heat]
+        initial = 500
+        [heat.y_min]
+        temperature = 1000
+        [radiation.outside]
+        boundaries = y_max, x_min, x_max
+        emissivity = 0.7
+        surroundings = 300
+        mirror_y = 0.55
+        [results]
+        q = reaction(y_min): T
+        ",
+    );
+    let view = 2f64.sqrt() - 1.0;
+    let leaving = 0.7 / (1.0 - 0.3 * view);
+    let expected = (0.7 / 0.3 * (1.0 - leaving) + 0.1 * 0.7) * black_exchange();
+    check(&results, "q", expected, 1e-3);
+
+    // Without surroundings, the space must be closed.
+    let text = "
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 4, 4
+        [material.m]
+        conductivity = 1
+        [heat]
+        [radiation.inside]
+        domains = domain_1
+        boundaries = x_min, x_max
+        emissivity = 1
+        ";
+    let error = Simulation::new(text, Path::new(""), &[]).err().unwrap();
+    assert!(error.to_string().contains("surroundings"), "{error}");
+}

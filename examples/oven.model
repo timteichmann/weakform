@@ -1,0 +1,93 @@
+# A vacuum oven: heaters around the wall radiate at a workpiece of steel in the middle,
+# and at everything else inside. The oven is cooled by air from outside.
+
+[geometry]
+axisymmetric
+
+[sketch]
+o1 = point 0, 0
+o2 = point 0.3, 0
+o3 = point 0.3, 0.5
+o4 = point 0, 0.5
+i1 = point 0, 0.05
+i2 = point 0.25, 0.05
+i3 = point 0.25, 0.45
+i4 = point 0, 0.45
+bottom = line o1, o2
+side = line o2, o3
+top = line o3, o4
+floor = line i1, i2
+wall = line i2, i3
+ceiling = line i3, i4
+axis_1 = line o1, i1
+axis_2 = line i4, o4
+casing = domain bottom, side, top, axis_2, ceiling, wall, floor, axis_1
+p1 = point 0, 0.15
+p2 = point 0.08, 0.15
+p3 = point 0.08, 0.3
+p4 = point 0, 0.3
+below = line p1, p2
+around = line p2, p3
+above = line p3, p4
+axis_3 = line p4, p1
+workpiece = domain below, around, above, axis_3
+heater_1 = circle 0.22, 0.15, 0.01
+heater_2 = circle 0.22, 0.25, 0.01
+heater_3 = circle 0.22, 0.35, 0.01
+heater_a = domain heater_1
+heater_b = domain heater_2
+heater_c = domain heater_3
+
+[mesh]
+size = 0.02
+
+[mesh.curves]
+heater_1 = 0.006
+heater_2 = 0.006
+heater_3 = 0.006
+
+[material.brick]
+domains = casing
+conductivity = 0.3
+density = 800
+heat_capacity = 900
+
+[material.steel]
+domains = workpiece
+like = steel
+
+[material.graphite]
+domains = heater_a, heater_b, heater_c
+conductivity = 100
+density = 1800
+heat_capacity = 700
+
+[heat]
+initial = 293
+
+[heat.heaters]
+domains = heater_a, heater_b, heater_c
+source = 4e6
+
+[heat.outside]
+boundaries = bottom, side, top
+convection = 10, 293
+
+[radiation.inside]
+boundaries = floor, wall, ceiling, below, around, above, heater_1, heater_2, heater_3
+emissivity = 0.8
+
+[radiation.inside.around]
+emissivity = 0.6
+
+[study]
+end = 7200
+
+[results]
+hottest = max(workpiece): T
+coldest = min(workpiece): T
+heater = max(heater_b): T
+loss = integral(bottom): 10*(T - 293)
+
+[plot.oven]
+color = T

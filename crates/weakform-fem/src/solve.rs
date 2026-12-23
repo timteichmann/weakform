@@ -247,8 +247,10 @@ impl Problem {
             LinearSolver::Direct => true,
             LinearSolver::Iterative => false,
             LinearSolver::Automatic => {
-                // Fields on edges lead to sparse factors but slow iterations.
+                // Fields on edges lead to sparse factors but slow iterations. Distant
+                // sources couple too much for incomplete factors.
                 self.dimension() < 3
+                    || !self.distant.is_empty()
                     || system.matrix.size() < DIRECT_LIMIT
                     || self.fields.iter().any(|f| f.element.is_edge())
             }
