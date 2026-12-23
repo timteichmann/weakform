@@ -1,0 +1,49 @@
+# A link between two pins, from a drawing. Its left pin is fixed, and the right one
+# pulls at the outer half of its hole.
+
+[parameters]
+force = 10e3
+thickness = 5e-3
+radius = 0.01
+
+[geometry]
+dxf = link.dxf
+
+[drawing]
+layers = OUTLINE, HOLES      # without the center line
+
+[drawing.domains]
+link = 0.04, 0
+
+[drawing.boundaries]
+left_hole = -0.01, 0
+right_hole = 0.09, 0
+
+[mesh]
+size = 0.003
+
+[mesh.curves]
+left_hole = 0.001
+right_hole = 0.001
+
+[material.steel]
+like = steel
+
+[solid]
+out_of_plane = stress
+
+[solid.left_hole]
+fixed
+
+# The pressure of the pin acts where the hole faces it.
+[solid.right_hole]
+pressure = 4 * force / (pi * 2 * radius * thickness) * max(0, x - 0.08) / radius
+
+[results]
+# In N per meter of thickness: force / thickness
+support = reaction(left_hole): ux
+largest_stress = max: von_mises
+
+[plot.link_stress]
+title = von Mises stress in Pa
+color = von_mises

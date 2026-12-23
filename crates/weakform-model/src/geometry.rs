@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use weakform_dxf::{Selection, read_dxf};
 use weakform_geometry::Sketch;
 use weakform_mesh::{
     Layer, Mesh, MeshOptions, box_mesh, extrude, interval_mesh, mesh_sketch, mesh_solid,
@@ -31,7 +32,7 @@ pub(crate) fn build_mesh(
     let geometry = document
         .section("geometry")
         .ok_or_else(|| ModelError::general("the section [geometry] is missing"))?;
-    let kinds = ["interval", "rectangle", "box", "step", "stl"];
+    let kinds = ["interval", "rectangle", "box", "step", "stl", "dxf"];
     let mut chosen = kinds.iter().filter_map(|kind| geometry.get(kind));
     let shape = chosen.next();
     if let Some(second) = chosen.next() {
@@ -42,7 +43,7 @@ pub(crate) fn build_mesh(
     match (shape, sketch) {
         (None, None) => {
             let message = "[geometry] needs one of \"interval\", \"rectangle\", \"box\", \
-                           \"step\" and \"stl\", or a section [sketch]";
+                           \"step\", \"stl\" and \"dxf\", or a section [sketch]";
             Err(ModelError::new(geometry.line, message))
         }
         (Some(_), Some(sketch)) => {
@@ -51,17 +52,11 @@ pub(crate) fn build_mesh(
         }
         (None, Some(section)) => {
             let sketch = build_sketch(section, document, names)?;
-            let is_swept = ["extrude", "revolve"].map(|key| geometry.get(key).is_some());
-            let is_swept = is_swept.contains(&true) || document.subsections("layer").count() > 0;
-            let diagonal = sketch.geometry().diagonal() * if is_swept { 2.0 } else { 1.0 };
-            let options = mesh_options(options, names, diagonal)?;
-            let mesh = mesh_sketch(&sketch, &options)
-                .map_err(|error| ModelError::new(section.line, error.to_string()))?;
-            if is_swept {
-                sweep(mesh, geometry, document, names, &options)
-            } else {
-                Ok(mesh)
-            }
+            mesh_drawing(&sketch, section.line, geometry, document, names)
+        }
+        (Some(entry), None) if entry.key == "dxf" => {
+            let sketch = import_drawing(entry, geometry, document, names, directory)?;
+            mesh_drawing(&sketch, entry.line, geometry, document, names)
         }
         (Some(entry), None) if ["step", "stl"].contains(&entry.key.as_str()) => {
             let path = directory.join(&entry.value);
@@ -79,6 +74,107 @@ pub(crate) fn build_mesh(
         }
         (Some(entry), None) => structured_mesh(entry, options, document, names),
     }
+}
+
+/// Meshes a sketch and extrudes or revolves it if asked for.
+fn mesh_drawing(
+    sketch: &Sketch,
+    line: usize,
+    geometry: &Section,
+    document: &Document,
+    names: &Names,
+) -> Result<Mesh, ModelError> {
+    let is_swept = ["extrude", "revolve"].map(|key| geometry.get(key).is_some());
+    let is_swept = is_swept.contains(&true) || document.subsections("layer").count() > 0;
+    let diagonal = sketch.geometry().diagonal() * if is_swept { 2.0 } else { 1.0 };
+    let options = mesh_options(document.section("mesh"), names, diagonal)?;
+    let mesh =
+        mesh_sketch(sketch, &options).map_err(|error| ModelError::new(line, error.to_string()))?;
+    if is_swept {
+        sweep(mesh, geometry, document, names, &options)
+    } else {
+        Ok(mesh)
+    }
+}
+
+/// Reads a drawing with the names given in `[drawing.domains]` and
+/// `[drawing.boundaries]`.
+fn import_drawing(
+    entry: &Entry,
+    geometry: &Section,
+    document: &Document,
+    names: &Names,
+    directory: &Path,
+) -> Result<Sketch, ModelError> {
+    let path = directory.join(&entry.value);
+    let data = std::fs::read(&path)
+        .map_err(|error| entry.error(format!("{}: {error}", path.display())))?;
+    let mut selection = Selection::default();
+    if let Some(unit) = geometry.get("unit") {
+        selection.unit = Some(unit.positive(names)?);
+    }
+    let section = document.section("drawing");
+    if let Some(layers) = section.and_then(|section| section.get("layers")) {
+        let layers = crate::formula::split_list(&layers.value);
+        selection.layers = layers.into_iter().map(str::to_owned).collect();
+    }
+    for section in document.subsections("drawing") {
+        let target = match section.path[1].as_str() {
+            "domains" => &mut selection.domains,
+            "boundaries" => &mut selection.boundaries,
+            _ => {
+                let message = "only [drawing.domains] and [drawing.boundaries] are possible";
+                return Err(ModelError::new(section.line, message));
+            }
+        };
+        for entry in section.all() {
+            let position = entry.numbers(names, 2)?;
+            target.push((entry.key.clone(), [position[0], position[1]]));
+        }
+    }
+    let mut sketch = read_dxf(&data, &selection).map_err(|error| entry.error(error))?;
+    let edges = |sketch: &Sketch, name: &str| -> Vec<usize> {
+        let names = sketch.edge_names().iter().enumerate();
+        names
+            .filter(|(_, other)| *other == name)
+            .map(|(i, _)| i)
+            .collect()
+    };
+    for entry in curve_sizes(document)? {
+        let size = entry.positive(names)?;
+        let edges = edges(&sketch, &entry.key);
+        if edges.is_empty() {
+            return Err(entry.error("there is no such curve in the drawing"));
+        }
+        for edge in edges {
+            sketch.refine(edge, size);
+        }
+    }
+    for section in document.subsections("periodic") {
+        let boundaries = section.get("boundaries");
+        let list = boundaries.map(|entry| crate::formula::split_list(&entry.value));
+        // Other names are boundaries of a solid or reported later.
+        if let Some([first, second]) = list.as_deref() {
+            let [first, second] = [first, second].map(|name| edges(&sketch, name));
+            if !first.is_empty() && !second.is_empty() {
+                sketch.repeat(&first, &second);
+            }
+        }
+    }
+    Ok(sketch)
+}
+
+/// Mesh sizes for curves.
+fn curve_sizes(document: &Document) -> Result<Vec<&Entry>, ModelError> {
+    let mut entries = Vec::new();
+    for section in document.subsections("mesh") {
+        if section.path[1] != "curves" {
+            let message = "only [mesh.curves] is possible here";
+            return Err(ModelError::new(section.line, message));
+        }
+        entries.extend(section.all());
+    }
+    Ok(entries)
 }
 
 fn mesh_options(
@@ -144,6 +240,12 @@ fn sweep(
         if let Some(section) = layers.first() {
             let message = "use either \"extrude\" or layers";
             return Err(ModelError::new(section.line, message));
+        }
+        let ends = ["bottom", "top"];
+        if let Some(name) = ends.iter().find(|name| base.boundary(name).is_some()) {
+            let message =
+                format!("the ends are called \"bottom\" and \"top\"; rename the curve \"{name}\"");
+            return Err(entry.error(message));
         }
         let thickness = entry.positive(names)?;
         let layer = Layer {
@@ -476,20 +578,14 @@ fn build_sketch(
     if drawing.sketch.geometry().faces.is_empty() {
         return Err(ModelError::new(section.line, "the sketch has no domain"));
     }
-    for section in document.subsections("mesh") {
-        if section.path[1] != "curves" {
-            let message = "only [mesh.curves] is possible here";
-            return Err(ModelError::new(section.line, message));
-        }
-        for entry in section.all() {
-            let size = entry.positive(names)?;
-            let chain = drawing
-                .chains
-                .get(&entry.key)
-                .ok_or_else(|| entry.error("there is no such curve in the sketch"))?;
-            for &edge in &chain.edges {
-                drawing.sketch.refine(edge, size);
-            }
+    for entry in curve_sizes(document)? {
+        let size = entry.positive(names)?;
+        let chain = drawing
+            .chains
+            .get(&entry.key)
+            .ok_or_else(|| entry.error("there is no such curve in the sketch"))?;
+        for &edge in &chain.edges {
+            drawing.sketch.refine(edge, size);
         }
     }
     for section in document.subsections("periodic") {

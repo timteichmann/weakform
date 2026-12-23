@@ -68,9 +68,10 @@ changes them for one run.
 | `box = 0, 0, 0, x1, y1, z1` | Three dimensions |
 | `step = part.step` | Solids from a STEP file, relative to the model file |
 | `stl = part.stl` | Solids from an STL file, with `unit = 0.001` for millimeters |
+| `dxf = part.dxf` | A planar drawing from a DXF file |
 
-or is followed by a `[sketch]`, which can also be turned into a solid. With `axisymmetric`, a rectangle or sketch is
-rotated around the axis `x = 0`; formulas then use `r` and `z`.
+or is followed by a `[sketch]`. Sketches and drawings can also be turned into solids. With
+`axisymmetric`, a rectangle, sketch or drawing is rotated around the axis `x = 0`; formulas then use `r` and `z`.
 
 **STEP files** keep the names of their faces; `weakform mesh part.step` lists
 them. Each solid of an assembly becomes a domain with its name, and the contact
@@ -84,6 +85,32 @@ face, and faces at an angle of less than 30 degrees one boundary, such as all ar
 hole. Boundaries are called `face_1`, ..., and the bodies of a file with several ones
 `body_1`, ... Curved surfaces keep the corners of the file, and the mesh is fine where
 its triangles are narrow, so STEP files are better if there is a choice.
+
+**DXF files** contain lines, arcs, ellipses, splines, polylines and blocks in any order.
+They are divided where they meet, and each region they enclose becomes a domain:
+`domain_1` is the largest one, and so on. Outlines inside of a region are holes. Curves
+have the names of their layers, with `_` instead of spaces. Texts, dimensions and
+hatches are ignored. The unit is taken from the file, or `unit = 0.001` tells it.
+
+```
+[geometry]
+dxf = link.dxf
+
+[drawing]
+layers = OUTLINE, HOLES    # only these; without it all layers
+
+[drawing.domains]          # only these, each by a point inside, in meters
+link = 0.02, 0.015
+pin = 0, 0                 # what would be a hole otherwise
+
+[drawing.boundaries]       # new names for curves through or close to a point
+left_hole = -0.01, 0
+```
+
+A name in `[drawing.boundaries]` applies to one curve between two places where it meets
+others. Without `[drawing.domains]`, curves that enclose nothing are reported, as
+outlines often have small gaps; ends closer than 1e-5 of the size of the drawing are
+connected. `weakform mesh part.dxf` lists what was found.
 
 **Simple shapes** need `divisions` in `[mesh]`, one number per dimension. Their
 boundaries are `x_min`, `x_max`, `y_min` and so on, also with axial symmetry.
@@ -138,7 +165,7 @@ Domains with the same name become one. The boundaries of a layer have its name i
 front: `pins_rim` for the curve `rim`, `pins_bottom` and `pins_top` where nothing
 follows. `weakform mesh FILE.model` lists all names.
 
-The mesh of sketches, STEP and STL files is controlled by `[mesh]`:
+The mesh of sketches, drawings, STEP and STL files is controlled by `[mesh]`:
 
 | Entry | Meaning |
 |---|---|

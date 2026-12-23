@@ -6,6 +6,7 @@ version = 4
 name = "weakform-cli"
 version = "0.1.0"
 dependencies = [
+ "weakform-dxf",
  "weakform-fem",
  "weakform-geometry",
  "weakform-mesh",
@@ -15,6 +16,14 @@ dependencies = [
  "weakform-step",
  "weakform-stl",
  "weakform-symbolic",
+]
+
+[[package]]
+name = "weakform-dxf"
+version = "0.1.0"
+dependencies = [
+ "weakform-geometry",
+ "weakform-mesh",
 ]
 
 [[package]]
@@ -46,6 +55,7 @@ dependencies = [
 name = "weakform-model"
 version = "0.1.0"
 dependencies = [
+ "weakform-dxf",
  "weakform-fem",
  "weakform-geometry",
  "weakform-mesh",

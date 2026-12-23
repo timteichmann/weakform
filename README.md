@@ -40,6 +40,7 @@ Early development. Implemented so far:
 - A library of common materials
 - Import of STEP files with solids and assemblies, including spline surfaces
 - Import of STL files
+- Import of DXF drawings, whose enclosed regions are found automatically
 - Sketches of planar geometry with several domains, and solids that are extruded in
   layers or turned from them
 - Triangular and tetrahedral meshing, graded towards small features, with curved
@@ -71,6 +72,7 @@ cargo run --release -- --help
 | `weakform-geometry` | Boundary representation of solids |
 | `weakform-step` | STEP import |
 | `weakform-stl` | STL import |
+| `weakform-dxf` | DXF import |
 | `weakform-mesh` | Meshes and mesh generation |
 | `weakform-fem` | Discretization, assembly, nonlinear solution, output |
 | `weakform-physics` | Weak forms of the individual physics |

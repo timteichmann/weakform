@@ -19,7 +19,8 @@ impl Sketch {
         self.geometry.vertices.len() - 1
     }
 
-    fn edge(&mut self, name: &str, curve: Curve, vertices: [usize; 2]) -> usize {
+    /// Adds any curve in the plane between two points and returns the index of the edge.
+    pub fn curve(&mut self, name: &str, curve: Curve, vertices: [usize; 2]) -> usize {
         self.geometry.edges.push(Edge {
             curve,
             vertices,
@@ -32,7 +33,7 @@ impl Sketch {
     /// Connects two points by a straight line and returns the index of the edge.
     pub fn line(&mut self, name: &str, start: usize, end: usize) -> usize {
         let [a, b] = [start, end].map(|v| self.geometry.vertices[v]);
-        self.edge(name, Curve::Line { start: a, end: b }, [start, end])
+        self.curve(name, Curve::Line { start: a, end: b }, [start, end])
     }
 
     /// Connects two points counterclockwise around a center.
@@ -60,7 +61,7 @@ impl Sketch {
                 sweep
             },
         };
-        self.edge(name, curve, [start, end])
+        self.curve(name, curve, [start, end])
     }
 
     /// Adds a full circle and returns the index of its only edge.

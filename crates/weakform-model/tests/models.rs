@@ -956,6 +956,12 @@ fn examples_are_valid() {
     let mut count = 0;
     for entry in std::fs::read_dir(&directory).unwrap() {
         let path = entry.unwrap().path();
+        if path
+            .extension()
+            .is_none_or(|extension| extension != "model")
+        {
+            continue;
+        }
         let text = std::fs::read_to_string(&path).unwrap();
         if let Err(error) = Simulation::new(&text, &directory, &[]) {
             panic!("{}: {error}", path.display());
@@ -3356,4 +3362,24 @@ fn controllers_reach_their_target() {
     );
     check(&results, "power", 50.0 / 1.2, 1e-9);
     check(&results, "reached", 350.0, 1e-9);
+}
+
+#[test]
+fn drawings_become_planar_and_solid_parts() {
+    let text = std::fs::read_to_string("../../examples/link.model").unwrap();
+    let directory = Path::new("../../examples");
+    let run = |text: &str| {
+        let mut simulation = Simulation::new(text, directory, &[]).unwrap();
+        let (solutions, _) = simulation.run(None, |_| {}).unwrap();
+        simulation.results(&solutions[0].state).unwrap()
+    };
+    let text = text.split("[plot.link_stress]").next().unwrap();
+    check(&run(text), "support", -2e6, 1e-4);
+    // The same part as a solid takes the whole force.
+    let solid = text
+        .replace("dxf = link.dxf", "dxf = link.dxf\nextrude = thickness")
+        .replace("size = 0.003", "size = 0.006")
+        .replace("_hole = 0.001", "_hole = 0.004")
+        .replace("out_of_plane = stress", "");
+    check(&run(&solid), "support", -10e3, 1e-3);
 }
