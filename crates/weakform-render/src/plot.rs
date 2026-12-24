@@ -631,13 +631,19 @@ fn draw_axes(
     let (right, top) = (horizontal.pixel(high[0]), vertical.pixel(high[1]));
     // Labels need room, which small drawings lack.
     let count = |length: f64, room: f64| ((length / room) as usize).clamp(1, 8);
-    let marks = ticks(low[0], high[0], count(right - left, 90.0));
+    // A single number does not tell the size.
+    let several = |low: f64, high: f64, count: usize| {
+        let mut choices = (count..count + 3).map(|count| ticks(low, high, count));
+        let found = choices.find(|marks| marks.len() > 1);
+        found.unwrap_or_else(|| ticks(low, high, count))
+    };
+    let marks = several(low[0], high[0], count(right - left, 90.0));
     for (tick, label) in marks.iter().zip(labels(&marks)) {
         let x = horizontal.pixel(*tick);
         canvas.line([[x, bottom], [x, bottom + 5.0]], 1.0, soft);
         canvas.text(&label, [x, bottom + 15.0], style.text, Align::Center, soft);
     }
-    let marks = ticks(low[1], high[1], count(bottom - top, 45.0));
+    let marks = several(low[1], high[1], count(bottom - top, 45.0));
     for (tick, label) in marks.iter().zip(labels(&marks)) {
         let y = vertical.pixel(*tick);
         canvas.line([[left - 5.0, y], [left, y]], 1.0, soft);

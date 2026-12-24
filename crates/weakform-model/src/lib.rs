@@ -40,8 +40,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use weakform_fem::{
-    EigenOptions, Element, Error, Field, LinearSolver, Oscillation, Output, Problem, Region,
-    SolveOptions, State, TransientOptions, write_vtu,
+    Coordinates, EigenOptions, Element, Error, Field, LinearSolver, Oscillation, Output, Problem,
+    Region, SolveOptions, State, TransientOptions, write_vtu,
 };
 
 pub use document::ModelError;
@@ -58,7 +58,7 @@ use plot::{Plot, Quantities, read_plots};
 use refinement::{Refinement, read_refinement};
 pub use results::OscillatingResult;
 use results::{Quantity, read_results};
-use setup::{Check, Setup, check_name};
+use setup::{Check, Setup, axis_names, check_name};
 use weakform_mesh::Mesh;
 use weakform_render::{Curves, Picture};
 
@@ -315,6 +315,11 @@ impl Simulation {
             self.table_file = Some(entry.value.clone());
         }
         Ok(())
+    }
+
+    /// Names of the coordinates.
+    pub fn axes(&self) -> &'static [&'static str] {
+        axis_names(self.problem().coordinates() == Coordinates::Axisymmetric)
     }
 
     /// The equations of the model.
