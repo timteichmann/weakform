@@ -319,27 +319,43 @@ meshes. This is not possible for magnetic fields in three-dimensional space.
 
 ## Materials
 
-`[material.NAME]` lists properties: `conductivity`, `density`,
-`heat_capacity`, `youngs_modulus`, `poisson_ratio`, `expansion`, `yield_stress`,
-`viscosity`, `sound_speed`, `electrical_conductivity`, `relative_permittivity`,
-`relative_permeability` (both 1 by default), `loss_tangent` and `magnetization`
-(a vector), and
-those listed with the physics below. `domains = a, b` limits it to some domains.
+`[material.NAME]` lists the properties of a material. `domains = a, b` limits it to some
+domains.
+
+| Property | Meaning |
+|---|---|
+| `like = steel` | Takes all other properties from a library |
+| `density` | Mass per volume, in kg/m³ |
+| `conductivity` | Thermal conductivity, in W/(m K), also one value for each axis |
+| `heat_capacity` | Heat per mass and temperature, in J/(kg K) |
+| `youngs_modulus` | Stiffness, in Pa, also one value for each axis |
+| `poisson_ratio` | Contraction across the direction of a stretch, relative to it |
+| `expansion` | Thermal expansion, in 1/K, also one value for each axis |
+| `yield_stress` | Stress at which plastic strain begins, in Pa |
+| `viscosity` | Dynamic viscosity, in Pa s |
+| `sound_speed` | Speed of sound, in m/s |
+| `electrical_conductivity` | In S/m, for `[electric]` also one value for each axis |
+| `relative_permittivity` | Relative to vacuum, 1 by default, for `[electric]` also one value for each axis |
+| `relative_permeability` | Relative to vacuum, 1 by default |
+| `loss_tangent` | Dielectric losses at a single frequency |
+| `magnetization` | That of a permanent magnet, a vector in A/m |
+
+Further properties are listed with the physics below.
 
 Some properties can depend on the direction, as in wood, composites and crystals.
 They then have one value for each axis: `x`, `y`, `z`, or `r`, `z` and the
-circumference with axial symmetry. `angle` turns the first two of these axes, in
-degrees.
+circumference with axial symmetry.
 
 | Property | Values |
 |---|---|
 | `conductivity`, `electrical_conductivity`, `relative_permittivity` | Along each axis. The third one can be left out in two dimensions. The last two only for `[electric]` |
 | `youngs_modulus`, `expansion` | Along each axis |
 | `poisson_ratio` | `xy, xz, yz`: contraction along the second axis if the first is stretched |
+| `angle = 30` | Turns the first two axes of the material, in degrees |
 | `shear_modulus` | `xy, xz, yz`, required if one of the previous two has several values |
 
-`like = steel` takes all other properties from a library, which
-`weakform materials` lists:
+`weakform materials` lists the library for `like`. Properties given besides it take
+precedence:
 
 ```
 [material.shaft]
