@@ -554,7 +554,7 @@ impl Problem {
     /// only differ by their position.
     ///
     /// Returns `false` without any effect if the nodes on both do not match. For fields on
-    /// edges, [`Mesh::align`] has to give them the same directions first.
+    /// edges, [`Mesh::connect`] has to give them the same directions first.
     ///
     /// # Panics
     /// If the field is not continuous.
@@ -831,7 +831,7 @@ impl Problem {
     }
 
     /// A length that is typical of the whole mesh.
-    pub(crate) fn mesh_length(&self) -> f64 {
+    pub fn mesh_length(&self) -> f64 {
         self.mesh_volume().powf(1.0 / self.dimension() as f64)
     }
 

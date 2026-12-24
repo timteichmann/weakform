@@ -2,7 +2,24 @@
 
 use std::collections::HashMap;
 
-use crate::{BoundaryId, Mesh, Point, facet_vertices};
+use crate::{BoundaryId, EDGE_VERTICES, Mesh, NONE, Point, facet_vertices};
+
+/// The cell that continues a mesh beyond a facet on a boundary where it repeats itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub cell: usize,
+    pub facet: usize,
+    /// The corners of that cell that take the places of those in [`facet_vertices`] of
+    /// the first one.
+    pub corners: [usize; 3],
+}
+
+/// Boundaries at which a mesh repeats itself.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Repetition {
+    pairs: Vec<[BoundaryId; 2]>,
+    links: HashMap<(usize, usize), Link>,
+}
 
 /// Finds the partner of each point in a second list, whose points are all moved by the
 /// same distance.
@@ -46,6 +63,12 @@ pub fn match_points(first: &[(Point, usize)], second: &[(Point, usize)]) -> Opti
 
 /// The smallest number of all that are connected with each one.
 pub fn unite(representatives: &mut [usize], pairs: impl IntoIterator<Item = [usize; 2]>) {
+    unite_first(representatives, pairs);
+    flatten(representatives);
+}
+
+/// Connects numbers, of which some then only refer to their representatives indirectly.
+fn unite_first(representatives: &mut [usize], pairs: impl IntoIterator<Item = [usize; 2]>) {
     let find = |representatives: &[usize], mut index: usize| {
         while representatives[index] != index {
             index = representatives[index];
@@ -56,6 +79,9 @@ pub fn unite(representatives: &mut [usize], pairs: impl IntoIterator<Item = [usi
         let [a, b] = pair.map(|index| find(representatives, index));
         representatives[a.max(b)] = a.min(b);
     }
+}
+
+fn flatten(representatives: &mut [usize]) {
     for index in 0..representatives.len() {
         // Smaller ones are final already.
         representatives[index] = representatives[representatives[index]];
@@ -63,37 +89,153 @@ pub fn unite(representatives: &mut [usize], pairs: impl IntoIterator<Item = [usi
 }
 
 impl Mesh {
-    /// Sorts the vertices so that those on a boundary have the same order as their
-    /// partners on its moved copy.
+    /// Connects pairs of boundaries that are moved copies of each other, so that the mesh
+    /// repeats itself. All refinements of the mesh do the same.
     ///
-    /// The order gives edges their direction, which has to be the same on both. Pairs of
-    /// boundaries that do not match have no effect.
-    pub fn align(&mut self, pairs: &[[BoundaryId; 2]]) {
+    /// This sorts the vertices, so that those on a boundary have the same order as their
+    /// partners. The order gives edges their direction, which has to be the same on both.
+    /// Pairs of boundaries whose facets do not match have no effect.
+    pub fn connect(&mut self, pairs: &[[BoundaryId; 2]]) {
+        self.repetition = Repetition {
+            pairs: pairs.to_vec(),
+            links: HashMap::new(),
+        };
+        if pairs.is_empty() {
+            return;
+        }
         let mut representatives: Vec<usize> = (0..self.vertices.len()).collect();
         for pair in pairs {
-            let [first, second] = pair.map(|boundary| {
-                let mut vertices = Vec::new();
-                for facet in &self.boundary_facets {
-                    if facet.boundary == boundary {
-                        let corners = facet_vertices(self.dimension, facet.facet).iter();
-                        let cell = &self.cells[facet.cell];
-                        vertices.extend(corners.map(|&corner| cell[corner]));
-                    }
+            let Some(partners) = self.partners(*pair) else {
+                continue;
+            };
+            let links = self.links_between(*pair, &partners);
+            self.repetition.links.extend(links.into_iter().flatten());
+            unite(
+                &mut representatives,
+                partners.into_iter().map(|(a, b)| [a, b]),
+            );
+        }
+        self.sort_vertices(&representatives);
+    }
+
+    /// The cell on the other side of a facet, also where the mesh repeats itself.
+    pub fn adjacent(&self, cell: usize, facet: usize) -> Option<usize> {
+        let linked = || Some(self.link(cell, facet)?.cell);
+        self.neighbor(cell, facet).or_else(linked)
+    }
+
+    /// The other side of a facet where the mesh repeats itself.
+    pub fn link(&self, cell: usize, facet: usize) -> Option<&Link> {
+        self.repetition.links.get(&(cell, facet))
+    }
+
+    /// Whether all facets of both boundaries have partners.
+    pub fn is_connected(&self, pair: [BoundaryId; 2]) -> bool {
+        let mut facets = self.boundary_facets.iter();
+        self.repetition.pairs.contains(&pair)
+            && facets.all(|f| !pair.contains(&f.boundary) || self.link(f.cell, f.facet).is_some())
+    }
+
+    /// The vertices of a boundary with those that take their place on another one.
+    fn partners(&self, pair: [BoundaryId; 2]) -> Option<HashMap<usize, usize>> {
+        let points = pair.map(|boundary| {
+            let mut vertices = Vec::new();
+            for facet in &self.boundary_facets {
+                if facet.boundary == boundary {
+                    let corners = facet_vertices(self.dimension, facet.facet).iter();
+                    let cell = &self.cells[facet.cell];
+                    vertices.extend(corners.map(|&corner| cell[corner]));
                 }
-                vertices.sort_unstable();
-                vertices.dedup();
-                vertices
-            });
-            let points = [&first, &second].map(|vertices| {
-                let points = vertices.iter().map(|&vertex| (self.vertices[vertex], 0));
-                points.collect::<Vec<_>>()
-            });
-            if let Some(partners) = match_points(&points[0], &points[1]) {
-                let partners = partners.into_iter().map(|partner| second[partner]);
-                let pairs = first.iter().zip(partners).map(|(&a, b)| [a, b]);
-                unite(&mut representatives, pairs);
+            }
+            vertices.sort_unstable();
+            vertices.dedup();
+            let points = vertices.iter().map(|&vertex| (self.vertices[vertex], 0));
+            (points.collect::<Vec<_>>(), vertices)
+        });
+        let [(first, own), (second, others)] = &points;
+        let partners = match_points(first, second)?.into_iter();
+        let partners = partners.map(|partner| others[partner]);
+        Some(own.iter().copied().zip(partners).collect())
+    }
+
+    /// The links between the facets of two boundaries in both directions, or none if they
+    /// do not match.
+    fn links_between(
+        &self,
+        [first, second]: [BoundaryId; 2],
+        partners: &HashMap<usize, usize>,
+    ) -> Option<Vec<((usize, usize), Link)>> {
+        let corners = |facet: usize| facet_vertices(self.dimension, facet);
+        let on = |boundary: BoundaryId| {
+            let facets = self.boundary_facets.iter();
+            facets.filter(move |facet| facet.boundary == boundary)
+        };
+        let mut others = HashMap::new();
+        for facet in on(second) {
+            let mut key: Vec<usize> = corners(facet.facet)
+                .iter()
+                .map(|&corner| self.cells[facet.cell][corner])
+                .collect();
+            key.sort_unstable();
+            others.insert(key, (facet.cell, facet.facet));
+        }
+        let mut links = Vec::new();
+        for facet in on(first) {
+            let own = (facet.cell, facet.facet);
+            let vertices = corners(own.1).iter().map(|&c| self.cells[own.0][c]);
+            let vertices: Vec<usize> = vertices.map(|v| partners[&v]).collect();
+            let mut key = vertices.clone();
+            key.sort_unstable();
+            let other = others.remove(&key)?;
+            let (mut there, mut back) = ([NONE; 3], [NONE; 3]);
+            for (index, vertex) in vertices.iter().enumerate() {
+                let mut places = corners(other.1).iter();
+                let place = places.position(|&c| self.cells[other.0][c] == *vertex)?;
+                there[index] = corners(other.1)[place];
+                back[place] = corners(own.1)[index];
+            }
+            for (from, (cell, facet), corners) in [(own, other, there), (other, own, back)] {
+                let link = Link {
+                    cell,
+                    facet,
+                    corners,
+                };
+                links.push((from, link));
             }
         }
+        others.is_empty().then_some(links)
+    }
+
+    /// For each edge, the first of those that are the same one where the mesh repeats
+    /// itself.
+    pub(crate) fn edge_classes(&self) -> Vec<usize> {
+        let mut classes: Vec<usize> = (0..self.edges.len()).collect();
+        for (&(cell, facet), link) in &self.repetition.links {
+            let corners = facet_vertices(self.dimension, facet);
+            let edges = EDGE_VERTICES.iter().zip(self.cell_edges(cell));
+            let pairs = edges.filter_map(|(ends, &edge)| {
+                let mut other = [0; 2];
+                for (end, other) in ends.iter().zip(&mut other) {
+                    let index = corners.iter().position(|corner| corner == end)?;
+                    *other = link.corners[index];
+                }
+                let is_other = |&[a, b]: &[usize; 2]| [a, b] == other || [b, a] == other;
+                let place = EDGE_VERTICES.iter().position(is_other)?;
+                Some([edge, self.cell_edges(link.cell)[place]])
+            });
+            unite_first(&mut classes, pairs);
+        }
+        flatten(&mut classes);
+        classes
+    }
+
+    /// Repeats a refined mesh at the same boundaries as the original one.
+    pub(crate) fn connect_like(&mut self, original: &Mesh) {
+        self.connect(&original.repetition.pairs);
+    }
+
+    /// Sorts vertices by their representatives first.
+    fn sort_vertices(&mut self, representatives: &[usize]) {
         // Partners follow each other in the same direction everywhere. The factors avoid
         // that two of them are at the same height.
         const DIRECTION: Point = [1.0, 0.618_033_988, 0.367_879_441];

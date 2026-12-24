@@ -249,7 +249,7 @@ impl<'a> Setup<'a> {
             Some(mesh) => mesh,
             None => {
                 let mut mesh = build_mesh(document, &given, directory)?;
-                mesh.align(&periodic_pairs(document, &mesh));
+                mesh.connect(&periodic_pairs(document, &mesh));
                 mesh
             }
         };

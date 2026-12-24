@@ -3246,7 +3246,13 @@ fn add_gauge_terms(
     potential: Field,
     gauge: Field,
 ) {
+    // Around holes and in models that repeat themselves, there are potentials without a
+    // flux density that nothing else determines. This is too weak to change any others.
+    const HOLD: f64 = 1e-8;
+    let hold = HOLD / (VACUUM_PERMEABILITY * problem.mesh_length().powi(2));
     for axis in 0..3 {
+        let value = potential.value(axis);
+        problem.add_term(region, potential.value_slot(axis), hold * value);
         problem.add_term(
             region,
             potential.value_slot(axis),

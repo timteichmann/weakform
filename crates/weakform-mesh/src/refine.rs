@@ -118,18 +118,20 @@ impl Mesh {
     /// quality. Cells are always halved at their longest edges, so repeated refinement
     /// does not produce ever sharper angles. Curved surfaces keep exactly their shape.
     pub fn refined(&self, cells: &[usize]) -> Refinement {
-        let ranks = self.edge_ranks();
+        let classes = self.edge_classes();
+        let ranks = self.edge_ranks(&classes);
+        // For each class of edges.
         let mut is_divided = vec![false; self.edges.len()];
         for &cell in cells {
             for &edge in self.cell_edges(cell) {
-                is_divided[edge] = true;
+                is_divided[classes[edge]] = true;
             }
         }
-        self.complete_divisions(&ranks, &mut is_divided);
+        self.complete_divisions(&ranks, &classes, &mut is_divided);
 
         let mut vertices = self.vertices.clone();
         let mut divisions = HashMap::new();
-        for edge in (0..self.edges.len()).filter(|&edge| is_divided[edge]) {
+        for edge in (0..self.edges.len()).filter(|&edge| is_divided[classes[edge]]) {
             let rank = ranks[edge];
             let vertex = vertices.len();
             divisions.insert(self.edges[edge], Division { rank, vertex });
@@ -144,28 +146,34 @@ impl Mesh {
             divide(whole, self.dimension, &divisions, &mut parts);
             parents.resize(parts.len(), cell);
         }
-        self.unbend_squeezed(&mut vertices, &divisions, &parts, &parents);
+        self.unbend_squeezed(&mut vertices, &classes, &divisions, &parts, &parents);
         self.assemble(vertices, &parts, parents)
     }
 
-    /// The position of each edge in the order of their lengths.
-    fn edge_ranks(&self) -> Vec<usize> {
-        let mut order: Vec<(f64, usize)> = self
-            .edges
-            .iter()
-            .enumerate()
-            .map(|(edge, &[a, b])| (norm(sub(self.vertices[a], self.vertices[b])), edge))
+    /// The position of each edge in the order of their lengths. It is the same for all
+    /// parts of a mesh that repeats itself.
+    fn edge_ranks(&self, classes: &[usize]) -> Vec<usize> {
+        let length = |edge: usize| {
+            let [a, b] = self.edges[edge].map(|vertex| self.vertices[vertex]);
+            norm(sub(a, b))
+        };
+        // Edges of the same class are parallel, so no cell has two of them.
+        let mut order: Vec<(f64, usize, usize)> = (0..self.edges.len())
+            .map(|edge| (length(classes[edge]), classes[edge], edge))
             .collect();
-        order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        order.sort_unstable_by(|a, b| {
+            let lengths = a.0.total_cmp(&b.0);
+            lengths.then((a.1, a.2).cmp(&(b.1, b.2)))
+        });
         let mut ranks = vec![0; order.len()];
-        for (rank, (_, edge)) in order.into_iter().enumerate() {
+        for (rank, (.., edge)) in order.into_iter().enumerate() {
             ranks[edge] = rank;
         }
         ranks
     }
 
     /// Divides the longest edge of all cells and triangles with divided edges.
-    fn complete_divisions(&self, ranks: &[usize], is_divided: &mut [bool]) {
+    fn complete_divisions(&self, ranks: &[usize], classes: &[usize], is_divided: &mut [bool]) {
         // The edges of cells and their faces, by their numbers in a tetrahedron.
         let groups: &[&[usize]] = match self.dimension {
             1 => return,
@@ -185,9 +193,9 @@ impl Mesh {
                 let edges = self.cell_edges(cell);
                 for group in groups {
                     let members = || group.iter().map(|&edge| edges[edge]);
-                    if members().any(|edge| is_divided[edge]) {
+                    if members().any(|edge| is_divided[classes[edge]]) {
                         let longest = members().max_by_key(|&edge| ranks[edge]);
-                        let longest = longest.expect("every group has edges");
+                        let longest = classes[longest.expect("every group has edges")];
                         is_complete &= is_divided[longest];
                         is_divided[longest] = true;
                     }
@@ -201,12 +209,19 @@ impl Mesh {
     fn unbend_squeezed(
         &self,
         vertices: &mut [Point],
+        classes: &[usize],
         divisions: &HashMap<[usize; 2], Division>,
         parts: &[Part],
         parents: &[usize],
     ) {
         if !self.is_curved() {
             return;
+        }
+        let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (edge, &class) in classes.iter().enumerate() {
+            if divisions.contains_key(&self.edges[edge]) {
+                members.entry(class).or_default().push(edge);
+            }
         }
         loop {
             let mut is_changed = false;
@@ -218,7 +233,11 @@ impl Mesh {
                 if volume(points) >= LOWEST_VOLUME * expected {
                     continue;
                 }
-                for &edge in self.cell_edges(parent) {
+                let own = self.cell_edges(parent).iter();
+                for &edge in own
+                    .filter_map(|&edge| members.get(&classes[edge]))
+                    .flatten()
+                {
                     let ends = self.edges[edge];
                     if let Some(division) = divisions.get(&ends) {
                         let [a, b] = ends.map(|vertex| self.vertices[vertex]);
@@ -292,6 +311,7 @@ impl Mesh {
         if self.is_curved() {
             mesh.bends = self.inherited_bends(&mesh, parts, &parents);
         }
+        mesh.connect_like(self);
         let corners = parts.iter().map(|part| part.corners).collect();
         Refinement {
             mesh,
@@ -440,6 +460,24 @@ mod tests {
         let mesh = towards_corner(mesh, 8);
         assert!(lowest(&mesh) > 0.3 * before, "{} {before}", lowest(&mesh));
         assert!(mesh.cell_count() < 20_000, "{}", mesh.cell_count());
+    }
+
+    #[test]
+    fn periodic_meshes_stay_periodic() {
+        let mut mesh = box_mesh([1.0, 0.9, 0.8], [2, 1, 2]);
+        let pairs = ["x", "y", "z"]
+            .map(|axis| ["min", "max"].map(|end| mesh.boundary(&format!("{axis}_{end}")).unwrap()));
+        mesh.connect(&pairs);
+        let mesh = towards_corner(mesh, 6);
+        assert!(pairs.iter().all(|&pair| mesh.is_connected(pair)));
+        for (edge, &class) in mesh.edge_classes().iter().enumerate() {
+            // Copies are parallel and have the same direction.
+            let [own, other] = [edge, class].map(|edge| {
+                let [a, b] = mesh.edges()[edge].map(|vertex| mesh.vertices()[vertex]);
+                sub(b, a)
+            });
+            assert!(norm(sub(own, other)) < 1e-12);
+        }
     }
 
     #[test]

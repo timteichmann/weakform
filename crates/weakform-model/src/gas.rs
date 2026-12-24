@@ -508,11 +508,13 @@ fn find_edges(
     let mesh = setup.problem.mesh();
     let mut edges: Vec<Edge> = Vec::new();
     for facet in mesh.boundary_facets() {
-        let sides: Vec<DomainId> = mesh
-            .facet_sides(facet)
-            .map(|(cell, _)| mesh.cell_domain(cell))
-            .collect();
-        for (index, &domain) in sides.iter().enumerate() {
+        let linked = mesh.link(facet.cell, facet.facet).map(|link| link.cell);
+        let cells = mesh.facet_sides(facet).map(|(cell, _)| cell);
+        let sides = cells.chain(linked).map(|cell| mesh.cell_domain(cell));
+        let sides: Vec<DomainId> = sides.collect();
+        // The other boundary has a facet of its own.
+        let own = if linked.is_some() { 1 } else { sides.len() };
+        for (index, &domain) in sides.iter().enumerate().take(own) {
             if !domains.contains(&domain) {
                 continue;
             }

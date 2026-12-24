@@ -25,7 +25,8 @@ pub use generate::{box_mesh, interval_mesh, rectangle_mesh};
 pub use layers::BoundaryLayers;
 pub use optimize::quality;
 pub use refine::Refinement;
-pub use repeat::{match_points, unite};
+use repeat::Repetition;
+pub use repeat::{Link, match_points, unite};
 pub use sketch::mesh_sketch;
 pub use sweep::{Layer, extrude, revolve};
 pub use volume::{MeshError, MeshOptions, mesh_solid};
@@ -94,6 +95,7 @@ pub struct Mesh {
     domain_names: Vec<String>,
     boundary_facets: Vec<BoundaryFacet>,
     boundary_names: Vec<String>,
+    repetition: Repetition,
 }
 
 impl Mesh {
@@ -131,6 +133,7 @@ impl Mesh {
             cell_triangles: vec![[NONE; 4]; cells.len()],
             boundary_facets: Vec::new(),
             boundary_names,
+            repetition: Repetition::default(),
             cells,
         };
         mesh.check_orientation();

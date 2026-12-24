@@ -511,7 +511,7 @@ impl Problem {
             Region::Boundary(boundary) | Region::Side(boundary, _) => boundary,
         };
         let mut facets = self.mesh.boundary_facets().iter();
-        facets.all(|f| f.boundary != boundary || self.mesh.neighbor(f.cell, f.facet).is_some())
+        facets.all(|f| f.boundary != boundary || self.mesh.adjacent(f.cell, f.facet).is_some())
     }
 
     /// Checks that all symbols of a program are defined in a region.
@@ -670,7 +670,7 @@ impl Problem {
         let connected = |cell: usize, facet: usize| {
             let known = crossings.get(&(cell, facet)).copied();
             known.or_else(|| {
-                let neighbor = self.mesh.neighbor(cell, facet)?;
+                let neighbor = self.mesh.adjacent(cell, facet)?;
                 let domains = [cell, neighbor].map(|cell| self.mesh.cell_domain(cell));
                 let is_inside = |region: &Region| match region {
                     Region::InnerFacetsOf(domain) => domains == [*domain; 2],
@@ -759,7 +759,7 @@ impl Problem {
         state: Option<(&State, &Rules)>,
     ) -> Vec<Piece> {
         let beyond = |cell: usize, facet: usize| {
-            let neighbor = self.mesh.neighbor(cell, facet);
+            let neighbor = self.mesh.adjacent(cell, facet);
             neighbor.filter(|_| with_neighbors)
         };
         let cells = 0..self.mesh.cell_count();
@@ -825,20 +825,32 @@ impl Problem {
             Some(Piece {
                 cell,
                 facet: Some(facet),
-                neighbor: Some(self.mesh.neighbor(cell, facet)?),
+                neighbor: Some(self.mesh.adjacent(cell, facet)?),
                 touch: None,
             })
         })
     }
 
     /// Reference coordinates in a neighbor for a point on the common facet.
-    fn across(&self, cell: usize, tables: &Tables, neighbor: usize) -> Point {
-        let own = self.mesh.cell_vertices(cell);
+    fn across(&self, piece: &Piece, tables: &Tables, neighbor: usize) -> Point {
         let mut reference = [0.0; 3];
-        let others = self.mesh.cell_vertices(neighbor)[1..].iter();
-        for (coordinate, vertex) in reference.iter_mut().zip(others) {
+        let mut place = |corner: usize, local: usize| {
+            if corner > 0 {
+                reference[corner - 1] = tables.linear[0][local];
+            }
+        };
+        let link = piece.facet.and_then(|f| self.mesh.link(piece.cell, f));
+        if let Some(link) = link {
+            let own = facet_vertices(self.dimension(), piece.facet.unwrap_or(0));
+            for (&local, &corner) in own.iter().zip(&link.corners) {
+                place(corner, local);
+            }
+            return reference;
+        }
+        let own = self.mesh.cell_vertices(piece.cell);
+        for (corner, vertex) in self.mesh.cell_vertices(neighbor).iter().enumerate() {
             if let Some(local) = own.iter().position(|other| other == vertex) {
-                *coordinate = tables.linear[0][local];
+                place(corner, local);
             }
         }
         reference
@@ -938,7 +950,7 @@ impl Problem {
                 visit(weight, &location, &own, None);
                 continue;
             };
-            let reference = self.across(piece.cell, &point.tables, cell);
+            let reference = self.across(piece, &point.tables, cell);
             let tables = Tables::reference(dimension, reference);
             let (_, geometry) = neighbor.at(reference, &tables);
             let other = LocalMap {

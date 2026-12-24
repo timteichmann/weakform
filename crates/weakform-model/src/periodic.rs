@@ -26,21 +26,21 @@ pub(crate) fn add_periodic_boundaries(setup: &mut Setup<'_>) -> Result<(), Model
             let message = "needs \"boundaries\" with two names";
             return Err(ModelError::new(section.line, message));
         }
-        if let Some(other) = setup.document.section("refinement") {
-            let message = "[refinement] is not possible with [periodic.NAME] so far";
-            return Err(ModelError::new(other.line, message));
-        }
         let fields = setup.problem.fields();
         let choices = fields
             .iter()
             .flat_map(|&f| pairs.iter().map(move |&pair| (f, pair)));
         for (field, [first, second]) in choices {
             let failed = |message: String| Err(ModelError::new(section.line, message));
-            if !setup.problem.is_continuous(field) && !setup.problem.is_on_edges(field.id()) {
-                let name = setup.problem.field_name(field);
-                return failed(format!("is not possible for the field \"{name}\""));
-            }
-            if !setup.problem.repeat(field, first, second) {
+            let problem = &mut setup.problem;
+            let has_nodes = problem.is_continuous(field) || problem.is_on_edges(field.id());
+            // Other fields are connected by the fluxes between cells.
+            let is_repeated = if has_nodes {
+                problem.repeat(field, first, second)
+            } else {
+                problem.mesh().is_connected([first, second])
+            };
+            if !is_repeated {
                 let names = [first, second].map(|id| &setup.problem.mesh().boundary_names()[id.0]);
                 let [a, b] = names;
                 return failed(format!(

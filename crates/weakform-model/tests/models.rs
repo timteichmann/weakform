@@ -5449,7 +5449,9 @@ fn currents_repeat_in_all_directions() {
         [periodic.z]
         boundaries = bottom, top
         [mesh]
-        size = 0.15
+        size = 0.35
+        [refinement]
+        steps = 1
         [magnetic]
         [magnetic.all]
         domains = outer, inner
@@ -5459,6 +5461,61 @@ fn currents_repeat_in_all_directions() {
         "
     ));
     check(&results, "square", 1.0 / (12.0 * PI * PI), 0.02);
+}
+
+#[test]
+fn a_gas_repeats_itself() {
+    // Denser gas moves around once.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 40
+        [gas]
+        order = 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1 + 0.2*sin(2*pi*x), 1, 1
+        [periodic.x]
+        boundaries = x_min, x_max
+        [study]
+        end = 1
+        tolerance = 1e-5
+        [results]
+        mass = integral: rho
+        wave = integral: (rho - 1)*sin(2*pi*x)
+        ",
+    );
+    check(&results, "mass", 1.0, 1e-9);
+    check(&results, "wave", 0.1, 0.01);
+
+    // Friction dampens a shear flow, which is carried along.
+    let results = solve(&format!(
+        "
+        [parameters]
+        side = 1
+        [geometry]
+        {PERIODIC_SQUARE}
+        [mesh]
+        size = 0.06
+        [material.gas]
+        domains = outer, inner
+        viscosity = 0.02
+        conductivity = 0.1
+        [gas]
+        order = 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1, 0.05*sin(2*pi*y), 0.3, 1
+        [study]
+        end = 1
+        tolerance = 1e-5
+        [results]
+        wave = integral: rho*vx*sin(2*pi*(y - 0.3))
+        "
+    ));
+    check(&results, "wave", 0.025 * (-0.08 * PI * PI).exp(), 0.01);
 }
 
 #[test]
