@@ -9,8 +9,8 @@ use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, s
 use weakform_geometry::{Sketch, Solid};
 
 use crate::{
-    Mesh, MeshError, MeshOptions, SizeSource, Wishes, facet_vertices, mesh_sketch_with,
-    mesh_solid_with,
+    BoundaryId, DomainId, Mesh, MeshError, MeshOptions, SizeSource, Wishes, facet_vertices,
+    mesh_sketch_with, mesh_solid_with,
 };
 
 /// What is meshed.
@@ -439,14 +439,78 @@ fn measure_walls(mesh: &Mesh) -> Vec<Wall> {
                 corners,
                 domain,
                 extent: distance(low, high),
-                thickness: follow(mesh, &is_wall, cell, side, start, direction),
+                thickness: follow(mesh, &is_wall, cell, side, start, direction)
+                    .map(|path| path.length),
             });
         }
     }
     walls
 }
 
-/// The distance to the next wall if it is opposite to the first one.
+/// A narrow part of a domain between opposite walls.
+#[derive(Clone, Copy, Debug)]
+pub struct Gap {
+    pub boundary: BoundaryId,
+    /// The boundary on the other side.
+    pub opposite: BoundaryId,
+    /// The area of the wall, or its length.
+    pub area: f64,
+    pub thickness: f64,
+    /// The number of cells that a line across it passes.
+    pub cells: usize,
+}
+
+impl Mesh {
+    /// Measures a domain between the given boundaries, for each of their facets that is
+    /// opposite to another one.
+    pub fn gaps(&self, domain: DomainId, boundaries: &[BoundaryId]) -> Vec<Gap> {
+        let mut is_wall = vec![[false; 4]; self.cell_count()];
+        let mut boundary_of = HashMap::new();
+        let facets = self.boundary_facets().iter();
+        let walls: Vec<_> = facets
+            .filter(|facet| boundaries.contains(&facet.boundary))
+            .flat_map(|facet| {
+                self.facet_sides(facet)
+                    .map(|(cell, side)| (cell, side, facet.boundary))
+            })
+            .filter(|&(cell, ..)| self.cell_domain(cell) == domain)
+            .collect();
+        for &(cell, side, boundary) in &walls {
+            is_wall[cell][side] = true;
+            boundary_of.insert((cell, side), boundary);
+        }
+        let gaps = walls.into_iter().filter_map(|(cell, side, boundary)| {
+            let corners = facet_vertices(self.dimension(), side).iter();
+            let sum = corners.fold([0.0; 3], |sum, &corner| {
+                add(sum, self.vertices()[self.cell_vertices(cell)[corner]])
+            });
+            let start = scale(sum, 1.0 / self.dimension() as f64);
+            let (normal, area) = self.facet_normal(cell, side);
+            let direction = scale(normal, -1.0);
+            let path = follow(self, &is_wall, cell, side, start, direction)?;
+            let (thickness, cells) = (path.length, path.cells);
+            Some(Gap {
+                boundary,
+                opposite: boundary_of[&path.end],
+                area,
+                thickness,
+                cells,
+            })
+        });
+        gaps.collect()
+    }
+}
+
+/// A line from one wall to another.
+struct Path {
+    length: f64,
+    /// The number of cells that it passes.
+    cells: usize,
+    /// The cell and its side where it ends.
+    end: (usize, usize),
+}
+
+/// The way to the next wall if it is opposite to the first one.
 fn follow(
     mesh: &Mesh,
     is_wall: &[[bool; 4]],
@@ -454,9 +518,9 @@ fn follow(
     mut entry: usize,
     start: Point,
     direction: Point,
-) -> Option<f64> {
+) -> Option<Path> {
     // Rounding could lead back and forth between the same cells.
-    for _ in 0..mesh.cell_count() {
+    for count in 1..=mesh.cell_count() {
         let points = mesh.cell_points(cell);
         let sides = (0..=mesh.dimension()).filter(|&side| side != entry);
         let exits = sides.filter_map(|side| {
@@ -467,7 +531,11 @@ fn follow(
         });
         let (length, side, speed) = exits.min_by(|a, b| a.0.total_cmp(&b.0))?;
         if is_wall[cell][side] {
-            return (speed > OPPOSITE && length > 0.0).then_some(length);
+            return (speed > OPPOSITE && length > 0.0).then_some(Path {
+                length,
+                cells: count,
+                end: (cell, side),
+            });
         }
         let next = mesh.neighbor(cell, side)?;
         entry = (0..=mesh.dimension()).find(|&side| mesh.neighbor(next, side) == Some(cell))?;

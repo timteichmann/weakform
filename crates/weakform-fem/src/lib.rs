@@ -9,6 +9,7 @@ mod adjoint;
 mod assembly;
 mod basis;
 mod batch;
+mod blockage;
 mod coarse;
 mod control;
 mod distant;

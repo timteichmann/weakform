@@ -158,16 +158,16 @@ impl Demands {
 
     /// Explains sizes to the user.
     pub fn describe(&self, note: &SizeNote) -> String {
-        let place = match note.domain {
-            Some(domain) => self.names[domain].as_str(),
-            None => "Smallest size",
+        let Some(domain) = note.domain else {
+            return format!(
+                "Sizes below {:.3e} m increased, number of cells limited",
+                note.size
+            );
         };
+        let place = self.names[domain].as_str();
         let reason = match note.reason {
             Reason::Extent => "size of domain".to_owned(),
-            Reason::Ceiling => {
-                let reason = note.domain.map(|domain| self.domains[domain].1);
-                reason.unwrap_or("limit").to_owned()
-            }
+            Reason::Ceiling => self.domains[domain].1.to_owned(),
             Reason::Obstacle => "hole or obstacle".to_owned(),
             Reason::Thickness(thickness) => format!("wall or gap of {thickness:.3e} m"),
             Reason::Budget => "limited by number of cells".to_owned(),
@@ -185,6 +185,9 @@ pub(crate) fn find_layers(
 ) -> Vec<(BoundaryLayers, String)> {
     let reader = Reader::new(document, given, mesh.dimension(), accuracy);
     let mut found: Vec<_> = reader.viscous_layers(mesh).into_iter().collect();
+    if found.is_empty() {
+        found = reader.gap_layers(mesh);
+    }
     found.extend(reader.skins(mesh));
     found
 }
@@ -250,11 +253,14 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Layers at the walls of a turbulent flow.
-    fn viscous_layers(&self, mesh: &Mesh) -> Option<(BoundaryLayers, String)> {
-        let mut sections = self.document.sections.iter();
-        let flow = sections.find(|section| section.path == ["flow"])?;
-        peek(flow, "turbulent")?;
+    /// The domains of a flow and the boundaries where its velocity is given, which are the
+    /// walls and, on request, the inlets.
+    fn flow_walls(
+        &self,
+        flow: &Section,
+        mesh: &Mesh,
+        has_inlets: bool,
+    ) -> (Vec<usize>, Vec<BoundaryId>) {
         let domains: Vec<usize> = (0..mesh.domain_names().len())
             .filter(|&domain| is_active(flow, &mesh.domain_names()[domain]))
             .filter(|&domain| {
@@ -263,24 +269,15 @@ impl<'a> Reader<'a> {
             })
             .collect();
         let mut walls = Vec::new();
-        let mut speed: f64 = 0.0;
-        for section in &self.document.sections {
-            if section.path.len() != 2 || section.path[0] != "flow" {
-                continue;
-            }
-            if peek(section, "wall").is_some() {
+        for section in self.flow_conditions() {
+            let is_given = peek(section, "wall").is_some()
+                || has_inlets && peek(section, "velocity").is_some();
+            if is_given {
                 let names = match peek(section, "boundaries") {
                     Some(entry) => split_list(&entry.value),
                     None => vec![section.path[1].as_str()],
                 };
                 walls.extend(names.into_iter().filter_map(|name| mesh.boundary(name)));
-            } else if let Some(entry) = peek(section, "velocity") {
-                let values = split_list(&entry.value).into_iter().map(|value| {
-                    let value = Entry::new(entry.line, entry.key.clone(), value.to_owned());
-                    self.largest(&value, mesh).unwrap_or(0.0)
-                });
-                let square: f64 = values.map(|value| value * value).sum();
-                speed = speed.max(square.sqrt());
             }
         }
         // Other domains next to the flow are walls as well.
@@ -292,6 +289,98 @@ impl<'a> Reader<'a> {
                 && !walls.contains(&facet.boundary)
             {
                 walls.push(facet.boundary);
+            }
+        }
+        (domains, walls)
+    }
+
+    fn flow_conditions(&self) -> impl Iterator<Item = &Section> {
+        let sections = self.document.sections.iter();
+        sections.filter(|section| section.path.len() == 2 && section.path[0] == "flow")
+    }
+
+    /// Layers in narrow gaps where the velocity is linear in each cell.
+    ///
+    /// If all vertices of a cell are on walls, nothing flows through it. Quadratic
+    /// velocities have no such limit, even with a single cell across the gap.
+    fn gap_layers(&self, mesh: &Mesh) -> Vec<(BoundaryLayers, String)> {
+        /// The part of a boundary that has to be in a gap. Cells are always few in the
+        /// corners between walls, where little flows.
+        const LEAST_PART: f64 = 0.25;
+        let Some(flow) = self.section("flow") else {
+            return Vec::new();
+        };
+        let is_linear = match peek(flow, "order") {
+            Some(entry) => entry.value == "1",
+            None => {
+                peek(flow, "method").is_some_and(|entry| entry.value == "volumes")
+                    || self.dimension == 3 && peek(flow, "turbulent").is_some()
+            }
+        };
+        if !is_linear {
+            return Vec::new();
+        }
+        let count = self.accuracy.choose([1, 2, 3]);
+        // One layer of simplices consists of as many of them as there are dimensions.
+        let wanted = (2 * count + 1) * self.dimension;
+        let (domains, walls) = self.flow_walls(flow, mesh, true);
+        let mut areas = vec![0.0; mesh.boundary_names().len()];
+        for facet in mesh.boundary_facets() {
+            areas[facet.boundary.0] += mesh.facet_normal(facet.cell, facet.facet).1;
+        }
+        let find = |domain: usize| {
+            let mut gaps = mesh.gaps(DomainId(domain), &walls);
+            gaps.retain(|gap| gap.cells < wanted);
+            let mut parts = vec![0.0; areas.len()];
+            for gap in &gaps {
+                parts[gap.boundary.0] += gap.area;
+            }
+            gaps.retain(|gap| parts[gap.boundary.0] > LEAST_PART * areas[gap.boundary.0]);
+            let mut boundaries: Vec<BoundaryId> = gaps
+                .iter()
+                .flat_map(|gap| [gap.boundary, gap.opposite])
+                .collect();
+            boundaries.sort_unstable_by_key(|boundary| boundary.0);
+            boundaries.dedup();
+            gaps.sort_by(|a, b| a.thickness.total_cmp(&b.thickness));
+            let half = gaps.iter().map(|gap| gap.area).sum::<f64>() / 2.0;
+            let mut sum = 0.0;
+            let median = gaps.iter().find(|gap| {
+                sum += gap.area;
+                sum >= half
+            })?;
+            let height = median.thickness / (2 * count + 1) as f64;
+            let name = &mesh.domain_names()[domain];
+            let reason = format!(
+                "{name}: {height:.3e} m at wall, gap of {:.3e} m",
+                median.thickness
+            );
+            let layers = BoundaryLayers {
+                boundaries,
+                domains: vec![DomainId(domain)],
+                heights: vec![height; count],
+            };
+            Some((layers, reason))
+        };
+        domains.into_iter().filter_map(find).collect()
+    }
+
+    /// Layers at the walls of a turbulent flow.
+    fn viscous_layers(&self, mesh: &Mesh) -> Option<(BoundaryLayers, String)> {
+        let flow = self.section("flow")?;
+        peek(flow, "turbulent")?;
+        let (domains, walls) = self.flow_walls(flow, mesh, false);
+        let mut speed: f64 = 0.0;
+        for section in self.flow_conditions() {
+            if peek(section, "wall").is_none()
+                && let Some(entry) = peek(section, "velocity")
+            {
+                let values = split_list(&entry.value).into_iter().map(|value| {
+                    let value = Entry::new(entry.line, entry.key.clone(), value.to_owned());
+                    self.largest(&value, mesh).unwrap_or(0.0)
+                });
+                let square: f64 = values.map(|value| value * value).sum();
+                speed = speed.max(square.sqrt());
             }
         }
         if speed == 0.0
@@ -389,6 +478,11 @@ impl<'a> Reader<'a> {
 
     fn entry(&self, section: &str, key: &str) -> Option<f64> {
         self.number(find(self.document, section, key)?)
+    }
+
+    fn section(&self, name: &str) -> Option<&Section> {
+        let mut sections = self.document.sections.iter();
+        sections.find(|section| section.path == [name])
     }
 
     /// The physics, if it is active in a domain.

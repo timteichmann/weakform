@@ -405,6 +405,23 @@ impl Simulation {
             ),
             Some(GoalStatus::Reached) | None => {}
         }
+        for field in self.problem.fields() {
+            if self.problem.field_name(field) == "flow_velocity"
+                && let blockages = self.problem.blockages(field)
+                && let Some(place) = blockages.first()
+            {
+                let place = place[..self.problem.dimension()].iter();
+                let place: Vec<String> = place.map(|value| format!("{value:.3e}")).collect();
+                warnings.push(format!(
+                    "Flow blocked at {} of the mesh, e.g. ({}); more cells across gap required",
+                    match blockages.len() {
+                        1 => "1 place".to_owned(),
+                        count => format!("{count} places"),
+                    },
+                    place.join(", ")
+                ));
+            }
+        }
         for check in &self.checks {
             let region = Region::Domain(check.domain);
             let values = self

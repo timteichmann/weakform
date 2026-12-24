@@ -327,7 +327,7 @@ pub struct Problem {
     pub(crate) coordinates: Coordinates,
     pub(crate) fields: Vec<FieldData>,
     pub(crate) terms: Vec<Term>,
-    constraints: Vec<Constraint>,
+    pub(crate) constraints: Vec<Constraint>,
     pub(crate) distant: Vec<PreparedSource>,
     pub(crate) meetings: Vec<Meeting>,
     pub(crate) extra_degree: Option<usize>,

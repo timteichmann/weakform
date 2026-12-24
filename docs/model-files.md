@@ -284,8 +284,8 @@ follows. `weakform mesh FILE.model` lists all names.
 
 **Sizes of cells** follow from the geometry and the physics unless they are given. There are
 enough cells across thin walls and gaps, along small domains, around holes and obstacles, and
-along each wave in studies with a `frequency`. Turbulent flows get thin layers at walls, and
-conductors in oscillating magnetic fields get them where currents only flow close to the
+along each wave in studies with a `frequency`. Turbulent flows get thin layers at walls, flows
+with `order = 1` or `method = volumes` get them in narrow gaps, and conductors in oscillating magnetic fields get them where currents only flow close to the
 surface. `weakform run` and `weakform mesh` tell the reasons for the sizes. In `[mesh]`,
 `accuracy` is `coarse`, `normal` (default) or `fine`. The number of cells is limited, to about
 60000 in volumes with `normal`, so details of very thin or intricate parts may remain coarse.
@@ -901,7 +901,8 @@ mesh, which `weakform run` warns of. The switch `stabilized` in `[flow]` and
 
 `order = 1` in `[flow]` selects linear elements for the velocity, which are always
 stabilized. They suit large volumes: with the same number of cells, they need a fraction
-of the time and memory, but about half the size of the cells for the same accuracy.
+of the time and memory, but about half the size of the cells for the same accuracy. Nothing
+flows through a gap that is a single linear cell wide, which `weakform run` warns of.
 
 `method = volumes` describes the flow by balances of small volumes around the points of
 the mesh instead. No mass or momentum is lost between them. It has the same number of

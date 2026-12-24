@@ -1231,6 +1231,59 @@ fn linear_flow_in_a_volume() {
     }
 }
 
+/// Oil in a gap that is a hundred times wider than high. Linear velocities would be zero
+/// everywhere if all vertices were on walls.
+#[test]
+fn linear_flow_in_a_narrow_gap() {
+    let start = |method: &str, mesh: &str| {
+        let text = format!(
+            "
+            [geometry]
+            shapes = gap
+            [shape.gap]
+            box = 0, 0, 0, 0.01, 0.01, 0.0001
+            [mesh]
+            {mesh}
+            [material.oil]
+            density = 1000
+            viscosity = 0.001
+            [flow]
+            {method}
+            [flow.walls]
+            boundaries = gap_z_min, gap_z_max
+            wall
+            [flow.sides]
+            boundaries = gap_y_min, gap_y_max
+            velocity = free, 0, free
+            [flow.gap_x_min]
+            pressure = 10
+            [flow.gap_x_max]
+            pressure = 0
+            [results]
+            rate = integral(gap_x_max): vx
+            "
+        );
+        let mut simulation = Simulation::new(&text, Path::new("."), &[]).unwrap();
+        let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+        let state = &solutions[0].state;
+        let warnings = simulation.warnings(state).unwrap();
+        (simulation.results(state).unwrap(), warnings)
+    };
+    for method in ["order = 1", "method = volumes"] {
+        let (results, warnings) = start(method, "accuracy = coarse");
+        // Three cells across the gap.
+        check(
+            &results,
+            "rate",
+            0.01 * 1e-12 / (12.0 * 0.001) * 1000.0,
+            0.15,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+    let (_, warnings) = start("order = 1", "size = 0.001");
+    assert!(warnings[0].starts_with("Flow blocked"), "{warnings:?}");
+}
+
 /// Vortices between walls without friction, which slow down at a known rate.
 #[test]
 fn linear_flow_in_time() {
