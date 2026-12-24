@@ -1,0 +1,46 @@
+# A waveguide with irises and tuning screws lets only waves around 10.6 GHz pass. The power
+# that enters and the power that leaves are the same, since the walls are perfect.
+
+[parameters]
+f = 10.6e9
+width = 0.02286
+cutoff = 299792458/(2*width)
+wave_impedance = 376.73/sqrt(1 - (cutoff/f)^2)
+
+[geometry]
+step = filter.step
+
+[mesh]
+accuracy = coarse
+
+[boundaries]
+port_1 = face_8 of domain_1
+port_2 = face_39 of domain_1
+walls = all of domain_1
+
+[material.air]
+relative_permittivity = 1
+
+[waves]
+order = 1
+
+[waves.walls]
+conductor
+
+[waves.port_1]
+impedance = wave_impedance
+incoming = 0, 0, cos(pi*y/width)
+
+[waves.port_2]
+impedance = wave_impedance
+
+[study]
+frequency = f
+
+[sweep]
+f = 8.5e9, 9.2e9, 9.6e9, 10e9, 10.6e9, 11.5e9
+
+[results]
+transmitted = average(port_2): pi/2*Ez
+power in = integral(port_1): Sx
+power out = integral(port_2): Sx

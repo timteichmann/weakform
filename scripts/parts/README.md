@@ -20,4 +20,4 @@ This writes `vessel.step` and `vessel.json` with the volume, area and size of ea
 | `vessel` | Dished heads, radial and tilted nozzle, flanges | Solids |
 | `mixer` | Channel of 0.2 mm with grooves, bend and posts | Flow, substances |
 
-`crates/weakform-model/tests/parts` contains those that are part of the tests.
+`examples/parts` contains the parts with a model for each, except for the large manifold.

@@ -1,0 +1,36 @@
+# Sound passes through a muffler with oval chambers, thin pipes with holes and a baffle. The
+# result is the part of the pressure that arrives behind it.
+
+[parameters]
+f = 500
+c = 340
+
+[geometry]
+step = muffler.step
+
+[mesh]
+accuracy = coarse
+
+[material.air]
+density = 1.2
+sound_speed = c
+
+[sound]
+
+[sound.inlet]
+boundaries = face_50
+velocity = 2/(1.2*c)
+open
+
+[sound.outlet]
+boundaries = face_62
+open
+
+[study]
+frequency = f
+
+[sweep]
+f = 200, 500, 900, 1400, 2000
+
+[results]
+transmitted = average(face_62): p

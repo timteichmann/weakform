@@ -1,0 +1,25 @@
+# A vessel with dished heads and two nozzles under a pressure of 20 bar, held at one flange.
+# The stress is highest where the nozzles enter the shell.
+
+[geometry]
+step = vessel.step
+
+[mesh]
+accuracy = coarse
+
+[material.steel]
+like = steel
+
+[solid]
+
+[solid.flange]
+boundaries = face_20
+fixed
+
+[solid.inside]
+boundaries = face_24, face_25, face_26, face_27, face_28
+pressure = 2e6
+
+[results]
+force of flange = reaction(face_20): ux
+largest stress = max: von_mises

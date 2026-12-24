@@ -1,0 +1,41 @@
+# One pole of a motor with eight poles, whose magnets are buried in the rotor, without
+# currents. The field of the next poles is the opposite one, so it crosses both sides at
+# a right angle, which needs no condition there.
+
+[geometry]
+step = motor.step
+
+[mesh]
+accuracy = coarse
+
+[material.steel]
+domains = stator, rotor
+relative_permeability = 1 + 5000/(1 + (B/1.4)^12)
+
+[material.magnet_1]
+domains = magnet_1
+relative_permeability = 1.05
+magnetization = 681154, 669368, 0
+
+[material.magnet_2]
+domains = magnet_2
+relative_permeability = 1.05
+magnetization = 954964, 8334, 0
+
+[material.air]
+domains = air_1, air_2, air_3, air_4, air_5, coil_1, coil_2, coil_3, coil_4, coil_5, coil_6
+relative_permeability = 1
+
+[magnetic]
+order = 1
+
+[magnetic.outside]
+boundaries = face_3, face_4, face_5, face_80, face_82, face_83, face_111, face_112, face_117, face_118, face_120, face_123, face_128, face_131, face_136, face_139, face_144, face_147, face_152, face_155, face_160, face_163, face_168, face_170, face_281, face_288, face_289, face_296, face_297, face_302, face_303, face_308
+insulated
+
+[results]
+flux of pole = integral(rotor/air_1): Bx*nx + By*ny
+field in tooth = at(0.09157, 0.02454, 0.02): B
+field in air gap = at(0.07419, 0.03073, 0.02): B
+largest in stator = max(stator): B
+

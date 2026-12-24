@@ -69,7 +69,8 @@ Early development. Implemented so far:
 
 ## Usage
 Simulations are described in text files, see
-[docs/model-files.md](docs/model-files.md) and the directory `examples`:
+[docs/model-files.md](docs/model-files.md) and the directory `examples`, whose
+folder `parts` has CAD files with many details:
 
 ```
 cargo run --release -- run examples/fuse.model

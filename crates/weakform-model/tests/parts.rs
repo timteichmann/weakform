@@ -5,7 +5,7 @@ use std::path::Path;
 use weakform_model::Simulation;
 
 fn solve(text: &str) -> Vec<(String, f64)> {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/parts");
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts");
     let mut simulation = Simulation::new(text, &directory, &[]).unwrap_or_else(|e| panic!("{e}"));
     let (solutions, _) = simulation
         .run(None, |_| ())

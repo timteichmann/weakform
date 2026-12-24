@@ -1,0 +1,57 @@
+# A chip of 20 W on a board, soldered with 36 balls, gives its heat through a thin layer of
+# paste to a heat sink with 21 fins.
+
+[parameters]
+power = 20
+air = 293
+
+[geometry]
+step = heatsink.step
+
+[mesh]
+accuracy = coarse
+
+[boundaries]
+cooled = all of sink
+board_faces = all of board
+
+[material.aluminium]
+domains = sink
+conductivity = 200
+
+[material.paste]
+domains = paste
+conductivity = 3
+
+[material.silicon]
+domains = chip
+conductivity = 130
+
+[material.copper]
+domains = copper
+conductivity = 390
+
+[material.board]
+domains = board
+conductivity = 0.4
+
+[material.solder]
+domains = ball_1, ball_2, ball_3, ball_4, ball_5, ball_6, ball_7, ball_8, ball_9, ball_10, ball_11, ball_12, ball_13, ball_14, ball_15, ball_16, ball_17, ball_18, ball_19, ball_20, ball_21, ball_22, ball_23, ball_24, ball_25, ball_26, ball_27, ball_28, ball_29, ball_30, ball_31, ball_32, ball_33, ball_34, ball_35, ball_36
+conductivity = 50
+
+[heat]
+
+[heat.chip]
+domains = chip
+source = power/1.176e-7
+
+[heat.cooled]
+convection = 25, air
+
+[heat.board_faces]
+convection = 8, air
+
+[results]
+chip temperature = max(chip): T
+heat of sink = integral(cooled): 25*(T - air)
+heat of board = integral(board_faces): 8*(T - air)

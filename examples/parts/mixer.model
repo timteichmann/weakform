@@ -1,0 +1,51 @@
+# Two streams of water, one with a substance, meet in a channel of 0.2 mm with grooves, a
+# bend and posts. The substance hardly diffuses, so control volumes are used: elements give
+# concentrations far outside 0 to 1 here.
+
+[geometry]
+step = mixer.step
+
+[mesh]
+accuracy = coarse
+
+[boundaries]
+inlet_1 = face_46 of domain_1
+inlet_2 = face_49 of domain_1
+outlet = face_35 of domain_1
+walls = all of domain_1
+
+[material.water]
+density = 1000
+viscosity = 1e-3
+diffusivity = 1e-9
+
+[flow]
+method = volumes
+
+[flow.walls]
+wall
+
+[flow.inlet_1]
+pressure = 300
+
+[flow.inlet_2]
+pressure = 300
+
+[flow.outlet]
+pressure = 0
+
+[species]
+names = a
+
+[species.inlet_1]
+concentration = 1
+
+[species.inlet_2]
+concentration = 0
+
+[results]
+flow out = integral(outlet): vx*nx + vy*ny
+substance in = integral(inlet_1): a*(vx*nx + vy*ny)
+substance out = integral(outlet): a*(vx*nx + vy*ny)
+lowest = min: a
+highest = max: a

@@ -1,0 +1,26 @@
+# A bracket with ribs carries 10 kN on its bush. All bodies are bonded to each other. The
+# ribs meet the boss at a very sharp angle, where the stress has no limit: it grows with each
+# finer mesh there.
+
+[geometry]
+step = bracket.step
+
+[mesh]
+accuracy = coarse
+
+[material.steel]
+like = steel
+
+[solid]
+
+[solid.load]
+domains = bush
+force = 0, 0, -1e4/1.6889e-5
+
+[solid.hold]
+boundaries = face_2
+fixed
+
+[results]
+sag = min(bush): uz
+support = reaction(face_2): uz
