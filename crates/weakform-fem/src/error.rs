@@ -16,6 +16,8 @@ pub enum Error {
         field: String,
         residual: f64,
     },
+    /// Factors of the matrix need more memory in bytes than there is.
+    Memory { needed: f64 },
     /// The time step became too small to continue.
     StepTooSmall { time: f64 },
     /// The equations depend on the solution where only linear ones are possible.
@@ -44,6 +46,11 @@ impl std::fmt::Display for Error {
             Error::ImaginaryUnit => write!(
                 f,
                 "Imaginary unit only allowed as factor, up to third power"
+            ),
+            Error::Memory { needed } => write!(
+                f,
+                "Insufficient memory: {:.1} GB required for factorization; use a coarser mesh or linear elements",
+                needed / 1e9
             ),
             Error::Singular => write!(f, "Singular linear system; {HINT}"),
             Error::NotConverged {

@@ -172,6 +172,18 @@ impl Analysis {
             .map(|(_, pivots, rest)| pivots * (pivots + 2 * rest.len()))
             .sum()
     }
+
+    /// Memory for the factors in bytes, with what is needed on the way to them.
+    pub fn memory(&self) -> f64 {
+        /// Parts that wait for others, compared to the factors.
+        const WAITING: f64 = 0.3;
+        (1.0 + WAITING) * 8.0 * self.value_count() as f64
+    }
+
+    /// Whether there is enough memory for the factors, as far as this is known.
+    pub fn has_room(&self) -> bool {
+        crate::available_memory().is_none_or(|available| self.memory() < available)
+    }
 }
 
 impl Symbolic {

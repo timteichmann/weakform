@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use weakform_linalg::{
-    CsrMatrix, GmresOptions, Multigrid, MultigridOptions, Nodes, SparseLu, gmres, norm,
+    Analysis, CsrMatrix, GmresOptions, Multigrid, MultigridOptions, Nodes, SparseLu, gmres, norm,
 };
 use weakform_symbolic::{Expr, Symbol};
 
@@ -258,7 +258,12 @@ impl Problem {
                 outcome.converged
             });
             if !is_solved {
-                let factors = SparseLu::new(&matrix);
+                let analysis = Analysis::new(&matrix, None);
+                if !analysis.has_room() {
+                    let needed = analysis.memory();
+                    return Err(Error::Memory { needed });
+                }
+                let factors = SparseLu::with_analysis(&matrix, &analysis);
                 let options = GmresOptions {
                     tolerance: 1e-12,
                     max_iterations: 30,

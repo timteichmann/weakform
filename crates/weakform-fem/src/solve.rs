@@ -163,6 +163,8 @@ pub(crate) struct System {
     /// Factors of an earlier Jacobian, which may still be close to the current one.
     factors: Option<Factors>,
     analysis: Option<Analysis>,
+    /// Whether there has been enough memory for factors before.
+    has_room: bool,
     /// Whether iterations for discontinuous fields took too long before.
     needs_direct: bool,
     /// Whether solving for the corners of elements has not helped the iterations.
@@ -333,6 +335,7 @@ impl System {
             extrapolations: Vec::new(),
             factors: None,
             analysis: None,
+            has_room: false,
             needs_direct: false,
             has_slow_corners: false,
             hold: None,
@@ -593,7 +596,9 @@ impl Problem {
                     || self.unknown_count() < direct_limit
             }
         };
-        let mut is_open = is_automatic && !is_direct && !self.is_discontinuous();
+        // The multigrid for linear elements also copes with a pressure.
+        let has_grids = self.is_linear();
+        let mut is_open = is_automatic && !is_direct && !self.is_discontinuous() && !has_grids;
         let reference = self.reference_values();
         // Number of short steps in a row.
         let mut shortened = 0;
@@ -730,7 +735,7 @@ impl Problem {
                 } else {
                     DIRECT_VALUES
                 };
-                is_direct = analysis.value_count() <= largest;
+                is_direct = analysis.value_count() <= largest && analysis.has_room();
                 system.analysis = Some(analysis);
             }
             // Without a special solver, fields on edges need far too many iterations.
@@ -757,6 +762,11 @@ impl Problem {
                 let analysis = timed(Phase::Analysis, || {
                     Analysis::new(matrix, system.analysis.as_ref())
                 });
+                // Later on, earlier factors make room for new ones.
+                if !std::mem::replace(&mut system.has_room, true) && !analysis.has_room() {
+                    let needed = analysis.memory();
+                    return Err(Error::Memory { needed });
+                }
                 let analysis = system.analysis.insert(analysis);
                 Solver::Direct(timed(Phase::Factorization, || {
                     SparseLu::with_analysis(matrix, analysis)
