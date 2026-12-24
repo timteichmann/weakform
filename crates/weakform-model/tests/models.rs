@@ -5415,6 +5415,96 @@ fn slow_flow_through_an_array_of_cylinders() {
     check(&results, "flux", 1.0 / 51.53, 1e-2);
 }
 
+/// A square with a circle in it, whose sides are periodic.
+const PERIODIC_SQUARE: &str = "
+    [sketch]
+    a = point 0, 0
+    b = point side, 0
+    c = point side, side
+    d = point 0, side
+    south = line a, b
+    east = line b, c
+    north = line c, d
+    west = line d, a
+    hole = circle side/2, side/2, 0.3*side
+    outer = domain south, east, north, west; hole
+    inner = domain hole
+    [periodic.x]
+    boundaries = west, east
+    [periodic.y]
+    boundaries = south, north
+    ";
+
+#[test]
+fn currents_repeat_in_all_directions() {
+    // The field of a current in the shape of an oblique wave: B^2 = 1/(3k^2) on average.
+    let results = solve(&format!(
+        "
+        [parameters]
+        side = 1
+        wave = sin(2*pi*(x + y + z))/(4e-7*pi)
+        [geometry]
+        extrude = side
+        {PERIODIC_SQUARE}
+        [periodic.z]
+        boundaries = bottom, top
+        [mesh]
+        size = 0.15
+        [magnetic]
+        [magnetic.all]
+        domains = outer, inner
+        current_density = wave, -wave, 0
+        [results]
+        square = integral: B^2
+        "
+    ));
+    check(&results, "square", 1.0 / (12.0 * PI * PI), 0.02);
+}
+
+#[test]
+fn a_wave_of_any_polarization_passes_a_periodic_pane() {
+    let results = oscillate(&format!(
+        "
+        [parameters]
+        side = 0.3
+        [geometry]
+        {PERIODIC_SQUARE}
+        [layer.below]
+        thickness = 0.2
+        names = air_below
+        [layer.pane]
+        thickness = 0.15
+        names = glass
+        [layer.above]
+        thickness = 0.2
+        names = air_above
+        [mesh]
+        size = 0.1
+        [material.air]
+        domains = air_below, air_above
+        [material.glass]
+        domains = glass
+        relative_permittivity = 4
+        [waves]
+        [waves.below_bottom]
+        open
+        incoming = 0.6, 0.8, 0
+        [waves.above_top]
+        open
+        [study]
+        frequency = {SPEED_OF_LIGHT}
+        [results]
+        x = average(above_top): Ex
+        y = average(above_top): Ey
+        "
+    ));
+    let transmission = 1.0 / (1.0 + 9.0 / 16.0 * (0.6 * PI).sin().powi(2));
+    for (result, part) in results.iter().zip([0.6, 0.8]) {
+        let ratio = result.1[1] / (part * transmission.sqrt());
+        assert!((ratio - 1.0).abs() < 1e-3, "{result:?}");
+    }
+}
+
 #[test]
 fn currents_carry_heat_in_thermoelectric_materials() {
     let model = |coefficient: &str, end: &str| {

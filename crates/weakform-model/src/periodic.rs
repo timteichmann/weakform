@@ -1,10 +1,12 @@
 //! Models that repeat periodically.
 
 use weakform_fem::Region;
+use weakform_mesh::{BoundaryId, Mesh};
 
 use crate::ModelError;
-use crate::physics::conditions;
-use crate::setup::{Setup, Target};
+use crate::document::{Document, Section};
+use crate::formula::split_list;
+use crate::setup::Setup;
 
 /// Continues all fields across the pairs of boundaries in sections like `[periodic.x]`.
 ///
@@ -16,20 +18,25 @@ pub(crate) fn add_periodic_boundaries(setup: &mut Setup<'_>) -> Result<(), Model
             "expected a section with a name, like [periodic.x]",
         ));
     }
-    for (section, target) in conditions(setup, "periodic")? {
-        let failed = |message: String| Err(ModelError::new(section.line, message));
-        let Target::Boundaries(pair) = &target else {
-            return failed("is only possible for boundaries".to_owned());
-        };
-        let &[first, second] = pair.as_slice() else {
-            return failed("needs \"boundaries\" with two names".to_owned());
-        };
+    for section in setup.document.subsections("periodic") {
+        let pairs = pairs_of(setup.document, section, setup.problem.mesh());
+        if pairs.is_empty() {
+            // Explains unknown names.
+            setup.target(section)?;
+            let message = "needs \"boundaries\" with two names";
+            return Err(ModelError::new(section.line, message));
+        }
         if let Some(other) = setup.document.section("refinement") {
             let message = "[refinement] is not possible with [periodic.NAME] so far";
             return Err(ModelError::new(other.line, message));
         }
-        for field in setup.problem.fields() {
-            if !setup.problem.is_continuous(field) {
+        let fields = setup.problem.fields();
+        let choices = fields
+            .iter()
+            .flat_map(|&f| pairs.iter().map(move |&pair| (f, pair)));
+        for (field, [first, second]) in choices {
+            let failed = |message: String| Err(ModelError::new(section.line, message));
+            if !setup.problem.is_continuous(field) && !setup.problem.is_on_edges(field.id()) {
                 let name = setup.problem.field_name(field);
                 return failed(format!("is not possible for the field \"{name}\""));
             }
@@ -44,6 +51,58 @@ pub(crate) fn add_periodic_boundaries(setup: &mut Setup<'_>) -> Result<(), Model
         }
     }
     Ok(())
+}
+
+/// The boundaries in sections like `[periodic.x]`. Mistakes are reported later.
+pub(crate) fn periodic_pairs(document: &Document, mesh: &Mesh) -> Vec<[BoundaryId; 2]> {
+    let sections = document.subsections("periodic");
+    let pairs = sections.flat_map(|section| pairs_of(document, section, mesh));
+    pairs.collect()
+}
+
+fn names_of(section: &Section) -> Option<[&str; 2]> {
+    split_list(&section.get("boundaries")?.value)
+        .try_into()
+        .ok()
+}
+
+fn layers(document: &Document) -> impl Iterator<Item = &str> {
+    let sections = document.subsections("layer");
+    sections.map(|section| section.path[1].as_str())
+}
+
+/// Curves of a sketch stand for the sides of all layers above them.
+fn pairs_of(document: &Document, section: &Section, mesh: &Mesh) -> Vec<[BoundaryId; 2]> {
+    let find = |names: [&str; 2]| Some([mesh.boundary(names[0])?, mesh.boundary(names[1])?]);
+    let Some(names) = names_of(section) else {
+        return Vec::new();
+    };
+    if let Some(pair) = find(names) {
+        return vec![pair];
+    }
+    let sides = layers(document).filter_map(|layer| {
+        let [first, second] = names.map(|name| format!("{layer}_{name}"));
+        find([&first, &second])
+    });
+    sides.collect()
+}
+
+/// Pairs of names that may be those of curves in a sketch. The sides of a layer belong to
+/// the curves below them.
+pub(crate) fn periodic_curves(document: &Document) -> Vec<[&str; 2]> {
+    let sections = document.subsections("periodic").filter_map(names_of);
+    let pairs = sections.flat_map(|names| {
+        let below = layers(document).filter_map(move |layer| {
+            let side = |name: &str| name.strip_prefix(layer)?.strip_prefix('_').map(str::len);
+            let [first, second] = [side(names[0])?, side(names[1])?];
+            Some([
+                &names[0][names[0].len() - first..],
+                &names[1][names[1].len() - second..],
+            ])
+        });
+        std::iter::once(names).chain(below)
+    });
+    pairs.collect()
 }
 
 /// The size of boundaries in the initial shape.

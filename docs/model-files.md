@@ -356,9 +356,8 @@ meet, the last one counts.
 Structures that repeat need only one period of them. A section such as
 `[periodic.x]` with `boundaries = left, right` continues all fields from one
 boundary to the other, which must be its moved copy. Several sections make the
-model repeat in several directions. This is not possible together with
-`[refinement]` or for electric and magnetic fields in three-dimensional space with
-edge elements so far.
+model repeat in several directions. For solids made of layers, two curves of the sketch
+stand for the sides of all layers. This is not possible together with `[refinement]` so far.
 
 ### Heat
 

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use weakform_mesh::{BoundaryId, DomainId, Mesh, Point, facet_vertices};
+use weakform_mesh::{BoundaryId, DomainId, Mesh, Point, facet_vertices, match_points, unite};
 use weakform_symbolic::{Expr, FieldId, Graph, Part, Program, Slot, Symbol};
 
 use crate::Error;
@@ -553,52 +553,33 @@ impl Problem {
     /// Continues a field periodically: it has the same values on two boundaries that
     /// only differ by their position.
     ///
-    /// Returns `false` without any effect if the nodes on both do not match.
+    /// Returns `false` without any effect if the nodes on both do not match. For fields on
+    /// edges, [`Mesh::align`] has to give them the same directions first.
     ///
     /// # Panics
     /// If the field is not continuous.
     pub fn repeat(&mut self, field: Field, first: BoundaryId, second: BoundaryId) -> bool {
         let data = self.data(field);
-        assert!(data.element.is_nodal(), "the field has no values at points");
-        let [first, second] = [first, second].map(|id| self.boundary_nodes(data, id));
-        let place = |&node: &usize| self.node_position(data, node);
-        let corner = |nodes: &[usize], pick: fn(f64, f64) -> f64, start: f64| -> Point {
-            let positions = nodes.iter().map(place);
-            positions.fold([start; 3], |a, b| std::array::from_fn(|i| pick(a[i], b[i])))
-        };
-        let [low, other_low] = [&first, &second].map(|n| corner(n, f64::min, f64::INFINITY));
-        let high = corner(&first, f64::max, f64::NEG_INFINITY);
-        let length = |a: Point, b: Point| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
-        let tolerance = 1e-6 * length(low, high).max(length(low, other_low));
-        // Nodes in small boxes, of which the adjacent ones have to be searched as well.
-        let key = |position: Point, origin: Point| -> [i64; 3] {
-            std::array::from_fn(|i| ((position[i] - origin[i]) / (4.0 * tolerance)).round() as i64)
-        };
-        let mut boxes: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
-        for node in &second {
-            let key = key(place(node), other_low);
-            boxes.entry(key).or_default().push(*node);
-        }
-        let mut pairs = Vec::with_capacity(first.len());
-        for node in &first {
-            let position = place(node);
-            let expected: Point = std::array::from_fn(|i| position[i] - low[i] + other_low[i]);
-            let center = key(position, low);
-            let steps = (0..27).map(|i| [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1]);
-            let near = steps.filter_map(|step: [i64; 3]| {
-                boxes.get(&std::array::from_fn::<i64, 3, _>(|i| center[i] + step[i]))
+        assert!(
+            data.element.is_nodal() || data.element.is_edge(),
+            "the field is not continuous"
+        );
+        // Where boundaries meet, nodes may already be united with some far away.
+        let nodes = |id| self.nodes_on(id, data, |cell, local| self.own_node(data, cell, local));
+        let [first, second] = [first, second].map(nodes);
+        let points = [&first, &second].map(|nodes| {
+            let points = nodes.iter().map(|&node| {
+                let kind = data.element.node_kind(&self.mesh, node);
+                (self.node_position(data, node), kind)
             });
-            let mut near = near.flatten();
-            let partner = near.find(|other| length(place(other), expected) <= tolerance);
-            match partner {
-                Some(&partner) => pairs.push([*node, partner]),
-                None => return false,
-            }
-        }
-        if first.len() != second.len() {
+            points.collect::<Vec<_>>()
+        });
+        let Some(partners) = match_points(&points[0], &points[1]) else {
             return false;
-        }
-        self.unite_nodes(field, pairs);
+        };
+        let partners = partners.into_iter().map(|partner| second[partner]);
+        let pairs = first.iter().zip(partners).map(|(&a, b)| [a, b]);
+        self.unite_nodes(field, pairs.collect());
         true
     }
 
@@ -608,32 +589,24 @@ impl Problem {
         if united.is_empty() {
             united.extend(0..count);
         }
-        let find = |united: &[usize], mut node: usize| {
-            while united[node] != node {
-                node = united[node];
-            }
-            node
-        };
-        for pair in pairs {
-            let [a, b] = pair.map(|node| find(united, node));
-            united[a.max(b)] = a.min(b);
-        }
-        for node in 0..count {
-            // Smaller nodes are final already.
-            united[node] = united[united[node]];
-        }
+        unite(united, pairs);
     }
 
     pub(crate) fn node(&self, field: &FieldData, cell: usize, local: usize) -> usize {
+        let node = self.own_node(field, cell, local);
+        field.united.get(node).copied().unwrap_or(node)
+    }
+
+    /// The node at this place, even if another one stands for it.
+    fn own_node(&self, field: &FieldData, cell: usize, local: usize) -> usize {
         let moved = match field.moved.is_empty() {
             true => None,
             false => field.moved.get(&cell),
         };
-        let node = match moved {
+        match moved {
             Some(nodes) => nodes[local],
             None => field.element.node(&self.mesh, cell, local),
-        };
-        field.united.get(node).copied().unwrap_or(node)
+        }
     }
 
     pub(crate) fn node_count(&self, field: &FieldData) -> usize {
@@ -1061,6 +1034,15 @@ impl Problem {
 
     /// All nodes of a field on a boundary, without repetition.
     pub(crate) fn boundary_nodes(&self, field: &FieldData, boundary: BoundaryId) -> Vec<usize> {
+        self.nodes_on(boundary, field, |cell, local| self.node(field, cell, local))
+    }
+
+    fn nodes_on(
+        &self,
+        boundary: BoundaryId,
+        field: &FieldData,
+        node: impl Fn(usize, usize) -> usize,
+    ) -> Vec<usize> {
         let mut nodes: Vec<usize> = self
             .mesh
             .boundary_facets()
@@ -1071,7 +1053,7 @@ impl Problem {
                     .element
                     .facet_nodes(self.dimension(), facet.facet)
                     .into_iter()
-                    .map(|local| self.node(field, facet.cell, local))
+                    .map(|local| node(facet.cell, local))
             })
             .collect();
         nodes.sort_unstable();

@@ -127,6 +127,20 @@ impl Element {
         }
     }
 
+    /// Tells apart nodes that can have the same position.
+    pub(crate) fn node_kind(self, mesh: &Mesh, node: usize) -> usize {
+        match self.carrier() {
+            Carrier::EdgesAndFaces => {
+                let edges = mesh.edges().len();
+                match node.checked_sub(2 * edges) {
+                    Some(rest) => 2 + rest % 2,
+                    None => node / edges,
+                }
+            }
+            _ => 0,
+        }
+    }
+
     /// Nodes of a cell on one of its facets: the corners, then the edges between
     /// them in the order of [`EDGE_VERTICES`].
     pub(crate) fn facet_nodes(self, dimension: usize, facet: usize) -> Vec<usize> {

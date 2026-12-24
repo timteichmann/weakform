@@ -14,6 +14,7 @@ use weakform_msh::read_msh;
 use crate::ModelError;
 use crate::document::{Document, Entry, Section};
 use crate::formula::Names;
+use crate::periodic::periodic_curves;
 use crate::setup::unknown;
 use crate::shapes::{build_shapes, import};
 
@@ -275,15 +276,11 @@ fn import_drawing(
             sketch.refine(edge, size);
         }
     }
-    for section in document.subsections("periodic") {
-        let boundaries = section.get("boundaries");
-        let list = boundaries.map(|entry| crate::formula::split_list(&entry.value));
-        // Other names are boundaries of a solid or reported later.
-        if let Some([first, second]) = list.as_deref() {
-            let [first, second] = [first, second].map(|name| edges(&sketch, name));
-            if !first.is_empty() && !second.is_empty() {
-                sketch.repeat(&first, &second);
-            }
+    // Other names are boundaries of a solid or reported later.
+    for pair in periodic_curves(document) {
+        let [first, second] = pair.map(|name| edges(&sketch, name));
+        if !first.is_empty() && !second.is_empty() {
+            sketch.repeat(&first, &second);
         }
     }
     Ok(sketch)
@@ -716,13 +713,10 @@ fn build_sketch(
             drawing.sketch.refine(edge, size);
         }
     }
-    for section in document.subsections("periodic") {
-        let boundaries = section.get("boundaries");
-        let list = boundaries.map(|entry| crate::formula::split_list(&entry.value));
-        // Other names are boundaries of a solid or reported later.
-        if let Some([first, second]) = list.as_deref()
-            && let Some(first) = drawing.chains.get(*first)
-            && let Some(second) = drawing.chains.get(*second)
+    // Other names are boundaries of a solid or reported later.
+    for [first, second] in periodic_curves(document) {
+        if let Some(first) = drawing.chains.get(first)
+            && let Some(second) = drawing.chains.get(second)
         {
             drawing.sketch.repeat(&first.edges, &second.edges);
         }

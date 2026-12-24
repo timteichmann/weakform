@@ -22,6 +22,7 @@ use crate::global::{add_globals, create_globals};
 use crate::inelastic::{Inelastic, Law, create_inelastic};
 use crate::mixture::add_mixture;
 use crate::moving_mesh::{add_moving_mesh, convert_names, create_moving_mesh};
+use crate::periodic::periodic_pairs;
 use crate::periodic::{add_periodic_boundaries, total_area};
 use crate::phases::{add_phases, create_phases};
 use crate::plate::{add_plate, create_plate};
@@ -3066,11 +3067,7 @@ fn add_flow(
 /// Lets fluid enter from still surroundings where no other pressure is given.
 fn add_openings(setup: &mut Setup<'_>, flow: &Flow<'_>) -> Result<(), ModelError> {
     let mut closed = setup.axis.clone();
-    for (_, target) in conditions(setup, "periodic")? {
-        if let Target::Boundaries(pair) = target {
-            closed.extend(pair);
-        }
-    }
+    closed.extend(periodic_pairs(setup.document, setup.problem.mesh()).concat());
     for (section, target) in conditions(setup, "flow")? {
         let given = ["wall", "pressure", "force"];
         if let Target::Boundaries(ids) = target
