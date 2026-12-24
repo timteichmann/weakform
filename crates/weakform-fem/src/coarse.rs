@@ -82,6 +82,10 @@ impl Problem {
                     continue;
                 }
                 let own = field.element.node_count(&self.mesh);
+                let number_of = |node: usize| match &field.facets {
+                    Some(facets) => facets.number(node),
+                    None => Some(node),
+                };
                 let nodes = part.iter().filter(|&&n| n < own);
                 let copies = |place: usize| {
                     let copies = field.copies.iter().enumerate();
@@ -90,7 +94,10 @@ impl Problem {
                         .map(move |(i, _)| own + i)
                 };
                 let nodes = nodes.flat_map(|&n| {
-                    std::iter::once((n, n)).chain(copies(n).map(move |copy| (n, copy)))
+                    let first = number_of(n).map(|number| (n, number));
+                    first
+                        .into_iter()
+                        .chain(copies(n).map(move |copy| (n, copy)))
                 });
                 for (place, node) in nodes {
                     let arm: Point = std::array::from_fn(|a| positions[place][a] - center[a]);
@@ -217,9 +224,13 @@ impl Problem {
         for field in nodal() {
             let own = field.element.node_count(&self.mesh);
             for node in 0..self.node_count(field) {
-                let original = node
-                    .checked_sub(own)
-                    .map_or(node, |copy| field.copies[copy]);
+                let original = match &field.facets {
+                    Some(facets) if node == facets.void() => continue,
+                    Some(facets) => facets.nodes[node],
+                    None => node
+                        .checked_sub(own)
+                        .map_or(node, |copy| field.copies[copy]),
+                };
                 if original < vertices {
                     for component in 0..field.stride {
                         let dof = field.offset + node * field.stride + component;

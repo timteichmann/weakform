@@ -340,7 +340,10 @@ impl Problem {
                 Symbol::Coordinate(axis) => Input::Coordinate(axis),
                 Symbol::Normal(axis) => Input::Normal(axis),
                 Symbol::Offset(axis) => Input::Offset(axis),
-                Symbol::SecondNormal(_) | Symbol::CellBend | Symbol::CellAxis(..) => {
+                Symbol::SecondNormal(_)
+                | Symbol::SurfaceSize
+                | Symbol::CellBend
+                | Symbol::CellAxis(..) => {
                     unreachable!("volumes do not meet or bend")
                 }
                 Symbol::Boundary(_) => unreachable!("follows from the region"),

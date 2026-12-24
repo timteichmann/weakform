@@ -79,7 +79,7 @@ const NOT_NEGATIVE: [&str; 12] = [
 ///
 /// The solution would otherwise grow without limits or not exist at all, which is hard
 /// to understand.
-fn check_property(entry: &Entry, value: &Expr) -> Result<(), ModelError> {
+pub(crate) fn check_property(entry: &Entry, value: &Expr) -> Result<(), ModelError> {
     let key = entry.key.as_str();
     let Some(value) = crate::formula::constant(value) else {
         return Ok(());
@@ -144,6 +144,8 @@ pub(crate) struct Setup<'a> {
     pub axis: Vec<BoundaryId>,
     /// Conditions for accurate solutions.
     pub checks: Vec<Check>,
+    /// Boundaries of volumes that a shell covers.
+    pub shell: Vec<BoundaryId>,
     /// Fields that oscillate in a study of natural frequencies.
     pub vibrating: Vec<Field>,
     /// Flows with linear elements, which treat forces differently.
@@ -293,6 +295,7 @@ impl<'a> Setup<'a> {
             outputs: Vec::new(),
             axis,
             checks: Vec::new(),
+            shell: Vec::new(),
             vibrating: Vec::new(),
             linear_flows: Vec::new(),
             volume_flows: Vec::new(),

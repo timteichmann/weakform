@@ -7,11 +7,12 @@ use weakform_mesh::{BoundaryId, DomainId, EDGE_VERTICES, Mesh, Point, facet_vert
 use weakform_render::{
     Arrow, Curves, Image, Picture, Placement, SAMPLING, Scene, Series, Side, Triangle, View,
 };
-use weakform_symbolic::{Expr, Symbol};
+use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
-use crate::formula::split_list;
+use crate::formula::{Names, split_list};
+use crate::results::regions;
 use crate::setup::Setup;
 
 /// Arrows along the longer side of an image.
@@ -32,6 +33,14 @@ struct Cut {
     position: f64,
 }
 
+/// A boundary that is shown, with the regions in which its quantities are known.
+#[derive(Clone)]
+struct Face {
+    boundary: BoundaryId,
+    color: Vec<Region>,
+    displacement: Vec<Region>,
+}
+
 /// An image of each solution.
 pub(crate) struct Plot {
     pub file: String,
@@ -41,6 +50,8 @@ pub(crate) struct Plot {
     /// The displacement and the factor that exaggerates it, if it is given.
     deformation: Option<(Vec<Expr>, Option<f64>)>,
     domains: Vec<DomainId>,
+    /// If there are any, nothing else is shown.
+    faces: Vec<Face>,
     show_mesh: bool,
     cut: Option<Cut>,
     view: View,
@@ -95,6 +106,20 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         Err(entry.error(message))
     };
     let color = section.require("color")?;
+    let mut names = setup.names.clone();
+    let mut shown = Vec::new();
+    if let Some(entry) = section.get("boundaries") {
+        only_in(entry, &[3])?;
+        if setup.problem.mesh().is_surface() {
+            return Err(entry.error("only applies to models of volumes"));
+        }
+        if let Some(domains) = section.get("domains") {
+            return Err(domains.error("cannot be combined with \"boundaries\""));
+        }
+        shown = setup.boundary_list(entry)?;
+        setup.define_normal(&mut names);
+    }
+    let color_value = color.formula(&names)?;
     let file = read_file_name(section)?;
     let arrows = match section.get("arrows") {
         Some(entry) => {
@@ -106,8 +131,8 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
     let deformation = match section.get("deformation") {
         Some(entry) => {
             only_in(entry, &[2, 3])?;
-            let displacement =
-                displacement(setup).ok_or_else(|| entry.error("needs the section [solid]"))?;
+            let displacement = displacement(setup, &names)
+                .ok_or_else(|| entry.error("needs the section [solid]"))?;
             let factor = match entry.value.as_str() {
                 "auto" => None,
                 _ => Some(entry.number(&setup.given)?),
@@ -116,6 +141,19 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         }
         None => None,
     };
+    let mut faces = Vec::new();
+    for boundary in shown {
+        let find = |value: &Expr| regions(setup, color, value, &[boundary], &[]);
+        let displacement = match &deformation {
+            Some((components, _)) => find(&sum(components.iter().cloned()))?,
+            None => Vec::new(),
+        };
+        faces.push(Face {
+            boundary,
+            color: find(&color_value)?,
+            displacement,
+        });
+    }
     let show_mesh = match section.get("mesh") {
         Some(entry) => {
             only_in(entry, &[2, 3])?;
@@ -164,10 +202,11 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
             Some(entry) => entry.value.clone(),
             None => color.value.clone(),
         },
-        color: color.formula(&setup.names)?,
+        color: color_value,
         arrows,
         deformation,
         domains: setup.active_domains(section)?,
+        faces,
         show_mesh,
         cut,
         view,
@@ -178,10 +217,9 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
 }
 
 /// The displacement of solids and of the regions between them, which move along.
-fn displacement(setup: &Setup<'_>) -> Option<Vec<Expr>> {
+fn displacement(setup: &Setup<'_>, known: &Names) -> Option<Vec<Expr>> {
     let names = setup.axes().iter().map(|axis| format!("u{axis}"));
-    let displacement: Option<Vec<Expr>> =
-        names.map(|name| setup.names.get(&name).cloned()).collect();
+    let displacement: Option<Vec<Expr>> = names.map(|name| known.get(&name).cloned()).collect();
     let mut displacement = displacement?;
     for (domain, field) in setup.shapes.surroundings() {
         for (i, component) in displacement.iter_mut().enumerate() {
@@ -434,11 +472,21 @@ impl Plot {
         let evaluate = |domain: DomainId, expr: &Expr| {
             problem.nodal_average(state, Region::Domain(domain), expr)
         };
+        if !self.faces.is_empty() {
+            return self.picture_of_faces(problem, state);
+        }
         let mut factor = 0.0;
         if let Some((displacement, chosen)) = &self.deformation {
             factor = match chosen {
                 Some(factor) => *factor,
-                None => self.visible_factor(problem, state, displacement)?,
+                None => {
+                    let values = self.domains.iter().flat_map(|&domain| {
+                        displacement
+                            .iter()
+                            .map(move |value| evaluate(domain, value))
+                    });
+                    visible_factor(mesh, values)?
+                }
             };
         }
         let mut triangles = Vec::new();
@@ -481,11 +529,15 @@ impl Plot {
                 scale: 1.0,
             }));
         }
-        Ok(Picture::Scene(Scene {
+        Ok(self.scene(triangles, arrows, 0.9 * spacing))
+    }
+
+    fn scene(&self, triangles: Vec<Triangle>, arrows: Vec<Arrow>, arrow_length: f64) -> Picture {
+        Picture::Scene(Scene {
             title: self.title.clone(),
             triangles,
             arrows,
-            arrow_length: 0.9 * spacing,
+            arrow_length,
             axes: self.axes.clone(),
             view: self.view,
             placement: Placement::Fitting,
@@ -497,29 +549,79 @@ impl Plot {
             size: self.size,
             scale: 1.0,
             sampling: SAMPLING,
-        }))
+        })
     }
 
-    /// A factor that makes the displacement clearly visible.
-    fn visible_factor(
+    /// Shows some boundaries of volumes.
+    fn picture_of_faces(
         &self,
         problem: &Problem,
         state: &State,
-        displacement: &[Expr],
-    ) -> Result<f64, weakform_fem::Error> {
-        let mut largest = 0.0_f64;
-        for &domain in &self.domains {
-            for component in displacement {
-                let values = problem.nodal_average(state, Region::Domain(domain), component)?;
-                largest = values.into_iter().fold(largest, |a, b| a.max(b.abs()));
+    ) -> Result<Picture, weakform_fem::Error> {
+        let mesh = problem.mesh();
+        let evaluate = |regions: &[Region], value: &Expr| {
+            let mut values = vec![f64::NAN; mesh.vertices().len() + mesh.edges().len()];
+            for &region in regions {
+                let found = problem.nodal_average(state, region, value)?;
+                for (value, found) in values.iter_mut().zip(found) {
+                    if value.is_nan() {
+                        *value = found;
+                    }
+                }
+            }
+            Ok(values)
+        };
+        let mut factor = 0.0;
+        if let Some((displacement, chosen)) = &self.deformation {
+            factor = match chosen {
+                Some(factor) => *factor,
+                None => {
+                    let values = self.faces.iter().flat_map(|face| {
+                        let components = displacement.iter();
+                        components.map(|value| evaluate(&face.displacement, value))
+                    });
+                    visible_factor(mesh, values)?
+                }
+            };
+        }
+        // The faces that meet at each edge of the mesh. A single one ends there.
+        let mut meeting: HashMap<usize, Vec<Option<BoundaryId>>> = HashMap::new();
+        let mut facets = vec![Vec::new(); self.faces.len()];
+        for facet in mesh.boundary_facets() {
+            let mut faces = self.faces.iter();
+            if let Some(index) = faces.position(|face| face.boundary == facet.boundary) {
+                let own = mesh.cell_edges(facet.cell);
+                let edges = facet_edges(facet.facet).map(|edge| own[edge]);
+                for edge in edges {
+                    let faces = meeting.entry(edge).or_default();
+                    faces.push(Some(facet.boundary));
+                }
+                facets[index].push((facet.cell, facet.facet, edges));
             }
         }
-        let size = extent(problem.mesh()).into_iter().fold(0.0, f64::max);
-        Ok(if largest > 0.0 {
-            VISIBLE_DEFORMATION * size / largest
-        } else {
-            0.0
-        })
+        for faces in meeting.values_mut().filter(|faces| faces.len() == 1) {
+            faces.push(None);
+        }
+        let mut triangles = Vec::new();
+        for (face, facets) in self.faces.iter().zip(facets) {
+            let displacement = match &self.deformation {
+                Some((displacement, _)) => {
+                    let components = displacement.iter();
+                    let components = components.map(|u| evaluate(&face.displacement, u));
+                    components.collect::<Result<_, _>>()?
+                }
+                None => Vec::new(),
+            };
+            let nodes = Nodes {
+                mesh,
+                color: evaluate(&face.color, &self.color)?,
+                displacement,
+                factor,
+            };
+            let tag = |_, _| face.boundary.0 as u32;
+            self.add_facets(&nodes, facets, &meeting, &tag, &mut triangles);
+        }
+        Ok(self.scene(triangles, Vec::new(), 0.0))
     }
 
     fn inner_side(&self) -> Side {
@@ -576,6 +678,23 @@ impl Plot {
                 }
             }
         }
+        let tag = |cell, facet| {
+            let boundary = faces.get(&(cell, facet));
+            boundary.map_or(NO_BOUNDARY, |boundary| boundary.0 as u32)
+        };
+        self.add_facets(nodes, visible, &meeting, &tag, triangles);
+        if let Some(height) = self.height() {
+            let mut add = |corners: [Sample; 3], sides: [Side; 3]| {
+                triangles.push(flat(corners, sides, NO_BOUNDARY));
+            };
+            for cell in cells_of(mesh, domain) {
+                section(nodes, cell, &height, &mut add);
+            }
+        }
+    }
+
+    /// The distance from the plane of the cut, which is positive for what is hidden.
+    fn height(&self) -> Option<impl Fn(&Sample) -> f64 + use<>> {
         // The viewer sees the plane of the cut from the front.
         let towards_viewer = |axis: usize| match self.view {
             View::Plane => 1.0,
@@ -585,14 +704,26 @@ impl Plot {
                 [sin * level, -cos * level, rise][axis]
             }
         };
-        let height = self.cut.map(|Cut { axis, position }| {
+        self.cut.map(|Cut { axis, position }| {
             let sign = f64::signum(towards_viewer(axis));
             move |sample: &Sample| sign * (sample.origin[axis] - position)
-        });
+        })
+    }
+
+    /// Draws facets, given by a cell, the number in it and their edges.
+    fn add_facets(
+        &self,
+        nodes: &Nodes<'_>,
+        visible: Vec<(usize, usize, [usize; 3])>,
+        meeting: &HashMap<usize, Vec<Option<BoundaryId>>>,
+        tag: &dyn Fn(usize, usize) -> u32,
+        triangles: &mut Vec<Triangle>,
+    ) {
+        let mesh = nodes.mesh;
+        let height = self.height();
         let parts = if visible.len() > 20_000 { 1 } else { 2 };
         for (cell, facet, edges) in visible {
-            let tag = faces.get(&(cell, facet));
-            let tag = tag.map_or(NO_BOUNDARY, |boundary| boundary.0 as u32);
+            let tag = tag(cell, facet);
             let mut add = |corners: [Sample; 3], sides: [Side; 3]| {
                 triangles.push(flat(corners, sides, tag));
             };
@@ -622,15 +753,24 @@ impl Plot {
                 },
             );
         }
-        if let Some(height) = &height {
-            let mut add = |corners: [Sample; 3], sides: [Side; 3]| {
-                triangles.push(flat(corners, sides, NO_BOUNDARY));
-            };
-            for cell in cells_of(mesh, domain) {
-                section(nodes, cell, height, &mut add);
-            }
-        }
     }
+}
+
+/// A factor that makes displacements clearly visible.
+fn visible_factor(
+    mesh: &Mesh,
+    components: impl Iterator<Item = Result<Vec<f64>, weakform_fem::Error>>,
+) -> Result<f64, weakform_fem::Error> {
+    let mut largest = 0.0_f64;
+    for values in components {
+        largest = values?.into_iter().fold(largest, |a, b| a.max(b.abs()));
+    }
+    let size = extent(mesh).into_iter().fold(0.0, f64::max);
+    Ok(if largest > 0.0 {
+        VISIBLE_DEFORMATION * size / largest
+    } else {
+        0.0
+    })
 }
 
 /// Draws the surface of a mesh with the names of its faces.
@@ -658,6 +798,7 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
         arrows: None,
         deformation: None,
         domains: (0..mesh.domain_names().len()).map(DomainId).collect(),
+        faces: Vec::new(),
         show_mesh: true,
         cut: None,
         view: if mesh.axes() == 3 {
@@ -922,6 +1063,10 @@ pub(crate) struct Quantities {
     formulas: Vec<(String, Expr)>,
     /// The displacement of solids and what moves with them.
     displacement: Option<Vec<Expr>>,
+    /// Boundaries with a shell, and what is only known there.
+    shell: Vec<BoundaryId>,
+    of_shell: Vec<(String, Expr)>,
+    shell_displacement: Option<Vec<Expr>>,
     axes: [String; 3],
 }
 
@@ -946,15 +1091,36 @@ impl Quantities {
         for (name, axis) in axes.iter_mut().zip(setup.axes()) {
             (*axis).clone_into(name);
         }
+        let shell = setup.shell.clone();
+        let mut of_shell = Vec::new();
+        let mut on_shell = setup.names.clone();
+        if !shell.is_empty() {
+            setup.define_normal(&mut on_shell);
+            let moving = setup.unknowns.iter().map(|(name, ..)| name);
+            let moving = moving.filter(|name| !setup.names.contains_key(*name));
+            let mut stresses: Vec<&String> = on_shell
+                .keys()
+                .filter(|name| name.starts_with("shell_"))
+                .collect();
+            stresses.sort_unstable_by_key(|name| (!name.contains("von_mises"), *name));
+            let names = stresses.into_iter().chain(moving);
+            of_shell = names
+                .map(|name| (name.clone(), on_shell[name].clone()))
+                .collect();
+        }
         Quantities {
             formulas,
-            displacement: displacement(setup),
+            displacement: displacement(setup, &setup.names),
+            shell_displacement: displacement(setup, &on_shell).filter(|_| !shell.is_empty()),
+            shell,
+            of_shell,
             axes,
         }
     }
 
     pub fn names(&self) -> Vec<String> {
-        self.formulas.iter().map(|(name, _)| name.clone()).collect()
+        let all = self.formulas.iter().chain(&self.of_shell);
+        all.map(|(name, _)| name.clone()).collect()
     }
 
     /// A plot of a quantity where it has values.
@@ -965,12 +1131,24 @@ impl Quantities {
         problem: &Problem,
         state: &State,
     ) -> Result<Option<Plot>, weakform_fem::Error> {
-        let Some((_, color)) = self.formulas.iter().find(|(known, _)| known == name) else {
+        let mut all = self.formulas.iter().chain(&self.of_shell);
+        let Some((_, color)) = all.find(|(known, _)| known == name) else {
             return Ok(None);
         };
         let mesh = problem.mesh();
+        let is_of_shell = self.of_shell.iter().any(|(known, _)| known == name);
+        let shell = self.shell.iter().filter(|_| is_of_shell);
+        let faces = shell.map(|&boundary| Face {
+            boundary,
+            color: vec![Region::Boundary(boundary)],
+            displacement: vec![Region::Boundary(boundary)],
+        });
+        let faces: Vec<Face> = faces.collect();
         let mut domains = Vec::new();
         for domain in (0..mesh.domain_names().len()).map(DomainId) {
+            if is_of_shell {
+                break;
+            }
             let values = problem.nodal_average(state, Region::Domain(domain), color)?;
             if values
                 .into_iter()
@@ -982,7 +1160,12 @@ impl Quantities {
         if domains.is_empty() {
             domains = (0..mesh.domain_names().len()).map(DomainId).collect();
         }
-        let displacement = self.displacement.clone().filter(|_| is_deformed);
+        let displacement = if is_of_shell {
+            &self.shell_displacement
+        } else {
+            &self.displacement
+        };
+        let displacement = displacement.clone().filter(|_| is_deformed);
         Ok(Some(Plot {
             file: String::new(),
             title: name.to_owned(),
@@ -990,6 +1173,7 @@ impl Quantities {
             arrows: None,
             deformation: displacement.map(|displacement| (displacement, None)),
             domains,
+            faces,
             show_mesh: false,
             cut: None,
             view: if mesh.axes() == 3 {

@@ -160,9 +160,10 @@ impl Document {
             .inspect(|section| section.used.set(true))
     }
 
-    pub fn subsections_mut(&mut self, name: &str) -> impl Iterator<Item = &mut Section> {
+    /// A section and those below it.
+    pub fn sections_of(&mut self, name: &str) -> impl Iterator<Item = &mut Section> {
         let sections = self.sections.iter_mut();
-        sections.filter(move |s| s.path.len() == 2 && s.path[0] == name)
+        sections.filter(move |s| s.path.len() <= 2 && s.path[0] == name)
     }
 
     pub fn names(&self) -> impl Iterator<Item = String> {

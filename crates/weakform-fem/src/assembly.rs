@@ -133,6 +133,7 @@ impl Geometry {
         Tables {
             linear: self.physical(&reference.linear),
             quadratic: self.physical(&reference.quadratic),
+            facet: reference.facet,
         }
     }
 }
@@ -194,8 +195,13 @@ impl Shape {
         let [along, _, normal] = self.straight.columns;
         let length = dot(along, along).sqrt();
         let first = along.map(|x| x / length);
-        [first, cross(normal, first)].map(|axis| {
-            let reference = self.straight.inverse.map(|row| dot(row, axis));
+        self.carried(geometry, [first, cross(normal, first)])
+    }
+
+    /// Where directions in the straight cell point to in the one with bent sides.
+    fn carried(&self, geometry: &Geometry, directions: [Point; 2]) -> [Point; 2] {
+        directions.map(|direction| {
+            let reference = self.straight.inverse.map(|row| dot(row, direction));
             geometry.along(reference)
         })
     }
@@ -367,6 +373,8 @@ pub(crate) struct Location {
     /// The normal of the second surface where two bodies meet, as seen from its body.
     pub second_normal: Point,
     pub cell_size: f64,
+    /// These describe the cell of a surface, or a facet on which fields live.
+    pub surface_size: f64,
     pub cell_bend: f64,
     pub cell_axes: [Point; 2],
 }
@@ -435,7 +443,9 @@ fn reference_points(mesh: &Mesh, region: Region, degree: usize) -> Vec<Vec<Refer
                                     along.map(|(&v, t)| t * (corners[v][i] - origin[i])).sum();
                                 origin[i] + offset
                             });
-                            point(position, weight)
+                            let mut point = point(position, weight);
+                            point.tables.facet = Some(facet);
+                            point
                         })
                         .collect()
                 })
@@ -467,6 +477,7 @@ impl Problem {
             tables: Tables {
                 linear: [[0.0; MAX_NODES]; 4],
                 quadratic: [[0.0; MAX_NODES]; 4],
+                facet: None,
             },
         }
     }
@@ -532,6 +543,7 @@ impl Problem {
             Symbol::SecondNormal(axis) => location.second_normal[axis],
             Symbol::Boundary(_) => unreachable!("follows from the region"),
             Symbol::CellSize => location.cell_size,
+            Symbol::SurfaceSize => location.surface_size,
             Symbol::CellBend => location.cell_bend,
             Symbol::CellAxis(index, axis) => location.cell_axes[index][axis],
             Symbol::CellMetric(row, column) => side.shape.metric()[row][column],
@@ -734,12 +746,21 @@ impl Problem {
         row_starts.push(0);
         let mut columns: Vec<u32> = Vec::new();
         let mut dofs = Vec::new();
+        // Nodes that stand for all places without a field would connect everything.
+        let voids = self.fields.iter().filter_map(|field| {
+            let first = field.offset + field.facets.as_ref()?.void() * field.stride;
+            Some(first..first + field.stride)
+        });
+        let voids: Vec<std::ops::Range<usize>> = voids.collect();
         for (row_field, data) in self.fields.iter().enumerate() {
             let mut node_cells = vec![Vec::new(); self.node_count(data)];
             for cell in 0..self.mesh.cell_count() {
                 for local in 0..data.element.local_count(self.mesh.dimension()) {
                     node_cells[self.node(data, cell, local)].push(cell);
                 }
+            }
+            if let Some(facets) = &data.facets {
+                node_cells[facets.void()].clear();
             }
             for (node, cells) in node_cells.iter().enumerate() {
                 // All unknowns of a node couple to the same columns.
@@ -768,6 +789,9 @@ impl Problem {
                             }
                         }
                     }
+                }
+                if !cells.is_empty() {
+                    dofs.retain(|dof| !voids.iter().any(|void| void.contains(dof)));
                 }
                 let first = data.offset + node * data.stride;
                 for group in &distant {
@@ -984,15 +1008,9 @@ impl Problem {
                 normal,
                 weight,
             } = self.map_point(shape, piece.facet, point);
-            let location = Location {
-                position,
-                normal,
-                offset: [0.0; 3],
-                second_normal: [f64::NAN; 3],
-                cell_size,
-                cell_bend: shape.bend(),
-                cell_axes: shape.axes(&geometry),
-            };
+            let place = (piece.cell, piece.facet);
+            let mut location = self.location(shape, place, position, normal, &geometry);
+            location.cell_size = cell_size;
             let own = LocalMap {
                 geometry: &geometry,
                 tables: &point.tables,
@@ -1009,6 +1027,31 @@ impl Problem {
                 tables: &tables,
             };
             visit(weight, &location, &own, Some(&other));
+        }
+    }
+
+    /// Describes a point in a cell or on one of its facets.
+    fn location(
+        &self,
+        shape: &Shape,
+        (cell, facet): (usize, Option<usize>),
+        position: Point,
+        normal: Point,
+        geometry: &Geometry,
+    ) -> Location {
+        let surface = facet.and_then(|facet| self.surface_shape(cell, facet));
+        Location {
+            position,
+            normal,
+            offset: [0.0; 3],
+            second_normal: [f64::NAN; 3],
+            cell_size: shape.size(),
+            surface_size: surface.map_or(shape.size(), |surface| surface.size),
+            cell_bend: surface.map_or(shape.bend(), |surface| surface.bend),
+            cell_axes: match surface {
+                Some(surface) => shape.carried(geometry, surface.axes),
+                None => shape.axes(geometry),
+            },
         }
     }
 
@@ -1074,6 +1117,7 @@ impl Problem {
                 offset: sub(position, mapped.position),
                 second_normal: facet_normal(&geometry, &tables, second).0,
                 cell_size: shape.size().min(neighbor.size()),
+                surface_size: f64::NAN,
                 cell_bend: 0.0,
                 cell_axes: [[f64::NAN; 3]; 2],
             };
@@ -1302,7 +1346,7 @@ impl Problem {
     /// Computes several quantities at once, see [`Problem::nodal_average`].
     ///
     /// # Panics
-    /// If the region does not consist of cells.
+    /// If the region neither consists of cells nor of a boundary.
     pub fn nodal_averages(
         &self,
         state: &State,
@@ -1310,15 +1354,21 @@ impl Problem {
         exprs: &[Expr],
     ) -> Result<Vec<Vec<f64>>, Error> {
         assert!(
-            matches!(region, Region::Volume | Region::Domain(_)),
-            "values are averaged over cells"
+            region.is_cells() || matches!(region, Region::Boundary(_) | Region::Side(..)),
+            "values are averaged over cells or facets"
         );
         let mut graph = Graph::default();
-        let roots: Vec<NodeId> = exprs.iter().map(|expr| graph.insert(expr)).collect();
+        let resolved = exprs.iter().map(|expr| region.resolve(expr));
+        let roots: Vec<NodeId> = resolved.map(|expr| graph.insert(&expr)).collect();
         let program = graph.compile(&roots);
         self.check_symbols(&program, region)?;
         let layout = self.layout();
         let dimension = self.mesh.dimension();
+        // The nodes of each piece.
+        let locals = |piece: &Piece| match piece.facet {
+            None => (0..Element::Quadratic.local_count(dimension)).collect(),
+            Some(facet) => Element::Quadratic.facet_nodes(dimension, facet),
+        };
         // Expressions may contain a division by the distance from the axis, so
         // points are moved slightly into the cells there.
         let shift = match self.coordinates {
@@ -1341,18 +1391,17 @@ impl Problem {
             let (mut inputs, mut registers) = (Vec::new(), Vec::new());
             for piece in pieces {
                 let mut side = self.side(piece.cell);
-                for (point, tables) in &points {
+                for local in locals(piece) {
+                    let (point, tables) = &points[local];
                     let (position, geometry) = side.shape.at(*point, tables);
-                    let location = Location {
-                        position,
-                        normal: side.shape.normal(&geometry),
-                        offset: [0.0; 3],
-                        second_normal: [f64::NAN; 3],
-                        cell_size: side.shape.size(),
-                        cell_bend: side.shape.bend(),
-                        cell_axes: side.shape.axes(&geometry),
+                    let normal = match piece.facet {
+                        None => side.shape.normal(&geometry),
+                        Some(facet) => facet_normal(&geometry, tables, facet).0,
                     };
+                    let place = (piece.cell, piece.facet);
+                    let location = self.location(&side.shape, place, position, normal, &geometry);
                     side.tables = geometry.physical_tables(tables);
+                    side.tables.facet = piece.facet;
                     let sides = (&side, None);
                     self.gather_inputs(&program, &layout, &location, sides, state, &mut inputs);
                     program.evaluate(&inputs, &mut registers, &mut values);
@@ -1371,8 +1420,11 @@ impl Problem {
         for (part, values) in pieces.chunks(PART).zip(results) {
             let mut values = values.chunks_exact(exprs.len().max(1));
             for piece in part {
-                let size = Shape::new(&self.mesh, piece.cell).straight.determinant;
-                for local in 0..points.len() {
+                let size = match piece.facet {
+                    None => Shape::outline(&self.mesh, piece.cell).straight.determinant,
+                    Some(facet) => self.mesh.facet_measure(piece.cell, facet),
+                };
+                for local in locals(piece) {
                     let node = Element::Quadratic.node(&self.mesh, piece.cell, local);
                     weights[node] += size;
                     let values = values.next().unwrap_or_default();
@@ -1428,15 +1480,8 @@ impl Problem {
             let tables = Tables::reference(dimension, reference);
             let (_, geometry) = side.shape.at(reference, &tables);
             side.tables = geometry.physical_tables(&tables);
-            let location = Location {
-                position,
-                normal: side.shape.normal(&geometry),
-                offset: [0.0; 3],
-                second_normal: [f64::NAN; 3],
-                cell_size: side.shape.size(),
-                cell_bend: side.shape.bend(),
-                cell_axes: side.shape.axes(&geometry),
-            };
+            let normal = side.shape.normal(&geometry);
+            let location = self.location(&side.shape, (cell, None), position, normal, &geometry);
             let mut values = Vec::new();
             for program in &programs {
                 let sides = (&side, None);

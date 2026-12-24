@@ -22,6 +22,17 @@ fn side(problem: &Problem, name: &str) -> Region {
     Region::Boundary(problem.mesh().boundary(&name).unwrap())
 }
 
+fn stiffness(poisson_ratio: f64, thickness: f64) -> ShellStiffness {
+    ShellStiffness {
+        youngs_modulus: YOUNGS_MODULUS.into(),
+        poisson_ratio: poisson_ratio.into(),
+        thickness: thickness.into(),
+        shear_factor: (5.0 / 6.0).into(),
+        free_strain: 0.0.into(),
+        free_curvature: 0.0.into(),
+    }
+}
+
 fn add_shell(problem: &mut Problem, poisson_ratio: f64, thickness: f64) -> Shell {
     let shell = Shell {
         displacement: problem.add_field("displacement", 3, Element::Quadratic),
@@ -29,14 +40,7 @@ fn add_shell(problem: &mut Problem, poisson_ratio: f64, thickness: f64) -> Shell
         shear: problem.add_field("shear", 2, Element::Constant),
         stretch: problem.add_field("stretch", 3, Element::Constant),
     };
-    let stiffness = ShellStiffness {
-        youngs_modulus: YOUNGS_MODULUS.into(),
-        poisson_ratio: poisson_ratio.into(),
-        thickness: thickness.into(),
-        shear_factor: (5.0 / 6.0).into(),
-        free_strain: 0.0.into(),
-        free_curvature: 0.0.into(),
-    };
+    let stiffness = stiffness(poisson_ratio, thickness);
     shell.add(problem, Region::Volume, &stiffness);
     shell
 }
@@ -164,4 +168,70 @@ fn a_cap_agrees_with_a_solid() {
     let thick = movement(&problem, &state, u, middle(0.0))[0];
     println!("shell {thin}, solid {thick}");
     assert!((thin / thick - 1.0).abs() < 0.02);
+}
+
+#[test]
+fn a_skin_of_a_solid_is_the_same_shell() {
+    // The same dome alone and as the skin of a solid that is almost too soft to matter.
+    let divisions = [6, 6];
+    let place = |x: f64, y: f64, z: f64| {
+        let [x, y] = [x, y].map(|s| 2.0 * s - 1.0);
+        [x, y, 0.5 - 0.2 * (x * x + y * y) - 0.3 * (1.0 - z)]
+    };
+    let load = [0.02, 0.0, -0.05].map(Expr::from);
+    let rim = ["x_min", "x_max", "y_min", "y_max"];
+    let thickness = 0.02;
+
+    let mut problem = sheet(divisions, |x, y| place(x, y, 1.0));
+    let shell = add_shell(&mut problem, 0.3, thickness);
+    for name in rim {
+        let Region::Boundary(edge) = side(&problem, name) else {
+            unreachable!()
+        };
+        for i in 0..3 {
+            problem.constrain(shell.displacement, i, edge, 0.0);
+        }
+    }
+    add_force(&mut problem, Region::Volume, shell.displacement, &load);
+    let state = solve(&problem);
+    let at = place(0.4, 0.5, 1.0);
+    let alone = movement(&problem, &state, shell.displacement, at);
+
+    let mesh = box_mesh([1.0; 3], [divisions[0], divisions[1], 1]);
+    let mut problem = Problem::new(mesh.mapped(|[x, y, z]| place(x, y, z)));
+    let top = problem.mesh().boundary("z_max").unwrap();
+    let shell = Shell {
+        displacement: problem.add_field("displacement", 3, Element::Quadratic),
+        rotation: problem.add_field("rotation", 3, Element::Quadratic),
+        shear: problem.add_field("shear", 2, Element::Facet),
+        stretch: problem.add_field("stretch", 3, Element::Facet),
+    };
+    for field in [shell.rotation, shell.shear, shell.stretch] {
+        problem.restrict_to_boundaries(field, &[top]);
+    }
+    let stress = Elasticity::new(1e-6, 0.0).stress(&problem, shell.displacement);
+    add_elasticity(&mut problem, Region::Volume, shell.displacement, &stress);
+    shell.add(
+        &mut problem,
+        Region::Boundary(top),
+        &stiffness(0.3, thickness),
+    );
+    for name in rim {
+        let edge = problem.mesh().boundary(name).unwrap();
+        for i in 0..3 {
+            problem.constrain(shell.displacement, i, edge, 0.0);
+        }
+    }
+    add_force(
+        &mut problem,
+        Region::Boundary(top),
+        shell.displacement,
+        &load,
+    );
+    let state = solve(&problem);
+    let skin = movement(&problem, &state, shell.displacement, at);
+    println!("alone {alone:?}, as a skin {skin:?}");
+    for (alone, skin) in alone.into_iter().zip(skin) {
+        assert!((alone - skin).abs() < 1e-3 * alone.abs());
+    }
 }

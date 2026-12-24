@@ -1,6 +1,6 @@
 //! Thin parts of any shape in space, which are given by their middle surface.
 
-use weakform_fem::{Field, Problem, Region, cell_axis, cell_bend, cell_size};
+use weakform_fem::{Field, Problem, Region, cell_axis, cell_bend, surface_size};
 use weakform_symbolic::{Expr, Slot, Symbol, sum};
 
 use crate::motion::Motion;
@@ -25,6 +25,10 @@ type Plane = [Expr; 3];
 ///
 /// The first two have three components and quadratic elements. The rotation is the same on
 /// both sides of an edge where the surface is folded, so that the angle remains.
+///
+/// In a mesh of a surface, the last two use [`Element::Constant`](weakform_fem::Element). On
+/// boundaries of a volume they use `Element::Facet`, and all fields that only belong to the
+/// shell are limited to these by `Problem::restrict_to_boundaries`.
 #[derive(Clone, Copy, Debug)]
 pub struct Shell {
     pub displacement: Field,
@@ -168,7 +172,7 @@ impl Shell {
         // ones follow from separate fields with few values, so that thin shells can bend
         // without shear and curved ones without being stretched.
         let shear_stiffness = &stiffness.shear_factor * &shear_modulus * t;
-        let ratio = &shear_stiffness * cell_size().pow(2.0) / (DIRECT_SHEAR * &flexural);
+        let ratio = &shear_stiffness * surface_size().pow(2.0) / (DIRECT_SHEAR * &flexural);
         let direct = &shear_stiffness / (1.0 + &ratio);
         let compliance = (1.0 + &ratio) / (&shear_stiffness * &ratio);
         let [along, across] = [0, 1].map(|i| self.shear.value(i));
@@ -184,7 +188,7 @@ impl Shell {
         }
 
         let stretching = e * t;
-        let height = cell_size().pow(2.0) * cell_bend() / t;
+        let height = surface_size().pow(2.0) * cell_bend() / t;
         let ratio = LEAST_STRETCH + CURVED_STRETCH * height.pow(2.0);
         let share = &stretching / (1.0 + &ratio);
         let compliance = (1.0 + &ratio) / (&stretching * &ratio);

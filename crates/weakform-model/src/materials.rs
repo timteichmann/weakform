@@ -7,17 +7,17 @@ use crate::setup::unknown;
 /// The library of materials, in the format of model files.
 pub const MATERIAL_LIBRARY: &str = include_str!("materials.txt");
 
-/// Completes materials and films with an entry such as `like = steel` from the library.
+/// Completes materials, films and shells with an entry such as `like = steel` from the library.
 pub(crate) fn complete_materials(document: &mut Document) -> Result<(), ModelError> {
     let library = Document::parse(MATERIAL_LIBRARY)?;
-    for kind in ["material", "film"] {
+    for kind in ["material", "film", "shell"] {
         complete(document, &library, kind)?;
     }
     Ok(())
 }
 
 fn complete(document: &mut Document, library: &Document, kind: &str) -> Result<(), ModelError> {
-    for section in document.subsections_mut(kind) {
+    for section in document.sections_of(kind) {
         let Some(entry) = section.get("like") else {
             continue;
         };

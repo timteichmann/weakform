@@ -932,7 +932,6 @@ top = max: T";
         ("temperature = 0", "", 9, "has no effect"),
         ("temperature = 0", "convection = 1", 10, "2 values"),
         ("max: T", "maximum: T", 12, "no operation"),
-        ("max: T", "max(x_min): T", 12, "only possible in domains"),
         ("max: T", "at(1): T", 12, "2 coordinates"),
         ("max: T", "reaction(x_min): q", 12, "there are T"),
         ("[results]", "[result]", 11, "not known"),
@@ -7642,4 +7641,203 @@ fn currents_heat_a_pipe_of_foil() {
         ",
     );
     check(&results, "warming", 1e6 / (8.0 * 50.0), 0.01);
+}
+
+#[test]
+fn sound_on_both_sides_moves_a_thin_sphere() {
+    // Standing waves inside of the sphere and between it and a surface without pressure.
+    let text = "
+        [parameters]
+        f = 150
+        w = 2*pi*f
+        k = w/1500
+        [geometry]
+        shapes = inside, outside
+        [shape.ball]
+        sphere = 0, 0, 0, 1
+        [shape.large]
+        sphere = 0, 0, 0, 1.6
+        [shape.corner]
+        box = 0, 0, 0, 3, 3, 3
+        [shape.inside]
+        intersection = ball, corner
+        [shape.around]
+        difference = large, ball
+        [shape.outside]
+        intersection = around, corner
+        [mesh]
+        size = 0.35
+        [material.water]
+        density = 1000
+        sound_speed = 1500
+        [sound]
+        [sound.large_surface]
+        pressure = 0
+        [shell]
+        boundaries = inside/outside
+        thickness = 0.01
+        youngs_modulus = 70e9
+        poisson_ratio = 0.3
+        density = 2700
+        inertia
+        pressure = 1000
+        [shell.x]
+        boundaries = corner_x_min
+        symmetry = x
+        [shell.y]
+        boundaries = corner_y_min
+        symmetry = y
+        [shell.z]
+        boundaries = corner_z_min
+        symmetry = z
+        [study]
+        frequency = f
+        [results]
+        inward = average(inside/outside): -(ux*nx + uy*ny + uz*nz)
+        tension = average(inside/outside): -(shell_Nxx + shell_Nyy + shell_Nzz)/2
+        ";
+    let omega = 2.0 * PI * 150.0;
+    let wave = omega / 1500.0;
+    // The pressure on the shell for a unit of its displacement.
+    let inner = wave.sin() / (wave * wave.cos() - wave.sin());
+    let gap = 0.6 * wave;
+    let outer = gap.sin() / (wave * gap.cos() + gap.sin());
+    let resisting = 2.0 * 70e9 * 0.01 / (1.0 - 0.3) - 2700.0 * 0.01 * omega * omega;
+    let expected = 1000.0 / (resisting - 1000.0 * omega * omega * (inner + outer));
+    let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+    let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+    let results = simulation.oscillating_results(solutions[0].oscillation.as_ref().unwrap());
+    let amplitudes = results.unwrap().into_iter().map(|(name, result)| {
+        let OscillatingResult::Wave { amplitude, .. } = result else {
+            panic!("{name} does not oscillate");
+        };
+        (name, amplitude)
+    });
+    let amplitudes: Vec<(String, f64)> = amplitudes.collect();
+    check(&amplitudes, "inward", expected, 0.01);
+    check(
+        &amplitudes,
+        "tension",
+        70e9 * 0.01 / (1.0 - 0.3) * expected,
+        0.01,
+    );
+}
+
+#[test]
+fn a_wall_between_two_fluids_bends() {
+    // It carries the difference of the pressures as a beam with fixed ends.
+    let results = solve(
+        "
+        [geometry]
+        shapes = below, above
+        [shape.below]
+        box = 0, 0, 0, 1, 0.25, 0.5
+        [shape.above]
+        box = 0, 0, 0.5, 1, 0.25, 1
+        [mesh]
+        size = 0.15
+        [material.water]
+        density = 1000
+        viscosity = 1
+        [flow]
+        [flow.below_z_min]
+        pressure = 3
+        [flow.above_z_max]
+        pressure = 1
+        [flow.sides]
+        boundaries = below_x_min, below_x_max, above_x_min, above_x_max
+        wall
+        [flow.symmetry]
+        boundaries = below_y_min, below_y_max, above_y_min, above_y_max
+        velocity = free, 0, free
+        [shell]
+        boundaries = below/above
+        thickness = 0.02
+        youngs_modulus = 1e7
+        poisson_ratio = 0
+        [shell.ends]
+        boundaries = below_x_min, below_x_max
+        clamped
+        [shell.sides]
+        boundaries = below_y_min, below_y_max
+        symmetry = y
+        [results]
+        rise = max(below/above): uz
+        ",
+    );
+    let bending = 2.0 / (384.0 * 1e7 * f64::powi(0.02, 3) / 12.0);
+    let shear = 2.0 / (8.0 * 1e7 * 0.02 / 2.0 * 5.0 / 6.0);
+    check(&results, "rise", bending + shear, 0.01);
+}
+
+#[test]
+fn stiff_skins_carry_the_bending_of_a_soft_core() {
+    let results = solve(
+        "
+        [geometry]
+        shapes = core
+        [shape.core]
+        box = 0, 0, 0, 1, 0.1, 0.1
+        [mesh]
+        size = 0.1
+        [material.foam]
+        youngs_modulus = 100e6
+        poisson_ratio = 0
+        [solid]
+        [solid.core_x_min]
+        displacement = 0, free, free
+        [solid.core_y_min]
+        displacement = free, 0, free
+        [solid.core_x_max]
+        force = 0, 0, 1e4
+        [shell]
+        boundaries = core_z_min, core_z_max
+        thickness = 0.002
+        youngs_modulus = 70e9
+        poisson_ratio = 0
+        [shell.core_x_min]
+        clamped
+        [results]
+        rise = average(core_x_max): uz
+        pull = average(core_z_max): -shell_Nxx
+        ",
+    );
+    let (skin, foam) = (70e9 * 0.002 * 0.1, 100e6);
+    let bending =
+        skin * 0.1 * 0.1 / 2.0 + skin * 0.002 * 0.002 / 6.0 + foam * f64::powi(0.1, 4) / 12.0;
+    let expected = 100.0 / (3.0 * bending) + 100.0 / (foam / 2.0 * 0.01);
+    check(&results, "rise", expected, 0.01);
+    // Half of the moment at the fixed end.
+    let force = 70e9 * 0.002 * 0.05 * 50.0 / bending;
+    check(&results, "pull", force, 0.01);
+}
+
+#[test]
+fn water_at_rest_carries_its_weight() {
+    // Hardly any friction would slow it down, wherever the solution starts.
+    for method in ["elements", "volumes"] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 2
+            [mesh]
+            divisions = 4, 8
+            [material.water]
+            density = 1000
+            viscosity = 1e-3
+            [flow]
+            order = 1
+            method = {method}
+            gravity = 0, -9.81
+            [flow.walls]
+            boundaries = x_min, x_max, y_min
+            wall
+            [flow.y_max]
+            pressure = 0
+            [results]
+            pressure = max(y_min): p
+            "
+        ));
+        check(&results, "pressure", 1000.0 * 9.81 * 2.0, 1e-6);
+    }
 }

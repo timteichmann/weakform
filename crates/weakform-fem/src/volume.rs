@@ -32,6 +32,7 @@ struct Source {
 enum CellInput {
     Coordinate(usize),
     CellSize,
+    SurfaceSize,
     CellBend,
     CellAxis(usize, usize),
     /// That of a surface in space.
@@ -91,6 +92,7 @@ impl Tabulated {
                 let source = match element {
                     Element::Linear | Element::DiscontinuousLinear => &point.tables.linear,
                     Element::Quadratic => &point.tables.quadratic,
+                    Element::Facet => return table,
                     _ => {
                         table[0][0] = 1.0;
                         return table;
@@ -149,6 +151,7 @@ impl CellPlan {
                 unreachable!("cells have no other side")
             }
             Input::CellSize => CellInput::CellSize,
+            Input::SurfaceSize => CellInput::SurfaceSize,
             Input::CellBend => CellInput::CellBend,
             Input::CellAxis(index, axis) => CellInput::CellAxis(index, axis),
             Input::CellMetric(row, column) => CellInput::CellMetric(row, column),
@@ -345,6 +348,7 @@ impl Worker {
                         lanes[lane] = match *input {
                             CellInput::Coordinate(axis) => position[axis],
                             CellInput::CellSize => size,
+                            CellInput::SurfaceSize => size,
                             CellInput::CellBend => shape.bend(),
                             CellInput::CellAxis(index, axis) => axes[index][axis],
                             CellInput::CellMetric(row, column) => metric[row][column],

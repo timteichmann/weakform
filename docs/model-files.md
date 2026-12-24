@@ -562,8 +562,8 @@ that raises the load in steps and a small sideways load lead to the buckled one.
 
 ### Shells
 
-`[shell]` describes thin parts of any shape by their middle surface, which needs `surfaces` in
-`[geometry]`. Unknowns: displacement `ux`, `uy`, `uz` and rotation `rx`, `ry`, `rz` around the
+`[shell]` describes thin parts of any shape by their middle surface: a model of `surfaces` in
+`[geometry]`, or [boundaries of volumes](#shells-on-boundaries). Unknowns: displacement `ux`, `uy`, `uz` and rotation `rx`, `ry`, `rz` around the
 axes. Derived: `von_mises`, the larger equivalent stress of both sides, `von_mises_outside` on
 that of the normal and `von_mises_inside` on the other one; forces `Nxx`, `Nxy`, ... and
 moments `Mxx`, ... per length, and shear forces `Qx`, ... Shear deformation is included.
@@ -586,6 +586,41 @@ Surfaces that meet at an edge are welded together there.
 `inertia` and studies with `modes` or a `frequency` work as for solids. Displacements must be
 small compared to the size of the part. Thin shells bend within a distance of about
 `sqrt(radius*thickness)` from edges and folds, where the mesh should be finer than that.
+
+#### Shells on boundaries
+
+In a model of volumes in three dimensions, `boundaries` selects the faces that are shells,
+such as the wall of a tank with a fluid inside or the skin of a foam core:
+
+```
+[shell]
+boundaries = wall, lid
+thickness = 2e-3
+like = steel
+
+[shell.lid]
+thickness = 4e-3
+
+[shell.floor]
+clamped
+```
+
+- The material belongs to `[shell]`, with the properties of `[material.NAME]` or `like`.
+- A section below that names faces of the shell applies to these parts. It can contain
+  everything in the table for domains and other properties of the material.
+- A section that names any other face applies to the edge where it meets the shell. Supports
+  are possible there, but no `force` or `moment`.
+- With `[solid]`, both share their displacement, and `inertia` belongs to `[solid]`. The shell
+  can continue where there is no solid.
+- `[sound]`, `[flow]` and `[gas]` push at the shell and move with it. Sound and flow can be on
+  both sides, with different pressures. For `[heat]` the shell only has a temperature; a
+  [film](#thin-films) lets it conduct heat as well.
+
+All names of derived quantities start with `shell_`, such as `shell_von_mises` and `shell_Nxx`.
+They, and the unknowns if there is no `[solid]`, only exist on these boundaries, as in
+`max(wall): shell_von_mises`. The normal points out of the volume. If there are volumes on
+both sides, `nx`, `ny` and `nz` show which way it points. Changing shapes, such as those of
+`large_deformation`, are not possible.
 
 ### Thin films
 
@@ -1143,7 +1178,7 @@ Entries of `[results]` are printed at the end.
 
 | Entry | Meaning |
 |---|---|
-| `max: T`, `min(steel): T` | Extreme values, everywhere or in domains |
+| `max: T`, `min(steel): T` | Extreme values, everywhere, in domains or on boundaries |
 | `integral(left): qx*nx` | Integral over boundaries or domains |
 | `average(steel): T` | Mean value |
 | `at(0.1, 0.2): T` | Value at a point |
@@ -1168,6 +1203,7 @@ axial symmetry, integrals and reactions are those of the full circumference.
 | `color = T` | Formula that is shown, as a graph in one dimension |
 | `title`, `file` | Instead of the formula and `NAME.png` |
 | `domains` | Shows only these |
+| `boundaries` | Shows only these, in three dimensions; formulas can use `nx` and quantities of films and shells |
 | `range = 0, 100` | Limits of the colors |
 | `arrows = vx, vy` | Arrows for a vector, in two dimensions |
 | `deformation = 50` | Exaggerates the displacement by a factor, or by `auto` |

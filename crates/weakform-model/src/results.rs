@@ -139,9 +139,6 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
     }
     if !boundaries.is_empty() {
         setup.define_normal(&mut names);
-        if matches!(kind, "max" | "min") {
-            return Err(entry.error(format!("{kind} is only possible in domains")));
-        }
     }
     let expr = parse(formula, &names).map_err(|message| entry.error(message))?;
     let regions = regions(setup, entry, &expr, &boundaries, &domains)?;
@@ -223,41 +220,71 @@ pub(crate) fn regions(
     boundaries: &[BoundaryId],
     domains: &[DomainId],
 ) -> Result<Vec<Region>, ModelError> {
-    let mut selected = if domains.is_empty() {
-        setup.all_domains()
-    } else {
-        domains.to_vec()
+    let select = |boundary: Option<BoundaryId>| {
+        let mut selected = if domains.is_empty() {
+            setup.all_domains()
+        } else {
+            domains.to_vec()
+        };
+        selected.retain(|&domain| is_defined(setup, expr, domain, boundary));
+        if selected.is_empty() {
+            return Err(entry.error("the fields of this formula do not exist there"));
+        }
+        Ok(selected)
     };
-    selected.retain(|&domain| is_defined(setup, expr, domain));
-    if selected.is_empty() {
-        return Err(entry.error("the fields of this formula do not exist there"));
-    }
     if boundaries.is_empty() {
         // Quantities may jump between domains, so these are kept apart.
-        return Ok(selected.into_iter().map(Region::Domain).collect());
+        return Ok(select(None)?.into_iter().map(Region::Domain).collect());
     }
     let mut regions = Vec::new();
     for &boundary in boundaries {
+        let selected = select(Some(boundary))?;
         if domains.is_empty() {
             regions.extend(setup.sides(entry.line, boundary, &selected)?);
         } else {
             regions.extend(selected.iter().map(|&id| Region::Side(boundary, id)));
         }
     }
+    // Fields of a surface only know one of its sides.
+    let is_on_surface = std::cell::Cell::new(false);
+    expr.substitute(&|symbol| {
+        if let Symbol::Field(slot) = symbol {
+            let is_surface = setup.problem.is_on_boundaries(slot.field);
+            is_on_surface.set(is_on_surface.get() || is_surface);
+        }
+        None
+    });
+    if is_on_surface.get()
+        && regions
+            .iter()
+            .any(|region| !matches!(region, Region::Boundary(_)))
+    {
+        let message = "quantities of [shell] cannot be combined with those of a single side here";
+        return Err(entry.error(message));
+    }
     Ok(regions)
 }
 
-/// Whether all fields exist that a formula needs in a domain.
-fn is_defined(setup: &Setup<'_>, expr: &Expr, domain: DomainId) -> bool {
+/// Whether all fields exist that a formula needs in a domain, or on a boundary of it.
+fn is_defined(
+    setup: &Setup<'_>,
+    expr: &Expr,
+    domain: DomainId,
+    boundary: Option<BoundaryId>,
+) -> bool {
     let is_defined = std::cell::Cell::new(true);
-    // Formulas can consist of parts for different domains.
+    // Formulas can consist of parts for different domains and boundaries.
+    let is = |yes: bool| Some(f64::from(u8::from(yes)).into());
     let part = expr.substitute(&|symbol| match symbol {
-        Symbol::Domain(index) => Some(f64::from(u8::from(index == domain.0)).into()),
+        Symbol::Domain(index) => is(index == domain.0),
+        Symbol::Boundary(index) if boundary.is_some() => is(boundary == Some(BoundaryId(index))),
         _ => None,
     });
     part.substitute(&|symbol| {
         if let Symbol::Field(slot) = symbol {
-            is_defined.set(is_defined.get() && setup.problem.is_active(slot.field, domain));
+            let is_on = |id| setup.problem.is_active_on(slot.field, id);
+            let exists = setup.problem.is_active(slot.field, domain) || boundary.is_some_and(is_on);
+            is_defined.set(is_defined.get() && exists);
         }
         None
     });

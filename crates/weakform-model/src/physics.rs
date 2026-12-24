@@ -48,6 +48,8 @@ const LARGEST_TRANSPORT_RATIO: f64 = 50.0;
 pub(crate) struct Active<'a> {
     pub section: &'a Section,
     pub domains: Vec<DomainId>,
+    /// Boundaries on which it is active as well, as shells are.
+    pub boundaries: Vec<BoundaryId>,
     pub field: Field,
 }
 
@@ -242,7 +244,7 @@ pub(crate) fn add_physics(
         }
     }
     let plate = create_plate(setup)?;
-    let shell = create_shell(setup)?;
+    let mut shell = create_shell(setup, solid.as_ref())?;
     let electric = create_electric(setup)?;
     let magnetic = create_magnetic(setup, study)?;
     let pulses = create_pulses(setup, study)?;
@@ -288,9 +290,13 @@ pub(crate) fn add_physics(
             // A solid only provides its tension.
             let parts = [&plate.deflection, &plate.rotation, &plate.shear];
             setup.vibrating = parts.map(|part| part.field).to_vec();
-        } else if let Some(shell) = shell.as_ref().filter(|_| setup.vibrating.is_empty()) {
+        } else if let Some(shell) = shell.as_ref().filter(|_| sound.is_none()) {
             setup.vibrating = shell.parts().map(|part| part.field).to_vec();
-        } else if setup.vibrating.len() + usize::from(waves.is_some()) != 1 {
+        } else if shell
+            .as_ref()
+            .is_some_and(|shell| !shell.displacement.boundaries.is_empty())
+            || setup.vibrating.len() + usize::from(waves.is_some()) != 1
+        {
             let message = "natural frequencies need one of [solid], [plate], [beam], [shell], [sound] and \
                  [waves]";
             return Err(ModelError::general(message));
@@ -379,6 +385,23 @@ pub(crate) fn add_physics(
             setup.shapes.add_solid(domain, mesh.clone());
         }
     }
+    if let Some(shell) = &mut shell {
+        shell.prepare(setup, body.as_ref(), study)?;
+    }
+    // Whatever fluids move or push at.
+    let structure = match &shell {
+        Some(shell) if !shell.displacement.boundaries.is_empty() => Some(&shell.displacement),
+        _ => solid.as_ref(),
+    };
+    if let Some(sound) = &sound {
+        separate_sides(setup, sound, &[sound.field], structure);
+    }
+    if let Some(flow) = &flow {
+        let mut fields = vec![flow.velocity.field, flow.pressure];
+        let turbulence = flow.turbulence.iter();
+        fields.extend(turbulence.flat_map(|turbulence| turbulence.unknowns()));
+        separate_sides(setup, &flow.velocity, &fields, structure);
+    }
     let first_term = setup.problem.term_count();
     let mut contacts = Vec::new();
     if let Some(electric) = &electric {
@@ -421,7 +444,7 @@ pub(crate) fn add_physics(
         }
         if let Some(turbulence) = flow.turbulence {
             let active = &flow.velocity;
-            let mut walls = match &solid {
+            let mut walls = match structure {
                 Some(solid) => find_contacts(setup, active, solid)?,
                 None => Vec::new(),
             };
@@ -485,18 +508,19 @@ pub(crate) fn add_physics(
         )?;
     }
     if let Some(sound) = &sound {
-        let solid = solid
-            .as_ref()
-            .zip(body.as_ref().and_then(|body| body.motion));
-        add_sound_waves(setup, sound, solid, study, &mut initial)?;
+        let motion = match &shell {
+            Some(shell) => shell.motion(),
+            None => body.as_ref().and_then(|body| body.motion),
+        };
+        add_sound_waves(setup, sound, structure.zip(motion), study, &mut initial)?;
     }
     if let Some(flow) = &flow {
-        add_flow(setup, flow, solid.as_ref(), &mut initial)?;
+        add_flow(setup, flow, structure, &mut initial)?;
     }
     if let Some(gas) = &gas {
         let others = GasNeighbors {
             heat: heat.as_ref(),
-            solid: solid.as_ref(),
+            solid: structure,
             flow: flow.as_ref().map(|flow| (&flow.velocity, flow.pressure)),
             porous: porous.as_ref(),
         };
@@ -536,7 +560,7 @@ pub(crate) fn add_physics(
         add_plate(setup, plate, fields.solid, study, &mut initial)?;
     }
     if let Some(shell) = &shell {
-        add_shell(setup, shell, heat.as_ref(), study, &mut initial)?;
+        add_shell(setup, shell, heat.as_ref(), &mut initial)?;
     }
     add_surface_radiation(setup, heat.as_ref(), study)?;
     add_globals(setup, &globals, has_rates, &mut initial)?;
@@ -651,7 +675,14 @@ pub(crate) fn find_contacts(
             continue;
         };
         let pair = (facet.boundary, fluid);
-        if sides.iter().any(|side| solid.domains.contains(side)) {
+        if solid.boundaries.contains(&facet.boundary) {
+            // A thin wall, which may have a fluid on both sides.
+            for &side in sides.iter().filter(|side| flow.domains.contains(side)) {
+                if !contacts.contains(&(facet.boundary, side)) {
+                    contacts.push((facet.boundary, side));
+                }
+            }
+        } else if sides.iter().any(|side| solid.domains.contains(side)) {
             if !contacts.contains(&pair) {
                 contacts.push(pair);
             }
@@ -668,6 +699,32 @@ pub(crate) fn find_contacts(
         return Err(ModelError::new(flow.section.line, message));
     }
     Ok(contacts)
+}
+
+/// Lets the fields of a fluid differ on both sides of thin walls inside of it.
+fn separate_sides(
+    setup: &mut Setup<'_>,
+    fluid: &Active<'_>,
+    fields: &[Field],
+    structure: Option<&Active<'_>>,
+) {
+    let mesh = setup.problem.mesh();
+    let is_inside = |boundary: &BoundaryId| {
+        let facets = mesh.boundary_facets().iter();
+        let mut facets = facets.filter(|facet| facet.boundary == *boundary);
+        facets.any(|facet| {
+            let sides = mesh.facet_sides(facet);
+            let fluids = sides.filter(|&(cell, _)| fluid.domains.contains(&mesh.cell_domain(cell)));
+            fluids.count() == 2
+        })
+    };
+    let walls = structure.map_or(&[][..], |structure| &structure.boundaries);
+    let walls: Vec<BoundaryId> = walls.iter().copied().filter(is_inside).collect();
+    if !walls.is_empty() {
+        for &field in fields {
+            setup.problem.separate(field, &walls);
+        }
+    }
 }
 
 /// All components of a vector field.
@@ -780,6 +837,7 @@ pub(crate) fn create_field<'a>(
     Ok(Active {
         section,
         domains,
+        boundaries: Vec::new(),
         field,
     })
 }
@@ -2010,7 +2068,10 @@ pub(crate) fn create_motion(
             let element = setup.problem.element(active.field);
             let count = active.field.components();
             let rate = setup.problem.add_field(rate_name, count, element);
-            if active.domains.len() < setup.all_domains().len() {
+            if active.domains.is_empty() {
+                let problem = &mut setup.problem;
+                problem.restrict_to_boundaries(rate, &active.boundaries);
+            } else if active.domains.len() < setup.all_domains().len() {
                 setup.problem.restrict(rate, &active.domains);
             }
             Some(Motion::Transient(rate))
@@ -3009,11 +3070,23 @@ fn add_flow(
     }
     if let Some(entry) = active.section.get("gravity") {
         let gravity = entry.formulas(&setup.given, dimension)?;
+        let mut densities = Vec::new();
         for &domain in &active.domains {
             let density = setup.property(domain, "density")?;
             let force: Vec<Expr> = gravity.iter().map(|g| g * &density).collect();
+            densities.push(constant(&density));
             let region = Region::Domain(domain);
             add_force_everywhere(setup, active, &[region], &force);
+        }
+        if let Some(&Some(density)) = densities.first()
+            && densities.iter().all(|other| *other == Some(density))
+            && !setup.is_transient
+        {
+            // Without this pressure, all of the fluid would begin to fall, which has little to
+            // do with the solution.
+            let axes = 0..dimension;
+            let weight = sum(axes.map(|axis| &gravity[axis] * Expr::coordinate(axis)));
+            initial.push((flow.pressure, 0, density * weight));
         }
     }
     if let Some(entry) = active.section.get("zero_pressure_at") {
@@ -3071,12 +3144,17 @@ fn add_flow(
             return Err(no_condition(section, known));
         }
     }
-    add_openings(setup, flow)
+    let walls = solid.map_or(&[][..], |solid| &solid.boundaries);
+    add_openings(setup, flow, walls)
 }
 
 /// Lets fluid enter from still surroundings where no other pressure is given.
-fn add_openings(setup: &mut Setup<'_>, flow: &Flow<'_>) -> Result<(), ModelError> {
-    let mut closed = setup.axis.clone();
+fn add_openings(
+    setup: &mut Setup<'_>,
+    flow: &Flow<'_>,
+    walls: &[BoundaryId],
+) -> Result<(), ModelError> {
+    let mut closed = [&setup.axis, walls].concat();
     closed.extend(periodic_pairs(setup.document, setup.problem.mesh()).concat());
     for (section, target) in conditions(setup, "flow")? {
         let given = ["wall", "pressure", "force"];

@@ -82,7 +82,10 @@ pub enum Symbol {
     SecondNormal(usize),
     /// A length that characterizes the size of the current cell.
     CellSize,
-    /// Curvature of a surface in space at a cell, from the angles to the adjacent ones.
+    /// The size of a cell of a surface in space, or of a facet where a field lives that only
+    /// exists on boundaries. The following ones belong to the same places.
+    SurfaceSize,
+    /// Curvature of the surface at a cell, from the angles to the adjacent ones.
     CellBend,
     /// A component of one of the two axes of a cell of a surface in space. The first index is
     /// that of the axis.

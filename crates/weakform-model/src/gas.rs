@@ -164,6 +164,17 @@ pub(crate) fn add_gas(
     let (gas, field) = (&flow.gas, flow.active.field);
     let (section, domains) = (flow.active.section, &flow.active.domains);
     let edges = find_edges(setup, section, domains)?;
+    let is_inside = |edge: &&Edge| matches!(edge.beyond, Beyond::Gas | Beyond::Same);
+    if let Some(solid) = others.solid
+        && let Some(edge) = edges
+            .iter()
+            .filter(is_inside)
+            .find(|edge| solid.boundaries.contains(&edge.boundary))
+    {
+        let name = &setup.problem.mesh().boundary_names()[edge.boundary.0];
+        let message = format!("[shell] on \"{name}\" cannot have [gas] on both sides so far");
+        return Err(ModelError::new(section.line, message));
+    }
     let motions = domains
         .iter()
         .map(|&domain| setup.shapes.motion(&setup.problem, domain));
@@ -411,7 +422,8 @@ fn add_wall(
 }
 
 fn is_beyond(edge: Edge, other: &Active<'_>) -> bool {
-    matches!(edge.beyond, Beyond::Other(domain) if other.domains.contains(&domain))
+    other.boundaries.contains(&edge.boundary)
+        || matches!(edge.beyond, Beyond::Other(domain) if other.domains.contains(&domain))
 }
 
 /// Lets the gas push at a solid or liquid beyond a boundary.

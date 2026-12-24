@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use weakform_mesh::{BoundaryId, DomainId, Mesh, Point, facet_vertices, match_points, unite};
+use weakform_geometry::vector::{cross, dot, sub};
+use weakform_mesh::{
+    BoundaryFacet, BoundaryId, DomainId, Mesh, Point, facet_vertices, match_points, unite,
+};
 use weakform_symbolic::{Expr, FieldId, Graph, Part, Program, Slot, Symbol};
 
 use crate::Error;
@@ -241,6 +244,39 @@ pub(crate) struct FieldData {
     pub moved: HashMap<usize, Vec<usize>>,
     /// For each node, the one whose values it shares. Empty if all are independent.
     pub united: Vec<usize>,
+    /// Set if the field only exists on boundaries.
+    pub facets: Option<FacetNodes>,
+    /// Boundaries where the field exists in addition to its domains.
+    pub beyond: Vec<BoundaryId>,
+}
+
+/// The nodes of a field that only exists on some boundaries. There may be few of them
+/// compared to those of the mesh, so that they have numbers of their own.
+#[derive(Clone)]
+pub(crate) struct FacetNodes {
+    /// The number of each node of the mesh.
+    numbers: HashMap<usize, usize>,
+    pub nodes: Vec<usize>,
+}
+
+impl FacetNodes {
+    /// The number of a node that stands for all places without the field.
+    pub fn void(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn number(&self, node: usize) -> Option<usize> {
+        self.numbers.get(&node).copied()
+    }
+}
+
+/// A facet as part of a surface in space.
+#[derive(Clone, Copy)]
+pub(crate) struct SurfaceShape {
+    pub size: f64,
+    pub bend: f64,
+    /// Two perpendicular directions in the plane of its corners.
+    pub axes: [Point; 2],
 }
 
 #[derive(Clone)]
@@ -256,6 +292,8 @@ enum Constraint {
         field: Field,
         component: usize,
         boundary: BoundaryId,
+        /// Set if only the edge between both boundaries matters.
+        other: Option<BoundaryId>,
         value: Expr,
     },
     Tangential {
@@ -293,6 +331,8 @@ pub struct Problem {
     pub(crate) distant: Vec<PreparedSource>,
     pub(crate) meetings: Vec<Meeting>,
     pub(crate) extra_degree: Option<usize>,
+    /// The shapes of facets on which fields live, by cell and facet.
+    surface_shapes: HashMap<(usize, usize), SurfaceShape>,
 }
 
 impl Problem {
@@ -327,6 +367,7 @@ impl Problem {
             distant: Vec::new(),
             meetings: Vec::new(),
             extra_degree: None,
+            surface_shapes: HashMap::new(),
         }
     }
 
@@ -384,6 +425,8 @@ impl Problem {
             copies: Vec::new(),
             moved: HashMap::new(),
             united: Vec::new(),
+            facets: None,
+            beyond: Vec::new(),
         });
         Field {
             id: FieldId(self.fields.len() - 1),
@@ -411,12 +454,96 @@ impl Problem {
         self.fields[field.id.0].domains = Some(domains.to_vec());
     }
 
+    /// Limits a field to some boundaries. It is zero everywhere else, and only terms on
+    /// these boundaries may contribute to its equations.
+    ///
+    /// Terms can use the shape of the surface there, such as [`crate::cell_axis`].
+    ///
+    /// # Panics
+    /// If the mesh does not have three dimensions, or the field has values inside of cells.
+    pub fn restrict_to_boundaries(&mut self, field: Field, boundaries: &[BoundaryId]) {
+        assert_eq!(self.mesh.dimension(), 3);
+        let element = self.data(field).element;
+        assert!(element.is_nodal() || element == Element::Facet);
+        assert!(self.data(field).copies.is_empty());
+        let facets = self.mesh.boundary_facets().iter();
+        let facets = facets.filter(|facet| boundaries.contains(&facet.boundary));
+        let facets: Vec<BoundaryFacet> = facets.copied().collect();
+        let mut nodes: Vec<usize> = Vec::new();
+        for facet in &facets {
+            let locals = element.facet_nodes(3, facet.facet).into_iter();
+            nodes.extend(locals.map(|local| element.node(&self.mesh, facet.cell, local)));
+        }
+        nodes.sort_unstable();
+        nodes.dedup();
+        let numbers = nodes.iter().enumerate().map(|(index, &node)| (node, index));
+        let numbers = numbers.collect();
+        self.fields[field.id.0].facets = Some(FacetNodes { numbers, nodes });
+        self.fields[field.id.0].beyond = boundaries.to_vec();
+        self.number_unknowns();
+
+        let surface = self.mesh.surface(boundaries);
+        for (index, facet) in facets.iter().enumerate() {
+            let [a, b, c, end] = surface.cell_points(index);
+            let [along, normal] = [sub(b, a), sub(end, a)];
+            let first = along.map(|x| x / dot(along, along).sqrt());
+            let area = dot(cross(along, sub(c, a)), normal).abs();
+            let shape = SurfaceShape {
+                size: area.sqrt(),
+                bend: surface.cell_bend(index),
+                axes: [first, cross(normal, first)],
+            };
+            self.surface_shapes.insert((facet.cell, facet.facet), shape);
+        }
+    }
+
+    pub(crate) fn surface_shape(&self, cell: usize, facet: usize) -> Option<&SurfaceShape> {
+        if self.surface_shapes.is_empty() {
+            return None;
+        }
+        self.surface_shapes.get(&(cell, facet))
+    }
+
+    /// Lets a field that is limited to some domains also exist on boundaries of others.
+    pub fn extend_to(&mut self, field: Field, boundaries: &[BoundaryId]) {
+        self.fields[field.id.0].beyond.extend(boundaries);
+    }
+
+    /// The first unknowns of the nodes that stand for all places without a field.
+    pub(crate) fn voids(&self) -> Vec<usize> {
+        let fields = self.fields.iter();
+        let voids = fields.filter_map(|field| {
+            let facets = field.facets.as_ref()?;
+            Some(field.offset + facets.void() * field.stride)
+        });
+        voids.collect()
+    }
+
+    fn number_unknowns(&mut self) {
+        let mut offset = 0;
+        for index in 0..self.fields.len() {
+            self.fields[index].offset = offset;
+            offset = self.dof_range(&self.fields[index]).end;
+        }
+    }
+
     /// Whether a field exists in a domain, see [`Problem::restrict`].
     pub fn is_active(&self, field: FieldId, domain: DomainId) -> bool {
-        let domains = &self.fields[field.0].domains;
-        domains
-            .as_ref()
-            .is_none_or(|domains| domains.contains(&domain))
+        let field = &self.fields[field.0];
+        let domains = field.domains.as_ref();
+        field.facets.is_none() && domains.is_none_or(|domains| domains.contains(&domain))
+    }
+
+    /// Whether a field exists on a boundary independently of the domains there, see
+    /// [`Problem::extend_to`] and [`Problem::restrict_to_boundaries`].
+    pub fn is_active_on(&self, field: FieldId, boundary: BoundaryId) -> bool {
+        self.fields[field.0].beyond.contains(&boundary)
+    }
+
+    /// Whether a field only exists on boundaries, see
+    /// [`Problem::restrict_to_boundaries`].
+    pub fn is_on_boundaries(&self, field: FieldId) -> bool {
+        self.fields[field.0].facets.is_some()
     }
 
     /// Lets a continuous field jump across some interfaces, whose sides get their
@@ -436,11 +563,7 @@ impl Problem {
         let (copies, moved) = self.divide_nodes(data.element, &gaps);
         let data = &mut self.fields[field.id.0];
         (data.gaps, data.copies, data.moved) = (gaps, copies, moved);
-        let mut offset = 0;
-        for index in 0..self.fields.len() {
-            self.fields[index].offset = offset;
-            offset = self.dof_range(&self.fields[index]).end;
-        }
+        self.number_unknowns();
     }
 
     /// Creates copies of nodes for all sides of gaps, see [`FieldData`].
@@ -600,6 +723,10 @@ impl Problem {
 
     /// The node at this place, even if another one stands for it.
     fn own_node(&self, field: &FieldData, cell: usize, local: usize) -> usize {
+        if let Some(facets) = &field.facets {
+            let number = facets.number(field.element.node(&self.mesh, cell, local));
+            return number.unwrap_or_else(|| facets.void());
+        }
         let moved = match field.moved.is_empty() {
             true => None,
             false => field.moved.get(&cell),
@@ -611,10 +738,18 @@ impl Problem {
     }
 
     pub(crate) fn node_count(&self, field: &FieldData) -> usize {
-        field.element.node_count(&self.mesh) + field.copies.len()
+        match &field.facets {
+            Some(facets) => facets.nodes.len() + 1,
+            None => field.element.node_count(&self.mesh) + field.copies.len(),
+        }
     }
 
     pub(crate) fn node_position(&self, field: &FieldData, node: usize) -> Point {
+        let node = match &field.facets {
+            // Any place will do for the last one.
+            Some(facets) => facets.nodes[node.min(facets.nodes.len() - 1)],
+            None => node,
+        };
         let own = field.element.node_count(&self.mesh);
         let node = node
             .checked_sub(own)
@@ -626,6 +761,13 @@ impl Problem {
     /// in which the field exists.
     pub(crate) fn active_nodes(&self, field: &FieldData) -> Vec<bool> {
         let count = self.node_count(field);
+        if let Some(facets) = &field.facets
+            && field.united.is_empty()
+        {
+            let mut active = vec![true; count];
+            active[facets.void()] = false;
+            return active;
+        }
         if field.domains.is_none() && field.united.is_empty() {
             return vec![true; count];
         }
@@ -638,6 +780,14 @@ impl Problem {
                     active[self.node(field, cell, local)] = true;
                 }
             }
+        }
+        for &boundary in &field.beyond {
+            for node in self.boundary_nodes(field, boundary) {
+                active[node] = true;
+            }
+        }
+        if let Some(facets) = &field.facets {
+            active[facets.void()] = false;
         }
         active
     }
@@ -733,8 +883,46 @@ impl Problem {
             field,
             component,
             boundary,
+            other: None,
             value: value.into(),
         });
+    }
+
+    /// Prescribes a component where two boundaries meet.
+    ///
+    /// # Panics
+    /// If the field is not continuous.
+    pub fn constrain_edge(
+        &mut self,
+        field: Field,
+        component: usize,
+        [boundary, other]: [BoundaryId; 2],
+        value: impl Into<Expr>,
+    ) {
+        assert!(component < field.components);
+        assert!(self.data(field).element.is_nodal());
+        self.constraints.push(Constraint::Component {
+            field,
+            component,
+            boundary,
+            other: Some(other),
+            value: value.into(),
+        });
+    }
+
+    /// Whether two boundaries have an edge in common.
+    pub fn share_edge(&self, [first, second]: [BoundaryId; 2]) -> bool {
+        let edges = |id: BoundaryId| -> HashSet<usize> {
+            let facets = self.mesh.boundary_facets().iter();
+            let facets = facets.filter(|facet| facet.boundary == id);
+            let edges = facets.flat_map(|facet| {
+                let nodes = Element::Edge.facet_nodes(self.mesh.dimension(), facet.facet);
+                let edges = self.mesh.cell_edges(facet.cell);
+                nodes.into_iter().map(|local| edges[local])
+            });
+            edges.collect()
+        };
+        first != second && !edges(first).is_disjoint(&edges(second))
     }
 
     /// Prescribes the tangential part of an edge element field on a boundary.
@@ -780,7 +968,7 @@ impl Problem {
     pub fn may_jump(&self, field: FieldId) -> bool {
         matches!(
             self.fields[field.0].element,
-            Element::Constant | Element::DiscontinuousLinear
+            Element::Constant | Element::DiscontinuousLinear | Element::Facet
         )
     }
 
@@ -953,6 +1141,7 @@ impl Problem {
             distant: Vec::new(),
             meetings: self.meetings.clone(),
             extra_degree: self.extra_degree,
+            surface_shapes: self.surface_shapes.clone(),
         }
     }
 
@@ -966,11 +1155,19 @@ impl Problem {
                     field,
                     component,
                     boundary,
+                    other,
                     value,
                 } => {
                     let data = self.data(*field);
                     let function = PointFunction::new(value)?;
-                    for node in self.boundary_nodes(data, *boundary) {
+                    let mut nodes = self.boundary_nodes(data, *boundary);
+                    if let Some(other) = other {
+                        let others = self.boundary_nodes(data, *other);
+                        nodes.retain(|node| others.binary_search(node).is_ok());
+                    }
+                    let void = data.facets.as_ref().map(FacetNodes::void);
+                    nodes.retain(|&node| Some(node) != void);
+                    for node in nodes {
                         let dof = data.offset + node * data.stride + component;
                         let position = self.node_position(data, node);
                         fixed[dof] = true;
@@ -1020,7 +1217,9 @@ impl Problem {
                 }
             }
         }
-        let is_partial = |data: &&FieldData| data.domains.is_some() || !data.united.is_empty();
+        let is_partial = |data: &&FieldData| {
+            data.domains.is_some() || data.facets.is_some() || !data.united.is_empty()
+        };
         for data in self.fields.iter().filter(is_partial) {
             for (node, active) in self.active_nodes(data).into_iter().enumerate() {
                 if !active {
@@ -1066,6 +1265,14 @@ impl Problem {
 /// A length that characterizes the size of the current cell.
 pub fn cell_size() -> Expr {
     Expr::symbol(Symbol::CellSize)
+}
+
+/// A length that characterizes the size of the current cell of a surface in space.
+///
+/// Like [`cell_bend`] and [`cell_axis`], it is also defined at the facets of a boundary on
+/// which a field lives, see [`Problem::restrict_to_boundaries`].
+pub fn surface_size() -> Expr {
+    Expr::symbol(Symbol::SurfaceSize)
 }
 
 /// The largest curvature of a surface in space around the current cell, which is the

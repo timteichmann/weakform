@@ -1,0 +1,70 @@
+# A quarter of a steel tank that is open at the top and full of water. The water is a
+# volume, the wall a shell on its surface. Far from the floor, the wall is stretched around
+# the axis by density*gravity*depth*radius/thickness.
+
+[parameters]
+radius = 2
+height = 4
+gravity = 9.81
+
+[geometry]
+shapes = water
+
+[shape.tank]
+cylinder = 0, 0, 0, 0, 0, height, radius
+
+[shape.quarter]
+box = 0, 0, -1, 3, 3, 5
+
+[shape.water]
+intersection = tank, quarter
+
+[mesh]
+size = 0.3
+
+[material.water]
+like = water
+
+[flow]
+gravity = 0, 0, -gravity
+
+[flow.tank_bottom]
+wall
+
+[flow.symmetry_x]
+boundaries = quarter_x_min
+velocity = 0, free, free
+
+[flow.symmetry_y]
+boundaries = quarter_y_min
+velocity = free, 0, free
+
+[flow.tank_top]
+pressure = 0
+
+[shell]
+boundaries = tank_side
+thickness = 5e-3
+like = steel
+
+[shell.tank_bottom]
+clamped
+
+[shell.quarter_x_min]
+symmetry = x
+
+[shell.quarter_y_min]
+symmetry = y
+
+[results]
+widening = max(tank_side): ux*nx + uy*ny
+stress = max(tank_side): shell_von_mises
+around = max(tank_side): (shell_Nxx*ny^2 + shell_Nyy*nx^2 - 2*shell_Nxy*nx*ny)/5e-3
+estimate = max(tank_side): 1000*gravity*(height - z)*radius/5e-3
+
+[plot.tank]
+title = Equivalent stress in the wall
+boundaries = tank_side
+color = shell_von_mises
+deformation = auto
+view = 145, 25

@@ -12,6 +12,9 @@ pub enum Element {
     Constant,
     /// A single value for the whole mesh.
     Uniform,
+    /// One value on each side of each cell, and none inside. For fields that only exist on
+    /// boundaries, see [`crate::Problem::restrict_to_boundaries`].
+    Facet,
     /// Linear in each cell without continuity between cells.
     DiscontinuousLinear,
     /// Vector field with continuous tangential components, as needed for
@@ -40,6 +43,7 @@ enum Carrier {
     /// The mesh as a whole.
     Mesh,
     CellVertices,
+    CellFacets,
     Edges,
     EdgesAndFaces,
 }
@@ -51,6 +55,7 @@ impl Element {
             Element::Quadratic => Carrier::VerticesAndEdges,
             Element::Constant => Carrier::Cells,
             Element::Uniform => Carrier::Mesh,
+            Element::Facet => Carrier::CellFacets,
             Element::DiscontinuousLinear => Carrier::CellVertices,
             Element::Edge => Carrier::Edges,
             Element::QuadraticEdge => Carrier::EdgesAndFaces,
@@ -69,7 +74,7 @@ impl Element {
 
     pub(crate) fn degree(self) -> usize {
         match self {
-            Element::Constant | Element::Uniform => 0,
+            Element::Constant | Element::Uniform | Element::Facet => 0,
             Element::Quadratic | Element::QuadraticEdge => 2,
             _ => 1,
         }
@@ -79,7 +84,7 @@ impl Element {
     pub(crate) fn local_count(self, dimension: usize) -> usize {
         let (vertices, edges) = (dimension + 1, dimension * (dimension + 1) / 2);
         match self.carrier() {
-            Carrier::Vertices | Carrier::CellVertices => vertices,
+            Carrier::Vertices | Carrier::CellVertices | Carrier::CellFacets => vertices,
             Carrier::VerticesAndEdges => vertices + edges,
             Carrier::Cells | Carrier::Mesh => 1,
             Carrier::Edges => edges,
@@ -94,7 +99,9 @@ impl Element {
             Carrier::VerticesAndEdges => mesh.vertices().len() + mesh.edges().len(),
             Carrier::Cells => mesh.cell_count(),
             Carrier::Mesh => 1,
-            Carrier::CellVertices => mesh.cell_count() * (mesh.dimension() + 1),
+            Carrier::CellVertices | Carrier::CellFacets => {
+                mesh.cell_count() * (mesh.dimension() + 1)
+            }
             Carrier::Edges => mesh.edges().len(),
             Carrier::EdgesAndFaces => 2 * (mesh.edges().len() + mesh.triangle_count()),
         }
@@ -110,7 +117,7 @@ impl Element {
             Carrier::Vertices | Carrier::VerticesAndEdges => mesh.cell_vertices(cell)[local],
             Carrier::Cells => cell,
             Carrier::Mesh => 0,
-            Carrier::CellVertices => cell * vertices + local,
+            Carrier::CellVertices | Carrier::CellFacets => cell * vertices + local,
             Carrier::Edges => mesh.cell_edges(cell)[local],
             // First all edges, then all edges again, then pairs for the triangles.
             Carrier::EdgesAndFaces => {
@@ -169,6 +176,7 @@ impl Element {
                 }
                 nodes
             }
+            Carrier::CellFacets => vec![facet],
             Carrier::Cells | Carrier::Mesh | Carrier::CellVertices => Vec::new(),
         }
     }
@@ -194,6 +202,12 @@ impl Element {
             Carrier::CellVertices => {
                 mesh.vertices()[mesh.cell_vertices(node / corners)[node % corners]]
             }
+            Carrier::CellFacets => {
+                let vertices = mesh.cell_vertices(node / corners);
+                let own = facet_vertices(mesh.dimension(), node % corners);
+                let own: Vec<usize> = own.iter().map(|&corner| vertices[corner]).collect();
+                average(&own)
+            }
             Carrier::Edges => mesh.edge_middle(node),
             Carrier::EdgesAndFaces => {
                 let edges = mesh.edges().len();
@@ -211,6 +225,8 @@ impl Element {
 pub(crate) struct Tables {
     pub linear: Table,
     pub quadratic: Table,
+    /// The facet of the cell on which the point lies, if that matters.
+    pub facet: Option<usize>,
 }
 
 impl Tables {
@@ -243,7 +259,20 @@ impl Tables {
                     4.0 * (l[a] * linear[row][b] + l[b] * linear[row][a]);
             }
         }
-        Tables { linear, quadratic }
+        Tables {
+            linear,
+            quadratic,
+            facet: None,
+        }
+    }
+
+    /// The functions that are one on a facet of the cell and zero on the others.
+    pub fn on_facet(&self, is_value: bool) -> [f64; MAX_FUNCTIONS] {
+        let mut values = [0.0; MAX_FUNCTIONS];
+        if let Some(facet) = self.facet.filter(|_| is_value) {
+            values[facet] = 1.0;
+        }
+        values
     }
 
     /// Values of `part` of one component of all basis functions of an element.
@@ -269,6 +298,7 @@ impl Tables {
                 values[0] = if row == 0 { 1.0 } else { 0.0 };
                 values
             }
+            Element::Facet => self.on_facet(row == 0),
             Element::Edge | Element::QuadraticEdge => {
                 let mut values = [0.0; MAX_FUNCTIONS];
                 let dimension = vertices.len() - 1;

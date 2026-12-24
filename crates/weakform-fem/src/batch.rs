@@ -51,6 +51,7 @@ pub(crate) enum Input {
     Offset(usize),
     SecondNormal(usize),
     CellSize,
+    SurfaceSize,
     CellBend,
     CellAxis(usize, usize),
     CellMetric(usize, usize),
@@ -102,6 +103,8 @@ pub(crate) struct Plan<'a> {
     /// Unknowns and basis of each test function.
     pub tests: Vec<(Unknowns, usize)>,
     pub couplings: Vec<Coupling>,
+    /// The first unknowns of nodes that stand for all places where a field does not exist.
+    pub voids: Vec<usize>,
     /// Number of matrix entries of a piece.
     pub entries: usize,
 }
@@ -181,6 +184,7 @@ impl Problem {
             Symbol::SecondNormal(axis) => Input::SecondNormal(axis),
             Symbol::Boundary(_) => unreachable!("follows from the region"),
             Symbol::CellSize => Input::CellSize,
+            Symbol::SurfaceSize => Input::SurfaceSize,
             Symbol::CellBend => Input::CellBend,
             Symbol::CellAxis(index, axis) => Input::CellAxis(index, axis),
             Symbol::CellMetric(row, column) => Input::CellMetric(row, column),
@@ -271,6 +275,7 @@ impl Problem {
             inputs,
             tests,
             couplings,
+            voids: self.voids(),
             entries,
         }
     }
@@ -419,6 +424,7 @@ impl Worker {
                         Input::Offset(axis) => location.offset[axis],
                         Input::SecondNormal(axis) => location.second_normal[axis],
                         Input::CellSize => location.cell_size,
+                        Input::SurfaceSize => location.surface_size,
                         Input::CellBend => location.cell_bend,
                         Input::CellAxis(index, axis) => location.cell_axes[index][axis],
                         Input::CellMetric(row, column) => shapes.0.metric()[row][column],
@@ -514,7 +520,8 @@ impl Worker {
                 let (rows, columns) = (coupling.rows, coupling.columns);
                 for i in 0..rows.count {
                     let node = own[rows.first + i * rows.stride] as usize;
-                    if node >= range.end || node + rows.stride <= range.start {
+                    let is_outside = node >= range.end || node + rows.stride <= range.start;
+                    if is_outside || plan.voids.contains(&node) {
                         continue;
                     }
                     let mut is_located = false;
@@ -529,16 +536,27 @@ impl Worker {
                         if !is_located {
                             for (j, place) in places[..columns.count].iter_mut().enumerate() {
                                 let column = others[columns.first + j * columns.stride];
-                                *place = pattern
-                                    .binary_search(&column)
-                                    .expect("the pattern contains all couplings");
+                                *place = if plan.voids.contains(&(column as usize)) {
+                                    NOWHERE
+                                } else {
+                                    pattern
+                                        .binary_search(&column)
+                                        .expect("the pattern contains all couplings")
+                                };
                             }
                             is_located = true;
                         }
                         let start = block.offset + i * padded(columns.count);
                         let values = &values[start..][..columns.count];
-                        for (place, value) in places.iter().zip(values) {
-                            entries[place + block.column_component] += value;
+                        let places = places.iter().zip(values);
+                        if plan.voids.is_empty() {
+                            for (place, value) in places {
+                                entries[place + block.column_component] += value;
+                            }
+                        } else {
+                            for (place, value) in places.filter(|(place, _)| **place != NOWHERE) {
+                                entries[place + block.column_component] += value;
+                            }
                         }
                     }
                 }
@@ -546,6 +564,9 @@ impl Worker {
         }
     }
 }
+
+/// The place of a column that does not matter, as the unknown there is zero.
+const NOWHERE: usize = usize::MAX;
 
 /// The outputs of a program at one of several points.
 struct Results<'a> {
@@ -583,6 +604,10 @@ fn add_bases(
             Element::Constant | Element::Uniform => {
                 values[0] = if basis.axis.is_none() { 1.0 } else { 0.0 };
                 results.push(values);
+                continue;
+            }
+            Element::Facet => {
+                results.push(map.tables.on_facet(basis.axis.is_none()));
                 continue;
             }
             Element::Edge | Element::QuadraticEdge => {

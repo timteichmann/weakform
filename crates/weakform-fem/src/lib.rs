@@ -32,7 +32,7 @@ pub use harmonic::{Oscillation, imaginary_unit};
 pub use output::{Output, write_mesh_vtu, write_vtu};
 pub use problem::{
     Coordinates, Field, Problem, Region, State, cell_axis, cell_bend, cell_metric, cell_size,
-    offset,
+    offset, surface_size,
 };
 pub use quadrature::gauss_points;
 pub use refine::{ErrorEstimate, Measure};
