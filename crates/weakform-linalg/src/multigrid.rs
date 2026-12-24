@@ -38,6 +38,9 @@ impl Default for MultigridOptions {
 
 /// Coarse grids of up to this many unknowns are solved directly.
 const COARSEST: usize = 1500;
+/// More than this on the coarsest grid means that the unknowns cannot be combined. Factors
+/// could need all memory then.
+const LARGEST_COARSEST: usize = 20_000;
 /// Nodes that are factorized at a time, without their couplings to others.
 const NODES_PER_PART: usize = 3000;
 const MAX_LEVELS: usize = 20;
@@ -129,6 +132,9 @@ impl Multigrid {
             current = coarse;
             entries += current.values.len() as f64;
             modes = coarse_modes;
+        }
+        if current.height() * current.shape[0] > LARGEST_COARSEST {
+            return Err(ZeroPivot { row: 0 });
         }
         Ok(Multigrid {
             unknowns,

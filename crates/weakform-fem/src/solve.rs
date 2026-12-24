@@ -433,6 +433,13 @@ impl Problem {
                 self.assemble(&system.kernels, state, &rates.factors, Some(matrix))
             });
             system.extrapolations = assembled.extrapolations;
+            if let Some(field) = self.undefined_field(matrix) {
+                return Err(Error::NotConverged {
+                    iterations: iteration,
+                    field,
+                    residual: f64::NAN,
+                });
+            }
             for (row, size) in cancelling.iter_mut().enumerate() {
                 let (columns, values) = matrix.row(row);
                 if values.iter().all(|&value| value == 0.0) {
@@ -852,6 +859,16 @@ impl Problem {
             }
         }
         scale
+    }
+
+    /// The name of a field whose equations contain something that is not a finite number.
+    fn undefined_field(&self, matrix: &CsrMatrix) -> Option<String> {
+        let is_defined = |row: usize| matrix.row(row).1.iter().all(|value| value.is_finite());
+        let field = self
+            .fields
+            .iter()
+            .find(|field| !self.dof_range(field).all(is_defined));
+        field.map(|field| field.name.clone())
     }
 
     /// Name and relative residual of the field that is furthest from convergence.

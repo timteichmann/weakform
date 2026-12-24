@@ -11,7 +11,8 @@ pub enum Error {
     /// The nonlinear iteration did not reach its tolerance.
     NotConverged {
         iterations: usize,
-        /// Name of the worst field and its relative residual.
+        /// Name of the worst field and its relative residual, which is not finite if the
+        /// equations have no value for some state.
         field: String,
         residual: f64,
     },
@@ -46,6 +47,13 @@ impl std::fmt::Display for Error {
                 "the imaginary unit may only be multiplied, up to its third power"
             ),
             Error::Singular => write!(f, "the linear system has no solution; {HINT}"),
+            Error::NotConverged {
+                field, residual, ..
+            } if !residual.is_finite() && !field.is_empty() => write!(
+                f,
+                "the equations of the field \"{field}\" have no finite value; check formulas for \
+                 divisions by zero, roots at zero and the like"
+            ),
             Error::NotConverged {
                 iterations,
                 field,

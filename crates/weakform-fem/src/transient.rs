@@ -347,6 +347,14 @@ impl Problem {
             let rates = self.rate_formula(std::slice::from_ref(state), step);
             let outcome = match self.newton(&mut system, &mut next, &rates, &coarse) {
                 Ok(outcome) => outcome,
+                // Shorter steps do not help where the equations have no value.
+                Err(
+                    error @ Error::NotConverged {
+                        iterations: 0,
+                        residual,
+                        ..
+                    },
+                ) if !residual.is_finite() => return Err(error),
                 Err(error @ (Error::NotConverged { .. } | Error::Singular)) => {
                     largest_step = step / 2.0;
                     step /= 8.0;

@@ -6175,3 +6175,34 @@ fn a_heavy_block_bounces_on_a_gas() {
     check(&results, "lowest", -depth, 1e-2);
     check(&results, "pressure", (1.0 - depth).powf(-1.4), 1e-3);
 }
+
+#[test]
+fn equations_without_a_value_are_named() {
+    // The slope of the root is infinite at the initial temperature.
+    for (shape, divisions) in [
+        ("rectangle = 0, 0, 1, 1", "divisions = 8, 8"),
+        ("box = 0, 0, 0, 1, 1, 1", "divisions = 24, 24, 24"),
+    ] {
+        let text = format!(
+            "
+            [geometry]
+            {shape}
+            [mesh]
+            {divisions}
+            [material.metal]
+            conductivity = 1 + sqrt(T - 300)
+            [heat]
+            order = 1
+            initial = 300
+            [heat.x_min]
+            temperature = 400
+            "
+        );
+        let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        let error = simulation.run(None, |_| ()).err().unwrap().to_string();
+        assert!(
+            error.contains("\"temperature\" have no finite value"),
+            "{error}"
+        );
+    }
+}
