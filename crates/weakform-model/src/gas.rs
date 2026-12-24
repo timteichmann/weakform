@@ -9,7 +9,7 @@ use crate::ModelError;
 use crate::document::{Entry, Section};
 use crate::formula::{Names, constant};
 use crate::physics::{Active, Initial, boundaries, conditions, create_field, no_condition};
-use crate::porous::is_compressible;
+use crate::porous::{is_compressible, skeleton_velocity};
 use crate::setup::{Setup, magnitude};
 
 pub(crate) struct GasFlow<'a> {
@@ -307,7 +307,7 @@ pub(crate) fn add_gas(
         if let Beyond::Other(material) = edge.beyond
             && let Some(porous) = others.porous.filter(|porous| is_beyond(edge, porous))
         {
-            let place = (edge, material);
+            let place = (edge, material, motion);
             let opening = seep(setup, flow, friction.as_ref(), others, place, porous)?;
             openings.push(opening);
             continue;
@@ -454,7 +454,7 @@ fn seep(
     flow: &GasFlow<'_>,
     friction: Option<&Friction>,
     others: &GasNeighbors<'_>,
-    (edge, material): (Edge, DomainId),
+    (edge, material, motion): (Edge, DomainId, Option<&MeshMotion>),
     porous: &Active<'_>,
 ) -> Result<Opening, ModelError> {
     let region = Region::Side(edge.boundary, edge.domain);
@@ -465,7 +465,13 @@ fn seep(
         Some((viscosity, _)) => viscosity / setup.property(material, "permeability")?.sqrt(),
         None => 0.0.into(),
     };
+    // Without a mesh that moves, the gas does not notice slow movements.
+    let motion = match motion {
+        Some(_) => skeleton_velocity(setup, others.solid, material),
+        None => vec![0.0.into(); setup.problem.dimension()],
+    };
     let pores = Pores {
+        motion: &motion,
         pressure: &pressure,
         temperature: temperature.as_ref(),
         friction: friction.map(|(viscosity, conductivity)| (viscosity, conductivity, &resistance)),
@@ -478,6 +484,9 @@ fn seep(
         &seepage.volume
     };
     add_source(problem, region, porous.field, supply);
+    if let Some(solid) = others.solid.filter(|solid| is_beyond(edge, solid)) {
+        add_force(problem, region, solid.field, &seepage.force);
+    }
     if let Some(heat) = heat {
         add_heat_source(problem, region, heat.field, &seepage.heat);
     }

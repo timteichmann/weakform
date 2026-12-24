@@ -69,6 +69,8 @@ struct MovingDomain {
     mesh: MovingMesh,
     /// Whether the material moves together with the mesh, as in a solid.
     is_solid: bool,
+    /// Whether the mesh belongs to a solid and not to a region around it.
+    has_own_mesh: bool,
     /// Fields that are distances from walls in the initial shape.
     distances: Vec<Field>,
 }
@@ -92,21 +94,28 @@ impl MovingDomains {
     /// Adds a domain through which material can move. Time derivatives of fields are
     /// meant at a fixed place.
     pub fn add_space(&mut self, domain: DomainId, mesh: MovingMesh) {
-        self.add(domain, mesh, false);
+        self.add(domain, mesh, [false, false]);
+    }
+
+    /// Adds a domain with a material that yields to the mesh without any resistance, like a
+    /// very soft sponge. Time derivatives are meant at a fixed place of the material.
+    pub fn add_sponge(&mut self, domain: DomainId, mesh: MovingMesh) {
+        self.add(domain, mesh, [true, false]);
     }
 
     /// Adds a domain with a solid. Time derivatives of fields are meant at a fixed
     /// place of the material.
     pub fn add_solid(&mut self, domain: DomainId, mesh: MovingMesh) {
-        self.add(domain, mesh, true);
+        self.add(domain, mesh, [true, true]);
     }
 
-    fn add(&mut self, domain: DomainId, mesh: MovingMesh, is_solid: bool) {
+    fn add(&mut self, domain: DomainId, mesh: MovingMesh, [is_solid, has_own_mesh]: [bool; 2]) {
         let distances = self.distances.clone();
         self.parts.push(MovingDomain {
             domain,
             mesh,
             is_solid,
+            has_own_mesh,
             distances,
         });
     }
@@ -128,7 +137,7 @@ impl MovingDomains {
         self.find(domain).map(|part| part.mesh.displacement)
     }
 
-    /// The displacement of the mesh in each domain without a solid.
+    /// The displacement of the mesh in each domain through which material can move.
     pub fn displacements(&self) -> impl Iterator<Item = (DomainId, Field)> {
         let parts = self.parts.iter().filter(|part| !part.is_solid);
         parts.map(|part| (part.domain, part.mesh.displacement))
@@ -138,22 +147,35 @@ impl MovingDomains {
         self.parts.iter().find(|part| part.domain == domain)
     }
 
+    /// The displacement of each region around solids, also if material moves along.
+    pub fn surroundings(&self) -> impl Iterator<Item = (DomainId, Field)> {
+        let parts = self.parts.iter().filter(|part| !part.has_own_mesh);
+        parts.map(|part| (part.domain, part.mesh.displacement))
+    }
+
     /// How the mesh of a domain without a solid moves.
     ///
     /// Steps towards a stationary solution do not describe a movement.
     pub fn motion(&self, problem: &Problem, domain: DomainId) -> Option<MeshMotion> {
-        let MovingMesh {
-            displacement,
-            deformation,
-        } = &self.find(domain).filter(|part| !part.is_solid)?.mesh;
+        let part = self.find(domain).filter(|part| !part.is_solid)?;
+        let displacement = part.mesh.displacement;
         let axes = 0..problem.dimension();
-        let growth = deformation.volume_rate(problem, *displacement) / &deformation.volume;
+        let growth = self.expansion(problem, domain)?;
         Some(MeshMotion {
             velocity: axes
                 .map(|axis| (1.0 - approaching()) * displacement.rate(axis))
                 .collect(),
             expansion: (1.0 - approaching()) * growth,
         })
+    }
+
+    /// How fast the volume of a domain grows compared to its current one.
+    pub fn expansion(&self, problem: &Problem, domain: DomainId) -> Option<Expr> {
+        let MovingMesh {
+            displacement,
+            deformation,
+        } = &self.find(domain)?.mesh;
+        Some(deformation.volume_rate(problem, *displacement) / &deformation.volume)
     }
 
     /// The moving domain on the other side of a boundary, if there is just one there.

@@ -801,8 +801,9 @@ a wall next to a piston.
 
 Fluids and gaps next to solids can follow their movement. `[moving_mesh]` lists such
 `domains`, which do not contain solids; for a flow, the switch `deforms` does the same.
-All other equations in these regions hold in their current shape. Only `[porous]` is not
-possible there; porous solids can deform themselves, see above.
+All other equations in these regions hold in their current shape. A material with
+`[porous]` moves with the mesh, like a sponge that is too soft to resist, and the fluid in
+its pores has to leave when it is squeezed.
 This describes valves and pumps, and actuators whose electrodes come closer.
 
 The mesh follows solids at the edge of the region and keeps its place at other
@@ -873,7 +874,8 @@ of solid and fluid together. `biot_coefficient` of the material is 1 by default.
 The fluid carries `[species]`, which needs the `porosity`, and heat, which needs
 `fluid_density` and `fluid_heat_capacity`. `density`, `heat_capacity` and
 `conductivity` then describe the material with the fluid inside. Where `[flow]`
-touches the porous domain, the fluid enters and leaves without any condition.
+touches the porous domain, the fluid enters and leaves without any condition. If there is
+also a `[solid]`, the flow pushes at it and the solid moves through the fluid.
 
 ### Substances
 

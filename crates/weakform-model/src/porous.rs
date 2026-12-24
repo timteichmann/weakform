@@ -1,14 +1,15 @@
 //! The section `[porous]`: flow through the pores of a material.
 
-use weakform_fem::{Element, Field, Region};
-use weakform_mesh::DomainId;
+use weakform_fem::approaching;
+use weakform_fem::{Element, Region};
+use weakform_mesh::{BoundaryId, DomainId};
 use weakform_physics::*;
 use weakform_symbolic::{Expr, sum};
 
 use crate::ModelError;
 use crate::physics::{
     Active, Initial, Stream, boundaries, conditions, create, no_condition, prescribe, read_initial,
-    shared, touching_domains,
+    touching_domains,
 };
 use crate::setup::{Setup, Target};
 
@@ -47,7 +48,7 @@ pub(crate) fn is_compressible(porous: &Active<'_>) -> Result<bool, ModelError> {
 }
 
 /// The density in the balance of the fluid, which is that of the volume if this is 1.
-fn balanced_density(
+pub(crate) fn balanced_density(
     setup: &Setup<'_>,
     porous: &Active<'_>,
     domain: DomainId,
@@ -57,6 +58,40 @@ fn balanced_density(
     } else {
         Ok(1.0.into())
     }
+}
+
+/// Leaves out the contacts between a fluid and a solid that has pores there, through which
+/// the fluid can pass.
+pub(crate) fn without_pores(
+    setup: &Setup<'_>,
+    flow: &Active<'_>,
+    contacts: &mut Vec<(BoundaryId, DomainId)>,
+) -> Result<(), ModelError> {
+    if let Some(section) = setup.document.section("porous") {
+        let porous = setup.active_domains(section)?;
+        let open = touching_domains(setup, &flow.domains, &porous);
+        contacts.retain(|contact| open.iter().all(|&(id, fluid, _)| (id, fluid) != *contact));
+    }
+    Ok(())
+}
+
+/// The velocity of a porous material.
+pub(crate) fn skeleton_velocity(
+    setup: &Setup<'_>,
+    solid: Option<&Active<'_>>,
+    domain: DomainId,
+) -> Vec<Expr> {
+    let solid = solid.filter(|solid| solid.domains.contains(&domain));
+    let displacement = solid
+        .map(|solid| solid.field)
+        .or_else(|| setup.shapes.displacement(domain));
+    let axes = 0..setup.problem.dimension();
+    axes.map(|axis| match displacement {
+        // Steps towards a stationary solution do not describe a movement.
+        Some(displacement) => (1.0 - approaching()) * displacement.rate(axis),
+        None => 0.0.into(),
+    })
+    .collect()
 }
 
 /// Adds the flow through pores and returns its velocity in each domain.
@@ -75,13 +110,6 @@ pub(crate) fn add_porous(
         None => None,
     };
     let is_compressible = is_compressible(porous)?;
-    if let Some(domain) = solid.and_then(|solid| shared(setup, porous, &solid.domains))
-        && is_compressible
-    {
-        let message =
-            format!("\"compressible\" is not possible with [solid] in \"{domain}\" so far");
-        return Err(ModelError::new(porous.section.line, message));
-    }
     let mut velocities = Vec::new();
     for &domain in &porous.domains {
         let region = Region::Domain(domain);
@@ -115,18 +143,18 @@ pub(crate) fn add_porous(
             let slot = pressure.value_slot(0);
             setup.problem.add_term(region, slot, porosity * growth);
         }
-        // The equations of the solid take care of this for large deformations.
-        if let Some(solid) = solid.filter(|solid| solid.domains.contains(&domain))
-            && solid.section.get("large_deformation").is_none()
-        {
-            let coefficient = biot_coefficient(setup, domain)?;
-            add_consolidation(
-                &mut setup.problem,
-                region,
-                pressure,
-                solid.field,
-                &coefficient,
-            );
+        let coefficient = biot_coefficient(setup, domain)? * &density;
+        if let Some(solid) = solid.filter(|solid| solid.domains.contains(&domain)) {
+            // The equations of the solid take care of this for large deformations.
+            if solid.section.get("large_deformation").is_none() {
+                let problem = &mut setup.problem;
+                add_consolidation(problem, region, pressure, solid.field, &coefficient);
+            }
+        } else if let Some(expansion) = setup.shapes.expansion(&setup.problem, domain) {
+            let slot = pressure.value_slot(0);
+            setup
+                .problem
+                .add_term(region, slot, coefficient * expansion);
         }
     }
     let velocity = setup.piecewise_vector(&velocities);
@@ -134,7 +162,7 @@ pub(crate) fn add_porous(
     setup.output("seepage_velocity", velocity);
     read_initial(setup, porous, initial)?;
     if let Some(flow) = free_flow {
-        add_contacts(setup, flow, porous, pressure)?;
+        add_contacts(setup, flow, porous, solid)?;
     }
     for (section, target) in conditions(setup, "porous")? {
         let mut any = false;
@@ -183,7 +211,7 @@ fn add_contacts(
     setup: &mut Setup<'_>,
     flow: &Active<'_>,
     porous: &Active<'_>,
-    pressure: Field,
+    solid: Option<&Active<'_>>,
 ) -> Result<(), ModelError> {
     let contacts = touching_domains(setup, &flow.domains, &porous.domains);
     for (index, &(boundary, fluid, material)) in contacts.iter().enumerate() {
@@ -199,14 +227,19 @@ fn add_contacts(
         let permeability = setup.property(material, "permeability")?;
         let resistance = setup.property(fluid, "viscosity")? / permeability.sqrt();
         let density = balanced_density(setup, porous, material)?;
-        add_seepage_contact(
+        let motion = skeleton_velocity(setup, solid, material);
+        let side = Region::Side(boundary, fluid);
+        let force = add_seepage_contact(
             &mut setup.problem,
-            Region::Side(boundary, fluid),
-            flow.field,
-            pressure,
+            side,
+            (flow.field, porous.field),
+            &motion,
             &resistance,
             &density,
         );
+        if let Some(solid) = solid.filter(|solid| solid.domains.contains(&material)) {
+            add_force(&mut setup.problem, side, solid.field, &force);
+        }
     }
     Ok(())
 }

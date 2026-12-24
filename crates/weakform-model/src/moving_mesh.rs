@@ -8,7 +8,6 @@ use weakform_physics::MovingMesh;
 use weakform_symbolic::Expr;
 
 use crate::ModelError;
-use crate::document::Section;
 use crate::physics::{Active, boundaries, conditions, create_field, find_contacts, no_condition};
 use crate::setup::{Setup, components};
 
@@ -58,8 +57,16 @@ pub(crate) fn create_moving_mesh<'a>(
     let moved: Vec<Expr> = (0..dimension).map(|i| active.field.value(i)).collect();
     setup.define_vector("mesh_", &moved)?;
     let mesh = MovingMesh::new(&mut setup.problem, active.field);
+    let sponge = match setup.document.section("porous") {
+        Some(porous) => setup.active_domains(porous)?,
+        None => Vec::new(),
+    };
     for &domain in &active.domains {
-        setup.shapes.add_space(domain, mesh.clone());
+        if sponge.contains(&domain) {
+            setup.shapes.add_sponge(domain, mesh.clone());
+        } else {
+            setup.shapes.add_space(domain, mesh.clone());
+        }
     }
     Ok(Some(MovingRegion { active, mesh }))
 }
@@ -155,43 +162,6 @@ fn constrain_edges(
         }
     }
     Ok(())
-}
-
-/// Rejects physics in the moving region that are not converted to its shape.
-pub(crate) fn check_moving_mesh(
-    setup: &Setup<'_>,
-    region: &MovingRegion<'_>,
-) -> Result<(), ModelError> {
-    for name in ["porous"] {
-        let Some(section) = setup.document.section(name) else {
-            continue;
-        };
-        let domains = setup.active_domains(section)?;
-        reject(setup, region, section, &domains)?;
-    }
-    Ok(())
-}
-
-fn shares(region: &MovingRegion<'_>, domains: &[DomainId]) -> Option<DomainId> {
-    let mut own = region.active.domains.iter();
-    own.find(|domain| domains.contains(domain)).copied()
-}
-
-fn reject(
-    setup: &Setup<'_>,
-    region: &MovingRegion<'_>,
-    section: &Section,
-    domains: &[DomainId],
-) -> Result<(), ModelError> {
-    let Some(domain) = shares(region, domains) else {
-        return Ok(());
-    };
-    let name = &setup.problem.mesh().domain_names()[domain.0];
-    let message = format!(
-        "[{}] is not possible in \"{name}\" so far, because its shape changes",
-        section.name()
-    );
-    Err(ModelError::new(section.line, message))
 }
 
 /// Converts all names and outputs to the current shape, apart from some that already

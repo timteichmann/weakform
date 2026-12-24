@@ -48,26 +48,33 @@ pub fn add_consolidation(
     problem.add_term(region, pressure.value_slot(0), coefficient * expansion);
 }
 
-/// Lets a free flow enter a porous material and leave it.
+/// Lets a free flow enter a porous material and leave it. Returns the force on the material
+/// per area.
 ///
 /// `side` is the boundary seen from the free flow. `resistance` is the viscosity
 /// divided by the square root of the permeability, the friction that Beavers and
 /// Joseph found for flow along the surface of a porous material. `density` is 1 unless the
-/// balance in the pores is that of the mass.
+/// balance in the pores is that of the mass. `motion` is the velocity of the material.
 pub fn add_seepage_contact(
     problem: &mut Problem,
     side: Region,
-    velocity: Field,
-    pore_pressure: Field,
+    (velocity, pore_pressure): (Field, Field),
+    motion: &[Expr],
     resistance: &Expr,
     density: &Expr,
-) {
+) -> Vec<Expr> {
     let dimension = problem.dimension();
-    let through = sum((0..dimension).map(|i| velocity.value(i) * Expr::normal(i)));
-    for i in 0..dimension {
-        let along = velocity.value(i) - &through * Expr::normal(i);
-        let force = pore_pressure.value(0) * Expr::normal(i) + resistance * along;
-        problem.add_term(side, velocity.value_slot(i), force);
+    let relative = |i: usize| velocity.value(i) - &motion[i];
+    let through = sum((0..dimension).map(|i| relative(i) * Expr::normal(i)));
+    let force: Vec<Expr> = (0..dimension)
+        .map(|i| {
+            let along = relative(i) - &through * Expr::normal(i);
+            pore_pressure.value(0) * Expr::normal(i) + resistance * along
+        })
+        .collect();
+    for (i, force) in force.iter().enumerate() {
+        problem.add_term(side, velocity.value_slot(i), force.clone());
     }
     problem.add_term(side, pore_pressure.value_slot(0), -through * density);
+    force
 }

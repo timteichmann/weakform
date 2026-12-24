@@ -183,7 +183,7 @@ fn displacement(setup: &Setup<'_>) -> Option<Vec<Expr>> {
     let displacement: Option<Vec<Expr>> =
         names.map(|name| setup.names.get(&name).cloned()).collect();
     let mut displacement = displacement?;
-    for (domain, field) in setup.shapes.displacements() {
+    for (domain, field) in setup.shapes.surroundings() {
         for (i, component) in displacement.iter_mut().enumerate() {
             let share = Expr::symbol(Symbol::Domain(domain.0));
             *component = &*component + share * field.value(i);

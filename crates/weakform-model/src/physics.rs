@@ -21,12 +21,12 @@ use crate::gas::{GasFlow, GasNeighbors, add_gas, create_gas};
 use crate::global::{add_globals, create_globals};
 use crate::inelastic::{Inelastic, Law, create_inelastic};
 use crate::mixture::add_mixture;
-use crate::moving_mesh::{add_moving_mesh, check_moving_mesh, convert_names, create_moving_mesh};
+use crate::moving_mesh::{add_moving_mesh, convert_names, create_moving_mesh};
 use crate::periodic::{add_periodic_boundaries, total_area};
 use crate::phases::{add_phases, create_phases};
 use crate::plate::{add_plate, create_plate};
 use crate::plot::extent;
-use crate::porous::{add_porous, biot_coefficient, create_porous};
+use crate::porous::{add_porous, balanced_density, biot_coefficient, create_porous, without_pores};
 use crate::pulses::{add_pulses, create_pulses};
 use crate::radiation::add_surface_radiation;
 use crate::setup::{Check, MainField, Setup, Target, components, magnitude};
@@ -322,7 +322,6 @@ pub(crate) fn add_physics(
     }
 
     if let Some(moving) = &moving {
-        check_moving_mesh(setup, moving)?;
         add_moving_mesh(setup, moving, solid.as_ref())?;
     }
     let mut initial = Vec::new();
@@ -418,6 +417,7 @@ pub(crate) fn add_physics(
                 Some(solid) => find_contacts(setup, active, solid)?,
                 None => Vec::new(),
             };
+            without_pores(setup, active, &mut walls)?;
             let motion = wall_motion(setup, &walls, flow.swirl.is_some())?;
             for (section, target) in conditions(setup, "flow")? {
                 let Some(entry) = section.get("wall") else {
@@ -1658,11 +1658,12 @@ fn add_pore_pressure(
     }
     // Without a study in time, the solid does not move.
     let expansion = deformation.volume_rate(&setup.problem, solid.field);
+    let density = balanced_density(setup, porous, domain)?;
     let slot = porous.field.value_slot(0);
     let region = Region::Domain(domain);
     setup
         .problem
-        .add_term(region, slot, coefficient * expansion);
+        .add_term(region, slot, density * coefficient * expansion);
     Ok(())
 }
 
@@ -2790,10 +2791,11 @@ fn add_flow(
     constrain_axis(setup, active);
     let transport = velocity_of(active.field);
     let is_linear = setup.problem.element(active.field) == Element::Linear;
-    let contacts = match solid {
+    let mut contacts = match solid {
         Some(solid) => find_contacts(setup, active, solid)?,
         None => Vec::new(),
     };
+    without_pores(setup, active, &mut contacts)?;
     let motion = wall_motion(setup, &contacts, flow.swirl.is_some())?;
     let (mut eddies, mut viscosities) = (Vec::new(), Vec::new());
     let mut stresses = Vec::new();

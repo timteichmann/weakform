@@ -2328,6 +2328,202 @@ fn a_gas_seeps_through_a_hot_plug() {
 }
 
 #[test]
+fn a_soft_filter_moves_through_a_fluid() {
+    // It pushes at a chamber that is closed, so all of the fluid there has to pass it.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 2, 0.25
+        [domains]
+        filter = 1, 0, 2, 0.25
+        [mesh]
+        divisions = 16, 2
+        [material.oil]
+        domains = rest
+        density = 1
+        viscosity = 1e-3
+        [material.fleece]
+        domains = filter
+        permeability = 1e-6
+        viscosity = 1e-3
+        youngs_modulus = 1e5
+        poisson_ratio = 0.25
+        density = 1
+        [flow]
+        domains = rest
+        deforms
+        [flow.x_min]
+        velocity = 0, 0
+        [flow.sides]
+        boundaries = y_min, y_max
+        velocity = free, 0
+        mesh_displacement = free, 0
+        [porous]
+        domains = filter
+        [porous.x_max]
+        pressure = 0
+        [solid]
+        domains = filter
+        large_deformation
+        [solid.x_max]
+        displacement = -0.2*t, 0
+        [solid.sides]
+        boundaries = y_min, y_max
+        displacement = free, 0
+        [study]
+        end = 1
+        [results]
+        before = at(0.5, 0.1): p
+        speed = at(2, 0.1): wx
+        moved = at(1, 0.1): ux
+        ",
+    );
+    // The filter is shorter by less than a thousandth. The drop of the pressure carries it.
+    check(&results, "before", 0.2 * 1e3, 5e-3);
+    check(&results, "speed", 0.2, 5e-3);
+    check(&results, "moved", -0.2 + 200.0 / (2.0 * 1.2e5), 1e-4);
+}
+
+#[test]
+fn a_sponge_is_squeezed() {
+    // A round plate pushes the liquid out of a sponge that does not resist.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 0.2
+        axisymmetric
+        [mesh]
+        divisions = 20, 4
+        [material.sponge]
+        permeability = 1e-9
+        viscosity = 1e-3
+        [porous]
+        [porous.x_max]
+        pressure = 0
+        [moving_mesh]
+        [moving_mesh.y_max]
+        displacement = 0, -0.05*t
+        [moving_mesh.x_max]
+        displacement = 0, free
+        [study]
+        end = 1
+        [results]
+        pressure = at(0, 0.1): pp
+        ",
+    );
+    let pressure = 0.05 / (4.0 * 0.15 * 1e-6);
+    check(&results, "pressure", pressure, 1e-6);
+}
+
+#[test]
+fn a_gas_pushes_at_a_soft_filter() {
+    let permeability = 2.0 * 0.1 / (1.0 - 0.5_f64.powi(2));
+    let results = solve(&format!(
+        "
+        [geometry]
+        interval = 0, 2
+        [domains]
+        duct = 0, 1
+        plug = 1, 2
+        [mesh]
+        divisions = 20
+        [material.plug]
+        domains = plug
+        permeability = {permeability}
+        viscosity = 1
+        fluid_density = pp
+        porosity = 0.5
+        density = 1
+        youngs_modulus = 100
+        poisson_ratio = 0
+        [gas]
+        domains = duct
+        order = 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1, 0.1, 1
+        [gas.x_min]
+        state = 1, 0.1, 1
+        [porous]
+        domains = plug
+        compressible
+        initial = 1
+        [porous.x_max]
+        pressure = 0.5
+        [solid]
+        domains = plug
+        [solid.x_max]
+        fixed
+        [results]
+        speed = at(0.9): vx
+        moved = at(1): ux
+        pressure = at(1.5): pp
+        "
+    ));
+    check(&results, "speed", 0.1, 1e-4);
+    check(&results, "pressure", 0.625_f64.sqrt(), 1e-4);
+    // The gas gives its pressure and momentum to the filter, whose pores carry a part.
+    let mean = 2.0 / 3.0 * (1.0 - 0.5_f64.powi(3)) / (1.0 - 0.5_f64.powi(2));
+    check(&results, "moved", (1.01 - mean) / 100.0, 5e-3);
+}
+
+#[test]
+fn a_porous_piston_compresses_a_gas() {
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 2
+        [domains]
+        duct = 0, 1
+        plug = 1, 2
+        [mesh]
+        divisions = 40
+        [material.plug]
+        domains = plug
+        permeability = 0.05
+        viscosity = 1
+        fluid_density = pp
+        porosity = 0.5
+        density = 1
+        youngs_modulus = 1000
+        poisson_ratio = 0
+        [gas]
+        domains = duct
+        order = 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1, 0, 1
+        [gas.x_min]
+        slip
+        [porous]
+        domains = plug
+        compressible
+        initial = 1
+        [porous.x_max]
+        inflow = 0
+        [solid]
+        domains = plug
+        large_deformation
+        [solid.x_max]
+        displacement = -0.3*t^2
+        [moving_mesh]
+        domains = duct
+        [study]
+        end = 1
+        tolerance = 1e-4
+        [results]
+        in_pores = integral(plug): 0.5*pp
+        air = integral(duct): rho
+        moved = at(1): ux
+        ",
+    );
+    // Whatever leaves the chamber is in the pores.
+    let [air, pores] = ["air", "in_pores"].map(|name| find(&results, name));
+    assert!(air < 0.95, "{air}");
+    assert!((air + pores - 1.5).abs() < 2e-3, "{air} {pores}");
+}
+
+#[test]
 fn a_turning_gas_drags_a_liquid_along() {
     let results = solve(
         "
