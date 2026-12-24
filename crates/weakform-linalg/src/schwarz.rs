@@ -176,7 +176,7 @@ fn connect(
 }
 
 /// The rows and columns of some unknowns. `local` contains their numbers plus 1.
-fn extract(matrix: &CsrMatrix, unknowns: &[u32], local: &[u32]) -> CsrMatrix {
+pub(crate) fn extract(matrix: &CsrMatrix, unknowns: &[u32], local: &[u32]) -> CsrMatrix {
     let mut starts = Vec::with_capacity(unknowns.len() + 1);
     starts.push(0);
     let mut entries: Vec<(u32, f64)> = Vec::new();

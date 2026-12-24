@@ -519,6 +519,52 @@ impl Problem {
         voids.collect()
     }
 
+    /// Whether fields only exist on boundaries of a volume.
+    pub(crate) fn has_surfaces(&self) -> bool {
+        self.fields.iter().any(|field| field.facets.is_some())
+    }
+
+    /// The fields that exist in volumes, with their unknowns.
+    pub(crate) fn volumes(&self) -> (Problem, Vec<u32>) {
+        let fields = self.fields.iter().filter(|field| field.facets.is_none());
+        let unknowns = fields.clone().flat_map(|field| self.dof_range(field));
+        let unknowns = unknowns.map(|unknown| unknown as u32).collect();
+        let mut problem = Problem {
+            mesh: self.mesh.clone(),
+            coordinates: self.coordinates,
+            fields: fields.cloned().collect(),
+            terms: self.terms.clone(),
+            constraints: Vec::new(),
+            distant: Vec::new(),
+            meetings: Vec::new(),
+            extra_degree: self.extra_degree,
+            surface_shapes: HashMap::new(),
+        };
+        problem.number_unknowns();
+        (problem, unknowns)
+    }
+
+    /// The unknowns of thin parts on boundaries, including those that they share with
+    /// volumes.
+    pub(crate) fn unknowns_on_surfaces(&self) -> Vec<u32> {
+        let mut unknowns = Vec::new();
+        for field in &self.fields {
+            if field.facets.is_some() {
+                unknowns.extend(self.dof_range(field));
+                continue;
+            }
+            for &boundary in &field.beyond {
+                for node in self.boundary_nodes(field, boundary) {
+                    let first = field.offset + node * field.stride;
+                    unknowns.extend(first..first + field.stride);
+                }
+            }
+        }
+        unknowns.sort_unstable();
+        unknowns.dedup();
+        unknowns.into_iter().map(|unknown| unknown as u32).collect()
+    }
+
     fn number_unknowns(&mut self) {
         let mut offset = 0;
         for index in 0..self.fields.len() {

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use weakform_linalg::{
     Analysis, BlockIlu0, CsrMatrix, GmresOptions, Inner, Multigrid, MultigridOptions, Nested,
-    Operator, Phase, Preconditioner, Schwarz, SparseLu, TwoLevel, gmres, norm, timed,
+    Operator, Overlay, Phase, Preconditioner, Schwarz, SparseLu, TwoLevel, gmres, norm, timed,
 };
 use weakform_symbolic::Symbol;
 
@@ -1026,6 +1026,19 @@ impl Problem {
         scale: &[f64],
         uses_corners: bool,
     ) -> Box<dyn Preconditioner> {
+        if self.has_surfaces() {
+            let (volumes, unknowns) = self.volumes();
+            let pick = |values: &[f64]| -> Vec<f64> {
+                unknowns.iter().map(|&i| values[i as usize]).collect()
+            };
+            let scale = pick(scale);
+            let fixed: Vec<bool> = unknowns.iter().map(|&i| fixed[i as usize]).collect();
+            let solve = |matrix: CsrMatrix| {
+                volumes.divided_solver(&Arc::new(matrix), &fixed, &scale, uses_corners)
+            };
+            let exact = self.unknowns_on_surfaces();
+            return Box::new(Overlay::new(matrix.clone(), exact, unknowns.clone(), solve));
+        }
         if self.is_discontinuous() {
             let parts = self.compact_cells(CELLS_PER_PART);
             if let Ok(factors) = BlockIlu0::new(matrix, &parts) {
@@ -1076,9 +1089,11 @@ impl Problem {
         if self.has_edges() {
             return self.mesh.dimension() == 3;
         }
-        self.fields.iter().all(|f| f.element.is_nodal())
-            && self.fields.iter().any(|f| f.element == Element::Quadratic)
-            && (0..matrix.size()).any(|row| matrix.get(row, row) <= 0.0)
+        // Fields on boundaries are solved exactly.
+        let mut fields = self.fields.iter().filter(|field| field.facets.is_none());
+        fields.clone().all(|f| f.element.is_nodal())
+            && fields.clone().any(|f| f.element == Element::Quadratic)
+            && fields.any(|f| self.dof_range(f).any(|row| matrix.get(row, row) <= 0.0))
     }
 
     /// Combines incomplete factors with a solution for elements that are linear on the
