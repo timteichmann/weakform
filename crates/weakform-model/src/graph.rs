@@ -2,7 +2,7 @@
 
 use weakform_fem::{Problem, State};
 use weakform_mesh::Point;
-use weakform_render::{Curves, Image, Series};
+use weakform_render::{Curves, Series};
 use weakform_symbolic::Expr;
 
 use crate::ModelError;
@@ -229,21 +229,21 @@ impl Graph {
         matches!(self.content, Content::Results(_))
     }
 
-    /// Draws results over time or over a parameter, if the graph is meant for them.
-    pub fn draw_history(&self, history: &History, axis: &str) -> Option<Image> {
+    /// Results over time or over a parameter, if the graph is meant for them.
+    pub fn history(&self, history: &History, axis: &str) -> Option<Curves> {
         let Content::Results(names) = &self.content else {
             return None;
         };
         let series = names.iter().map(|name| history.series(name)).collect();
-        Some(self.draw(series, axis))
+        Some(self.curves(series, axis))
     }
 
-    /// Draws the values along a line, if the graph is meant for them.
-    pub fn draw_line(
+    /// The values along a line, if the graph is meant for them.
+    pub fn line(
         &self,
         problem: &Problem,
         state: &State,
-    ) -> Result<Option<Image>, weakform_fem::Error> {
+    ) -> Result<Option<Curves>, weakform_fem::Error> {
         let Content::Line {
             ends,
             formulas,
@@ -284,10 +284,10 @@ impl Graph {
                 parts,
             }
         });
-        Ok(Some(self.draw(series.collect(), axis_name)))
+        Ok(Some(self.curves(series.collect(), axis_name)))
     }
 
-    fn draw(&self, series: Vec<Series>, axis: &str) -> Image {
+    fn curves(&self, series: Vec<Series>, axis: &str) -> Curves {
         Curves {
             title: self.title.clone(),
             series,
@@ -295,7 +295,7 @@ impl Graph {
             range: self.range,
             is_logarithmic: self.is_logarithmic,
             size: self.size,
+            scale: 1.0,
         }
-        .draw()
     }
 }

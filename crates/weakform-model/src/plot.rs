@@ -106,18 +106,8 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
     let deformation = match section.get("deformation") {
         Some(entry) => {
             only_in(entry, &[2, 3])?;
-            let names = setup.axes().iter().map(|axis| format!("u{axis}"));
-            let displacement: Option<Vec<Expr>> =
-                names.map(|name| setup.names.get(&name).cloned()).collect();
-            let mut displacement =
-                displacement.ok_or_else(|| entry.error("needs the section [solid]"))?;
-            // Regions between solids move along.
-            for (domain, field) in setup.shapes.displacements() {
-                for (i, component) in displacement.iter_mut().enumerate() {
-                    let share = Expr::symbol(Symbol::Domain(domain.0));
-                    *component = &*component + share * field.value(i);
-                }
-            }
+            let displacement =
+                displacement(setup).ok_or_else(|| entry.error("needs the section [solid]"))?;
             let factor = match entry.value.as_str() {
                 "auto" => None,
                 _ => Some(entry.number(&setup.given)?),
@@ -185,6 +175,21 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         size,
         axes,
     })
+}
+
+/// The displacement of solids and of the regions between them, which move along.
+fn displacement(setup: &Setup<'_>) -> Option<Vec<Expr>> {
+    let names = setup.axes().iter().map(|axis| format!("u{axis}"));
+    let displacement: Option<Vec<Expr>> =
+        names.map(|name| setup.names.get(&name).cloned()).collect();
+    let mut displacement = displacement?;
+    for (domain, field) in setup.shapes.displacements() {
+        for (i, component) in displacement.iter_mut().enumerate() {
+            let share = Expr::symbol(Symbol::Domain(domain.0));
+            *component = &*component + share * field.value(i);
+        }
+    }
+    Some(displacement)
 }
 
 /// Reads a plane such as `x = 0.1`, written as `x, 0.1`.
@@ -473,6 +478,7 @@ impl Plot {
                 axis: self.axes[0].clone(),
                 range: self.range,
                 size: self.size,
+                scale: 1.0,
             }));
         }
         Ok(Picture::Scene(Scene {
@@ -484,9 +490,12 @@ impl Plot {
             view: self.view,
             placement: Placement::Fitting,
             parts: Vec::new(),
+            marked: Vec::new(),
+            lines: Vec::new(),
             labels: Vec::new(),
             range: self.range,
             size: self.size,
+            scale: 1.0,
             sampling: SAMPLING,
         }))
     }
@@ -532,7 +541,7 @@ impl Plot {
             let own = nodes.of_cell(cell);
             let own = std::array::from_fn(|i| own[i]);
             subdivide(nodes, own, sides, parts, &mut |corners, sides| {
-                triangles.push(flat(corners, sides));
+                triangles.push(flat(corners, sides, NO_BOUNDARY));
             });
         }
     }
@@ -581,8 +590,12 @@ impl Plot {
             move |sample: &Sample| sign * (sample.origin[axis] - position)
         });
         let parts = if visible.len() > 20_000 { 1 } else { 2 };
-        let mut add = |corners: [Sample; 3], sides: [Side; 3]| triangles.push(flat(corners, sides));
         for (cell, facet, edges) in visible {
+            let tag = faces.get(&(cell, facet));
+            let tag = tag.map_or(NO_BOUNDARY, |boundary| boundary.0 as u32);
+            let mut add = |corners: [Sample; 3], sides: [Side; 3]| {
+                triangles.push(flat(corners, sides, tag));
+            };
             let corners = facet_vertices(3, facet);
             let first = mesh.vertices().len();
             let own: [usize; 6] = std::array::from_fn(|i| match i {
@@ -610,6 +623,9 @@ impl Plot {
             );
         }
         if let Some(height) = &height {
+            let mut add = |corners: [Sample; 3], sides: [Side; 3]| {
+                triangles.push(flat(corners, sides, NO_BOUNDARY));
+            };
             for cell in cells_of(mesh, domain) {
                 section(nodes, cell, height, &mut add);
             }
@@ -621,6 +637,18 @@ impl Plot {
 ///
 /// The angles in degrees are those around the third axis and above the horizon.
 pub fn draw_mesh(mesh: &Mesh, title: &str, [around, above]: [f64; 2]) -> Image {
+    let mut scene = mesh_scene(mesh, title);
+    scene.view = View::Angles { around, above };
+    scene.draw()
+}
+
+/// The height of the strip that stands for an interval, compared with its length.
+const STRIP: f64 = 0.05;
+
+/// The parts of a mesh with the names of its boundaries. An interval becomes a strip.
+///
+/// The tags of triangles are the numbers of boundaries, or [`NO_BOUNDARY`].
+pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
     /// With more faces, their names would cover the picture.
     const MOST_LABELS: usize = 60;
     let plot = Plot {
@@ -632,7 +660,11 @@ pub fn draw_mesh(mesh: &Mesh, title: &str, [around, above]: [f64; 2]) -> Image {
         domains: (0..mesh.domain_names().len()).map(DomainId).collect(),
         show_mesh: true,
         cut: None,
-        view: View::Angles { around, above },
+        view: if mesh.dimension() == 3 {
+            DEFAULT_VIEW
+        } else {
+            View::Plane
+        },
         range: None,
         size: [1600, 1100],
         axes: ["x", "y", "z"].map(str::to_owned),
@@ -646,7 +678,11 @@ pub fn draw_mesh(mesh: &Mesh, title: &str, [around, above]: [f64; 2]) -> Image {
             displacement: Vec::new(),
             factor: 0.0,
         };
-        plot.add_surface(&nodes, domain, &mut triangles);
+        match mesh.dimension() {
+            1 => add_strip(mesh, domain, &mut triangles),
+            2 => plot.add_plane(&nodes, domain, &mut triangles),
+            _ => plot.add_surface(&nodes, domain, &mut triangles),
+        }
     }
     let mut labels = Vec::new();
     if mesh.boundary_names().len() <= MOST_LABELS {
@@ -665,12 +701,72 @@ pub fn draw_mesh(mesh: &Mesh, title: &str, [around, above]: [f64; 2]) -> Image {
         view: plot.view,
         placement: Placement::Fitting,
         parts: mesh.domain_names().to_vec(),
+        marked: Vec::new(),
+        lines: Vec::new(),
         labels,
         range: None,
         size: plot.size,
+        scale: 1.0,
         sampling: SAMPLING,
     }
-    .draw()
+}
+
+fn add_strip(mesh: &Mesh, domain: DomainId, triangles: &mut Vec<Triangle>) {
+    let half = STRIP / 2.0 * extent(mesh)[0];
+    for cell in cells_of(mesh, domain) {
+        let vertices = mesh.cell_vertices(cell);
+        let [left, right] = [0, 1].map(|end| mesh.vertices()[vertices[end]][0]);
+        let sample = |x: f64, y: f64| Sample {
+            position: [x, y, 0.0],
+            origin: [x, y, 0.0],
+            value: domain.0 as f64,
+        };
+        let corners = [
+            sample(left, -half),
+            sample(right, -half),
+            sample(right, half),
+            sample(left, half),
+        ];
+        // The first side of each triangle is outside, and the second one is an end.
+        for [a, b, c] in [[0, 1, 2], [2, 3, 0]] {
+            let corners = [a, b, c].map(|i: usize| corners[i]);
+            let sides = [Side::Outline, Side::Mesh, Side::Hidden];
+            triangles.push(flat(corners, sides, NO_BOUNDARY));
+        }
+    }
+}
+
+/// Lines along the boundaries of a mesh in one or two dimensions, each with the number
+/// of its boundary.
+pub fn boundary_lines(mesh: &Mesh) -> Vec<(u32, [Point; 2])> {
+    if mesh.dimension() == 3 {
+        return Vec::new();
+    }
+    if mesh.dimension() == 1 {
+        let half = STRIP / 2.0 * extent(mesh)[0];
+        let facets = mesh.boundary_facets().iter();
+        let lines = facets.map(|facet| {
+            let end = facet_vertices(1, facet.facet)[0];
+            let [x, ..] = mesh.vertices()[mesh.cell_vertices(facet.cell)[end]];
+            (facet.boundary.0 as u32, [[x, -half, 0.0], [x, half, 0.0]])
+        });
+        return lines.collect();
+    }
+    let facets = mesh.boundary_facets().iter();
+    let lines = facets.flat_map(|facet| {
+        let corners = facet_vertices(2, facet.facet);
+        let ends = [corners[0], corners[1]];
+        let edge = EDGE_VERTICES
+            .iter()
+            .position(|edge| edge.iter().all(|end| ends.contains(end)))
+            .expect("two corners are joined by an edge");
+        let middle = mesh.edge_middle(mesh.cell_edges(facet.cell)[edge]);
+        let vertices = mesh.cell_vertices(facet.cell);
+        let [start, end] = ends.map(|corner| mesh.vertices()[vertices[corner]]);
+        let boundary = facet.boundary.0 as u32;
+        [(boundary, [start, middle]), (boundary, [middle, end])]
+    });
+    lines.collect()
 }
 
 /// A point on a boundary close to its middle.
@@ -712,8 +808,12 @@ fn facet_edges(facet: usize) -> [usize; 3] {
     })
 }
 
-fn flat(corners: [Sample; 3], sides: [Side; 3]) -> Triangle {
+/// Marks triangles that do not belong to a boundary.
+pub const NO_BOUNDARY: u32 = u32::MAX;
+
+fn flat(corners: [Sample; 3], sides: [Side; 3], tag: u32) -> Triangle {
     Triangle {
+        tag,
         corners: corners.map(|sample| sample.position),
         values: corners.map(|sample| sample.value),
         sides,
@@ -813,6 +913,99 @@ fn add_arrows(
                 });
             }
         }
+    }
+}
+
+/// Quantities that can be shown without a section `[plot.NAME]`.
+pub(crate) struct Quantities {
+    /// Their names and formulas, beginning with the unknowns.
+    formulas: Vec<(String, Expr)>,
+    /// The displacement of solids and what moves with them.
+    displacement: Option<Vec<Expr>>,
+    axes: [String; 3],
+}
+
+impl Quantities {
+    pub fn new(setup: &Setup<'_>) -> Self {
+        let mut formulas: Vec<(String, Expr)> = Vec::new();
+        let unknowns = setup.unknowns.iter().map(|(name, ..)| name.as_str());
+        // Scalars that say more than the components of a vector come first.
+        const LEADING: [&str; 6] = ["T", "speed", "von_mises", "V", "B", "E"];
+        let mut others: Vec<&str> = setup.names.keys().map(String::as_str).collect();
+        others.sort_unstable();
+        for name in LEADING.into_iter().chain(unknowns).chain(others) {
+            let is_known = formulas.iter().any(|(known, _)| known == name)
+                || setup.given.contains_key(name)
+                || setup.global_names.contains_key(name)
+                || name.contains('(');
+            if let Some(formula) = setup.names.get(name).filter(|_| !is_known) {
+                formulas.push((name.to_owned(), formula.clone()));
+            }
+        }
+        let mut axes = [const { String::new() }; 3];
+        for (name, axis) in axes.iter_mut().zip(setup.axes()) {
+            (*axis).clone_into(name);
+        }
+        Quantities {
+            formulas,
+            displacement: displacement(setup),
+            axes,
+        }
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.formulas.iter().map(|(name, _)| name.clone()).collect()
+    }
+
+    /// A plot of a quantity where it has values.
+    pub fn plot(
+        &self,
+        name: &str,
+        is_deformed: bool,
+        problem: &Problem,
+        state: &State,
+    ) -> Result<Option<Plot>, weakform_fem::Error> {
+        let Some((_, color)) = self.formulas.iter().find(|(known, _)| known == name) else {
+            return Ok(None);
+        };
+        let mesh = problem.mesh();
+        let mut domains = Vec::new();
+        for domain in (0..mesh.domain_names().len()).map(DomainId) {
+            let values = problem.nodal_average(state, Region::Domain(domain), color)?;
+            if values
+                .into_iter()
+                .any(|value| value.is_finite() && value != 0.0)
+            {
+                domains.push(domain);
+            }
+        }
+        if domains.is_empty() {
+            domains = (0..mesh.domain_names().len()).map(DomainId).collect();
+        }
+        let displacement = self.displacement.clone().filter(|_| is_deformed);
+        Ok(Some(Plot {
+            file: String::new(),
+            title: name.to_owned(),
+            color: color.clone(),
+            arrows: None,
+            deformation: displacement.map(|displacement| (displacement, None)),
+            domains,
+            show_mesh: false,
+            cut: None,
+            view: if mesh.dimension() == 3 {
+                DEFAULT_VIEW
+            } else {
+                View::Plane
+            },
+            range: None,
+            size: [1200, 800],
+            axes: self.axes.clone(),
+        }))
+    }
+
+    /// Whether there is a displacement that can be shown.
+    pub fn can_deform(&self, problem: &Problem) -> bool {
+        self.displacement.is_some() && problem.dimension() > 1
     }
 }
 

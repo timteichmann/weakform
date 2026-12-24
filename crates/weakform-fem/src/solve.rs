@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use weakform_linalg::{
     Analysis, BlockIlu0, CsrMatrix, GmresOptions, Inner, Multigrid, MultigridOptions, Nested,
@@ -101,6 +102,8 @@ pub struct SolveOptions {
     /// Ends when the next step would be smaller than this fraction of the first one, which
     /// suffices on the way to a solution. Zero to reach `tolerance`.
     pub roughness: f64,
+    /// Set by another thread to end the solution with [`Error::Stopped`].
+    pub signal: Option<&'static AtomicBool>,
 }
 
 impl Default for SolveOptions {
@@ -113,6 +116,7 @@ impl Default for SolveOptions {
             reuse: true,
             patience: None,
             roughness: 0.0,
+            signal: None,
         }
     }
 }
@@ -584,6 +588,12 @@ impl Problem {
         let mut shortened = 0;
         let mut first_step = None;
         for iteration in 0.. {
+            if options
+                .signal
+                .is_some_and(|signal| signal.load(Ordering::Relaxed))
+            {
+                return Err(Error::Stopped);
+            }
             let (field, size) = self.worst_field(&residual, &cancelling, &mut peaks);
             let is_constrained = gap.iter().all(|&gap| gap == 0.0);
             if is_constrained && (size <= options.tolerance || last_step <= NEGLIGIBLE_STEP) {

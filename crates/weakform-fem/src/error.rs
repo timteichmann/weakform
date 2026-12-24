@@ -24,6 +24,8 @@ pub enum Error {
     ImaginaryUnit,
     /// Distant sources have no value for the current shape, for the given reason.
     Exchange(String),
+    /// Another thread asked for the end of the solution.
+    Stopped,
     /// Eigenvalues cannot be computed for the given reason.
     Eigenvalues(String),
 }
@@ -40,6 +42,7 @@ impl std::fmt::Display for Error {
                 )
             }
             Error::Eigenvalues(message) => write!(f, "eigenvalues cannot be found: {message}"),
+            Error::Stopped => write!(f, "stopped"),
             Error::NotLinear => write!(
                 f,
                 "oscillations need linear equations, but these depend on the solution"

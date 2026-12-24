@@ -24,6 +24,8 @@ const PARTS: [Color; 8] = [
 ];
 /// Number of colors between the smallest and the largest value.
 const PALETTE: usize = 512;
+/// The color of what stands out.
+const MARK: Color = [0xf4, 0x72, 0x30];
 /// Pixels to the right of the drawing for the scale.
 const SCALE_WIDTH: f64 = 130.0;
 
@@ -44,6 +46,8 @@ pub struct Triangle {
     pub values: [f64; 3],
     /// Side `i` is opposite to corner `i`.
     pub sides: [Side; 3],
+    /// A number that tells the caller what the triangle belongs to.
+    pub tag: u32,
 }
 
 /// A vector at a position.
@@ -84,7 +88,7 @@ impl View {
 pub enum Placement {
     /// As large as there is room.
     Fitting,
-    /// A position is in the middle, and `scale` pixels are as long as one unit.
+    /// A position is in the middle, and one unit of length appears as long as `scale`.
     Free { center: [f64; 3], scale: f64 },
 }
 
@@ -102,18 +106,25 @@ pub struct Scene {
     /// Names of parts. If there are any, the values are the indices of parts, which
     /// decide on the colors.
     pub parts: Vec<String>,
+    /// Parts of the surface, by the tags of their triangles, that stand out.
+    pub marked: Vec<u32>,
+    /// Lines that stand out.
+    pub lines: Vec<[[f64; 3]; 2]>,
     /// Texts at positions on the surface.
     pub labels: Vec<([f64; 3], String)>,
     /// Limits of the colors, or those of the values.
     pub range: Option<[f64; 2]>,
     /// Width and height in pixels.
     pub size: [usize; 2],
+    /// Pixels per unit of the sizes of text and margins, for screens with small pixels.
+    pub scale: f64,
     /// Samples per pixel in each direction, for smooth edges.
     pub sampling: usize,
 }
 
 /// Something that can be drawn.
 #[derive(Clone, Debug)]
+#[expect(clippy::large_enum_variant, reason = "there are few of them")]
 pub enum Picture {
     Scene(Scene),
     Curves(Curves),
@@ -153,39 +164,83 @@ impl Axis {
     fn pixel(&self, value: f64) -> f64 {
         self.origin + self.factor * (value - self.start)
     }
+
+    fn value(&self, pixel: f64) -> f64 {
+        self.start + (pixel - self.origin) / self.factor
+    }
+}
+
+/// How positions become pixels.
+#[derive(Clone, Copy)]
+struct Projection {
+    right: [f64; 3],
+    up: [f64; 3],
+    front: [f64; 3],
+    /// Pixels per unit.
+    factor: f64,
+    axes: [Axis; 2],
+    /// Smallest and largest values to the right and up.
+    limits: [[f64; 2]; 2],
+}
+
+impl Projection {
+    fn pixel(&self, position: [f64; 3]) -> [f64; 2] {
+        let [horizontal, vertical] = self.axes;
+        [
+            horizontal.pixel(dot(position, self.right)),
+            vertical.pixel(dot(position, self.up)),
+        ]
+    }
+}
+
+impl Default for Scene {
+    /// A scene that shows nothing.
+    fn default() -> Self {
+        Scene {
+            title: String::new(),
+            triangles: Vec::new(),
+            arrows: Vec::new(),
+            arrow_length: 0.0,
+            axes: Default::default(),
+            view: View::Plane,
+            placement: Placement::Fitting,
+            parts: Vec::new(),
+            marked: Vec::new(),
+            lines: Vec::new(),
+            labels: Vec::new(),
+            range: None,
+            size: [1200, 900],
+            scale: 1.0,
+            sampling: SAMPLING,
+        }
+    }
 }
 
 impl Scene {
-    pub fn draw(&self) -> Image {
-        let [width, height] = self.size.map(|size| size as f64);
-        let values = self.triangles.iter().flat_map(|t| t.values);
-        let range = limits(values);
-        let scale = match self.range {
-            Some([low, high]) => Scale {
-                low,
-                high,
-                is_signed: low == -high,
-            },
-            None => Scale::covering(range[0], range[1]),
-        };
-        let palette = if self.parts.is_empty() {
-            let step = (scale.high - scale.low) / (PALETTE - 1) as f64;
-            let entries = 0..PALETTE;
-            entries
-                .map(|i| scale.color(scale.low + i as f64 * step))
-                .collect()
-        } else {
-            (0..=PARTS.len()).map(part_color).collect()
-        };
-        let mut canvas = Canvas::new(self.size, self.sampling, palette);
-        let [right, up, front] = self.view.directions();
+    /// The top left and the bottom right corner of the room for the drawing.
+    /// Places in the picture are in pixels divided by its scale.
+    pub fn frame(&self) -> [[f64; 2]; 2] {
+        let [width, height] = self.size.map(|size| size as f64 / self.scale);
         let is_plane = self.view == View::Plane;
-        let frame_low = [MARGIN + if is_plane { 60.0 } else { 0.0 }, MARGIN + 50.0];
-        let frame_high = [
-            width - MARGIN - SCALE_WIDTH,
+        let title = if self.title.is_empty() { 0.0 } else { 50.0 };
+        let low = [MARGIN + if is_plane { 60.0 } else { 0.0 }, MARGIN + title];
+        // A single part needs no explanation of its color.
+        let scale = if self.parts.len() == 1 {
+            0.0
+        } else {
+            SCALE_WIDTH
+        };
+        let high = [
+            width - MARGIN - scale,
             height - MARGIN - if is_plane { 40.0 } else { 0.0 },
         ];
-        let room = [0, 1].map(|i| (frame_high[i] - frame_low[i]).max(1.0));
+        [low, [0, 1].map(|i| high[i].max(low[i] + 1.0))]
+    }
+
+    fn projection(&self) -> Projection {
+        let [right, up, front] = self.view.directions();
+        let [frame_low, frame_high] = self.frame();
+        let room = [0, 1].map(|i| frame_high[i] - frame_low[i]);
         let corners = || self.triangles.iter().flat_map(|t| t.corners);
         let [left, end] = limits(corners().map(|p| dot(p, right)));
         let [bottom, top] = limits(corners().map(|p| dot(p, up)));
@@ -208,16 +263,97 @@ impl Scene {
             origin: frame_low[1] + room[1] / 2.0,
             factor: -factor,
         };
-        let project = |p: [f64; 3]| [horizontal.pixel(dot(p, right)), vertical.pixel(dot(p, up))];
+        Projection {
+            right,
+            up,
+            front,
+            factor,
+            axes: [horizontal, vertical],
+            limits: [[left, end], [bottom, top]],
+        }
+    }
+
+    /// Finds out where positions are in the picture.
+    pub fn pixels(&self) -> impl Fn([f64; 3]) -> [f64; 2] + use<> {
+        let projection = self.projection();
+        move |position| projection.pixel(position)
+    }
+
+    /// Directions to the right and up in the picture, and how long one unit appears.
+    pub fn directions(&self) -> ([[f64; 3]; 2], f64) {
+        let projection = self.projection();
+        ([projection.right, projection.up], projection.factor)
+    }
+
+    /// The closest triangle at a place in the picture.
+    pub fn triangle_at(&self, [x, y]: [f64; 2]) -> Option<usize> {
+        let projection = self.projection();
+        let mut closest: Option<(f64, usize)> = None;
+        for (index, triangle) in self.triangles.iter().enumerate() {
+            let [a, b, c] = triangle.corners.map(|corner| projection.pixel(corner));
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            let part = |p: [f64; 2], q: [f64; 2]| {
+                ((p[0] - x) * (q[1] - y) - (p[1] - y) * (q[0] - x)) / area
+            };
+            let parts = [part(b, c), part(c, a), part(a, b)];
+            if !parts.iter().all(|part| *part >= 0.0) {
+                continue;
+            }
+            let depths = triangle.corners.iter().zip(parts);
+            let depth = depths.map(|(corner, part)| part * dot(*corner, projection.front));
+            let depth = depth.sum();
+            if closest.is_none_or(|(known, _)| depth > known) {
+                closest = Some((depth, index));
+            }
+        }
+        closest.map(|(_, index)| index)
+    }
+
+    pub fn draw(&self) -> Image {
+        let [width, height] = self.size.map(|size| size as f64 / self.scale);
+        let values = self.triangles.iter().flat_map(|t| t.values);
+        let range = limits(values);
+        let scale = match self.range {
+            Some([low, high]) => Scale {
+                low,
+                high,
+                is_signed: low == -high,
+            },
+            None => Scale::covering(range[0], range[1]),
+        };
+        let mut palette: Vec<Color> = if self.parts.is_empty() {
+            let step = (scale.high - scale.low) / (PALETTE - 1) as f64;
+            let entries = 0..PALETTE;
+            entries
+                .map(|i| scale.color(scale.low + i as f64 * step))
+                .collect()
+        } else {
+            (0..=PARTS.len()).map(part_color).collect()
+        };
+        let marked = palette.len();
+        palette.push(MARK);
+        let mut canvas = Canvas::new(self.size, self.scale, self.sampling, palette);
+        let projection = self.projection();
+        let Projection {
+            right,
+            up,
+            front,
+            factor,
+            axes: [horizontal, vertical],
+            ..
+        } = projection;
+        let is_plane = self.view == View::Plane;
+        let [frame_low, frame_high] = self.frame();
+        let project = |p: [f64; 3]| projection.pixel(p);
 
         let corner = |triangle: &Triangle, i: usize| Corner {
             position: project(triangle.corners[i]),
             depth: factor * dot(triangle.corners[i], front),
             value: if self.parts.is_empty() {
                 let position = (triangle.values[i] - scale.low) / (scale.high - scale.low);
-                position * (PALETTE - 1) as f64
+                position.clamp(0.0, 1.0) * (PALETTE - 1) as f64
             } else {
-                triangle.values[i]
+                triangle.values[i].min(PARTS.len() as f64)
             },
         };
         for triangle in &self.triangles {
@@ -226,7 +362,10 @@ impl Scene {
             } else {
                 self.brightness(triangle, front)
             };
-            let corners = [0, 1, 2].map(|i| corner(triangle, i));
+            let mut corners = [0, 1, 2].map(|i| corner(triangle, i));
+            if self.marked.contains(&triangle.tag) {
+                corners.iter_mut().for_each(|c| c.value = marked as f64);
+            }
             canvas.triangle(corners, shade);
         }
         let styles = [
@@ -246,10 +385,33 @@ impl Scene {
                 }
             }
         }
+        for line in &self.lines {
+            canvas.line(line.map(project), 3.5, MARK);
+        }
         self.draw_arrows(&mut canvas, right, up, factor * self.arrow_length, project);
+        if self.placement != Placement::Fitting {
+            // The drawing may be larger than its frame, but not cover the rest.
+            if self.parts.len() != 1 {
+                canvas.rectangle([frame_high[0], 0.0], [width, height], SURFACE);
+            }
+            if is_plane {
+                canvas.rectangle([0.0, 0.0], [frame_low[0], height], SURFACE);
+                canvas.rectangle([0.0, 0.0], [width, frame_low[1]], SURFACE);
+                canvas.rectangle([0.0, frame_high[1]], [width, height], SURFACE);
+            }
+        }
         if is_plane {
-            let [low, high] = [[left, bottom], [end, top]];
-            draw_axes(&mut canvas, [horizontal, vertical], low, high, &self.axes);
+            // Only what is visible, if the drawing is larger than its frame.
+            let limits = [0, 1].map(|i| {
+                let axis = [horizontal, vertical][i];
+                let [start, end] = [frame_low[i], frame_high[i]].map(|x| axis.value(x));
+                let [low, high] = projection.limits[i];
+                [low.max(start.min(end)), high.min(start.max(end))]
+            });
+            let [low, high] = [0, 1].map(|i| limits.map(|limits| limits[i]));
+            if low[0] < high[0] && low[1] < high[1] {
+                draw_axes(&mut canvas, [horizontal, vertical], low, high, &self.axes);
+            }
         } else {
             self.draw_directions(
                 &mut canvas,
@@ -270,7 +432,9 @@ impl Scene {
                 depth: factor * dot(*position, front),
                 value: 0.0,
             };
-            canvas.label(text, at, 9.0, 4.0);
+            if (0..2).all(|i| (frame_low[i]..frame_high[i]).contains(&at.position[i])) {
+                canvas.label(text, at, 9.0, 4.0);
+            }
         }
         let title = [MARGIN, MARGIN + TITLE / 2.0];
         canvas.text(&self.title, title, TITLE, Align::Left, INK);
@@ -496,6 +660,8 @@ pub struct Curves {
     /// Whether equal distances stand for equal ratios of the values.
     pub is_logarithmic: bool,
     pub size: [usize; 2],
+    /// Pixels per unit of the sizes of text and margins, for screens with small pixels.
+    pub scale: f64,
 }
 
 impl Curves {
@@ -505,8 +671,8 @@ impl Curves {
     pub fn draw(&self) -> Image {
         /// More names at the ends of curves would be in each other's way.
         const LARGEST_NAMED: usize = 4;
-        let [width, height] = self.size.map(|size| size as f64);
-        let mut canvas = Canvas::new(self.size, SAMPLING, vec![SURFACE]);
+        let [width, height] = self.size.map(|size| size as f64 / self.scale);
+        let mut canvas = Canvas::new(self.size, self.scale, SAMPLING, vec![SURFACE]);
         // Values are logarithms from here on if the axis is logarithmic.
         let map = |value: f64| match self.is_logarithmic {
             true if value > 0.0 => value.log10(),
@@ -687,6 +853,7 @@ mod tests {
                 corners,
                 values: [value; 3],
                 sides: [Side::Hidden; 3],
+                tag: 0,
             })
         };
         let mut scene = Scene {
@@ -698,9 +865,12 @@ mod tests {
             view: View::Plane,
             placement: Placement::Fitting,
             parts: Vec::new(),
+            marked: Vec::new(),
+            lines: Vec::new(),
             labels: Vec::new(),
             range: None,
             size: [400, 300],
+            scale: 1.0,
             sampling: SAMPLING,
         };
         let scale = Scale::covering(0.0, 1.0);

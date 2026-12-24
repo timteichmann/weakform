@@ -270,7 +270,10 @@ impl Simulation {
                 }
                 repetitions = 0;
                 steps_on_mesh += 1;
-                progress(Progress::Time(state.time));
+                progress(Progress::Time {
+                    time: state.time,
+                    state: None,
+                });
                 recorder.record(self, state)?;
                 let is_time = steps_on_mesh == FIRST_STEPS_TO_COARSER
                     || steps_on_mesh % STEPS_TO_COARSER == 0;

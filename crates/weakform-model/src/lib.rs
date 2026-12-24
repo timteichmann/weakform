@@ -36,6 +36,7 @@ mod waves;
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use weakform_fem::{
     EigenOptions, Element, Error, Field, LinearSolver, Oscillation, Output, Problem, Region,
@@ -51,13 +52,14 @@ pub use materials::MATERIAL_LIBRARY;
 use materials::complete_materials;
 pub use optimization::{BestParameters, Optimization, read_optimization};
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
-pub use plot::draw_mesh;
-use plot::{Plot, read_plots};
+pub use plot::{NO_BOUNDARY, boundary_lines, draw_mesh, mesh_scene};
+use plot::{Plot, Quantities, read_plots};
 use refinement::{Refinement, read_refinement};
 pub use results::OscillatingResult;
 use results::{Quantity, read_results};
 use setup::{Check, Setup, check_name};
 use weakform_mesh::Mesh;
+use weakform_render::{Curves, Picture};
 
 /// A model that is ready to be solved.
 pub struct Simulation {
@@ -74,7 +76,10 @@ pub struct Simulation {
     outputs: Vec<Output>,
     results: Vec<Quantity>,
     plots: Vec<Plot>,
+    quantities: Quantities,
     graphs: Vec<Graph>,
+    /// Whether plots and graphs become files.
+    writes_images: bool,
     output_file: Option<String>,
     output_interval: Option<f64>,
     table_file: Option<String>,
@@ -88,13 +93,19 @@ struct Source {
     text: String,
     directory: PathBuf,
     overrides: Vec<(String, f64)>,
+    /// Tells the solver to stop.
+    signal: Option<&'static AtomicBool>,
 }
 
 /// What a simulation reports while it runs.
-#[derive(Clone, Copy, Debug)]
-pub enum Progress {
-    /// A time step ended at this time.
-    Time(f64),
+#[derive(Clone, Copy)]
+pub enum Progress<'a> {
+    /// A time step ended.
+    Time {
+        time: f64,
+        /// The state at that time, unless the mesh changes.
+        state: Option<&'a State>,
+    },
     /// The model was solved on a mesh that may become finer now.
     Refinement {
         cells: usize,
@@ -171,6 +182,7 @@ impl Simulation {
             text: text.to_owned(),
             directory: directory.to_owned(),
             overrides: overrides.to_owned(),
+            signal: None,
         };
         Simulation::create(source, None)
     }
@@ -244,7 +256,9 @@ impl Simulation {
             can_approach: setup.can_approach,
             results,
             plots,
+            quantities: Quantities::new(&setup),
             graphs,
+            writes_images: true,
             output_file: None,
             output_interval: None,
             table_file: None,
@@ -253,6 +267,9 @@ impl Simulation {
             refinement,
             source,
         };
+        if let Some(signal) = simulation.source.signal {
+            simulation.stop_with(signal);
+        }
         if let Some(section) = document.section("output") {
             simulation.read_output(section, &setup.given, is_swept)?;
         }
@@ -343,8 +360,7 @@ impl Simulation {
         self.output_file = None;
         self.output_interval = None;
         self.table_file = None;
-        self.plots.clear();
-        self.graphs.clear();
+        self.writes_images = false;
     }
 
     /// Adds a text to the names of all files that are written, before the ending.
@@ -380,7 +396,12 @@ impl Simulation {
             if let Some(refinement) = self.refinement.clone() {
                 return self.run_with_changing_mesh(&refinement, &options, &mut progress);
             }
-            return self.run_transient(&options, |time| progress(Progress::Time(time)));
+            return self.run_transient(&options, |state| {
+                progress(Progress::Time {
+                    time: state.time,
+                    state: Some(state),
+                });
+            });
         }
         let mut start = start.cloned();
         let mut steps = 0;
@@ -428,6 +449,7 @@ impl Simulation {
 
     /// Writes the same files as another simulation of the same model.
     fn take_file_names(&mut self, other: &Simulation) {
+        self.writes_images = other.writes_images;
         self.output_file.clone_from(&other.output_file);
         self.output_interval = other.output_interval;
         self.table_file.clone_from(&other.table_file);
@@ -456,8 +478,9 @@ impl Simulation {
             let table = history.table(axis);
             write_file(path, |writer| writer.write_all(table.as_bytes()))?;
         }
-        for graph in &self.graphs {
-            if let Some(image) = graph.draw_history(history, axis) {
+        for graph in self.graphs.iter().filter(|_| self.writes_images) {
+            if let Some(curves) = graph.history(history, axis) {
+                let image = curves.draw();
                 write_file(&graph.file, |writer| {
                     weakform_render::write_png(writer, &image)
                 })?;
@@ -564,7 +587,7 @@ impl Simulation {
     fn run_transient(
         &self,
         options: &TransientOptions,
-        mut progress: impl FnMut(f64),
+        mut progress: impl FnMut(&State),
     ) -> Result<(Vec<Solution>, Report), ModelError> {
         let mut state = self.initial_state()?;
         let mut recorder = Recorder::new(self);
@@ -573,7 +596,7 @@ impl Simulation {
         let report = self
             .problem
             .solve_transient(&mut state, options, |state| {
-                progress(state.time);
+                progress(state);
                 if problem_with_files.is_none() {
                     problem_with_files = recorder.record(self, state).err();
                 }
@@ -626,8 +649,67 @@ impl Simulation {
             .collect()
     }
 
+    /// Plots and graphs along lines that the model asks for.
+    pub fn pictures(&self, state: &State) -> Result<Vec<Picture>, ModelError> {
+        let plots = self.plots.iter().map(|plot| {
+            let picture = plot.picture(&self.problem, state);
+            picture.map_err(|error| ModelError::general(format!("{}: {error}", plot.file)))
+        });
+        let lines = self.graphs.iter().filter_map(|graph| {
+            let curves = graph.line(&self.problem, state).map_err(failed);
+            curves.map(|curves| curves.map(Picture::Curves)).transpose()
+        });
+        plots.chain(lines).collect()
+    }
+
+    /// Graphs of results over time or over a parameter that the model asks for.
+    pub fn history_pictures(&self, history: &History, axis: &str) -> Vec<Curves> {
+        let graphs = self.graphs.iter();
+        graphs
+            .filter_map(|graph| graph.history(history, axis))
+            .collect()
+    }
+
+    /// Names of quantities that [`Simulation::picture_of`] can show, the most important
+    /// one first.
+    pub fn quantities(&self) -> Vec<String> {
+        self.quantities.names()
+    }
+
+    /// Whether solids move, which pictures can exaggerate.
+    pub fn can_deform(&self) -> bool {
+        self.quantities.can_deform(&self.problem)
+    }
+
+    /// Shows a quantity where it exists, on the deformed shape if requested.
+    pub fn picture_of(
+        &self,
+        name: &str,
+        is_deformed: bool,
+        state: &State,
+    ) -> Result<Picture, ModelError> {
+        let plot = self
+            .quantities
+            .plot(name, is_deformed, &self.problem, state)
+            .map_err(failed)?
+            .ok_or_else(|| ModelError::general(format!("there is no quantity \"{name}\"")))?;
+        plot.picture(&self.problem, state).map_err(failed)
+    }
+
+    /// Lets another thread end the solution early, which then fails.
+    pub fn stop_with(&mut self, signal: &'static AtomicBool) {
+        self.source.signal = Some(signal);
+        self.solver.signal = Some(signal);
+        if let Kind::Transient(options) = &mut self.kind {
+            options.nonlinear.signal = Some(signal);
+        }
+    }
+
     /// Draws all plots. `suffix` becomes part of the names of the files.
     fn write_plots(&self, suffix: &str, state: &State) -> Result<(), ModelError> {
+        if !self.writes_images {
+            return Ok(());
+        }
         for plot in &self.plots {
             let picture = plot.picture(&self.problem, state);
             let image = picture
@@ -644,8 +726,9 @@ impl Simulation {
     /// Draws the graphs along lines.
     fn write_lines(&self, suffix: &str, state: &State) -> Result<(), ModelError> {
         for graph in &self.graphs {
-            let image = graph.draw_line(&self.problem, state).map_err(failed)?;
-            if let Some(image) = image {
+            let curves = graph.line(&self.problem, state).map_err(failed)?;
+            if let Some(curves) = curves {
+                let image = curves.draw();
                 let stem = graph.file.strip_suffix(".png").unwrap_or(&graph.file);
                 write_file(&format!("{stem}{suffix}.png"), |writer| {
                     weakform_render::write_png(writer, &image)
@@ -690,7 +773,8 @@ impl Recorder {
         Recorder {
             files: Vec::new(),
             history: History::default(),
-            has_history: simulation.table_file.is_some() || graphs.any(Graph::is_history),
+            has_history: simulation.table_file.is_some()
+                || simulation.writes_images && graphs.any(Graph::is_history),
         }
     }
 

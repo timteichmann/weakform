@@ -70,6 +70,8 @@ pub struct Canvas {
     height: usize,
     /// Samples per pixel in each direction.
     sampling: usize,
+    /// Samples per unit of the positions of shapes.
+    factor: f64,
     /// Colors that the values of triangles stand for.
     palette: Vec<Color>,
     /// Shapes that have not been drawn yet.
@@ -209,8 +211,14 @@ impl Band {
 }
 
 impl Canvas {
-    /// A white picture. More `sampling` makes edges smoother.
-    pub fn new([width, height]: [usize; 2], sampling: usize, palette: Vec<Color>) -> Self {
+    /// A white picture with a size in pixels, of which `scale` are as long as one unit of
+    /// the positions of shapes. More `sampling` makes edges smoother.
+    pub fn new(
+        [width, height]: [usize; 2],
+        scale: f64,
+        sampling: usize,
+        palette: Vec<Color>,
+    ) -> Self {
         assert!(!palette.is_empty() && sampling > 0);
         let (columns, all_rows) = (width * sampling, height * sampling);
         // Bands consist of whole pixels.
@@ -229,6 +237,7 @@ impl Canvas {
             width,
             height,
             sampling,
+            factor: scale * sampling as f64,
             palette,
             shapes: Vec::new(),
             rows,
@@ -238,7 +247,7 @@ impl Canvas {
 
     fn scaled(&self, corner: Corner) -> Corner {
         Corner {
-            position: corner.position.map(|x| x * self.sampling as f64),
+            position: corner.position.map(|x| x * self.factor),
             ..corner
         }
     }
@@ -251,7 +260,7 @@ impl Canvas {
 
     fn add_line(&mut self, ends: [Corner; 2], width: f64, color: Color, tolerance: Option<f64>) {
         // Thinner lines would fall between the samples.
-        let radius = (width * self.sampling as f64 / 2.0).max(0.5);
+        let radius = (width * self.factor / 2.0).max(0.5);
         self.shapes.push(Shape::Line {
             ends: ends.map(|end| self.scaled(end)),
             radius,
@@ -278,7 +287,7 @@ impl Canvas {
     }
 
     pub fn rectangle(&mut self, low: [f64; 2], high: [f64; 2], color: Color) {
-        let scale = self.sampling as f64;
+        let scale = self.factor;
         self.shapes.push(Shape::Rectangle {
             low: low.map(|x| x * scale),
             high: high.map(|x| x * scale),
@@ -315,7 +324,7 @@ impl Canvas {
         if is_outside {
             return;
         }
-        let [column, row] = [column, row].map(|x| (x * self.sampling as f64) as usize);
+        let [column, row] = [column, row].map(|x| (x * self.factor) as usize);
         let band = self.bands[row / self.rows].get_mut();
         let band = band.unwrap_or_else(PoisonError::into_inner);
         let depth = band.depths[(row - band.first) * band.width + column];

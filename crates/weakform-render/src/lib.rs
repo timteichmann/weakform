@@ -8,6 +8,7 @@ mod png;
 
 pub use canvas::{Align, Canvas, Corner};
 pub use color::Color;
+pub use font::{STROKE_WIDTH, text_strokes, text_width};
 pub use plot::{Arrow, Curves, Picture, Placement, SAMPLING, Scene, Series, Side, Triangle, View};
 pub use png::write_png;
 

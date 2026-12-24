@@ -576,20 +576,21 @@ currents, use `contact_conductance`. With `large_deformation` or a mesh that mov
 Derived: field `Ex`, ... and its strength `E`; `Jx`, ... and `joule_heating` for
 currents, `Dx`, ... for static fields.
 
-Conditions are `potential` on boundaries, and `current_density` or
-`charge_density`, which are per area on boundaries and per volume in domains.
-`contact_conductance` between two domains with currents lets the potential jump.
-The heat generated there goes to both sides in equal parts.
-
-Electrodes are boundaries with the same potential everywhere, which follows from one
-of these entries:
-
 | Entry | Where | Meaning |
 |---|---|---|
+| `kind = currents` | `[electric]` | What is computed, `currents` or `static` |
+| `potential` | boundary | Prescribed value |
+| `current_density` | anywhere, `currents` | Current that enters per area or volume |
+| `charge_density` | anywhere, `static` | Charge per area or volume |
+| `contact_conductance` | interface, `currents` | Current per area and jump of the potential |
 | `current = 2` | boundary, `currents` | Total current that enters |
 | `charge = 1e-9` | boundary, `static` | Total charge |
 | `circuit = 12, 0.3` | boundary, `currents` | Source with a voltage and a resistance in series |
 | `floating` | boundary | A conductor that is not connected |
+
+The last four describe electrodes: the potential is the same everywhere on the boundary and
+follows from the entry. The heat generated at a `contact_conductance` goes to both sides in
+equal parts.
 
 In planar models, currents and charges are those per depth.
 `average(NAME): V` and `reaction(NAME): V` give the potential and what flows in.
@@ -620,14 +621,19 @@ dimensions: the components are `Ax`, `Ay`, `Az`. One dimension: currents run alo
 and the field is `By`. Derived: flux density `Bx`, ...
 and its strength `B`, field strength `Hx`, ...
 
-Conditions are `insulated` on boundaries that no flux passes, and
-`current_density` in domains or on boundaries, with one or three components.
+| Entry | Where | Meaning |
+|---|---|---|
+| `insulated` | boundary | No flux passes |
+| `current_density` | anywhere | Current per area in a domain or per length on a boundary, with one or three components |
+| `frequency` | `[magnetic]` | The field oscillates, see below |
+| `phase = 90` | with `current_density` | Phase of an oscillating current in degrees |
+
 Changing fields induce currents in materials with an `electrical_conductivity`.
 The heat of these currents, `induction_heating`, acts on `[heat]`.
 
 `frequency` in `[magnetic]` lets the field oscillate while everything else is
-steady or changes slowly, as in induction heating. Currents are then amplitudes,
-with a `phase` in degrees. `A`, `Bx`, `Hx`, ... are the real parts and `A_im`,
+steady or changes slowly, as in induction heating. Currents are then amplitudes.
+`A`, `Bx`, `Hx`, ... are the real parts and `A_im`,
 `Bx_im`, `Hx_im`, ... the imaginary parts, `B` is the amplitude and
 `induction_heating` the mean over time. Materials may depend on `T` and `B`; one
 that depends on `B` is taken to be linear with the permeability for the amplitude.

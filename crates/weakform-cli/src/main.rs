@@ -416,7 +416,7 @@ impl RunCommand {
         let mut last_message = Instant::now();
         let (solutions, report) = simulation
             .run(previous, |progress| match progress {
-                Progress::Time(time) => {
+                Progress::Time { time, .. } => {
                     if last_message.elapsed().as_secs() >= 5 {
                         println!("Time {time:.4e}");
                         last_message = Instant::now();
