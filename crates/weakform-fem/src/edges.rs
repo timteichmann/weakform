@@ -21,9 +21,10 @@ use crate::problem::FieldData;
 
 /// Potentials with up to this number of unknowns are solved for with exact factors.
 const DIRECT_POTENTIALS: usize = 15_000;
-/// The same for all fields that are linear in each cell. Above that, other solvers need even
-/// more memory.
-const DIRECT_VECTORS: usize = 400_000;
+/// The same for fields on edges that are linear in each cell.
+const DIRECT_VECTORS: usize = 15_000;
+/// The same together with other fields. Above that, other solvers need even more memory.
+const LARGEST_VECTORS: usize = 400_000;
 /// How accurately larger ones are solved for.
 const ACCURACY: GmresOptions = GmresOptions {
     tolerance: 1e-2,
@@ -371,7 +372,9 @@ impl Problem {
         // The gauge only takes part in the solution for gradients.
         let is_left_out = |index: usize| Some(index) == field.1 || is_left_out(index);
         let (vectors, _) = self.corner_space(fixed, scale, is_left_out);
-        if vectors.width() > DIRECT_VECTORS {
+        let is_only_edges = vectors.width() == 3 * self.mesh.vertices().len();
+        let uses_grids = is_only_edges && vectors.width() > DIRECT_VECTORS;
+        if vectors.width() > LARGEST_VECTORS && !uses_grids {
             return None;
         }
         let mut numbers = vec![None; matrix.size()];
@@ -423,7 +426,8 @@ impl Problem {
                 let excess = SMALL_EXCESS * matrix.get(row, row).abs();
                 matrix.add(row, row, excess);
             }
-            Box::new(SparseLu::new(&matrix))
+            let grids = uses_grids.then(|| vector_grids(&mut matrix)).flatten();
+            grids.unwrap_or_else(|| Box::new(SparseLu::new(&matrix)))
         });
         Some(Box::new(Nested::with_coarse(
             matrix.clone(),
@@ -432,6 +436,27 @@ impl Problem {
             Box::new(gradients),
         )))
     }
+}
+
+/// A solver for the three components of a vector at each vertex.
+fn vector_grids(matrix: &mut CsrMatrix) -> Option<Box<dyn Preconditioner>> {
+    let mut modes = vec![0.0; 3 * matrix.size()];
+    for row in 0..matrix.size() {
+        if matrix.get(row, row) > 0.0 {
+            modes[3 * row + row % 3] = 1.0;
+        } else {
+            // Where all edges are fixed.
+            matrix.add(row, row, 1.0);
+        }
+    }
+    let nodes = Nodes {
+        size: 3,
+        unknowns: (0..matrix.size() as u32).collect(),
+        mode_count: 3,
+        modes,
+    };
+    let grids = Multigrid::new(matrix, &nodes, &MultigridOptions::default());
+    Some(Box::new(grids.ok()?))
 }
 
 /// The unknowns on a face for a linear vector field, for each corner, axis and unknown.
