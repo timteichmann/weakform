@@ -7577,12 +7577,11 @@ fn three_sheets_make_a_beam() {
         right = 0, {width}/2, 0, {length}, {width}, {width}
         [mesh]
         divisions = 16, 2, 2
-        [material.steel]
+        [shell]
+        thickness = {sheet}
         youngs_modulus = 200e9
         poisson_ratio = 0
         density = 7800
-        [shell]
-        thickness = {sheet}
         [shell.end]
         boundaries = z_min/x_min, z_max/x_min, left/right/x_min
         clamped

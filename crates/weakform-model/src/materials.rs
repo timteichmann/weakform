@@ -30,7 +30,10 @@ fn complete(document: &mut Document, library: &Document, kind: &str) -> Result<(
         for property in &known.entries {
             if section.entries.iter().all(|own| own.key != property.key) {
                 let (key, value) = (property.key.clone(), property.value.clone());
-                section.entries.push(Entry::new(line, key, value));
+                let entry = Entry::new(line, key, value);
+                // Not every model needs all of them.
+                entry.used.set(true);
+                section.entries.push(entry);
             }
         }
     }

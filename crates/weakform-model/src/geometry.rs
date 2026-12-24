@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use weakform_dxf::{Selection, read_dxf};
+use weakform_dxf::{Selection, read_chains, read_dxf};
 use weakform_geometry::Sketch;
 use weakform_mesh::{
     BoundaryId, BoundaryLayers, Layer, Mesh, MeshOptions, box_mesh, extrude, interval_mesh,
@@ -703,6 +703,47 @@ impl Drawing {
         let message = format!("\"{}\": curves do not form a closed loop", names.trim());
         Err(entry.error(message))
     }
+}
+
+/// The content of a drawing file, whether it can be meshed or not.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportedDrawing {
+    /// Chains of points with their layers.
+    pub curves: Vec<(String, Vec<[f64; 2]>)>,
+    /// Named points that select domains and boundaries.
+    pub domains: Vec<(String, [f64; 2])>,
+    pub boundaries: Vec<(String, [f64; 2])>,
+}
+
+/// Reads the drawing file of a model, also if there are mistakes elsewhere.
+pub fn read_drawing(text: &str, directory: &Path) -> Option<ImportedDrawing> {
+    let document = Document::parse(text).ok()?;
+    let geometry = document.section("geometry")?;
+    let data = std::fs::read(directory.join(&geometry.get("dxf")?.value)).ok()?;
+    let names = crate::setup::read_valid_parameters(&document);
+    let unit = geometry.get("unit");
+    let unit = unit.and_then(|unit| unit.positive(&names).ok());
+    // Without a unit, at least the shape is right.
+    let chains = read_chains(&data, unit).or_else(|_| read_chains(&data, Some(1.0)));
+    let points = |kind: &str| {
+        let sections = document.subsections("drawing");
+        let sections = sections.filter(|section| section.path[1] == kind);
+        let entries = sections.flat_map(Section::all);
+        let point = |entry: &Entry| {
+            let position = entry.numbers(&names, 2).ok()?;
+            Some((entry.key.clone(), [position[0], position[1]]))
+        };
+        entries.filter_map(point).collect()
+    };
+    Some(ImportedDrawing {
+        curves: chains
+            .ok()?
+            .into_iter()
+            .map(|chain| (chain.layer, chain.points))
+            .collect(),
+        domains: points("domains"),
+        boundaries: points("boundaries"),
+    })
 }
 
 /// What an entry of a sketch draws.

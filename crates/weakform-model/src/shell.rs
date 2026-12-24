@@ -57,7 +57,7 @@ impl Part {
         own.or_else(|| section.get(key))
     }
 
-    /// A property of the material, which shells on boundaries describe themselves.
+    /// A property of the material, which is that of the shell or else of the domain.
     fn optional_property(
         self,
         setup: &Setup<'_>,
@@ -65,17 +65,15 @@ impl Part {
         names: &Names,
         key: &str,
     ) -> Result<Option<Expr>, ModelError> {
-        if let Part::Domain(domain) = self {
-            return setup.optional_property(domain, key);
-        }
-        let entry = self.find(setup, section, key);
-        entry
-            .map(|entry| {
+        match (self.find(setup, section, key), self) {
+            (Some(entry), _) => {
                 let value = entry.formula(names)?;
                 check_property(entry, &value)?;
-                Ok(value)
-            })
-            .transpose()
+                Ok(Some(value))
+            }
+            (None, Part::Domain(domain)) => setup.optional_property(domain, key),
+            (None, Part::Boundary(_)) => Ok(None),
+        }
     }
 
     fn property(
@@ -85,12 +83,12 @@ impl Part {
         names: &Names,
         key: &str,
     ) -> Result<Expr, ModelError> {
-        if let Part::Domain(domain) = self {
-            return setup.property(domain, key);
-        }
         let value = self.optional_property(setup, section, names, key)?;
         value.ok_or_else(|| {
-            let message = format!("[shell]: \"{key}\" or library material \"like\" missing");
+            if let Part::Domain(domain) = self {
+                return setup.missing_property(domain, key);
+            }
+            let message = format!("[shell]: \"{key}\" or \"like\" missing");
             ModelError::new(section.line, message)
         })
     }

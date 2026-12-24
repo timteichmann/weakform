@@ -45,7 +45,7 @@ pub(crate) struct Entry {
     pub key: String,
     pub value: String,
     /// Whether the entry was looked up, to find misspelled ones.
-    used: Cell<bool>,
+    pub(crate) used: Cell<bool>,
 }
 
 pub(crate) struct Section {
@@ -53,7 +53,7 @@ pub(crate) struct Section {
     /// Name in brackets, such as `heat` or `heat.left`, split at dots.
     pub path: Vec<String>,
     pub entries: Vec<Entry>,
-    used: Cell<bool>,
+    pub(crate) used: Cell<bool>,
 }
 
 impl Entry {

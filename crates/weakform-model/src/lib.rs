@@ -47,7 +47,7 @@ use weakform_fem::{
 pub use document::ModelError;
 use document::{Document, Section};
 use formula::Names;
-pub use geometry::{Outline, read_outlines};
+pub use geometry::{ImportedDrawing, Outline, read_drawing, read_outlines};
 pub use graph::History;
 use graph::{Graph, read_graphs};
 pub use materials::MATERIAL_LIBRARY;

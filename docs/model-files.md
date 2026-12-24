@@ -622,7 +622,8 @@ thickness = 4e-3
 clamped
 ```
 
-- The material belongs to `[shell]`, with the properties of `[material.NAME]` or `like`.
+- The material belongs to `[shell]`, with the properties of `[material.NAME]` or `like`. In a
+  model of `surfaces`, that of the domain counts where `[shell]` has no value.
 - A section below that names faces of the shell applies to these parts. It can contain
   everything in the table for domains and other properties of the material.
 - A section that names any other face applies to the edge where it meets the shell. Supports

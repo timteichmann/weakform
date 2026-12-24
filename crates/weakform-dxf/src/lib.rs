@@ -57,6 +57,31 @@ const SAME_POINT: f64 = 1e-5;
 /// How far a point that selects a curve may be away from it, relative to the size.
 const NEAR_CURVE: f64 = 0.01;
 
+/// A curve of a drawing as a chain of points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chain {
+    pub layer: String,
+    pub points: Vec<[f64; 2]>,
+}
+
+/// Reads all curves of a drawing, whether they enclose regions or not.
+pub fn read_chains(data: &[u8], unit: Option<f64>) -> Result<Vec<Chain>, DxfError> {
+    let text = String::from_utf8_lossy(data);
+    let chain = |piece: Piece| {
+        let count = regions::sample_count(&piece.curve);
+        let point = |i: usize| {
+            let [x, y, _] = piece.curve.point(i as f64 / count as f64);
+            [x, y]
+        };
+        Chain {
+            points: (0..=count).map(point).collect(),
+            layer: piece.layer,
+        }
+    };
+    let pieces = read_curves(&text, unit)?;
+    Ok(pieces.into_iter().map(chain).collect())
+}
+
 /// Reads a drawing.
 pub fn read_dxf(data: &[u8], selection: &Selection) -> Result<Sketch, DxfError> {
     let text = String::from_utf8_lossy(data);
@@ -362,6 +387,13 @@ mod tests {
             panic!("the file is correct");
         };
         assert!(message.contains("0.009"), "{message}");
+        // The curves can still be shown.
+        let chains = read_chains(text.as_bytes(), None).unwrap();
+        assert_eq!(chains.len(), 3);
+        let ends = [[0.01, 0.01], [0.0, 0.009]];
+        for (point, end) in chains[2].points.iter().zip(ends) {
+            assert!((point[0] - end[0]).abs() < 1e-12 && (point[1] - end[1]).abs() < 1e-12);
+        }
         assert!(read_dxf(b"solid cube", &Selection::default()).is_err());
     }
 }
