@@ -7,6 +7,7 @@ use weakform_geometry::vector::{Point, cross, dot, norm, sub};
 use crate::FACE_VERTICES;
 use crate::predicates::{in_sphere, orient3};
 use crate::recover::recover;
+use crate::size::noise;
 
 const NONE: usize = usize::MAX;
 
@@ -65,6 +66,38 @@ impl Cavity {
 pub(crate) fn sorted3(mut face: [usize; 3]) -> [usize; 3] {
     face.sort_unstable();
     face
+}
+
+/// An order of points in which each one changes few cells, whatever shape they describe.
+///
+/// Along a surface, the first points would be connected with long cells that all others
+/// change again. So a few points from everywhere come first and then more and more, each
+/// time along a path through space on which neighbors follow each other.
+fn insertion_order(points: &[Point]) -> Vec<usize> {
+    const MOST_ROUNDS: i32 = 20;
+    let bound = |start: f64, choose: fn(f64, f64) -> f64| -> Point {
+        std::array::from_fn(|i| points.iter().map(|p| p[i]).fold(start, choose))
+    };
+    let low = bound(f64::INFINITY, f64::min);
+    let high = bound(f64::NEG_INFINITY, f64::max);
+    let size = (0..3)
+        .map(|i| high[i] - low[i])
+        .fold(f64::MIN_POSITIVE, f64::max);
+    let key = |index: usize| {
+        // Half of the points come in the last round, a quarter in the one before.
+        let round = -(noise(index) + 0.5).max(1e-9).log2();
+        let round = MOST_ROUNDS - (round as i32).min(MOST_ROUNDS);
+        let steps = [0, 1, 2].map(|i| ((points[index][i] - low[i]) / size * 1023.0) as u32);
+        let place = (0..10).rev().fold(0_u32, |place, bit| {
+            steps
+                .iter()
+                .fold(place, |place, step| place << 1 | step >> bit & 1)
+        });
+        (round, place, index)
+    };
+    let mut order: Vec<_> = (0..points.len()).map(key).collect();
+    order.sort_unstable();
+    order.into_iter().map(|key| key.2).collect()
 }
 
 impl Delaunay3 {
@@ -127,23 +160,28 @@ impl Delaunay3 {
         self.cells[cell].region
     }
 
-    fn locate(&self, point: Point) -> Option<usize> {
-        let mut current = self.recent;
+    /// Finds the cell around a point on a way that begins at the cell `current`.
+    ///
+    /// Returns `None` if the point is outside or behind a wall.
+    fn locate(&self, mut current: usize, point: Point) -> Option<usize> {
         'walk: for step in 0..self.cells.len() + 10 {
             let cell = &self.cells[current];
+            let mut is_blocked = false;
             for turn in 0..4 {
                 // Varying the first face prevents endless cycles.
                 let i = (turn + step) % 4;
-                let [a, b, c] = FACE_VERTICES[i].map(|v| self.points[cell.vertices[v]]);
+                let face = FACE_VERTICES[i].map(|v| cell.vertices[v]);
+                let [a, b, c] = face.map(|v| self.points[v]);
                 if orient3(a, b, c, point) > 0.0 {
-                    current = cell.neighbors[i];
-                    if current == NONE {
-                        return None;
+                    if cell.neighbors[i] == NONE || self.is_wall(face) {
+                        is_blocked = true;
+                        continue;
                     }
+                    current = cell.neighbors[i];
                     continue 'walk;
                 }
             }
-            return Some(current);
+            return (!is_blocked).then_some(current);
         }
         None
     }
@@ -153,7 +191,12 @@ impl Delaunay3 {
     /// Returns `None` if the point exists already, is outside, or cannot be
     /// connected without removing a wall.
     pub fn cavity(&self, point: Point) -> Option<Cavity> {
-        let start = self.locate(point)?;
+        self.cavity_near(self.recent, point)
+    }
+
+    /// Like [`Self::cavity`] for a point that no wall separates from a cell.
+    pub fn cavity_near(&self, cell: usize, point: Point) -> Option<Cavity> {
+        let start = self.locate(cell, point)?;
         let mut members = HashSet::from([start]);
         let mut cells = vec![start];
         let mut faces = Vec::new();
@@ -217,8 +260,26 @@ impl Delaunay3 {
     /// The cavity must have been computed since the last change.
     pub fn fill(&mut self, cavity: Cavity) -> Vec<usize> {
         self.points.push(cavity.point);
-        let vertex = self.points.len() - 1;
         self.changes.push([Change::New; 2]);
+        self.connect(cavity, self.points.len() - 1)
+    }
+
+    /// Adds many points, which get numbers in the given order.
+    ///
+    /// Returns whether this was possible for all.
+    pub fn insert_all(&mut self, points: &[Point]) -> bool {
+        let first = self.points.len();
+        self.points.extend(points);
+        self.changes.extend(points.iter().map(|_| [Change::New; 2]));
+        insertion_order(points).into_iter().all(|index| {
+            let cavity = self.cavity(points[index]);
+            cavity
+                .map(|cavity| self.connect(cavity, first + index))
+                .is_some()
+        })
+    }
+
+    fn connect(&mut self, cavity: Cavity, vertex: usize) -> Vec<usize> {
         for &cell in &cavity.cells {
             for v in self.cells[cell].vertices {
                 for change in &mut self.changes[v] {

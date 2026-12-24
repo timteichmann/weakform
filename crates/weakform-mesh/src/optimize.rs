@@ -23,6 +23,9 @@ pub fn quality(corners: [Point; 4]) -> f64 {
 /// Elements that are better than this are left alone.
 const GOOD: f64 = 0.6;
 const MAX_PASSES: usize = 12;
+/// Cells that are worse than this may get additional vertices.
+const POOR: f64 = 0.15;
+const INSERTION_ROUNDS: usize = 3;
 /// Longest ring of elements around an edge that is reconnected.
 const MAX_RING: usize = 8;
 
@@ -73,6 +76,22 @@ impl Optimizer {
     }
 
     pub fn run(&mut self) {
+        self.improve();
+        for _ in 0..INSERTION_ROUNDS {
+            let mut has_changed = false;
+            for index in 0..self.cells.len() {
+                let is_poor = |cell| self.quality_of(cell) < POOR;
+                has_changed |= self.cells[index].is_some_and(is_poor) && self.divide(index);
+            }
+            if !has_changed {
+                return;
+            }
+            self.improve();
+        }
+    }
+
+    /// Connects vertices differently and moves them as long as that helps.
+    fn improve(&mut self) {
         for _ in 0..MAX_PASSES {
             let mut changes = 0;
             for index in 0..self.cells.len() {
@@ -174,11 +193,7 @@ impl Optimizer {
 
     /// Replaces the cells around an inner edge by cells that do not contain it.
     fn remove_edge(&mut self, a: usize, b: usize) -> bool {
-        let around: Vec<usize> = self.incident[a]
-            .iter()
-            .copied()
-            .filter(|&c| self.cell(c).contains(&b))
-            .collect();
+        let around = self.cells_around([a, b]);
         if around.len() < 3 || around.len() > MAX_RING {
             return false;
         }
@@ -252,6 +267,70 @@ impl Optimizer {
         true
     }
 
+    /// Tries to improve a cell with another vertex on one of its inner edges.
+    ///
+    /// Nothing else helps where all vertices of a flat cell are on the surface.
+    fn divide(&mut self, index: usize) -> bool {
+        let cell = self.cell(index);
+        let mut best: Option<(f64, [usize; 2], Point)> = None;
+        for [a, b] in EDGE_VERTICES.map(|edge| edge.map(|v| cell[v])) {
+            let around = self.cells_around([a, b]);
+            // Every other vertex of these cells belongs to two of them inside of a body.
+            let mut others: Vec<usize> = around.iter().flat_map(|&c| self.cell(c)).collect();
+            others.retain(|&v| v != a && v != b);
+            others.sort_unstable();
+            let is_closed = others
+                .chunks(2)
+                .all(|pair| pair.len() == 2 && pair[0] == pair[1]);
+            others.dedup();
+            let is_inside = is_closed
+                && others.len() == around.len()
+                && !others
+                    .iter()
+                    .any(|&v| self.surface.contains(&sorted3([a, b, v])));
+            if !is_inside {
+                continue;
+            }
+            let current = self.worst(around.iter().map(|&c| self.cell(c)));
+            let vertex = self.points.len();
+            let middle = scale(add(self.points[a], self.points[b]), 0.5);
+            self.points.push(middle);
+            let new = self.divided(&around, [a, b], vertex);
+            self.settle(vertex, &new);
+            let quality = self.worst(new);
+            let point = self.points.pop().expect("one was added");
+            if quality > best.map_or(1.5 * current.max(0.0) + 1e-3, |(quality, ..)| quality) {
+                best = Some((quality, [a, b], point));
+            }
+        }
+        let Some((_, edge, point)) = best else {
+            return false;
+        };
+        let vertex = self.points.len();
+        self.points.push(point);
+        self.incident.push(Vec::new());
+        self.changed.push(self.clock);
+        self.moved.push(0);
+        let around = self.cells_around(edge);
+        let new = self.divided(&around, edge, vertex);
+        self.replace(&around, &new);
+        true
+    }
+
+    fn cells_around(&self, [a, b]: [usize; 2]) -> Vec<usize> {
+        let around = self.incident[a].iter().copied();
+        around.filter(|&c| self.cell(c).contains(&b)).collect()
+    }
+
+    /// Both halves of cells with a vertex on a common edge.
+    fn divided(&self, cells: &[usize], edge: [usize; 2], vertex: usize) -> Vec<[usize; 4]> {
+        let halves = cells.iter().flat_map(|&c| {
+            let cell = self.cell(c);
+            edge.map(|end| cell.map(|v| if v == end { vertex } else { v }))
+        });
+        halves.collect()
+    }
+
     /// Replaces two cells with a common face by three around a new edge.
     ///
     /// The face must be ordered counterclockwise when seen from outside the cell.
@@ -294,6 +373,17 @@ impl Optimizer {
         if cells.is_empty() {
             return false;
         }
+        let improved = self.settle(vertex, &cells);
+        if improved {
+            for v in cells.into_iter().flatten() {
+                self.changed[v] = self.clock;
+            }
+        }
+        improved
+    }
+
+    /// Moves a vertex to improve the worst one of all cells around it.
+    fn settle(&mut self, vertex: usize, cells: &[[usize; 4]]) -> bool {
         let mut current = self.worst(cells.iter().copied());
         if current >= GOOD {
             return false;
@@ -303,7 +393,7 @@ impl Optimizer {
             let position = self.points[vertex];
             let mut center = [0.0; 3];
             let mut worst: Option<([usize; 4], f64)> = None;
-            for &cell in &cells {
+            for &cell in cells {
                 for v in cell {
                     center = add(center, self.points[v]);
                 }
@@ -339,11 +429,6 @@ impl Optimizer {
                 break;
             }
             improved = true;
-        }
-        if improved {
-            for v in cells.into_iter().flatten() {
-                self.changed[v] = self.clock;
-            }
         }
         improved
     }

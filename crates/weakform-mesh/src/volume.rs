@@ -253,9 +253,8 @@ fn embed(surface: &mut SurfaceMesh, body_of: &[usize]) -> Result<Delaunay3, Mesh
     let mut fewest = (usize::MAX, 0);
     loop {
         let present = volume.points().len() - ENCLOSING;
-        for &point in &surface.points[present..] {
-            let cavity = volume.cavity(point).ok_or(MeshError::NoTermination)?;
-            volume.fill(cavity);
+        if !volume.insert_all(&surface.points[present..]) {
+            return Err(MeshError::NoTermination);
         }
         if surface.points.len() > limit {
             return Err(MeshError::NoTermination);
@@ -363,7 +362,7 @@ fn fill(volume: &mut Delaunay3, surface: &SurfaceMesh, wishes: &Wishes) -> Resul
         if radius <= 0.75 * size(middle, cell, volume) && radius <= 2.0 * shortest {
             continue;
         }
-        let Some(cavity) = volume.cavity(center) else {
+        let Some(cavity) = volume.cavity_near(cell, center) else {
             continue;
         };
         // Points close to the surface would create flat elements.
