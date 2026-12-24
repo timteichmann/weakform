@@ -32,6 +32,7 @@ mod results;
 mod setup;
 mod shapes;
 mod shell;
+mod sizing;
 mod species;
 mod waves;
 
@@ -56,7 +57,8 @@ pub use optimization::{BestParameters, Optimization, read_optimization};
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
 pub use plot::{NO_BOUNDARY, boundary_lines, draw_mesh, mesh_scene};
 use plot::{Plot, Quantities, read_plots};
-use refinement::{Refinement, read_refinement};
+pub use refinement::GoalStatus;
+use refinement::{Convergence, Errors, Refinement, read_refinement};
 pub use results::OscillatingResult;
 use results::{Quantity, read_results};
 pub use setup::parameter_values;
@@ -87,6 +89,9 @@ pub struct Simulation {
     output_interval: Option<f64>,
     table_file: Option<String>,
     refinement: Option<Refinement>,
+    mesh_notes: Vec<String>,
+    /// How well the goal of the refinement is known after a solution.
+    goal: Option<GoalReport>,
     source: Source,
 }
 
@@ -113,8 +118,11 @@ pub enum Progress<'a> {
     Refinement {
         cells: usize,
         unknowns: usize,
-        /// The estimated relative error of gradients.
-        error: f64,
+        /// The estimated relative error of the goal, or of gradients without one. It is not
+        /// known for a goal on the first meshes.
+        error: Option<f64>,
+        /// The value of the goal.
+        goal: Option<f64>,
     },
 }
 
@@ -170,6 +178,16 @@ pub struct Report {
     pub newton_iterations: usize,
     /// How many meshes a study in time used, or 0 if the mesh does not change.
     pub meshes: usize,
+    /// How well the goal of a refinement is known.
+    pub goal: Option<GoalReport>,
+}
+
+/// The accuracy of a result for which the mesh was refined.
+#[derive(Clone, Copy, Debug)]
+pub struct GoalReport {
+    pub status: GoalStatus,
+    /// The estimated relative error, if there were enough meshes.
+    pub error: Option<f64>,
 }
 
 impl Simulation {
@@ -245,7 +263,16 @@ impl Simulation {
                     let message = "[refinement] not supported for 3D magnetic fields in time-dependent studies";
                     return Err(ModelError::new(section.line, message));
                 }
-                Some(read_refinement(&mut setup, section, is_transient)?)
+                let refinement = read_refinement(&mut setup, section, is_transient)?;
+                if let Some((goal, _)) = &refinement.goal {
+                    let is_mode = matches!(kind, Kind::Modes(_)) && goal.starts_with("frequency_");
+                    if !is_mode && !names.contains(&goal.as_str()) {
+                        let known: Vec<String> = names.iter().map(|&name| name.into()).collect();
+                        let entry = section.require("goal")?;
+                        return Err(entry.error(setup::unknown("result", goal, &known)));
+                    }
+                }
+                Some(refinement)
             }
         };
         let mut simulation = Simulation {
@@ -267,6 +294,8 @@ impl Simulation {
             outputs: std::mem::take(&mut setup.outputs),
             problem: setup.problem,
             refinement,
+            mesh_notes: setup.mesh_notes,
+            goal: None,
             source,
         };
         if let Some(signal) = simulation.source.signal {
@@ -344,6 +373,11 @@ impl Simulation {
         &self.problem
     }
 
+    /// Reasons for the sizes of cells that were chosen automatically.
+    pub fn mesh_notes(&self) -> &[String] {
+        &self.mesh_notes
+    }
+
     /// Evaluates the results of an oscillating solution.
     pub fn oscillating_results(
         &self,
@@ -361,6 +395,17 @@ impl Simulation {
     /// Reasons why a solution may be inaccurate.
     pub fn warnings(&self, state: &State) -> Result<Vec<String>, ModelError> {
         let mut warnings = Vec::new();
+        match self.goal.map(|goal| goal.status) {
+            Some(GoalStatus::Singular) => warnings.push(
+                "Goal without limit for finer meshes; singular value, e.g. stress at a sharp corner"
+                    .to_owned(),
+            ),
+            Some(GoalStatus::Limited) => warnings.push(
+                "Accuracy of goal not reached; larger \"cells\" or \"steps\" in [refinement] required"
+                    .to_owned(),
+            ),
+            Some(GoalStatus::Reached) | None => {}
+        }
         for check in &self.checks {
             let region = Region::Domain(check.domain);
             let values = self
@@ -429,6 +474,8 @@ impl Simulation {
         let mut start = start.cloned();
         let mut steps = 0;
         let mut newton_iterations = 0;
+        let mut convergence = Convergence::default();
+        let mut goal_report = None;
         let solutions = loop {
             let (solutions, report) = self.solve(start.as_ref())?;
             newton_iterations += report.newton_iterations;
@@ -436,17 +483,46 @@ impl Simulation {
                 break solutions;
             };
             let states: Vec<Vec<State>> = solutions.iter().map(Solution::states).collect();
-            let errors = refinement
+            let mut errors = refinement
                 .estimate(&self.problem, &states)
                 .map_err(failed)?;
+            let mut error = Some(errors.total());
+            let mut goal = None;
+            let mut is_done = false;
+            if let Some((name, accuracy)) = &refinement.goal {
+                if let Some(weighted) = self.weigh_errors(refinement, name, &solutions)? {
+                    errors = weighted;
+                }
+                let results = plain_results(self, &solutions)?;
+                let value = results.into_iter().find(|(other, _)| other == name);
+                let Some((_, value)) = value else {
+                    return Err(ModelError::general(format!(
+                        "Result \"{name}\" not available"
+                    )));
+                };
+                goal = Some(value);
+                convergence.add(value, errors.squares.iter().sum());
+                error = convergence.error();
+                let status = if error.is_some_and(|error| error <= *accuracy) {
+                    GoalStatus::Reached
+                } else if convergence.is_singular() {
+                    GoalStatus::Singular
+                } else {
+                    GoalStatus::Limited
+                };
+                is_done = status != GoalStatus::Limited;
+                goal_report = Some(GoalReport { status, error });
+            }
             progress(Progress::Refinement {
                 cells: self.problem.mesh().cell_count(),
                 unknowns: self.problem.dof_count(),
-                error: errors.total(),
+                error,
+                goal,
             });
             steps += 1;
             let cells = refinement.cells(&errors);
-            let Some(cells) = cells.filter(|_| steps <= refinement.steps) else {
+            let may_refine = !is_done && steps <= refinement.steps;
+            let Some(cells) = cells.filter(|_| may_refine) else {
                 break solutions;
             };
             let parts = self.problem.mesh().refined(&cells);
@@ -459,15 +535,37 @@ impl Simulation {
                 }
                 _ => None,
             };
+            next.mesh_notes = std::mem::take(&mut self.mesh_notes);
             *self = next;
         };
+        self.goal = goal_report;
         self.write_solutions(&solutions)?;
         let report = Report {
             steps: 0,
             meshes: 0,
             newton_iterations,
+            goal: goal_report,
         };
         Ok((solutions, report))
+    }
+
+    /// Expected contributions of the cells to the error of a result, if they are available.
+    fn weigh_errors(
+        &self,
+        refinement: &Refinement,
+        name: &str,
+        solutions: &[Solution],
+    ) -> Result<Option<Errors>, ModelError> {
+        let (Kind::Stationary, [solution]) = (&self.kind, solutions) else {
+            return Ok(None);
+        };
+        let result = self.results.iter().find(|result| result.name == name);
+        let Some(goal) = result.and_then(Quantity::goal) else {
+            return Ok(None);
+        };
+        refinement
+            .estimate_goal(&self.problem, &solution.state, &goal)
+            .map_err(failed)
     }
 
     /// Writes the same files as another simulation of the same model.
@@ -594,6 +692,7 @@ impl Simulation {
             steps: 0,
             meshes: 0,
             newton_iterations: report.newton_iterations,
+            goal: None,
         };
         let Kind::Modes(options) = &self.kind else {
             return Ok((vec![Solution::new(state)], report));
@@ -634,6 +733,7 @@ impl Simulation {
             steps: report.steps,
             meshes: 0,
             newton_iterations: report.newton_iterations,
+            goal: None,
         };
         Ok((vec![Solution::new(state)], report))
     }
@@ -921,11 +1021,13 @@ fn read_study(
 }
 
 /// The mesh of a model, with the names of its boundaries and domains.
-pub fn read_mesh(text: &str, directory: &Path) -> Result<Mesh, ModelError> {
+///
+/// Notes explain sizes that were chosen automatically.
+pub fn read_mesh(text: &str, directory: &Path) -> Result<(Mesh, Vec<String>), ModelError> {
     let mut document = Document::parse(text)?;
     complete_materials(&mut document)?;
     let setup = Setup::new(&document, &[], directory, None)?;
-    Ok(setup.problem.mesh().clone())
+    Ok((setup.problem.mesh().clone(), setup.mesh_notes))
 }
 
 /// The results as plain numbers, which an optimization needs.

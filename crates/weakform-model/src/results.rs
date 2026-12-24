@@ -2,7 +2,7 @@
 
 use std::f64::consts::TAU;
 
-use weakform_fem::{Coordinates, Field, Oscillation, Problem, Region, State};
+use weakform_fem::{Coordinates, Field, Goal, Oscillation, Problem, Region, State};
 use weakform_mesh::{BoundaryId, DomainId, Point};
 use weakform_symbolic::{Expr, Symbol};
 
@@ -339,6 +339,29 @@ impl Quantity {
         };
         let values = values(36)?.into_iter().map(|(_, value)| value);
         Ok(OscillatingResult::Extreme(values.fold(f64::NAN, pick)))
+    }
+
+    /// What the result depends on, if errors can be weighted for it.
+    pub fn goal(&self) -> Option<Goal> {
+        let with = |regions: &[Region], expr: &Expr| {
+            let parts = regions.iter().map(|&region| (region, expr.clone()));
+            parts.collect()
+        };
+        match &self.operation {
+            Operation::Largest(regions, expr) => Some(Goal::Extreme(with(regions, expr), false)),
+            Operation::Smallest(regions, expr) => Some(Goal::Extreme(with(regions, expr), true)),
+            Operation::Integral(parts) | Operation::Average(parts, _) => {
+                Some(Goal::Integrals(parts.clone()))
+            }
+            Operation::At(position, expr) => Some(Goal::At(*position, expr.clone())),
+            Operation::Reaction(boundaries, field, component, supplies) => Some(Goal::Reaction(
+                boundaries.clone(),
+                *field,
+                *component,
+                supplies.clone(),
+            )),
+            Operation::Around(..) => None,
+        }
     }
 
     pub fn evaluate(&self, problem: &Problem, state: &State) -> Result<f64, ModelError> {

@@ -4333,7 +4333,7 @@ fn refinement_resolves_a_sharp_corner() {
     let (solutions, _) = simulation
         .run(None, |progress| {
             if let Progress::Refinement { cells, error, .. } = progress {
-                sizes.push((cells, error));
+                sizes.push((cells, error.unwrap()));
             }
         })
         .unwrap();
@@ -7886,4 +7886,104 @@ fn water_at_rest_carries_its_weight() {
         ));
         check(&results, "pressure", 1000.0 * 9.81 * 2.0, 1e-6);
     }
+}
+
+#[test]
+fn thin_skins_of_conductors_are_resolved_automatically() {
+    // A sheet of current heats a thick plate. The currents in the plate only flow at its
+    // surface, in a layer that is 200 times thinner than the plate.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 0.1, 0.02
+        [domains]
+        plate = 0.05, 0, 0.1, 0.02
+        [material.copper]
+        domains = plate
+        electrical_conductivity = 5.8e7
+        [magnetic]
+        frequency = 1e5
+        [magnetic.x_min]
+        current_density = 1000
+        [magnetic.x_max]
+        insulated
+        [results]
+        heat = integral(plate): induction_heating/0.02
+        ",
+    );
+    let depth = (std::f64::consts::PI * 1e5 * 4e-7 * std::f64::consts::PI * 5.8e7f64)
+        .sqrt()
+        .recip();
+    check(
+        &results,
+        "heat",
+        1000.0f64.powi(2) / (2.0 * 5.8e7 * depth),
+        0.01,
+    );
+}
+
+#[test]
+fn a_goal_is_reached_or_found_to_be_singular() {
+    let run = |text: &str| {
+        let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+        let (solutions, report) = simulation.run(None, |_| {}).unwrap();
+        let results = simulation.results(&solutions[0].state).unwrap();
+        let has_warning = !simulation.warnings(&solutions[0].state).unwrap().is_empty();
+        (results[0].1, report.goal.unwrap(), has_warning)
+    };
+    // Heat between a point-like hole and the surrounding circle.
+    let (heat, goal, _) = run("
+        [geometry]
+        [sketch]
+        inner = circle 0, 0, 0.02
+        outer = circle 0, 0, 1
+        ring = domain outer; inner
+        [mesh]
+        accuracy = coarse
+        [material.solid]
+        conductivity = 1
+        [heat]
+        [heat.inner]
+        temperature = 1
+        [heat.outer]
+        temperature = 0
+        [results]
+        heat = reaction(inner): T
+        [refinement]
+        goal = heat, 0.1 %
+        ");
+    let exact = 2.0 * std::f64::consts::PI / 50.0f64.ln();
+    assert_eq!(goal.status, weakform_model::GoalStatus::Reached);
+    assert!((heat / exact - 1.0).abs() < 1e-3, "{heat} {exact}");
+    // The stress at the inner corner of an angle has no limit.
+    let (_, goal, has_warning) = run("
+        [geometry]
+        [sketch]
+        a = point 0, 0
+        b = point 2, 0
+        c = point 2, 1
+        d = point 1, 1
+        e = point 1, 2
+        f = point 0, 2
+        foot = line a, b
+        side = line b, c, d, e
+        top = line e, f
+        back = line f, a
+        angle = domain foot, side, top, back
+        [mesh]
+        accuracy = coarse
+        [material.steel]
+        like = steel
+        [solid]
+        [solid.foot]
+        fixed
+        [solid.top]
+        force = 1e6, 0
+        [results]
+        stress = max: von_mises
+        [refinement]
+        goal = stress, 0.5 %
+        ");
+    assert_eq!(goal.status, weakform_model::GoalStatus::Singular);
+    assert!(has_warning);
 }

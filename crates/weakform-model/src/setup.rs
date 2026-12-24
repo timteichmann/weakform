@@ -127,6 +127,8 @@ pub(crate) enum Target {
 pub(crate) struct Setup<'a> {
     pub document: &'a Document,
     pub problem: Problem,
+    /// Reasons for the sizes of the mesh.
+    pub mesh_notes: Vec<String>,
     /// Names that only depend on position and time.
     pub given: Names,
     /// All names that are defined so far, including fields.
@@ -273,9 +275,10 @@ impl<'a> Setup<'a> {
             None => None,
         };
         let mut given = read_parameters(document, overrides, axisymmetric.is_some())?;
+        let mut mesh_notes = Vec::new();
         let mesh = match refined {
             Some(mesh) => mesh,
-            None => build_mesh(document, &given, directory)?,
+            None => build_mesh(document, &given, directory, &mut mesh_notes)?,
         };
         let mut axis = Vec::new();
         if let Some(entry) = axisymmetric {
@@ -313,6 +316,7 @@ impl<'a> Setup<'a> {
         let setup = Setup {
             document,
             problem,
+            mesh_notes,
             names: given.clone(),
             given,
             boundary_names: Names::new(),

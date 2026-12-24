@@ -108,6 +108,33 @@ impl CsrMatrix {
         values[position] += value;
     }
 
+    /// The matrix with rows and columns exchanged.
+    pub fn transposed(&self) -> CsrMatrix {
+        let size = self.size();
+        let mut row_starts = vec![0; size + 1];
+        for &column in &self.columns {
+            row_starts[column as usize + 1] += 1;
+        }
+        for row in 0..size {
+            row_starts[row + 1] += row_starts[row];
+        }
+        let mut next = row_starts.clone();
+        let mut columns = vec![0; self.columns.len()];
+        let mut values = vec![0.0; self.columns.len()];
+        for row in 0..size {
+            let (own, entries) = self.row(row);
+            for (&column, &value) in own.iter().zip(entries) {
+                let place = &mut next[column as usize];
+                columns[*place] = row as u32;
+                values[*place] = value;
+                *place += 1;
+            }
+        }
+        let mut result = CsrMatrix::from_pattern(row_starts, columns);
+        result.values_mut().copy_from_slice(&values);
+        result
+    }
+
     pub fn set_zero(&mut self) {
         self.values.fill(0.0);
     }

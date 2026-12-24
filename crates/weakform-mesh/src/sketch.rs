@@ -6,15 +6,27 @@ use weakform_geometry::vector::{add, scale};
 use crate::delaunay2::sorted2;
 use crate::predicates::orient2;
 use crate::surface::SurfaceMesh;
-use crate::{Mesh, MeshError, MeshOptions, Point};
+use crate::{Mesh, MeshError, MeshOptions, Point, Wishes};
 
 /// Meshes a sketch with triangles.
 ///
 /// Domains of the mesh are the domains of the sketch, and boundaries are its edges.
 pub fn mesh_sketch(sketch: &Sketch, options: &MeshOptions) -> Result<Mesh, MeshError> {
+    mesh_sketch_with(sketch, options, &Wishes::default())
+}
+
+/// Like [`mesh_sketch`] with further sizes.
+pub fn mesh_sketch_with(
+    sketch: &Sketch,
+    options: &MeshOptions,
+    wishes: &Wishes,
+) -> Result<Mesh, MeshError> {
     options.validate()?;
     // Curves that cross are the most likely reason of any failure.
-    try_mesh_sketch(sketch, options).map_err(|error| find_crossing(sketch).unwrap_or(error))
+    try_mesh_sketch(sketch, options, wishes).map_err(|error| match error {
+        MeshError::TooLarge => error,
+        _ => find_crossing(sketch).unwrap_or(error),
+    })
 }
 
 /// Finds two curves that cross away from their ends.
@@ -51,9 +63,13 @@ fn find_crossing(sketch: &Sketch) -> Option<MeshError> {
     None
 }
 
-fn try_mesh_sketch(sketch: &Sketch, options: &MeshOptions) -> Result<Mesh, MeshError> {
+fn try_mesh_sketch(
+    sketch: &Sketch,
+    options: &MeshOptions,
+    wishes: &Wishes,
+) -> Result<Mesh, MeshError> {
     let geometry = sketch.geometry();
-    let mut surface = SurfaceMesh::new(geometry, sketch.repeated(), &[], options)?;
+    let mut surface = SurfaceMesh::new(geometry, sketch.repeated(), &[], options, wishes)?;
     surface.improve_boundary_triangles()?;
 
     let mut boundary_names: Vec<String> = Vec::new();

@@ -10,8 +10,8 @@ use weakform_solids::{Part, PartCopy, find_copies, prepare};
 use crate::delaunay2::{Delaunay2, Metric, Point2, sorted2};
 use crate::delaunay3::sorted3;
 
-use crate::size::{SizeField, noise};
-use crate::volume::{MeshError, MeshOptions};
+use crate::size::{SizeField, SizeSource, noise};
+use crate::volume::{MeshError, MeshOptions, Wishes};
 
 /// Smallest elements due to the curvature of splines, relative to the largest ones.
 const SMALLEST: f64 = 0.02;
@@ -125,6 +125,8 @@ pub(crate) struct SurfaceMesh {
     faces: Vec<FaceMesh>,
     /// Segments shorter than this indicate that refinement does not terminate.
     minimum_length: f64,
+    /// Sizes that do not follow from the edges.
+    wishes: Wishes,
 }
 
 /// Chart coordinates of the boundary of a face, before triangulation.
@@ -246,6 +248,7 @@ impl SurfaceMesh {
         repeated: &[([usize; 2], bool)],
         copied: &[[String; 2]],
         options: &MeshOptions,
+        wishes: &Wishes,
     ) -> Result<Self, MeshError> {
         let solid_faces = &solid.faces;
         let prepared = prepare(solid).map_err(MeshError::InvalidSolid)?;
@@ -257,6 +260,7 @@ impl SurfaceMesh {
             edges: Vec::new(),
             faces: Vec::new(),
             minimum_length: 0.0,
+            wishes: wishes.clone(),
         };
         let limits: Vec<CurvatureLimit> = solid
             .parts
@@ -267,7 +271,10 @@ impl SurfaceMesh {
                     (0..=4).map(|i| curve.point(f64::from(i) / 4.0))
                 });
                 let sizes = part.faces.iter();
-                let sizes = sizes.filter_map(|&face| solid_faces[face].mesh_size);
+                let sizes = sizes.flat_map(|&face| {
+                    let ceiling = wishes.faces.get(face).copied();
+                    solid_faces[face].mesh_size.into_iter().chain(ceiling)
+                });
                 let limit = CurvatureLimit {
                     surface: part.surface.clone(),
                     max_angle: options.max_angle,
@@ -280,6 +287,7 @@ impl SurfaceMesh {
                     Surface::Cone(_) => boundary.map(|p| 0.15 * limit.at(p)).fold(0.0, f64::max),
                     _ => 0.0,
                 };
+                let floor = floor.max(wishes.floor);
                 CurvatureLimit { floor, ..limit }
             })
             .collect();
@@ -328,7 +336,7 @@ impl SurfaceMesh {
         }
         mesh.recover_segments()?;
         for face in 0..mesh.faces.len() {
-            mesh.refine_face(face);
+            mesh.refine_face(face)?;
         }
         Ok(mesh)
     }
@@ -377,7 +385,7 @@ impl SurfaceMesh {
             self.split_segments(segments.into_iter().collect())?;
             self.recover_segments()?;
             for face in 0..self.faces.len() {
-                self.refine_face(face);
+                self.refine_face(face)?;
             }
         }
         Ok(())
@@ -395,8 +403,8 @@ impl SurfaceMesh {
             curve: curve.clone(),
             limits,
             floor: match curve {
-                Curve::Spline { .. } => SMALLEST * options.size,
-                _ => 0.0,
+                Curve::Spline { .. } => (SMALLEST * options.size).max(self.wishes.floor),
+                _ => self.wishes.floor,
             },
             parameters: Vec::new(),
             vertices: Vec::new(),
@@ -520,6 +528,22 @@ impl SurfaceMesh {
         }
     }
 
+    /// Lets cells in the volume grow from the size of the triangles, not only of the edges.
+    pub fn grade_from_faces(&mut self) {
+        let triangles = self.triangles().map(|(vertices, _)| {
+            let [a, b, c] = vertices.map(|v| self.points[v]);
+            let sides = [distance(a, b), distance(b, c), distance(c, a)];
+            SizeSource {
+                point: scale(add(add(a, b), c), 1.0 / 3.0),
+                size: sides.iter().sum::<f64>() / 3.0,
+                reach: 0.0,
+            }
+        });
+        let small = triangles.filter(|source| source.size < 0.7 * self.sizes.maximum);
+        let sources = small.chain(self.wishes.sources.iter().copied()).collect();
+        self.sizes.set_sources(sources);
+    }
+
     /// Subdivides edges near places with small elements.
     fn grade_edges(&mut self, max_angle: f64) {
         loop {
@@ -528,9 +552,14 @@ impl SurfaceMesh {
                 .map(|(a, b)| {
                     let [a, b] = [a, b].map(|v| self.points[v]);
                     let middle = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
-                    (middle, distance(a, b))
+                    SizeSource {
+                        point: middle,
+                        size: distance(a, b),
+                        reach: 0.0,
+                    }
                 })
-                .filter(|&(_, size)| size < 0.95 * self.sizes.maximum)
+                .filter(|source| source.size < 0.95 * self.sizes.maximum)
+                .chain(self.wishes.sources.iter().copied())
                 .collect();
             self.sizes.set_sources(sources);
             let mut changed = false;
@@ -1032,7 +1061,7 @@ impl SurfaceMesh {
     }
 
     /// Adds points inside a face until its triangles are small and well shaped.
-    fn refine_face(&mut self, index: usize) {
+    fn refine_face(&mut self, index: usize) -> Result<(), MeshError> {
         let mut queue: Vec<(usize, [usize; 3])> = self.faces[index].inside_triangles().collect();
         while let Some((triangle, vertices)) = queue.pop() {
             let face = &self.faces[index];
@@ -1061,6 +1090,9 @@ impl SurfaceMesh {
             if face.encroached_segment(center).is_some() {
                 continue;
             }
+            if self.points.len() > self.wishes.limit {
+                return Err(MeshError::TooLarge);
+            }
             if let Some(created) = self.insert_in_face(index, center) {
                 let face = &self.faces[index];
                 queue.extend(
@@ -1070,6 +1102,7 @@ impl SurfaceMesh {
                 );
             }
         }
+        Ok(())
     }
 
     /// Adds a point to a face. Returns the new triangles unless it is not inside.

@@ -105,7 +105,7 @@ impl Section {
 }
 
 pub(crate) struct Document {
-    sections: Vec<Section>,
+    pub(crate) sections: Vec<Section>,
 }
 
 impl Document {

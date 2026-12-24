@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use weakform_dxf::{Selection, read_chains, read_dxf};
-use weakform_geometry::Sketch;
+use weakform_geometry::{Sketch, Solid};
 use weakform_mesh::{
-    BoundaryId, BoundaryLayers, Layer, Mesh, MeshOptions, box_mesh, extrude, interval_mesh,
-    mesh_periodic_solid, mesh_sketch, rectangle_mesh, revolve,
+    BoundaryId, BoundaryLayers, Layer, Mesh, MeshError, MeshOptions, Shape, box_mesh, extrude,
+    interval_mesh, mesh_automatically, mesh_periodic_solid, mesh_sketch, rectangle_mesh, revolve,
 };
 use weakform_msh::read_msh;
 
@@ -17,6 +17,7 @@ use crate::formula::Names;
 use crate::periodic::{periodic_curves, periodic_names, periodic_pairs};
 use crate::setup::unknown;
 use crate::shapes::{build_shapes, import};
+use crate::sizing::{Accuracy, Demands, find_layers, read_accuracy};
 
 /// Edges of a sketch that are drawn by one entry, connected in order.
 struct Chain {
@@ -29,8 +30,9 @@ pub(crate) fn build_mesh(
     document: &Document,
     names: &Names,
     directory: &Path,
+    notes: &mut Vec<String>,
 ) -> Result<Mesh, ModelError> {
-    let mut mesh = mesh_geometry(document, names, directory)?;
+    let mut mesh = mesh_geometry(document, names, directory, notes)?;
     if let Some(section) = document.section("boundaries") {
         for entry in section.all() {
             name_part(&mut mesh, entry)?;
@@ -41,6 +43,16 @@ pub(crate) fn build_mesh(
     let mut sections = document.subsections("mesh");
     if let Some(section) = sections.find(|section| section.path[1] == "layers") {
         mesh = add_layers(&mesh, section, names)?;
+    } else if let Some(accuracy) = read_accuracy(document)?
+        && mesh.dimension() > 1
+    {
+        for (layers, reason) in find_layers(document, names, &mesh, accuracy) {
+            // Without enough room, the other cells have to do.
+            if let Ok(new) = mesh.with_layers(&layers) {
+                mesh = new;
+                notes.push(reason);
+            }
+        }
     }
     let geometry = document.section("geometry");
     match geometry.and_then(|geometry| geometry.get("surfaces")) {
@@ -139,7 +151,12 @@ fn name_part(mesh: &mut Mesh, entry: &Entry) -> Result<(), ModelError> {
     }
 }
 
-fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result<Mesh, ModelError> {
+fn mesh_geometry(
+    document: &Document,
+    names: &Names,
+    directory: &Path,
+    notes: &mut Vec<String>,
+) -> Result<Mesh, ModelError> {
     let geometry = document
         .section("geometry")
         .ok_or_else(|| ModelError::general("[geometry] missing"))?;
@@ -160,6 +177,7 @@ fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result
     }
     let sketch = document.section("sketch");
     let options = document.section("mesh");
+    let accuracy = read_accuracy(document)?;
     match (shape, sketch) {
         (None, None) => {
             let message = "[geometry]: \"interval\", \"rectangle\", \"box\", \"step\", \"stl\", \"dxf\", \"msh\", \"shapes\" or [sketch] required";
@@ -171,7 +189,7 @@ fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result
         }
         (None, Some(section)) => {
             let sketch = build_sketch(section, document, names)?;
-            mesh_drawing(&sketch, section.line, geometry, document, names)
+            mesh_drawing(&sketch, section.line, geometry, document, names, notes)
         }
         (Some(entry), None) if entry.key == "msh" => {
             let path = directory.join(&entry.value);
@@ -186,26 +204,22 @@ fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result
             if mesh.dimension() != 2 {
                 return Err(entry.error("Extrusion and revolution require a planar mesh"));
             }
-            let options = mesh_options(options, names, mesh_diagonal(&mesh))?;
-            sweep(mesh, geometry, document, names, &options)
+            let options = mesh_options(options, names, mesh_diagonal(&mesh), 3, accuracy)?;
+            sweep(mesh, geometry, document, names, &options, 1.0)
         }
         (Some(entry), None) if entry.key == "dxf" => {
             let sketch = import_drawing(entry, geometry, document, names, directory)?;
-            mesh_drawing(&sketch, entry.line, geometry, document, names)
+            mesh_drawing(&sketch, entry.line, geometry, document, names, notes)
         }
         (Some(entry), None) if entry.key == "shapes" => {
             let solid = build_shapes(entry, document, names, directory)?;
-            let options = mesh_options(options, names, solid.diagonal())?;
-            mesh_periodic_solid(&solid, &periodic_names(document), &options)
-                .map_err(|error| entry.error(error))
+            mesh_part(&solid, document, names, notes)?.map_err(|error| entry.error(error))
         }
         (Some(entry), None) if ["step", "stl"].contains(&entry.key.as_str()) => {
             let solid = import(entry, geometry, names, directory)?;
-            let options = mesh_options(options, names, solid.diagonal())?;
-            mesh_periodic_solid(&solid, &periodic_names(document), &options)
-                .map_err(|error| entry.error(error))
+            mesh_part(&solid, document, names, notes)?.map_err(|error| entry.error(error))
         }
-        (Some(entry), None) => structured_mesh(entry, options, document, names),
+        (Some(entry), None) => structured_mesh(entry, options, document, names, notes),
     }
 }
 
@@ -224,6 +238,38 @@ fn mesh_diagonal(mesh: &Mesh) -> f64 {
     squares.sum::<f64>().sqrt()
 }
 
+/// Meshes a solid with given sizes or with those that suit it.
+fn mesh_part(
+    solid: &Solid,
+    document: &Document,
+    names: &Names,
+    notes: &mut Vec<String>,
+) -> Result<Result<Mesh, MeshError>, ModelError> {
+    let accuracy = read_accuracy(document)?;
+    let options = mesh_options(
+        document.section("mesh"),
+        names,
+        solid.diagonal(),
+        3,
+        accuracy,
+    )?;
+    let pairs = periodic_names(document);
+    let Some(accuracy) = accuracy else {
+        return Ok(mesh_periodic_solid(solid, &pairs, &options));
+    };
+    let mut domains: Vec<String> = solid.bodies.iter().map(|body| body.name.clone()).collect();
+    if domains.is_empty() {
+        domains.push("domain_1".to_owned());
+    }
+    let demands = Demands::new(document, names, &domains, 3, accuracy);
+    let shape = Shape::Solid(solid, &pairs);
+    let result = mesh_automatically(shape, &demands.sizing(options));
+    Ok(result.map(|(mesh, found)| {
+        notes.extend(found.iter().map(|note| demands.describe(note)));
+        mesh
+    }))
+}
+
 /// Meshes a sketch and extrudes or revolves it if asked for.
 fn mesh_drawing(
     sketch: &Sketch,
@@ -231,17 +277,56 @@ fn mesh_drawing(
     geometry: &Section,
     document: &Document,
     names: &Names,
+    notes: &mut Vec<String>,
 ) -> Result<Mesh, ModelError> {
     let is_swept = is_swept(geometry, document);
+    let dimension = if is_swept { 3 } else { 2 };
     let diagonal = sketch.geometry().diagonal() * if is_swept { 2.0 } else { 1.0 };
-    let options = mesh_options(document.section("mesh"), names, diagonal)?;
-    let mesh =
-        mesh_sketch(sketch, &options).map_err(|error| ModelError::new(line, error.to_string()))?;
+    let accuracy = read_accuracy(document)?;
+    let mut options = mesh_options(
+        document.section("mesh"),
+        names,
+        diagonal,
+        dimension,
+        accuracy,
+    )?;
+    let failed = |error: MeshError| ModelError::new(line, error.to_string());
+    let Some(accuracy) = accuracy else {
+        let mesh = mesh_sketch(sketch, &options).map_err(failed)?;
+        if is_swept {
+            return sweep(mesh, geometry, document, names, &options, 1.0);
+        }
+        return Ok(mesh);
+    };
+    let faces = sketch.geometry().faces.iter();
+    let domains: Vec<String> = faces.map(|face| face.name.clone()).collect();
+    let mut demands = Demands::new(document, names, &domains, dimension, accuracy);
     if is_swept {
-        sweep(mesh, geometry, document, names, &options)
+        // Layers give domains other names, so that all of them have to be resolved.
+        demands.add_all(document, names, &swept_domains(document));
+        options.size = options.size.min(demands.ceiling());
+    }
+    let mut sizing = demands.sizing(options);
+    if is_swept {
+        // Three tetrahedra for each triangle, and at least that many layers of them.
+        sizing.cells /= 3 * demands.across() as usize;
+    }
+    let result = mesh_automatically(Shape::Sketch(sketch), &sizing);
+    let (mesh, found) = result.map_err(failed)?;
+    notes.extend(found.iter().map(|note| demands.describe(note)));
+    if is_swept {
+        sweep(mesh, geometry, document, names, &options, demands.across())
     } else {
         Ok(mesh)
     }
+}
+
+/// The names that layers give to the domains of a sketch.
+fn swept_domains(document: &Document) -> Vec<String> {
+    let layers = document.subsections("layer");
+    let entries = layers.filter_map(|layer| layer.get("names"));
+    let names = entries.flat_map(|entry| crate::formula::split_list(&entry.value));
+    names.map(str::to_owned).collect()
 }
 
 /// Reads a drawing with the names given in `[drawing.domains]` and
@@ -327,8 +412,12 @@ fn mesh_options(
     section: Option<&Section>,
     names: &Names,
     diagonal: f64,
+    dimension: usize,
+    accuracy: Option<Accuracy>,
 ) -> Result<MeshOptions, ModelError> {
-    let mut options = MeshOptions::with_size(diagonal / 30.0);
+    let accuracy = accuracy.unwrap_or(Accuracy::Normal);
+    let mut options = MeshOptions::with_size(accuracy.size(diagonal, dimension));
+    options.max_angle = accuracy.choose([0.6, 0.4, 0.25]);
     let Some(section) = section else {
         return Ok(options);
     };
@@ -351,10 +440,11 @@ fn sweep(
     document: &Document,
     names: &Names,
     options: &MeshOptions,
+    across: f64,
 ) -> Result<Mesh, ModelError> {
     let divisions = |entry: Option<&Entry>, default: f64| match entry {
         Some(entry) => entry.count(names),
-        None => Ok((default - 1e-9).ceil().max(1.0) as usize),
+        None => Ok((default - 1e-9).ceil().max(across) as usize),
     };
     let layers: Vec<&Section> = document.subsections("layer").collect();
     let number = geometry.get("divisions");
@@ -452,6 +542,7 @@ fn structured_mesh(
     options: Option<&Section>,
     document: &Document,
     names: &Names,
+    notes: &mut Vec<String>,
 ) -> Result<Mesh, ModelError> {
     let dimension = match entry.key.as_str() {
         "interval" => 1,
@@ -481,7 +572,7 @@ fn structured_mesh(
                 })
                 .collect()
         }
-        None => fitting_grid(low, high, options, document, names)?,
+        None => fitting_grid(low, high, options, document, names, notes)?,
     };
     let counts: Vec<usize> = grid.iter().map(|positions| positions.len() - 1).collect();
     if counts.iter().map(|&n| n as f64).product::<f64>() > 1e8 {
@@ -510,14 +601,11 @@ fn fitting_grid(
     options: Option<&Section>,
     document: &Document,
     names: &Names,
+    notes: &mut Vec<String>,
 ) -> Result<Vec<Vec<f64>>, ModelError> {
     let dimension = low.len();
     let sizes = low.iter().zip(high).map(|(low, high)| high - low);
     let diagonal = sizes.map(|size| size * size).sum::<f64>().sqrt();
-    let size = match options.and_then(|options| options.get("size")) {
-        Some(entry) => entry.positive(names)?,
-        None => diagonal / 30.0,
-    };
     let mut corners: Vec<Vec<f64>> = (0..dimension).map(|i| vec![low[i], high[i]]).collect();
     if let Some(section) = document.section("domains") {
         for entry in section.all() {
@@ -530,19 +618,55 @@ fn fitting_grid(
             }
         }
     }
-    let grid = corners.into_iter().map(|mut corners| {
+    for corners in &mut corners {
         corners.sort_by(f64::total_cmp);
         corners.dedup_by(|a, b| (*a - *b).abs() < 1e-9 * diagonal);
-        let mut positions = vec![corners[0]];
-        for pair in corners.windows(2) {
-            let length = pair[1] - pair[0];
-            let count = (length / size - 1e-9).ceil().clamp(1.0, 1e8);
-            let position = |i: usize| pair[0] + length * i as f64 / count;
-            positions.extend((1..=count as usize).map(position));
-        }
-        positions
-    });
-    Ok(grid.collect())
+    }
+    let build = |size: f64, across: f64| -> Vec<Vec<f64>> {
+        let grid = corners.iter().map(|corners| {
+            let mut positions = vec![corners[0]];
+            for pair in corners.windows(2) {
+                let length = pair[1] - pair[0];
+                let count = (length / size - 1e-9).ceil().clamp(across, 1e8);
+                let position = |i: usize| pair[0] + length * i as f64 / count;
+                positions.extend((1..=count as usize).map(position));
+            }
+            positions
+        });
+        grid.collect()
+    };
+    if let Some(entry) = options.and_then(|options| options.get("size")) {
+        return Ok(build(entry.positive(names)?, 1.0));
+    }
+    let accuracy = read_accuracy(document)?.unwrap_or(Accuracy::Normal);
+    let mut domains = vec!["rest".to_owned()];
+    if let Some(section) = document.section("domains") {
+        domains.extend(section.all().map(|entry| entry.key.clone()));
+    }
+    let demands = Demands::new(document, names, &domains, dimension, accuracy);
+    let mut size = accuracy.size(diagonal, dimension);
+    if demands.ceiling() < size {
+        size = demands.ceiling();
+        notes.push(format!("All domains: {size:.3e} m, wavelength"));
+    }
+    // Every block of the grid has one, two or six cells.
+    let cells = |grid: &[Vec<f64>]| {
+        let counts = grid.iter().map(|positions| positions.len() - 1);
+        counts.map(|count| count as f64).product::<f64>() * [1.0, 2.0, 6.0][dimension - 1]
+    };
+    let limit = accuracy.cells(dimension) as f64;
+    let mut grid = build(size, demands.across());
+    let smallest = size;
+    while cells(&grid) > limit && size < diagonal {
+        size *= 1.1;
+        grid = build(size, demands.across());
+    }
+    if size > smallest {
+        notes.push(format!(
+            "All domains: {size:.3e} m, limited by number of cells"
+        ));
+    }
+    Ok(grid)
 }
 
 /// Assigns the cells of a structured mesh to the blocks in the section `[domains]`.
@@ -919,7 +1043,7 @@ mod tests {
              [mesh]\nsize = 0.4\n[domains]\nchip = 0, 0, 1, 0.1, h, 1.1";
         let document = Document::parse(text).unwrap();
         let names = crate::setup::read_parameters(&document, &[], false).unwrap();
-        let mesh = build_mesh(&document, &names, Path::new("")).unwrap();
+        let mesh = build_mesh(&document, &names, Path::new(""), &mut Vec::new()).unwrap();
         // 3 + 1 + 3, 1 + 2 and 1 + 3 blocks with 6 cells each
         assert_eq!(mesh.cell_count(), 6 * 7 * 3 * 4);
         assert_eq!(mesh.domain_names(), ["rest", "chip"]);

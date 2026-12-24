@@ -119,6 +119,13 @@ fn mesh_file(
     Ok((solid, mesh))
 }
 
+/// Prints why cells have their sizes.
+fn print_notes(notes: &[String]) {
+    for note in notes {
+        println!("  {note}");
+    }
+}
+
 fn find_boundary(mesh: &Mesh, name: &str) -> Result<BoundaryId, String> {
     mesh.boundary(name)
         .ok_or_else(|| format!("{name}: unknown face; list of faces: weakform mesh"))
@@ -179,18 +186,18 @@ impl MeshCommand {
 
     fn run(&self) -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
-        let (faces, mesh) = if self.file.ends_with(".model") {
+        let (faces, mesh, notes) = if self.file.ends_with(".model") {
             if self.size.is_some() {
                 return Err("--mesh-size: not available for model files".into());
             }
             let in_file = |error: &dyn Error| format!("{}: {error}", self.file);
             let text = std::fs::read_to_string(&self.file).map_err(|e| in_file(&e))?;
             let directory = Path::new(&self.file).parent().unwrap_or(Path::new(""));
-            let mesh = read_mesh(&text, directory).map_err(|e| in_file(&e))?;
-            (Vec::new(), mesh)
+            let (mesh, notes) = read_mesh(&text, directory).map_err(|e| in_file(&e))?;
+            (Vec::new(), mesh, notes)
         } else {
             let (solid, mesh) = mesh_file(&self.file, self.size, self.unit, &self.layers)?;
-            (solid.faces, mesh)
+            (solid.faces, mesh, Vec::new())
         };
         let dimension = mesh.dimension();
         let cells = ["", "segments", "triangles", "tetrahedra"][dimension];
@@ -209,6 +216,7 @@ impl MeshCommand {
                 String::new()
             }
         );
+        print_notes(&notes);
         let domains = mesh.domain_names();
         if domains.len() > 1 {
             let mut volumes = vec![0.0; domains.len()];
@@ -413,6 +421,7 @@ impl RunCommand {
             problem.mesh().cell_count(),
             problem.dof_count()
         );
+        print_notes(simulation.mesh_notes());
         let mut last_message = Instant::now();
         let (solutions, report) = simulation
             .run(previous, |progress| match progress {
@@ -426,10 +435,15 @@ impl RunCommand {
                     cells,
                     unknowns,
                     error,
-                } => println!(
-                    "{cells} cells, {unknowns} unknowns: estimated error {:.2} %",
-                    100.0 * error
-                ),
+                    goal,
+                } => {
+                    let goal = goal.map_or(String::new(), |value| format!(" goal {value:.6e},"));
+                    let error = match error {
+                        Some(error) => format!("{:.2} %", 100.0 * error),
+                        None => "-".to_owned(),
+                    };
+                    println!("{cells} cells, {unknowns} unknowns:{goal} estimated error {error}");
+                }
             })
             .map_err(|e| in_file(&e))?;
         let steps = match report.steps {

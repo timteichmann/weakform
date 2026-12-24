@@ -4,6 +4,7 @@
 //! form. All fields are solved together, with a Jacobian derived automatically
 //! from the terms, so couplings are always treated exactly.
 
+mod adjoint;
 mod assembly;
 mod basis;
 mod batch;
@@ -24,6 +25,7 @@ mod tangential;
 mod transient;
 mod volume;
 
+pub use adjoint::{Goal, Influence};
 pub use basis::Element;
 pub use distant::{DistantSource, Exchange, Movement, Views};
 pub use eigen::{EigenOptions, Mode};

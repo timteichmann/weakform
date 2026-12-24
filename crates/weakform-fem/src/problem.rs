@@ -287,7 +287,7 @@ pub(crate) struct Term {
 }
 
 #[derive(Clone)]
-enum Constraint {
+pub(crate) enum Constraint {
     Component {
         field: Field,
         component: usize,
@@ -1178,12 +1178,17 @@ impl Problem {
             };
             own.id() == field.id()
         });
+        self.with_equations(terms.cloned().collect(), constraints.cloned().collect())
+    }
+
+    /// The same mesh and fields with other equations.
+    pub(crate) fn with_equations(&self, terms: Vec<Term>, constraints: Vec<Constraint>) -> Problem {
         Problem {
             mesh: self.mesh.clone(),
             coordinates: self.coordinates,
             fields: self.fields.clone(),
-            terms: terms.cloned().collect(),
-            constraints: constraints.cloned().collect(),
+            terms,
+            constraints,
             distant: Vec::new(),
             meetings: self.meetings.clone(),
             extra_degree: self.extra_degree,

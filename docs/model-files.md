@@ -165,8 +165,8 @@ boundaries their names; without them they are `domain_1` and `face_1` with the n
 in the file. What belongs to no group is the boundary `outside`. A planar mesh can be
 used with `axisymmetric`, `extrude`, `revolve` and layers.
 
-**Simple shapes** have a regular mesh with the `size` in `[mesh]`, by default 1/30 of the
-diagonal, or with `divisions`, one number per dimension. Their
+**Simple shapes** have a regular mesh with the `size` in `[mesh]`, by default an automatic
+one, or with `divisions`, one number per dimension. Their
 boundaries are `x_min`, `x_max`, `y_min` and so on, also with axial symmetry.
 `[domains]` divides them into blocks, which must line up with `divisions` if they are given:
 
@@ -268,11 +268,21 @@ Domains with the same name become one. The boundaries of a layer have its name i
 front: `pins_rim` for the curve `rim`, `pins_bottom` and `pins_top` where nothing
 follows. `weakform mesh FILE.model` lists all names.
 
-The mesh of sketches, drawings, STEP and STL files is controlled by `[mesh]`:
+**Sizes of cells** follow from the geometry and the physics unless they are given. There are
+enough cells across thin walls and gaps, along small domains, around holes and obstacles, and
+along each wave in studies with a `frequency`. Turbulent flows get thin layers at walls, and
+conductors in oscillating magnetic fields get them where currents only flow close to the
+surface. `weakform run` and `weakform mesh` tell the reasons for the sizes. In `[mesh]`,
+`accuracy` is `coarse`, `normal` (default) or `fine`. The number of cells is limited, to about
+60000 in volumes with `normal`, so details of very thin or intricate parts may remain coarse.
+
+The following entries of `[mesh]` control the mesh of sketches, drawings, STEP and STL files.
+With `size`, no size is chosen automatically:
 
 | Entry | Meaning |
 |---|---|
-| `size` | Length of mesh edges, by default 1/30 of the diagonal |
+| `accuracy` | `coarse`, `normal` or `fine`, for automatic sizes |
+| `size` | Length of mesh edges |
 | `growth` | Growth of the size per distance from small features, 0.4 |
 | `max_angle` | Largest angle in radians of an element on a curve, 0.4 |
 
@@ -299,11 +309,19 @@ solution is least accurate, for example around sharp corners, thin layers and sh
 
 | Entry | Meaning |
 |---|---|
-| `steps` | Largest number of refinements |
+| `goal = drag, 1 %` | A name in `[results]` and the relative error it may have, see below |
+| `steps` | Largest number of refinements, 12 with a `goal` |
 | `tolerance` | Relative error of gradients that is accurate enough |
 | `cells` | No refinement beyond this number of cells, 200000 |
 | `fraction` | Part of the squared error in the cells that are divided, 0.5 |
 | `physics = heat, solid` | Sections whose errors count, by default all |
+
+With a `goal`, the mesh is refined until this result is known accurately enough, and only where
+it depends on the solution. This is usually the best choice, as nothing else has to be decided.
+The error is estimated from the changes between meshes, of which there are at least three. The
+largest stress at a sharp inner corner has no limit; a warning tells if the goal does not
+settle. A `goal` is not possible in studies with an `end`. Natural frequencies can be goals by
+the names `frequency_1`, ....
 
 Errors are estimated from jumps between cells. They refer to temperature gradients,
 strains, fields and so on, and to the values of pressures in flows and of gases. Quantities at a corner where the exact

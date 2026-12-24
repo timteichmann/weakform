@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use weakform_geometry::vector::{add, cross, dot, norm, scale, sub};
 
+mod automatic;
 mod curved;
 mod delaunay2;
 mod delaunay3;
@@ -21,6 +22,7 @@ mod surface;
 mod sweep;
 mod volume;
 
+pub use automatic::{DomainSizing, Reason, Shape, SizeNote, Sizing, mesh_automatically};
 pub use distance::NearestFacet;
 pub use generate::{box_mesh, interval_mesh, rectangle_mesh};
 pub use layers::BoundaryLayers;
@@ -28,9 +30,12 @@ pub use optimize::quality;
 pub use refine::Refinement;
 use repeat::Repetition;
 pub use repeat::{Link, match_points, unite};
-pub use sketch::mesh_sketch;
+pub use size::SizeSource;
+pub use sketch::{mesh_sketch, mesh_sketch_with};
 pub use sweep::{Layer, extrude, revolve};
-pub use volume::{MeshError, MeshOptions, mesh_periodic_solid, mesh_solid};
+pub use volume::{
+    MeshError, MeshOptions, Wishes, mesh_periodic_solid, mesh_solid, mesh_solid_with,
+};
 pub use weakform_geometry::vector::Point;
 
 /// Vertices of each face of a tetrahedron, face `i` being opposite vertex `i`.

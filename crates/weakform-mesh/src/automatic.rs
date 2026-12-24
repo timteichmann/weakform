@@ -1,0 +1,544 @@
+//! Sizes of cells that follow from the shape of the geometry.
+//!
+//! A first mesh is made with sizes for the whole and for curved parts. It tells how thick
+//! walls and gaps are and how large each domain is. The final mesh takes that into account.
+
+use std::collections::HashMap;
+
+use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, sub};
+use weakform_geometry::{Sketch, Solid};
+
+use crate::{
+    Mesh, MeshError, MeshOptions, SizeSource, Wishes, facet_vertices, mesh_sketch_with,
+    mesh_solid_with,
+};
+
+/// What is meshed.
+#[derive(Clone, Copy)]
+pub enum Shape<'a> {
+    /// A solid with pairs of boundaries that get the same triangles.
+    Solid(&'a Solid, &'a [[String; 2]]),
+    Sketch(&'a Sketch),
+}
+
+/// What a domain needs.
+#[derive(Clone, Copy, Debug)]
+pub struct DomainSizing {
+    /// Largest size of the cells.
+    pub ceiling: f64,
+    /// Number of cells across walls and gaps.
+    pub across: f64,
+    /// Least number of cells along the diagonal of each separate part of its boundary, such
+    /// as a hole or an obstacle.
+    pub around: f64,
+}
+
+/// The rules for sizes.
+#[derive(Clone, Debug)]
+pub struct Sizing {
+    pub options: MeshOptions,
+    /// Least number of cells along the diagonal of each domain.
+    pub along: f64,
+    /// For each domain. Others have neither a ceiling nor thin parts.
+    pub domains: Vec<DomainSizing>,
+    /// Sizes that are wanted at certain places.
+    pub sources: Vec<SizeSource>,
+    /// The number of cells that the mesh must not exceed much.
+    pub cells: usize,
+}
+
+/// Why cells are smaller than the general size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reason {
+    /// The domain is small.
+    Extent,
+    /// The largest size that was given for the domain.
+    Ceiling,
+    /// A hole or an obstacle is small.
+    Obstacle,
+    /// Walls or gaps with this thickness.
+    Thickness(f64),
+    /// Smaller sizes were wanted, but would need too many cells.
+    Budget,
+}
+
+/// The smallest size in a domain for one reason.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SizeNote {
+    /// None if it concerns the whole mesh.
+    pub domain: Option<usize>,
+    pub size: f64,
+    pub reason: Reason,
+}
+
+/// Details smaller than this fraction of the general size are not resolved.
+const DETAIL: f64 = 0.002;
+/// Growth of the smallest size while there are too many cells.
+const COARSER: f64 = 1.6;
+/// The shape itself may take that many times the wanted number of cells.
+const MOST_FOR_SHAPE: usize = 5;
+/// Walls are opposite each other if the cosine between their normals is larger.
+const OPPOSITE: f64 = 0.8;
+
+/// A smaller size that is wanted somewhere.
+struct Demand {
+    size: f64,
+    /// The volume of the cells of that size, or the area of a wall next to them.
+    measure: Measure,
+    reason: Reason,
+    domain: usize,
+}
+
+enum Measure {
+    /// All of the domain.
+    Volume(f64),
+    /// A facet with the number of cells to the opposite wall if there is one.
+    Wall(Wall, f64),
+}
+
+impl Demand {
+    /// About how many cells there are if sizes are not smaller than `floor`.
+    fn cells(&self, floor: f64, dimension: usize, growth: f64) -> f64 {
+        let size = self.size.max(floor);
+        // Cells with sides of this length in a unit of volume.
+        let density = if dimension == 2 { 2.3 } else { 8.5 };
+        let power = dimension as i32;
+        match &self.measure {
+            Measure::Volume(volume) => density * volume / size.powi(power),
+            Measure::Wall(wall, across) => {
+                // Cells grow with the distance until they reach the other side.
+                let layers = across.min(1.0 / (growth * f64::from(power - 1)));
+                density * wall.area() * layers / size.powi(power - 1)
+            }
+        }
+    }
+}
+
+/// Makes a mesh whose sizes suit the shape.
+pub fn mesh_automatically(
+    shape: Shape<'_>,
+    sizing: &Sizing,
+) -> Result<(Mesh, Vec<SizeNote>), MeshError> {
+    let mut options = sizing.options;
+    // Each inner vertex has about that many cells of its own.
+    let (dimension, share) = match shape {
+        Shape::Solid(..) => (3, 5),
+        Shape::Sketch(_) => (2, 2),
+    };
+    let generate = |ceilings: &[f64],
+                    sources: Vec<SizeSource>,
+                    options: &MeshOptions,
+                    curve_floor: f64,
+                    cells: usize| {
+        let mut wishes = Wishes {
+            sources,
+            floor: curve_floor,
+            limit: cells / share,
+            grades_from_faces: true,
+            ..Wishes::default()
+        };
+        match shape {
+            Shape::Sketch(sketch) => {
+                wishes.faces = ceilings.to_vec();
+                mesh_sketch_with(sketch, options, &wishes)
+            }
+            Shape::Solid(solid, pairs) => {
+                wishes.faces = vec![f64::INFINITY; solid.faces.len()];
+                for (body, &size) in solid.bodies.iter().zip(ceilings) {
+                    for &face in &body.faces {
+                        wishes.faces[face] = wishes.faces[face].min(size);
+                    }
+                }
+                if solid.bodies.is_empty() {
+                    let only = ceilings.first().copied();
+                    wishes.faces.fill(only.unwrap_or(f64::INFINITY));
+                }
+                wishes.bodies = ceilings.to_vec();
+                mesh_solid_with(solid, pairs, options, &wishes)
+            }
+        }
+    };
+    // The shape alone.
+    let mut curve_floor = DETAIL * options.size;
+    let none = vec![f64::INFINITY; sizing.domains.len()];
+    let first = loop {
+        let most = MOST_FOR_SHAPE * sizing.cells;
+        match generate(&none, Vec::new(), &options, curve_floor, most) {
+            Err(MeshError::TooLarge) => {
+                if curve_floor < options.size / 3.0 {
+                    curve_floor *= 2.0 * COARSER;
+                } else {
+                    options.size *= COARSER;
+                }
+            }
+            result => break result?,
+        }
+    };
+    let demands = find_demands(&first, sizing, &options);
+    if demands.is_empty() && sizing.sources.is_empty() {
+        return Ok((first, Vec::new()));
+    }
+    let limit = sizing.cells.max(first.cell_count() * 13 / 10) as f64;
+    let estimate = |floor: f64| {
+        let cells = |demand: &Demand| demand.cells(floor, dimension, options.growth);
+        demands.iter().map(cells).sum::<f64>() + first.cell_count() as f64
+    };
+    let mut floor = DETAIL * options.size;
+    while estimate(floor) > limit && floor < options.size {
+        floor *= 1.05;
+    }
+    loop {
+        let mut ceilings = none.clone();
+        let mut sources = sizing.sources.clone();
+        for demand in &demands {
+            let size = demand.size.max(floor);
+            match &demand.measure {
+                Measure::Volume(_) => {
+                    ceilings[demand.domain] = ceilings[demand.domain].min(size);
+                }
+                Measure::Wall(wall, _) if size < 0.9 * options.size => {
+                    wall.add_sources(size, &mut sources);
+                }
+                Measure::Wall(..) => {}
+            }
+        }
+        for source in &mut sources {
+            source.size = source.size.max(floor);
+        }
+        let most = (1.5 * limit) as usize;
+        match generate(&ceilings, sources, &options, curve_floor, most) {
+            // The estimate was too low.
+            Err(MeshError::TooLarge) if floor < options.size => floor *= COARSER,
+            Err(MeshError::TooLarge) => return Ok((first, notes(&demands, floor, &options))),
+            result => return Ok((result?, notes(&demands, floor, &options))),
+        }
+    }
+}
+
+/// The smallest size for each domain and kind of reason.
+fn notes(demands: &[Demand], floor: f64, options: &MeshOptions) -> Vec<SizeNote> {
+    let mut notes: Vec<SizeNote> = Vec::new();
+    let mut is_limited = false;
+    for demand in demands {
+        let size = demand.size.max(floor);
+        is_limited |= demand.size < floor;
+        if size >= options.size {
+            continue;
+        }
+        let note = SizeNote {
+            domain: Some(demand.domain),
+            size,
+            reason: demand.reason,
+        };
+        let kind = std::mem::discriminant(&note.reason);
+        let same = notes.iter_mut().find(|other| {
+            other.domain == note.domain && std::mem::discriminant(&other.reason) == kind
+        });
+        match same {
+            None => notes.push(note),
+            Some(same) => {
+                let is_thinner = match (note.reason, same.reason) {
+                    (Reason::Thickness(a), Reason::Thickness(b)) => a < b,
+                    _ => note.size < same.size,
+                };
+                if is_thinner {
+                    *same = note;
+                }
+            }
+        }
+    }
+    if is_limited {
+        notes.push(SizeNote {
+            domain: None,
+            size: floor.min(options.size),
+            reason: Reason::Budget,
+        });
+    }
+    notes
+}
+
+/// Finds everything that needs smaller cells than a first mesh for the shape alone.
+fn find_demands(mesh: &Mesh, sizing: &Sizing, options: &MeshOptions) -> Vec<Demand> {
+    let mut demands = Vec::new();
+    let mut volumes = vec![0.0; mesh.domain_names().len()];
+    for cell in 0..mesh.cell_count() {
+        volumes[mesh.cell_domain(cell).0] += mesh.cell_measure(cell);
+    }
+    let mut ceilings = vec![options.size; sizing.domains.len()];
+    for (index, extent) in extents(mesh).into_iter().enumerate() {
+        let Some(domain) = sizing.domains.get(index) else {
+            continue;
+        };
+        let own = extent / sizing.along;
+        let (size, reason) = if own < domain.ceiling {
+            (own, Reason::Extent)
+        } else {
+            (domain.ceiling, Reason::Ceiling)
+        };
+        if size < 0.9 * options.size {
+            ceilings[index] = size;
+            demands.push(Demand {
+                size,
+                measure: Measure::Volume(volumes[index]),
+                reason,
+                domain: index,
+            });
+        }
+    }
+    for wall in measure_walls(mesh) {
+        let index = wall.domain;
+        let Some(domain) = sizing.domains.get(index) else {
+            continue;
+        };
+        let around = wall.extent / domain.around;
+        let (mut size, mut reason) = (around, Reason::Obstacle);
+        let mut across = f64::INFINITY;
+        if let Some(thickness) = wall.thickness {
+            across = domain.across;
+            if thickness / across < around {
+                (size, reason) = (thickness / across, Reason::Thickness(thickness));
+            }
+        }
+        if size < 0.9 * ceilings[index] {
+            demands.push(Demand {
+                size,
+                measure: Measure::Wall(wall, across),
+                reason,
+                domain: index,
+            });
+        }
+    }
+    demands
+}
+
+/// The diagonals of the domains.
+fn extents(mesh: &Mesh) -> Vec<f64> {
+    let mut boxes = vec![([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]); mesh.domain_names().len()];
+    for cell in 0..mesh.cell_count() {
+        let (low, high) = &mut boxes[mesh.cell_domain(cell).0];
+        for &vertex in mesh.cell_vertices(cell) {
+            let point = mesh.vertices()[vertex];
+            *low = std::array::from_fn(|i| low[i].min(point[i]));
+            *high = std::array::from_fn(|i| high[i].max(point[i]));
+        }
+    }
+    boxes
+        .iter()
+        .map(|&(low, high)| distance(low, high))
+        .collect()
+}
+
+/// A facet as seen from a domain.
+struct Wall {
+    corners: Vec<Point>,
+    domain: usize,
+    /// The diagonal of all facets that are connected with it.
+    extent: f64,
+    /// The distance to an opposite wall.
+    thickness: Option<f64>,
+}
+
+impl Wall {
+    /// The area of a triangle or the length of a segment.
+    fn area(&self) -> f64 {
+        match self.corners[..] {
+            [a, b, c] => norm(cross(sub(b, a), sub(c, a))) / 2.0,
+            [a, b] => distance(a, b),
+            _ => 0.0,
+        }
+    }
+
+    /// Covers the facet with places that need a size.
+    fn add_sources(&self, size: f64, sources: &mut Vec<SizeSource>) {
+        // Beyond that number, there would be far too many cells anyway.
+        const MOST: f64 = 50.0;
+        let corner = |i: usize| self.corners[i % self.corners.len()];
+        let sides = (0..self.corners.len()).map(|i| distance(corner(i), corner(i + 1)));
+        let longest = sides.fold(0.0, f64::max);
+        let count = (longest / (2.0 * size)).ceil().clamp(1.0, MOST) as usize;
+        let step = 1.0 / count as f64;
+        let reach = 0.6 * longest * step;
+        let mut add_source = |weights: &[f64]| {
+            let parts = self.corners.iter().zip(weights);
+            let point = parts.fold([0.0; 3], |sum, (&p, &w)| add(sum, scale(p, w)));
+            sources.push(SizeSource { point, size, reach });
+        };
+        for i in 0..count {
+            let u = (i as f64 + 1.0 / self.corners.len() as f64) * step;
+            if self.corners.len() == 2 {
+                add_source(&[1.0 - u, u]);
+                continue;
+            }
+            for j in 0..count - i {
+                let v = (j as f64 + 1.0 / 3.0) * step;
+                add_source(&[1.0 - u - v, u, v]);
+            }
+        }
+    }
+}
+
+/// Finds the first member of a set of connected vertices.
+fn root(parents: &mut [usize], mut vertex: usize) -> usize {
+    while parents[vertex] != vertex {
+        parents[vertex] = parents[parents[vertex]];
+        vertex = parents[vertex];
+    }
+    vertex
+}
+
+/// All facets of the walls of each domain with their dimensions.
+fn measure_walls(mesh: &Mesh) -> Vec<Wall> {
+    let dimension = mesh.dimension();
+    if dimension == 1 {
+        return Vec::new();
+    }
+    let mut is_wall = vec![[false; 4]; mesh.cell_count()];
+    for facet in mesh.boundary_facets() {
+        for (cell, side) in mesh.facet_sides(facet) {
+            is_wall[cell][side] = true;
+        }
+    }
+    let mut walls = Vec::new();
+    for domain in 0..mesh.domain_names().len() {
+        let facets = mesh.boundary_facets().iter();
+        let sides: Vec<(usize, usize)> = facets
+            .flat_map(|facet| mesh.facet_sides(facet))
+            .filter(|&(cell, _)| mesh.cell_domain(cell).0 == domain)
+            .collect();
+        let vertices = |(cell, side): (usize, usize)| {
+            let own = mesh.cell_vertices(cell);
+            let local = facet_vertices(dimension, side).iter();
+            local.map(|&v| own[v]).collect::<Vec<usize>>()
+        };
+        let mut parents: Vec<usize> = (0..mesh.vertices().len()).collect();
+        for &side in &sides {
+            let ends = vertices(side);
+            for pair in ends.windows(2) {
+                let [a, b] = [pair[0], pair[1]].map(|v| root(&mut parents, v));
+                parents[a.max(b)] = a.min(b);
+            }
+        }
+        let mut boxes: HashMap<usize, [Point; 2]> = HashMap::new();
+        for &side in &sides {
+            for vertex in vertices(side) {
+                let point = mesh.vertices()[vertex];
+                let group = root(&mut parents, vertex);
+                let [low, high] = boxes.entry(group).or_insert([point; 2]);
+                *low = std::array::from_fn(|i| low[i].min(point[i]));
+                *high = std::array::from_fn(|i| high[i].max(point[i]));
+            }
+        }
+        for (cell, side) in sides {
+            let own = vertices((cell, side));
+            let [low, high] = boxes[&root(&mut parents, own[0])];
+            let corners: Vec<Point> = own.iter().map(|&v| mesh.vertices()[v]).collect();
+            let sum = corners.iter().fold([0.0; 3], |sum, &point| add(sum, point));
+            let start = scale(sum, 1.0 / corners.len() as f64);
+            let direction = scale(mesh.facet_normal(cell, side).0, -1.0);
+            walls.push(Wall {
+                corners,
+                domain,
+                extent: distance(low, high),
+                thickness: follow(mesh, &is_wall, cell, side, start, direction),
+            });
+        }
+    }
+    walls
+}
+
+/// The distance to the next wall if it is opposite to the first one.
+fn follow(
+    mesh: &Mesh,
+    is_wall: &[[bool; 4]],
+    mut cell: usize,
+    mut entry: usize,
+    start: Point,
+    direction: Point,
+) -> Option<f64> {
+    // Rounding could lead back and forth between the same cells.
+    for _ in 0..mesh.cell_count() {
+        let points = mesh.cell_points(cell);
+        let sides = (0..=mesh.dimension()).filter(|&side| side != entry);
+        let exits = sides.filter_map(|side| {
+            let (normal, _) = mesh.facet_normal(cell, side);
+            let speed = dot(normal, direction);
+            let corner = points[facet_vertices(mesh.dimension(), side)[0]];
+            (speed > 1e-12).then(|| (dot(sub(corner, start), normal) / speed, side, speed))
+        });
+        let (length, side, speed) = exits.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        if is_wall[cell][side] {
+            return (speed > OPPOSITE && length > 0.0).then_some(length);
+        }
+        let next = mesh.neighbor(cell, side)?;
+        entry = (0..=mesh.dimension()).find(|&side| mesh.neighbor(next, side) == Some(cell))?;
+        cell = next;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sizing(size: f64, domains: usize, across: f64) -> Sizing {
+        Sizing {
+            options: MeshOptions::with_size(size),
+            along: 1.0,
+            domains: vec![
+                DomainSizing {
+                    ceiling: f64::INFINITY,
+                    across,
+                    around: 1.0,
+                };
+                domains
+            ],
+            sources: Vec::new(),
+            cells: 100_000,
+        }
+    }
+
+    /// A square with a slot that leaves a thin wall next to its right side.
+    fn slotted(wall: f64) -> Sketch {
+        let mut sketch = Sketch::default();
+        let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let sides = sketch.polygon(&square, &["south", "east", "north", "west"]);
+        let [low, high] = [0.9 - wall, 1.0 - wall];
+        let slot = [[low, 0.2], [high, 0.2], [high, 0.8], [low, 0.8]];
+        let slot = sketch.polygon(&slot, &["slot"; 4]);
+        sketch.domain("plate", &[&sides, &slot]);
+        sketch
+    }
+
+    #[test]
+    fn thin_walls_get_enough_cells() {
+        let wall = 0.02;
+        let sketch = slotted(wall);
+        let (mesh, notes) =
+            mesh_automatically(Shape::Sketch(&sketch), &sizing(0.1, 1, 3.0)).unwrap();
+        assert!(notes.iter().any(|note| {
+            matches!(note.reason, Reason::Thickness(t) if (t / wall - 1.0).abs() < 1e-9)
+        }));
+        let in_wall = |cell: &usize| {
+            let points = mesh.cell_points(*cell);
+            let center: [f64; 2] =
+                [0, 1].map(|i| points[..3].iter().map(|p| p[i]).sum::<f64>() / 3.0);
+            center[0] > 1.0 - wall && (0.3..0.7).contains(&center[1])
+        };
+        let count = (0..mesh.cell_count()).filter(in_wall).count();
+        // Two triangles for every square with a third of the thickness.
+        let wanted = 2.0 * 3.0 * 0.4 / (wall / 3.0);
+        assert!((0.5..2.0).contains(&(count as f64 / wanted)), "{count}");
+        // Far away, cells are large.
+        assert!(mesh.cell_count() < 4 * count, "{}", mesh.cell_count());
+    }
+
+    #[test]
+    fn the_number_of_cells_stays_within_its_limit() {
+        let sketch = slotted(1e-3);
+        let mut sizing = sizing(0.1, 1, 4.0);
+        sizing.cells = 3000;
+        let (mesh, notes) = mesh_automatically(Shape::Sketch(&sketch), &sizing).unwrap();
+        assert!(mesh.cell_count() < 3500, "{}", mesh.cell_count());
+        assert_eq!(notes.last().unwrap().reason, Reason::Budget);
+    }
+}

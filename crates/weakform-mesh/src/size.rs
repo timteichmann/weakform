@@ -2,6 +2,22 @@ use std::ops::Range;
 
 use weakform_geometry::vector::{Point, distance};
 
+/// A place that needs a certain size of the mesh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SizeSource {
+    pub point: Point,
+    /// Length of mesh edges.
+    pub size: f64,
+    /// Distance up to which the size applies, before it begins to grow.
+    pub reach: f64,
+}
+
+impl SizeSource {
+    fn size_at(&self, point: Point, growth: f64) -> f64 {
+        self.size + growth * (distance(self.point, point) - self.reach).max(0.0)
+    }
+}
+
 /// The desired length of mesh edges at each point.
 ///
 /// Small elements needed in one place grow gradually with the distance from it.
@@ -10,7 +26,7 @@ pub(crate) struct SizeField {
     /// Growth of the size per unit of distance.
     growth: f64,
     /// Places with a smaller size, grouped by the leaves of the tree.
-    sources: Vec<(Point, f64)>,
+    sources: Vec<SizeSource>,
     /// A binary tree of groups of sources. The first one contains all of them.
     groups: Vec<Group>,
 }
@@ -20,6 +36,8 @@ struct Group {
     low: Point,
     high: Point,
     smallest: f64,
+    /// Longest reach of any of them.
+    reach: f64,
     content: Content,
 }
 
@@ -42,7 +60,7 @@ impl SizeField {
         }
     }
 
-    pub fn set_sources(&mut self, sources: Vec<(Point, f64)>) {
+    pub fn set_sources(&mut self, sources: Vec<SizeSource>) {
         self.sources = sources;
         self.groups.clear();
         if !self.sources.is_empty() {
@@ -56,23 +74,27 @@ impl SizeField {
         let mut low = [f64::INFINITY; 3];
         let mut high = [f64::NEG_INFINITY; 3];
         let mut smallest = f64::INFINITY;
-        for &(point, size) in sources.iter() {
+        let mut reach: f64 = 0.0;
+        for source in sources.iter() {
+            let point = source.point;
             low = std::array::from_fn(|i| low[i].min(point[i]));
             high = std::array::from_fn(|i| high[i].max(point[i]));
-            smallest = smallest.min(size);
+            smallest = smallest.min(source.size);
+            reach = reach.max(source.reach);
         }
         let index = self.groups.len();
         self.groups.push(Group {
             low,
             high,
             smallest,
+            reach,
             content: Content::Sources(range.clone()),
         });
         if range.len() > LEAF {
             let extent = |i: usize| high[i] - low[i];
             let axis = (1..3).fold(0, |a, b| if extent(b) > extent(a) { b } else { a });
             let half = range.len() / 2;
-            sources.select_nth_unstable_by(half, |a, b| a.0[axis].total_cmp(&b.0[axis]));
+            sources.select_nth_unstable_by(half, |a, b| a.point[axis].total_cmp(&b.point[axis]));
             let middle = range.start + half;
             let parts = [range.start..middle, middle..range.end].map(|part| self.group(part));
             self.groups[index].content = Content::Groups(parts);
@@ -93,10 +115,11 @@ impl SizeField {
             low,
             high,
             smallest,
+            reach,
             ..
         } = &self.groups[group];
         let nearest = std::array::from_fn(|i| point[i].max(low[i]).min(high[i]));
-        smallest + self.growth * distance(nearest, point)
+        smallest + self.growth * (distance(nearest, point) - reach).max(0.0)
     }
 
     /// The smaller one of `best` and the size due to the sources of a group.
@@ -104,7 +127,7 @@ impl SizeField {
         match &self.groups[group].content {
             Content::Sources(range) => self.sources[range.clone()]
                 .iter()
-                .map(|&(source, size)| size + self.growth * distance(source, point))
+                .map(|source| source.size_at(point, self.growth))
                 .fold(best, f64::min),
             &Content::Groups(parts) => {
                 let mut parts = parts.map(|part| (self.bound(part, point), part));
@@ -142,15 +165,17 @@ mod tests {
     fn the_tree_finds_the_smallest_size() {
         let point = |i: usize| [0, 1, 2].map(|axis| 10.0 * noise(3 * i + axis));
         let sources: Vec<_> = (0..300)
-            .map(|i| (point(i), 0.6 + noise(5000 + i)))
+            .map(|i| SizeSource {
+                point: point(i),
+                size: 0.6 + noise(5000 + i),
+                reach: 0.3 * (0.5 + noise(9000 + i)),
+            })
             .collect();
         let mut field = SizeField::new(2.0, 0.4);
         assert_eq!(field.at([0.0; 3]), 2.0);
         field.set_sources(sources.clone());
         for i in 1000..1500 {
-            let sizes = sources
-                .iter()
-                .map(|&(source, size)| size + 0.4 * distance(source, point(i)));
+            let sizes = sources.iter().map(|source| source.size_at(point(i), 0.4));
             assert_eq!(field.at(point(i)), sizes.fold(2.0, f64::min));
         }
     }

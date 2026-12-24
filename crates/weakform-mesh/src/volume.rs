@@ -7,6 +7,7 @@ use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, s
 
 use crate::delaunay3::{Delaunay3, ENCLOSING, sorted3};
 use crate::optimize::Optimizer;
+use crate::size::SizeSource;
 use crate::surface::SurfaceMesh;
 use crate::{Mesh, signed_volume};
 
@@ -42,6 +43,35 @@ impl MeshOptions {
     }
 }
 
+/// Sizes that do not follow from the geometry alone.
+#[derive(Clone, Debug)]
+pub struct Wishes {
+    pub sources: Vec<SizeSource>,
+    /// Largest sizes on the faces of a solid or in the domains of a sketch. It may be empty.
+    pub faces: Vec<f64>,
+    /// The same inside the bodies of a solid.
+    pub bodies: Vec<f64>,
+    /// Curved surfaces need no smaller sizes than this.
+    pub floor: f64,
+    /// Meshing is given up beyond this number of vertices.
+    pub limit: usize,
+    /// Whether the size inside a solid also grows from the triangles on its faces.
+    pub grades_from_faces: bool,
+}
+
+impl Default for Wishes {
+    fn default() -> Self {
+        Wishes {
+            sources: Vec::new(),
+            faces: Vec::new(),
+            bodies: Vec::new(),
+            floor: 0.0,
+            limit: usize::MAX,
+            grades_from_faces: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum MeshError {
     InvalidOptions,
@@ -51,6 +81,8 @@ pub enum MeshError {
         face: String,
         reason: String,
     },
+    /// There would be more cells than allowed.
+    TooLarge,
     /// Layers along walls do not fit into the mesh.
     NoRoom,
     /// Two curves of a sketch cross at a point.
@@ -70,6 +102,7 @@ impl std::fmt::Display for MeshError {
             MeshError::InvalidOptions => write!(f, "Positive mesh size required"),
             MeshError::InvalidSolid(message) => write!(f, "Invalid solid: {message}"),
             MeshError::Face { face, reason } => write!(f, "Meshing of {face} failed: {reason}"),
+            MeshError::TooLarge => write!(f, "Mesh too large"),
             MeshError::NoRoom => write!(f, "Insufficient space for boundary layer mesh"),
             MeshError::Crossing {
                 curves: [a, b],
@@ -107,11 +140,21 @@ pub fn mesh_periodic_solid(
     pairs: &[[String; 2]],
     options: &MeshOptions,
 ) -> Result<Mesh, MeshError> {
+    mesh_solid_with(solid, pairs, options, &Wishes::default())
+}
+
+/// Like [`mesh_periodic_solid`] with further sizes.
+pub fn mesh_solid_with(
+    solid: &Solid,
+    pairs: &[[String; 2]],
+    options: &MeshOptions,
+    wishes: &Wishes,
+) -> Result<Mesh, MeshError> {
     const ATTEMPTS: usize = 3;
     options.validate()?;
     solid.validate().map_err(MeshError::InvalidSolid)?;
     let mut options = *options;
-    let mut result = mesh_with(solid, pairs, &options);
+    let mut result = mesh_with(solid, pairs, &options, wishes);
     for _ in 1..ATTEMPTS {
         if !matches!(result, Err(MeshError::NoTermination)) {
             break;
@@ -119,7 +162,7 @@ pub fn mesh_periodic_solid(
         // Faces that almost touch are only told apart by small elements.
         options.size /= 2.0;
         options.max_angle /= 1.5;
-        result = mesh_with(solid, pairs, &options);
+        result = mesh_with(solid, pairs, &options, wishes);
     }
     result
 }
@@ -128,8 +171,9 @@ fn mesh_with(
     solid: &Solid,
     pairs: &[[String; 2]],
     options: &MeshOptions,
+    wishes: &Wishes,
 ) -> Result<Mesh, MeshError> {
-    let mut surface = SurfaceMesh::new(solid, &[], pairs, options)?;
+    let mut surface = SurfaceMesh::new(solid, &[], pairs, options, wishes)?;
     let mut body_of = vec![0; solid.faces.len()];
     for (index, body) in solid.bodies.iter().enumerate() {
         body.faces.iter().for_each(|&face| body_of[face] = index);
@@ -143,7 +187,10 @@ fn mesh_with(
         })
         .collect();
     let fixed = surface.points.len();
-    fill(&mut volume, &surface);
+    if wishes.grades_from_faces {
+        surface.grade_from_faces();
+    }
+    fill(&mut volume, &surface, wishes)?;
 
     let cells = volume
         .cells()
@@ -241,7 +288,14 @@ fn circumsphere([a, b, c, d]: [Point; 4]) -> (Point, f64) {
 }
 
 /// Adds points inside the solid until its tetrahedra are small and well shaped.
-fn fill(volume: &mut Delaunay3, surface: &SurfaceMesh) {
+fn fill(volume: &mut Delaunay3, surface: &SurfaceMesh, wishes: &Wishes) -> Result<(), MeshError> {
+    let size = |point: Point, cell: usize, volume: &Delaunay3| {
+        let ceiling = wishes.bodies.get(volume.body(cell)).copied();
+        surface
+            .sizes
+            .at(point)
+            .min(ceiling.unwrap_or(f64::INFINITY))
+    };
     let mut queue: Vec<(usize, [usize; 4])> = volume
         .cells()
         .filter(|&cell| volume.is_inside(cell))
@@ -262,19 +316,23 @@ fn fill(volume: &mut Delaunay3, surface: &SurfaceMesh) {
             .fold(f64::INFINITY, f64::min);
         let middle = scale(corners.into_iter().fold([0.0; 3], add), 0.25);
         // A regular tetrahedron has a radius of 0.61 times its edge length.
-        if radius <= 0.75 * surface.sizes.at(middle) && radius <= 2.0 * shortest {
+        if radius <= 0.75 * size(middle, cell, volume) && radius <= 2.0 * shortest {
             continue;
         }
         let Some(cavity) = volume.cavity(center) else {
             continue;
         };
         // Points close to the surface would create flat elements.
-        let clearance = 0.4 * surface.sizes.at(center).min(radius);
+        let clearance = 0.4 * size(center, cell, volume).min(radius);
         // Beyond a wall, a point would not remove the cell.
         if !cavity.replaces(cell) || volume.wall_distance(&cavity) < clearance {
             continue;
         }
+        if volume.points().len() > wishes.limit {
+            return Err(MeshError::TooLarge);
+        }
         let created = volume.fill(cavity);
         queue.extend(created.into_iter().map(|c| (c, volume.vertices(c))));
     }
+    Ok(())
 }

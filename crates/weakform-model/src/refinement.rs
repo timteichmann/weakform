@@ -1,9 +1,9 @@
 //! Meshes that are refined where a first solution is not accurate.
 
-use weakform_fem::{Error, Problem, State};
+use weakform_fem::{Error, Goal, Problem, State};
 
 use crate::ModelError;
-use crate::document::Section;
+use crate::document::{Entry, Section};
 use crate::formula::split_list;
 use crate::setup::{MainField, Setup, unknown};
 
@@ -20,6 +20,70 @@ pub(crate) struct Refinement {
     pub tolerance: f64,
     fields: Vec<MainField>,
     is_transient: bool,
+    /// A result with the relative error it may have.
+    pub goal: Option<(String, f64)>,
+}
+
+/// How well a result that the mesh is refined for is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoalStatus {
+    /// The estimated error is small enough.
+    Reached,
+    /// The number of cells or refinements is not sufficient.
+    Limited,
+    /// The value keeps changing by the same amount or more, such as a stress at a sharp corner.
+    Singular,
+}
+
+/// The values of a result on meshes that become finer.
+#[derive(Default)]
+pub(crate) struct Convergence {
+    values: Vec<f64>,
+    /// Sums of the expected contributions of all cells to the error.
+    indicators: Vec<f64>,
+}
+
+impl Convergence {
+    pub fn add(&mut self, value: f64, indicator: f64) {
+        self.values.push(value);
+        self.indicators.push(indicator);
+    }
+
+    /// The estimated error of the last value relative to it, from the third mesh on.
+    ///
+    /// One small change may be a coincidence, so that the change before counts as well.
+    pub fn error(&self) -> Option<f64> {
+        let count = self.values.len();
+        if count < 3 {
+            return None;
+        }
+        let change = |i: usize| (self.values[i] - self.values[i - 1]).abs();
+        let ratio = |i: usize| {
+            let ratio = self.indicators[i - 1] / self.indicators[i];
+            // Neither standstill nor miracles are credible.
+            if ratio.is_finite() {
+                ratio.clamp(1.1, 8.0)
+            } else {
+                1.1
+            }
+        };
+        let last = ratio(count - 1);
+        let change = change(count - 1).max(change(count - 2) / last);
+        Some(change / (last - 1.0) / self.values[count - 1].abs().max(f64::MIN_POSITIVE))
+    }
+
+    /// Whether the value keeps growing in the same direction without slowing down.
+    pub fn is_singular(&self) -> bool {
+        let changes: Vec<f64> = self.values.windows(2).map(|w| w[1] - w[0]).collect();
+        let Some([a, b, c, d]) = changes.last_chunk::<4>() else {
+            return false;
+        };
+        let size = self.values.last().map_or(0.0, |value| value.abs());
+        [(a, b), (b, c), (c, d)]
+            .iter()
+            .all(|(first, second)| *first * *second > 0.0 && second.abs() > 0.7 * first.abs())
+            && d.abs() > 1e-3 * size
+    }
 }
 
 /// The errors of a solution, relative to its size.
@@ -34,15 +98,52 @@ impl Errors {
     }
 }
 
+/// Refinements for a goal unless their number is given.
+const GOAL_STEPS: usize = 12;
+
+/// For a goal, at least one of this number of cells is refined.
+const LEAST_PART: usize = 8;
+
+/// Reads the name of a result and its accuracy, such as `drag, 1 %`.
+fn read_goal(entry: &Entry) -> Result<(String, f64), ModelError> {
+    let message = "Result and relative error required, e.g. \"drag, 1 %\"";
+    let [name, error] = split_list(&entry.value)[..] else {
+        return Err(entry.error(message));
+    };
+    let (number, unit) = match error.strip_suffix('%') {
+        Some(number) => (number, 0.01),
+        None => (error, 1.0),
+    };
+    let error = number.trim().parse::<f64>().ok().map(|x| x * unit);
+    let error = error.filter(|error| *error > 0.0 && *error < 1.0);
+    Ok((name.to_owned(), error.ok_or_else(|| entry.error(message))?))
+}
+
 pub(crate) fn read_refinement(
     setup: &mut Setup<'_>,
     section: &Section,
     is_transient: bool,
 ) -> Result<Refinement, ModelError> {
     let names = &setup.given;
+    let goal = section.get("goal").map(read_goal).transpose()?;
+    if goal.is_some() && is_transient {
+        let entry = section.require("goal")?;
+        return Err(entry.error("Not supported in studies with \"end\""));
+    }
+    let steps = match section.get("steps") {
+        Some(entry) => entry.count(names)?,
+        None if goal.is_some() => GOAL_STEPS,
+        None => section.require("steps")?.count(names)?,
+    };
     let mut refinement = Refinement {
-        steps: section.require("steps")?.count(names)?,
-        fraction: 0.5,
+        steps,
+        goal,
+        // The error of a result is a sum of contributions, not of their squares.
+        fraction: if section.get("goal").is_some() {
+            0.7
+        } else {
+            0.5
+        },
         limit: if is_transient { 50_000 } else { 200_000 },
         tolerance: 0.0,
         fields: Vec::new(),
@@ -65,6 +166,9 @@ pub(crate) fn read_refinement(
         refinement.limit = entry.count(names)?;
     }
     if let Some(entry) = section.get("tolerance") {
+        if refinement.goal.is_some() {
+            return Err(entry.error("Not compatible with \"goal\""));
+        }
         refinement.tolerance = entry.positive(names)?;
     }
     let mut known: Vec<String> = Vec::new();
@@ -139,23 +243,93 @@ impl Refinement {
         Ok(Errors { squares })
     }
 
+    /// Expected contributions of all cells to the error of a goal.
+    ///
+    /// Errors of the solution matter where the goal depends on them. The product of both
+    /// errors counts, as for the energy in linear equations.
+    pub fn estimate_goal(
+        &self,
+        problem: &Problem,
+        state: &State,
+        goal: &Goal,
+    ) -> Result<Option<Errors>, Error> {
+        let Some(influence) = problem.influence(state, goal)? else {
+            return Ok(None);
+        };
+        let mut squares = vec![0.0; problem.mesh().cell_count()];
+        for field in &self.fields {
+            for &part in &field.parts {
+                let own = problem.estimate_error(state, part, field.measure)?;
+                let dual = problem.estimate_error(&influence.state, part, field.measure)?;
+                let scale = (own.scale * dual.scale).sqrt();
+                if scale == 0.0 {
+                    continue;
+                }
+                let size = influence.sizes[part.id().0] / scale;
+                let pairs = own.squares.iter().zip(&dual.squares);
+                for (sum, (own, dual)) in squares.iter_mut().zip(pairs) {
+                    *sum += size * (own * dual).sqrt();
+                }
+            }
+        }
+        let is_useful = squares.iter().sum::<f64>() > 0.0;
+        Ok(is_useful.then_some(Errors { squares }))
+    }
+
     /// The cells to refine, or `None` if the mesh is good enough or too large.
     pub fn cells(&self, errors: &Errors) -> Option<Vec<usize>> {
         let squares = &errors.squares;
-        if errors.total() <= self.tolerance || squares.len() >= self.limit {
+        // A goal has its own measure.
+        let is_accurate = self.goal.is_none() && errors.total() <= self.tolerance;
+        if is_accurate || squares.len() >= self.limit {
             return None;
         }
         let mut order: Vec<usize> = (0..squares.len()).collect();
         order.sort_by(|&a, &b| squares[b].total_cmp(&squares[a]));
         let wanted = self.fraction * squares.iter().sum::<f64>();
+        // A result that hardly changes tells nothing if the mesh is almost the same.
+        let mut least = match self.goal {
+            Some(_) => squares.len().div_ceil(LEAST_PART),
+            None => 0,
+        };
         let mut sum = 0.0;
         let count = order.iter().take_while(|&&cell| {
-            let is_needed = sum < wanted;
+            let is_needed = sum < wanted || least > 0;
+            least = least.saturating_sub(1);
             sum += squares[cell];
             is_needed
         });
         let count = count.count();
         order.truncate(count);
         Some(order)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn convergence(values: &[f64]) -> Convergence {
+        let mut convergence = Convergence::default();
+        for (step, &value) in values.iter().enumerate() {
+            convergence.add(value, 0.5f64.powi(step as i32));
+        }
+        convergence
+    }
+
+    #[test]
+    fn errors_follow_from_the_last_changes() {
+        // The limit is 1, and the error becomes half as large each time.
+        let error = convergence(&[1.4, 1.2, 1.1]).error().unwrap();
+        assert!((error - 0.1 / 1.1).abs() < 1e-12, "{error}");
+        // No change by chance does not mean that there is no error.
+        assert!(convergence(&[1.4, 1.2, 1.2]).error().unwrap() > 0.05);
+        assert!(convergence(&[1.4, 1.2]).error().is_none());
+    }
+
+    #[test]
+    fn values_without_a_limit_are_found() {
+        assert!(convergence(&[1.0, 1.4, 2.0, 2.8, 4.0]).is_singular());
+        assert!(!convergence(&[1.0, 1.5, 1.75, 1.875, 1.94]).is_singular());
     }
 }

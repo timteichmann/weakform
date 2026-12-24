@@ -56,6 +56,8 @@ Early development. Implemented so far:
 - Triangular and tetrahedral meshing, graded towards small features, with thin layers at
   walls and curved
   cells along round surfaces
+- Sizes of cells and layers at walls that follow from the geometry and the physics by themselves
+- Refinement until a chosen result is as accurate as wanted
 - Refinement of the mesh where the estimated error is large, also in time: the mesh
   follows fronts, shocks and moving sources
 - Physics in weak form, with exact Jacobians derived automatically, including

@@ -1019,7 +1019,7 @@ impl Problem {
     }
 
     /// Combines solutions on small parts, exact or not, with those for smooth changes.
-    fn divided_solver(
+    pub(crate) fn divided_solver(
         &self,
         matrix: &Arc<CsrMatrix>,
         fixed: &[bool],
@@ -1078,7 +1078,7 @@ impl Problem {
         ))
     }
 
-    fn has_edges(&self) -> bool {
+    pub(crate) fn has_edges(&self) -> bool {
         self.fields.iter().any(|f| f.element.is_edge())
     }
 
