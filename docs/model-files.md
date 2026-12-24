@@ -304,8 +304,9 @@ other cells make room for them:
 
 Layers become thinner in narrow gaps and at sharp edges.
 
-`[refinement]` solves a model several times and divides those cells in between where the
-solution is least accurate, for example around sharp corners, thin layers and shocks:
+`[refinement]` solves a model several times and makes a better mesh in between. Cells become
+small where the solution is least accurate, for example around sharp corners, thin layers and
+shocks, and larger elsewhere. They are long along layers and thin across them:
 
 | Entry | Meaning |
 |---|---|
@@ -313,7 +314,7 @@ solution is least accurate, for example around sharp corners, thin layers and sh
 | `steps` | Largest number of refinements, 12 with a `goal` |
 | `tolerance` | Relative error of gradients that is accurate enough |
 | `cells` | No refinement beyond this number of cells, 200000 |
-| `fraction` | Part of the squared error in the cells that are divided, 0.5 |
+| `fraction` | Divides cells instead, which have this part of the squared error |
 | `physics = heat, solid` | Sections whose errors count, by default all |
 
 With a `goal`, the mesh is refined until this result is known accurately enough, and only where
@@ -326,6 +327,9 @@ the names `frequency_1`, ....
 Errors are estimated from jumps between cells. They refer to temperature gradients,
 strains, fields and so on, and to the values of pressures in flows and of gases. Quantities at a corner where the exact
 solution is infinite, such as the largest stress, never settle.
+
+Cells are divided as well, with a `fraction` of 0.5, or 0.7 for a `goal`, in meshes with wall
+layers, in those that repeat themselves and on surfaces in space.
 
 In a study with an `end`, the mesh follows the solution: it becomes fine where a front, a
 shock or a hot spot arrives, and as coarse as given by `[mesh]` again behind it. Steps whose

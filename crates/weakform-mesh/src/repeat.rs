@@ -220,6 +220,10 @@ impl Mesh {
         others.is_empty().then_some(links)
     }
 
+    pub(crate) fn repetition_is_empty(&self) -> bool {
+        self.repetition.links.is_empty()
+    }
+
     /// For each edge, the first of those that are the same one where the mesh repeats
     /// itself.
     pub fn edge_classes(&self) -> Vec<usize> {

@@ -312,6 +312,7 @@ impl Mesh {
             mesh.bends = self.inherited_bends(&mesh, parts, &parents);
         }
         mesh.connect_like(self);
+        mesh.has_layers = self.has_layers;
         let corners = parts.iter().map(|part| part.corners).collect();
         Refinement {
             mesh,

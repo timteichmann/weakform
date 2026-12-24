@@ -489,6 +489,7 @@ impl Simulation {
             let mut error = Some(errors.total());
             let mut goal = None;
             let mut is_done = false;
+            let mut excess = None;
             if let Some((name, accuracy)) = &refinement.goal {
                 if let Some(weighted) = self.weigh_errors(refinement, name, &solutions)? {
                     errors = weighted;
@@ -510,6 +511,7 @@ impl Simulation {
                 } else {
                     GoalStatus::Limited
                 };
+                excess = error.map(|error| error / accuracy);
                 is_done = status != GoalStatus::Limited;
                 goal_report = Some(GoalReport { status, error });
             }
@@ -520,18 +522,29 @@ impl Simulation {
                 goal,
             });
             steps += 1;
-            let cells = refinement.cells(&errors);
-            let may_refine = !is_done && steps <= refinement.steps;
-            let Some(cells) = cells.filter(|_| may_refine) else {
+            if is_done || steps > refinement.steps {
+                break solutions;
+            }
+            let (mesh, parts) = if refinement.makes_meshes(self.problem.mesh()) {
+                let mesh = refinement.adapted(&self.problem, &states, &errors, excess);
+                (mesh.map_err(failed)?, None)
+            } else {
+                let cells = refinement.cells(&errors);
+                let parts = cells.map(|cells| self.problem.mesh().refined(&cells));
+                (parts.as_ref().map(|parts| parts.mesh.clone()), parts)
+            };
+            let Some(mesh) = mesh else {
                 break solutions;
             };
-            let parts = self.problem.mesh().refined(&cells);
-            let mut next = Simulation::create(self.source.clone(), Some(parts.mesh.clone()))?;
+            let mut next = Simulation::create(self.source.clone(), Some(mesh))?;
             next.take_file_names(self);
             start = match (&self.kind, solutions.as_slice()) {
                 (Kind::Stationary, [solution]) => {
                     let state = &solution.state;
-                    Some(next.problem.transfer(&self.problem, state, &parts))
+                    Some(match &parts {
+                        Some(parts) => next.problem.transfer(&self.problem, state, parts),
+                        None => next.problem.transfer_from(&self.problem, state),
+                    })
                 }
                 _ => None,
             };

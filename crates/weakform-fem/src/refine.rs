@@ -27,6 +27,8 @@ pub enum Measure {
 #[derive(Clone, Debug)]
 pub struct ErrorEstimate {
     pub squares: Vec<f64>,
+    /// The square of the size of the exact quantity in each cell.
+    pub sizes: Vec<f64>,
     /// The square of the size of the exact quantity in the whole mesh.
     pub scale: f64,
 }
@@ -144,6 +146,7 @@ impl Problem {
         let degree = data.element.degree().max(1) as f64;
         let factor = 1.0 / (24.0 * degree);
         let mut squares = vec![0.0; self.mesh.cell_count()];
+        let mut sizes = vec![0.0; self.mesh.cell_count()];
         let (mut scale, mut values) = (0.0, 0.0);
         let value = sum(components.map(|c| square(field.value(c))));
         let width = square(cell_size());
@@ -158,7 +161,10 @@ impl Problem {
                 squares[cell] += factor * value;
             }
             let region = Region::Domain(domain);
-            scale += self.integrate(state, region, &size, DEGREE)?;
+            for (cell, value) in self.integrals(state, region, &size, DEGREE)? {
+                sizes[cell] += value;
+                scale += value;
+            }
             let is_gradient = data.element.is_nodal() && measure == Measure::Derivatives;
             let share = if is_gradient {
                 &value / &width
@@ -177,7 +183,11 @@ impl Problem {
             let volume = self.integrate(state, Region::Volume, &1.0.into(), DEGREE)?;
             scale = scale.max((data.typical_size / length).powi(2) * volume);
         }
-        Ok(ErrorEstimate { squares, scale })
+        Ok(ErrorEstimate {
+            squares,
+            sizes,
+            scale,
+        })
     }
 
     /// The sum of the squares of the differences from the mean values.
@@ -396,7 +406,7 @@ impl Problem {
 
     /// Evaluates solutions of another problem at the nodes of this one. `locate` finds
     /// the cell of the other mesh for reference coordinates in a cell of this one.
-    fn transfer_all(
+    pub(crate) fn transfer_all(
         &self,
         other: &Problem,
         states: &[State],

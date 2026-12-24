@@ -1,6 +1,6 @@
 //! Error estimates and adaptive refinement.
 
-use weakform_fem::{Element, Field, Measure, Problem, Region, SolveOptions, State};
+use weakform_fem::{Adaptation, Element, Field, Measure, Problem, Region, SolveOptions, State};
 use weakform_mesh::{Mesh, Refinement, box_mesh, rectangle_mesh};
 use weakform_symbolic::{Expr, Symbol, sum};
 
@@ -233,4 +233,82 @@ fn jumps_show_shocks_and_material_edges_count_not() {
             .count();
         assert_eq!(square > 0.0, count == 2, "{points:?}");
     }
+}
+
+#[test]
+fn fields_are_transferred_between_unrelated_meshes() {
+    let [x, y] = [0, 1].map(Expr::coordinate);
+    let quadratic = &x * &x - 2.0 * &x * &y + &y + 1.0;
+    let linear = 3.0 * &x - &y;
+    let create = |divisions: [usize; 2]| {
+        let mesh = rectangle_mesh([0.0; 2], [2.0, 1.0], divisions);
+        let is_right = |cell: usize| {
+            mesh.cell_points(cell)[..3]
+                .iter()
+                .any(|p| p[0] > 1.0 + 1e-9)
+        };
+        let domains: Vec<usize> = (0..mesh.cell_count())
+            .map(|c| usize::from(is_right(c)))
+            .collect();
+        let mesh = mesh.with_domains(vec!["a".to_owned(), "b".to_owned()], &domains);
+        let mut problem = Problem::new(mesh);
+        let smooth = problem.add_field("smooth", 1, Element::Quadratic);
+        let piecewise = problem.add_field("piecewise", 1, Element::DiscontinuousLinear);
+        (problem, smooth, piecewise)
+    };
+    let (source, smooth, piecewise) = create([10, 3]);
+    let mut state = source.zero_state();
+    source
+        .interpolate(&mut state, smooth, 0, &quadratic)
+        .unwrap();
+    source
+        .interpolate(&mut state, piecewise, 0, &linear)
+        .unwrap();
+    let (target, smooth, piecewise) = create([6, 7]);
+    let result = target.transfer_from(&source, &state);
+    for (field, value) in [(smooth, &quadratic), (piecewise, &linear)] {
+        let error = (field.value(0) - value.clone()).pow(2.0);
+        let error = target
+            .integrate(&result, Region::Volume, &error, 4)
+            .unwrap();
+        assert!(error < 1e-24, "{error}");
+    }
+}
+
+#[test]
+fn new_meshes_resolve_thin_layers_with_few_cells() {
+    // A layer at an angle to all sides, which needs small cells in one direction only.
+    let [x, y] = [0, 1].map(Expr::coordinate);
+    let across = (&x - 0.4 * &y - 0.3) / 0.01;
+    let exact = (across.clone() * across * -1.0).exp();
+    let interpolate = |mesh: Mesh| {
+        let mut problem = Problem::new(mesh);
+        let field = problem.add_field("u", 1, Element::Linear);
+        let mut state = problem.zero_state();
+        problem.interpolate(&mut state, field, 0, &exact).unwrap();
+        let error = (field.value(0) - exact.clone()).pow(2.0);
+        let error = problem
+            .integrate(&state, Region::Volume, &error, 6)
+            .unwrap();
+        (problem, field, state, error.sqrt())
+    };
+    let mut mesh = rectangle_mesh([0.0; 2], [1.0; 2], [16, 16]);
+    for _ in 0..6 {
+        let (problem, field, state, _) = interpolate(mesh);
+        let estimate = problem
+            .estimate_error(&state, field, Measure::Derivatives)
+            .unwrap();
+        let sizes = estimate.squares.iter().zip(&estimate.sizes);
+        let roughness: Vec<f64> = sizes.map(|(e, s)| e / (s + 1e-6)).collect();
+        let mut adaptation = Adaptation::new(&problem);
+        adaptation.add(&problem, &state, field).unwrap();
+        let metrics = adaptation.metrics(&problem, &estimate.squares, &roughness, 0.1, 2000.0);
+        mesh = problem.mesh().remeshed(&metrics);
+    }
+    let count = mesh.cell_count();
+    let error = interpolate(mesh).3;
+    let regular = interpolate(rectangle_mesh([0.0; 2], [1.0; 2], [100, 100])).3;
+    println!("{count} cells: {error:.2e}, 20000 regular ones: {regular:.2e}");
+    assert!(count < 3000);
+    assert!(error < regular, "{error} {regular}");
 }

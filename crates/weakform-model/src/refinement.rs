@@ -1,6 +1,7 @@
 //! Meshes that are refined where a first solution is not accurate.
 
-use weakform_fem::{Error, Goal, Problem, State};
+use weakform_fem::{Adaptation, Error, ErrorEstimate, Goal, Problem, State};
+use weakform_mesh::Mesh;
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
@@ -14,6 +15,8 @@ pub(crate) struct Refinement {
     pub steps: usize,
     /// The part of the squared error that the refined cells have together.
     fraction: f64,
+    /// Whether that part is given, so that cells have to be divided.
+    divides: bool,
     /// No refinement takes place beyond this number of cells.
     pub limit: usize,
     /// The relative error that is accurate enough.
@@ -90,6 +93,11 @@ impl Convergence {
 pub(crate) struct Errors {
     /// Squares in each cell.
     pub squares: Vec<f64>,
+    /// Squares of errors relative to those of the fields in each cell, which tell where the
+    /// mesh does not resolve them.
+    roughness: Vec<f64>,
+    /// How much a goal depends on the equations.
+    influence: Option<State>,
 }
 
 impl Errors {
@@ -100,6 +108,16 @@ impl Errors {
 
 /// Refinements for a goal unless their number is given.
 const GOAL_STEPS: usize = 12;
+
+/// How many times as many cells a new mesh has at most, without and with a known accuracy.
+const USUAL_GROWTH: f64 = 1.5;
+const MOST_GROWTH: f64 = 4.0;
+/// The error on a new mesh relative to that on the one before.
+const USUAL_REDUCTION: f64 = 0.4;
+const LEAST_REDUCTION: f64 = 0.7;
+const MOST_REDUCTION: f64 = 0.2;
+/// How much more accurate a new mesh is made than expected to be necessary.
+const MARGIN: f64 = 1.2;
 
 /// For a goal, at least one of this number of cells is refined.
 const LEAST_PART: usize = 8;
@@ -138,6 +156,7 @@ pub(crate) fn read_refinement(
     let mut refinement = Refinement {
         steps,
         goal,
+        divides: section.get("fraction").is_some(),
         // The error of a result is a sum of contributions, not of their squares.
         fraction: if section.get("goal").is_some() {
             0.7
@@ -198,6 +217,24 @@ pub(crate) fn read_refinement(
     Ok(refinement)
 }
 
+/// Squares of errors relative to those of the field in each cell.
+fn roughness_of(error: &ErrorEstimate) -> Vec<f64> {
+    /// Where a field is much smaller than elsewhere, errors relative to it do not count.
+    const SMALL: f64 = 0.01;
+    let least = SMALL * error.sizes.iter().sum::<f64>() / error.sizes.len() as f64;
+    let pairs = error.squares.iter().zip(&error.sizes);
+    pairs
+        .map(|(square, size)| square / (size + least))
+        .collect()
+}
+
+/// Divides sums by the sums of their weights.
+fn weigh(sums: &mut [f64], weights: &[f64]) {
+    for (sum, weight) in sums.iter_mut().zip(weights).filter(|(_, w)| **w > 0.0) {
+        *sum /= weight;
+    }
+}
+
 impl Refinement {
     /// Estimates the errors of solutions that count equally. Each one is given by
     /// states whose errors count together.
@@ -215,6 +252,7 @@ impl Refinement {
     ) -> Result<Errors, Error> {
         largest.resize(self.fields.len(), 0.0);
         let mut squares = vec![0.0; problem.mesh().cell_count()];
+        let mut roughness = squares.clone();
         for states in solutions {
             for (field, largest) in self.fields.iter().zip(&mut *largest) {
                 let mut parts = Vec::new();
@@ -234,13 +272,22 @@ impl Refinement {
                     continue;
                 }
                 for part in &parts {
-                    for (sum, square) in squares.iter_mut().zip(&part.squares) {
+                    let own = part.squares.iter().zip(roughness_of(part));
+                    for ((sum, rough), (square, own)) in
+                        squares.iter_mut().zip(&mut roughness).zip(own)
+                    {
                         *sum += square / scale;
+                        *rough += square / scale * own;
                     }
                 }
             }
         }
-        Ok(Errors { squares })
+        weigh(&mut roughness, &squares);
+        Ok(Errors {
+            squares,
+            roughness,
+            influence: None,
+        })
     }
 
     /// Expected contributions of all cells to the error of a goal.
@@ -257,6 +304,7 @@ impl Refinement {
             return Ok(None);
         };
         let mut squares = vec![0.0; problem.mesh().cell_count()];
+        let mut roughness = squares.clone();
         for field in &self.fields {
             for &part in &field.parts {
                 let own = problem.estimate_error(state, part, field.measure)?;
@@ -266,14 +314,70 @@ impl Refinement {
                     continue;
                 }
                 let size = influence.sizes[part.id().0] / scale;
-                let pairs = own.squares.iter().zip(&dual.squares);
-                for (sum, (own, dual)) in squares.iter_mut().zip(pairs) {
-                    *sum += size * (own * dual).sqrt();
+                let [first, second] = [&own, &dual].map(roughness_of);
+                for cell in 0..squares.len() {
+                    let error = size * (own.squares[cell] * dual.squares[cell]).sqrt();
+                    squares[cell] += error;
+                    roughness[cell] += error * first[cell].max(second[cell]);
                 }
             }
         }
         let is_useful = squares.iter().sum::<f64>() > 0.0;
-        Ok(is_useful.then_some(Errors { squares }))
+        weigh(&mut roughness, &squares);
+        Ok(is_useful.then_some(Errors {
+            squares,
+            roughness,
+            influence: Some(influence.state),
+        }))
+    }
+
+    /// A new mesh with cells of suitable sizes and shapes, or `None` if the present one is
+    /// good enough or too large. `excess` is the error relative to the wanted one, if known.
+    pub fn adapted(
+        &self,
+        problem: &Problem,
+        solutions: &[Vec<State>],
+        errors: &Errors,
+        excess: Option<f64>,
+    ) -> Result<Option<Mesh>, Error> {
+        let count = errors.squares.len();
+        let excess = match self.goal {
+            Some(_) => excess,
+            None if self.tolerance > 0.0 => Some(errors.total() / self.tolerance),
+            None => None,
+        };
+        if count >= self.limit || excess.is_some_and(|excess| excess <= 1.0) {
+            return Ok(None);
+        }
+        let mut adaptation = Adaptation::new(problem);
+        for state in solutions.iter().flatten().chain(&errors.influence) {
+            for part in self.fields.iter().flat_map(|field| &field.parts) {
+                adaptation.add(problem, state, *part)?;
+            }
+        }
+        // The error of a result is a sum of contributions, not of their squares.
+        let power = if self.goal.is_some() { 1 } else { 2 };
+        let reduction = excess.map_or(USUAL_REDUCTION, |excess| {
+            (MARGIN * excess)
+                .recip()
+                .clamp(MOST_REDUCTION, LEAST_REDUCTION)
+        });
+        let growth = if excess.is_some() {
+            MOST_GROWTH
+        } else {
+            USUAL_GROWTH
+        };
+        let limit = (growth * count as f64).min(self.limit as f64);
+        let (squares, roughness) = (&errors.squares, &errors.roughness);
+        let reduction = reduction.powi(power);
+        let metrics = adaptation.metrics(problem, squares, roughness, reduction, limit);
+        Ok(Some(problem.mesh().remeshed(&metrics)))
+    }
+
+    /// Whether new meshes are made instead of dividing cells.
+    pub fn makes_meshes(&self, mesh: &Mesh) -> bool {
+        // Layers of cells would lose their order.
+        !self.divides && mesh.can_be_remeshed() && !mesh.has_layers()
     }
 
     /// The cells to refine, or `None` if the mesh is good enough or too large.

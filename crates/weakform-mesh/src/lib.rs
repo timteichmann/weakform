@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use weakform_geometry::vector::{add, cross, dot, norm, scale, sub};
 
 mod automatic;
+mod contour;
 mod curved;
 mod delaunay2;
 mod delaunay3;
@@ -12,9 +13,12 @@ mod distance;
 mod extract;
 mod generate;
 mod layers;
+mod locate;
+mod metric;
 mod optimize;
 mod predicates;
 mod refine;
+mod remesh;
 mod repeat;
 mod size;
 mod sketch;
@@ -26,8 +30,11 @@ pub use automatic::{DomainSizing, Reason, Shape, SizeNote, Sizing, mesh_automati
 pub use distance::NearestFacet;
 pub use generate::{box_mesh, interval_mesh, rectangle_mesh};
 pub use layers::BoundaryLayers;
+pub use locate::Locator;
+pub use metric::{Metric, edge_length, metric_of_cell};
 pub use optimize::quality;
 pub use refine::Refinement;
+pub use remesh::count_cells;
 use repeat::Repetition;
 pub use repeat::{Link, match_points, unite};
 pub use size::SizeSource;
@@ -104,6 +111,7 @@ pub struct Mesh {
     boundary_facets: Vec<BoundaryFacet>,
     boundary_names: Vec<String>,
     repetition: Repetition,
+    has_layers: bool,
 }
 
 impl Mesh {
@@ -175,6 +183,7 @@ impl Mesh {
             boundary_facets: Vec::new(),
             boundary_names,
             repetition: Repetition::default(),
+            has_layers: false,
             cells,
         };
         mesh.check_orientation();
@@ -539,6 +548,11 @@ impl Mesh {
             }
         });
         bends.fold(0.0, f64::max)
+    }
+
+    /// Whether the mesh, or that it is a refinement of, got thin layers of cells at walls.
+    pub fn has_layers(&self) -> bool {
+        self.has_layers
     }
 
     /// Total area or length of a boundary.

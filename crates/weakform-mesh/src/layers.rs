@@ -352,6 +352,7 @@ impl<'a> Builder<'a> {
             mesh.bend_edges(&middles);
         }
         mesh.connect_like(self.mesh);
+        mesh.has_layers = true;
         Ok(mesh)
     }
 

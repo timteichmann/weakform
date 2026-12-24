@@ -75,6 +75,21 @@ fn tangents(
 }
 
 impl Mesh {
+    /// The position of a point that is given by the reference coordinates in a cell.
+    pub fn position(&self, cell: usize, place: Point) -> Point {
+        let corners = self.corners(cell);
+        let mut weights = [0.0; 4];
+        weights[1..corners.len()].copy_from_slice(&place[..corners.len() - 1]);
+        weights[0] = 1.0 - weights[1..].iter().sum::<f64>();
+        let parts = corners.iter().zip(weights);
+        let straight = parts.fold([0.0; 3], |sum, (&p, l)| add(sum, scale(p, l)));
+        let bends = self.cell_bends(cell).into_iter().flatten();
+        let edges = EDGE_VERTICES.iter().zip(bends);
+        edges.fold(straight, |sum, (&[a, b], bend)| {
+            add(sum, scale(bend, 4.0 * weights[a] * weights[b]))
+        })
+    }
+
     /// Whether any cell has curved sides.
     pub fn is_curved(&self) -> bool {
         !self.bends.is_empty()
