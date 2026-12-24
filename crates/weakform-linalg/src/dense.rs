@@ -32,6 +32,10 @@ pub(crate) struct Elimination {
 /// A pivot is accepted if it is not much smaller than the rest of its column,
 /// which keeps rounding errors from growing.
 const PIVOT_RATIO: f64 = 1e-3;
+/// Rounding errors of pivots in large matrices, whose largest entries are close to one.
+const ROUNDING: f64 = 1e-11;
+/// Replaces pivots that are not larger than that.
+const DROPPED: f64 = 1e30;
 /// Passing on more unknowns than this costs too much; the matrix is singular anyway.
 const MAX_DELAYED: usize = 500;
 
@@ -213,7 +217,13 @@ fn factorize_panel(
         let (head, factors) = left[k * rows..].split_at_mut(k + 1);
         let pivot = &mut head[k];
         if pivot.abs() < smallest || pivot.is_nan() {
-            *pivot = if *pivot < 0.0 { -smallest } else { smallest };
+            // Below the rounding errors, the equation depends on the others and its unknown
+            // can have any value. It becomes zero, as a small pivot would amplify the errors.
+            *pivot = if pivot.abs() > ROUNDING {
+                smallest.copysign(*pivot)
+            } else {
+                DROPPED
+            };
             result.replaced += 1;
         }
         let inverse = 1.0 / *pivot;

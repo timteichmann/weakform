@@ -13,7 +13,7 @@ use crate::{CsrMatrix, Preconditioner};
 /// LU factorization of a sparse matrix by the multifrontal method.
 ///
 /// Unknowns without a usable pivot are eliminated later than planned. Pivots
-/// that are still too small in the end are replaced and counted; use the
+/// that are still too small in the end are counted, and their unknowns become zero; use the
 /// factorization as a preconditioner to correct for that and for rounding errors.
 pub struct SparseLu {
     analysis: Analysis,
@@ -1059,7 +1059,17 @@ pub(crate) mod tests {
                 entries.push((i - 1, i, -1.0));
             }
         }
-        assert_eq!(SparseLu::new(&matrix(n, entries)).replaced_pivots(), 1);
+        let matrix = matrix(n, entries);
+        let factors = SparseLu::new(&matrix);
+        assert_eq!(factors.replaced_pivots(), 1);
+        // Forces that cancel have solutions, of which one is found without large values
+        // from the rounding errors.
+        let b: Vec<f64> = (0..n).map(|i| (i as f64 - 49.5) * 0.1 / 3.0).collect();
+        let mut x = b.clone();
+        factors.apply(&mut x);
+        let mut image = vec![0.0; n];
+        matrix.multiply(&x, &mut image);
+        assert!(image.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-10));
     }
 
     /// Prints timings; run with `--ignored --nocapture`.
