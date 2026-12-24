@@ -7515,3 +7515,131 @@ fn equations_without_a_value_are_named() {
         );
     }
 }
+
+#[test]
+fn a_hot_sphere_of_sheet_grows_under_pressure() {
+    // A temperature that changes linearly along an axis and through the sheet makes it grow
+    // without any stress, and a pressure inside adds the same one everywhere.
+    let results = solve(
+        "
+        [parameters]
+        R = 2
+        d = 0.02
+        a = 1e-5
+        p = 1e6
+        [geometry]
+        shapes = part
+        surfaces = ball_surface
+        [shape.ball]
+        sphere = 0, 0, 0, R
+        [shape.corner]
+        box = 0, 0, 0, 3, 3, 3
+        [shape.part]
+        intersection = ball, corner
+        [mesh]
+        size = 0.4
+        [material.steel]
+        youngs_modulus = 200e9
+        poisson_ratio = 0.3
+        expansion = a
+        conductivity = 50
+        [heat]
+        source = 2*50*10*z/R^2
+        [heat.ball_surface/corner_z_min]
+        temperature = 300
+        [shell]
+        thickness = d
+        reference_temperature = 300
+        temperature_difference = d*10*z/R
+        pressure = -p
+        [shell.x]
+        boundaries = ball_surface/corner_x_min
+        symmetry = x
+        [shell.y]
+        boundaries = ball_surface/corner_y_min
+        symmetry = y
+        [shell.ball_surface/corner_z_min]
+        displacement = free, free, -5*a*R^2
+        [functions]
+        grown(s) = p*R*(1 - 0.3)/(2*200e9*d)*s
+        [results]
+        x = at(R/3, 2*R/3, 2*R/3): ux/(10*a*x*z + grown(x))
+        z = at(R/3, 2*R/3, 2*R/3): uz/(5*a*(z^2 - x^2 - y^2) + grown(z))
+        stress = average: von_mises/(p*R/(2*d))
+        ",
+    );
+    for name in ["x", "z", "stress"] {
+        check(&results, name, 1.0, 0.01);
+    }
+}
+
+#[test]
+fn three_sheets_make_a_beam() {
+    let (length, width, sheet) = (2.0, 0.1, 0.005);
+    let text = format!(
+        "
+        [geometry]
+        box = 0, 0, 0, {length}, {width}, {width}
+        surfaces = z_min, z_max, left/right
+        [domains]
+        left = 0, 0, 0, {length}, {width}/2, {width}
+        right = 0, {width}/2, 0, {length}, {width}, {width}
+        [mesh]
+        divisions = 16, 2, 2
+        [material.steel]
+        youngs_modulus = 200e9
+        poisson_ratio = 0
+        density = 7800
+        [shell]
+        thickness = {sheet}
+        [shell.end]
+        boundaries = z_min/x_min, z_max/x_min, left/right/x_min
+        clamped
+        [study]
+        modes = 1
+        "
+    );
+    // It bends towards its weaker side.
+    let second_moment =
+        2.0 * sheet * f64::powi(width, 3) / 12.0 + width * f64::powi(sheet, 3) / 12.0;
+    let stiffness = 200e9 * second_moment / (7800.0 * 3.0 * width * sheet);
+    let expected = 1.8751_f64.powi(2) / (2.0 * PI * length * length) * stiffness.sqrt();
+    let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+    let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+    let found = solutions[0].frequency.unwrap();
+    assert!(
+        (found / expected - 1.0).abs() < 0.01,
+        "{found} instead of {expected}"
+    );
+}
+
+#[test]
+fn currents_heat_a_pipe_of_foil() {
+    let results = solve(
+        "
+        [geometry]
+        shapes = pipe
+        surfaces = pipe_side
+        [shape.pipe]
+        cylinder = 0, 0, 0, 0, 0, 1, 0.5
+        [mesh]
+        size = 0.3
+        [material.foil]
+        electrical_conductivity = 1e6
+        conductivity = 50
+        [electric]
+        kind = currents
+        [electric.pipe_side/pipe_top]
+        potential = 1
+        [electric.pipe_side/pipe_bottom]
+        potential = 0
+        [heat]
+        [heat.ends]
+        boundaries = pipe_side/pipe_top, pipe_side/pipe_bottom
+        temperature = 300
+        [results]
+        warming = at(0.5, 0, 0.5): T - 300
+        ",
+    );
+    check(&results, "warming", 1e6 / (8.0 * 50.0), 0.01);
+}

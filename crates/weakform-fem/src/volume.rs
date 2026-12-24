@@ -32,6 +32,10 @@ struct Source {
 enum CellInput {
     Coordinate(usize),
     CellSize,
+    CellBend,
+    CellAxis(usize, usize),
+    /// That of a surface in space.
+    Normal(usize),
     CellMetric(usize, usize),
     Domain(usize),
     Constant(f64),
@@ -140,11 +144,13 @@ impl CellPlan {
         let mut sources: Vec<Source> = Vec::new();
         let inputs = plan.inputs.iter().map(|input| match *input {
             Input::Coordinate(axis) => CellInput::Coordinate(axis),
-            Input::Normal(_) => unreachable!("cells have no normal"),
+            Input::Normal(axis) => CellInput::Normal(axis),
             Input::Offset(_) | Input::SecondNormal(_) => {
                 unreachable!("cells have no other side")
             }
             Input::CellSize => CellInput::CellSize,
+            Input::CellBend => CellInput::CellBend,
+            Input::CellAxis(index, axis) => CellInput::CellAxis(index, axis),
             Input::CellMetric(row, column) => CellInput::CellMetric(row, column),
             Input::Domain(index) => CellInput::Domain(index),
             Input::Constant(value) => CellInput::Constant(value),
@@ -324,6 +330,7 @@ impl Worker {
                     Coordinates::Cartesian => 1.0,
                     Coordinates::Axisymmetric => std::f64::consts::TAU * position[0],
                 };
+                let axes = shape.axes(&geometry);
                 let point = buffers.weights.len();
                 buffers
                     .weights
@@ -338,9 +345,12 @@ impl Worker {
                         lanes[lane] = match *input {
                             CellInput::Coordinate(axis) => position[axis],
                             CellInput::CellSize => size,
+                            CellInput::CellBend => shape.bend(),
+                            CellInput::CellAxis(index, axis) => axes[index][axis],
                             CellInput::CellMetric(row, column) => metric[row][column],
                             CellInput::Domain(index) => f64::from(u8::from(domain == index)),
                             CellInput::Constant(value) => value,
+                            CellInput::Normal(axis) => geometry.inverse[2][axis],
                             CellInput::Source(index, part) => {
                                 if known.0 != index {
                                     let table = &tables[cells.sources[index].element];

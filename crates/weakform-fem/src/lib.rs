@@ -30,7 +30,10 @@ pub use eigen::{EigenOptions, Mode};
 pub use error::Error;
 pub use harmonic::{Oscillation, imaginary_unit};
 pub use output::{Output, write_mesh_vtu, write_vtu};
-pub use problem::{Coordinates, Field, Problem, Region, State, cell_metric, cell_size, offset};
+pub use problem::{
+    Coordinates, Field, Problem, Region, State, cell_axis, cell_bend, cell_metric, cell_size,
+    offset,
+};
 pub use quadrature::gauss_points;
 pub use refine::{ErrorEstimate, Measure};
 pub use solve::{LinearSolver, SolveOptions, SolveReport};

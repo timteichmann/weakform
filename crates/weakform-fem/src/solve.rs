@@ -578,7 +578,7 @@ impl Problem {
                     DIRECT_LIMIT
                 };
                 // Distant sources couple too much for incomplete factors.
-                self.dimension() < 3
+                self.mesh.dimension() < 3
                     || !self.distant.is_empty()
                     || system.matrix.size() < direct_limit
             }
@@ -802,7 +802,7 @@ impl Problem {
             let largest = (3.0 * options.linear.tolerance).max(1e-2);
             if is_slow || outcome.relative_residual.is_nan() || outcome.relative_residual > largest
             {
-                let is_large = self.dimension() == 3 && matrix.size() > DIRECT_LIMIT;
+                let is_large = self.mesh.dimension() == 3 && matrix.size() > DIRECT_LIMIT;
                 let gives_up = options.patience.is_some() && is_large;
                 if is_direct || gives_up || options.linear_solver == LinearSolver::Iterative {
                     return Err(Error::Singular);
@@ -1074,7 +1074,7 @@ impl Problem {
     /// Fields on edges have a solver of their own.
     fn has_corner_space(&self, matrix: &CsrMatrix) -> bool {
         if self.has_edges() {
-            return self.dimension() == 3;
+            return self.mesh.dimension() == 3;
         }
         self.fields.iter().all(|f| f.element.is_nodal())
             && self.fields.iter().any(|f| f.element == Element::Quadratic)

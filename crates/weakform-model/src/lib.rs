@@ -31,6 +31,7 @@ mod remeshing;
 mod results;
 mod setup;
 mod shapes;
+mod shell;
 mod species;
 mod waves;
 

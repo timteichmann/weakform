@@ -143,6 +143,22 @@ impl Mesh {
         self.limit_bends();
     }
 
+    /// Moves all points of a mesh, which may bend its edges.
+    ///
+    /// # Panics
+    /// If the movement inverts a cell.
+    pub fn mapped(&self, place: impl Fn(Point) -> Point) -> Mesh {
+        let mut mesh = self.clone();
+        let edges = self.edges().iter().enumerate();
+        let middles = edges.map(|(index, edge)| (*edge, place(self.edge_middle(index))));
+        let middles = middles.collect();
+        mesh.bends.clear();
+        mesh.vertices.iter_mut().for_each(|v| *v = place(*v));
+        mesh.check_orientation();
+        mesh.bend_edges(&middles);
+        mesh
+    }
+
     /// Gives edges that are the same one where the mesh repeats itself the same bend.
     pub(crate) fn share_bends(&mut self) {
         if self.bends.is_empty() {
@@ -228,8 +244,13 @@ impl Mesh {
             .filter(|(_, bend)| *bend != [0.0; 3])
             .collect();
         let corners = self.corners(cell);
+        let mut unused = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        if self.is_surface() {
+            let points = self.cell_points(cell);
+            unused[2] = sub(points[3], points[0]);
+        }
         move |position| {
-            let mut columns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            let mut columns = unused;
             for (column, tangent) in columns.iter_mut().zip(tangents(&corners, &edges, position)) {
                 *column = tangent;
             }
@@ -243,6 +264,16 @@ impl Mesh {
         let Some(bends) = self.cell_bends(cell) else {
             return 6.0 * signed_volume(self.cell_points(cell)) / divisor;
         };
+        if self.is_surface() {
+            let corners = self.corners(cell);
+            let edges: Vec<_> = EDGE_VERTICES.into_iter().zip(bends).take(3).collect();
+            let parts = triangle_rule().into_iter().map(|(point, weight)| {
+                let mut slopes = tangents(&corners, &edges, &point);
+                let [a, b] = [slopes.next(), slopes.next()].map(Option::unwrap_or_default);
+                weight * norm(cross(a, b))
+            });
+            return parts.sum::<f64>() / divisor;
+        }
         // These rules are exact for the degrees that occur.
         let rule: &[(Barycentric, f64)] = if self.dimension() == 2 {
             const THIRD: f64 = 1.0 / 3.0;

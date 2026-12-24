@@ -8,6 +8,7 @@ mod curved;
 mod delaunay2;
 mod delaunay3;
 mod distance;
+mod extract;
 mod generate;
 mod layers;
 mod optimize;
@@ -76,10 +77,12 @@ const NONE: usize = usize::MAX;
 /// A conforming mesh of positively oriented segments, triangles or tetrahedra.
 ///
 /// Meshes of round parts have cells with curved sides, see [`Mesh::cell_bends`].
-/// Unused coordinates of points are zero.
+/// Unused coordinates of points are zero. Triangles may also form a surface in space.
 #[derive(Clone, Debug)]
 pub struct Mesh {
     dimension: usize,
+    /// Number of coordinates, which is larger than the dimension for surfaces in space.
+    axes: usize,
     vertices: Vec<Point>,
     /// Only the first `dimension + 1` entries of each cell are used.
     cells: Vec<[usize; 4]>,
@@ -114,14 +117,47 @@ impl Mesh {
         boundary_names: Vec<String>,
         classify: impl Fn(&[usize]) -> Option<usize>,
     ) -> Self {
+        let axes = N - 1;
+        Mesh::in_space(axes, vertices, cells, boundary_names, classify)
+    }
+
+    /// Like [`Mesh::new`] for cells in a space with more dimensions.
+    ///
+    /// Any number of triangles may meet at an edge there. They only count as neighbors if
+    /// there are two of them. Where more of them meet in a boundary, it has one facet.
+    fn in_space<const N: usize>(
+        axes: usize,
+        vertices: Vec<Point>,
+        cells: Vec<[usize; N]>,
+        boundary_names: Vec<String>,
+        classify: impl Fn(&[usize]) -> Option<usize>,
+    ) -> Self {
         let dimension = N - 1;
         assert!((1..=3).contains(&dimension));
+        assert!(axes == dimension || axes == 3 && dimension == 2);
+        let facet_key = |cell: &[usize; 4], facet: usize| {
+            let mut key = [NONE; 3];
+            for (k, &v) in key.iter_mut().zip(facet_vertices(dimension, facet)) {
+                *k = cell[v];
+            }
+            key.sort_unstable();
+            key
+        };
         let cells: Vec<[usize; 4]> = cells
             .into_iter()
             .map(|cell| std::array::from_fn(|i| cell.get(i).copied().unwrap_or(NONE)))
             .collect();
+        let mut uses: HashMap<[usize; 3], usize> = HashMap::new();
+        if axes > dimension {
+            for cell in &cells {
+                for facet in 0..=dimension {
+                    *uses.entry(facet_key(cell, facet)).or_default() += 1;
+                }
+            }
+        }
         let mut mesh = Mesh {
             dimension,
+            axes,
             vertices,
             neighbors: vec![[NONE; 4]; cells.len()],
             domains: vec![DomainId(0); cells.len()],
@@ -155,11 +191,11 @@ impl Mesh {
             }
             mesh.cell_edges.push(edges);
             for facet in 0..=dimension {
-                let mut key = [NONE; 3];
-                for (k, &v) in key.iter_mut().zip(facet_vertices(dimension, facet)) {
-                    *k = cell[v];
+                let key = facet_key(&cell, facet);
+                let is_junction = uses.get(&key).is_some_and(|&count| count > 2);
+                if is_junction && open_facets.contains_key(&key) {
+                    continue;
                 }
-                key.sort_unstable();
                 let boundary = classify(&key[..dimension]);
                 match open_facets.remove(&key) {
                     None => {
@@ -324,6 +360,16 @@ impl Mesh {
         self.dimension
     }
 
+    /// The number of coordinates that positions have.
+    pub fn axes(&self) -> usize {
+        self.axes
+    }
+
+    /// Whether the cells are triangles that form a surface in space.
+    pub fn is_surface(&self) -> bool {
+        self.axes > self.dimension
+    }
+
     pub fn vertices(&self) -> &[Point] {
         &self.vertices
     }
@@ -396,9 +442,14 @@ impl Mesh {
     }
 
     /// The corners of a cell, completed to a tetrahedron by unit vectors along
-    /// the unused axes. Its orientation is that of the cell.
+    /// the unused axes, or by the normal of a surface. Its orientation is that of the cell.
     pub fn cell_points(&self, cell: usize) -> [Point; 4] {
         let cell = self.cells[cell];
+        if self.is_surface() {
+            let [a, b, c] = [0, 1, 2].map(|i| self.vertices[cell[i]]);
+            let normal = cross(sub(b, a), sub(c, a));
+            return [a, b, c, add(a, scale(normal, 1.0 / norm(normal)))];
+        }
         std::array::from_fn(|i| {
             if i <= self.dimension {
                 self.vertices[cell[i]]
@@ -418,6 +469,10 @@ impl Mesh {
         let vertices = facet_vertices(self.dimension, facet);
         let (vector, factor) = match self.dimension {
             1 => ([if facet == 0 { 1.0 } else { -1.0 }, 0.0, 0.0], 1.0),
+            2 if self.is_surface() => {
+                let along = sub(points[vertices[1]], points[vertices[0]]);
+                (cross(along, sub(points[3], points[0])), 1.0)
+            }
             2 => {
                 let [x, y, _] = sub(points[vertices[1]], points[vertices[0]]);
                 ([y, -x, 0.0], 1.0)
@@ -429,6 +484,56 @@ impl Mesh {
         };
         let length = norm(vector);
         (scale(vector, 1.0 / length), factor * length)
+    }
+
+    /// The largest curvature of a surface in space at a cell, from its bends and from the
+    /// angles to the cells next to it.
+    ///
+    /// Folds with an angle of more than 35 degrees do not count, and other meshes have none.
+    pub fn cell_bend(&self, cell: usize) -> f64 {
+        if !self.is_surface() {
+            return 0.0;
+        }
+        let vertices = self.cell_vertices(cell);
+        let own = self.cell_bends(cell).map_or(0.0, |bends| {
+            let edges = EDGE_VERTICES.iter().zip(bends).take(3);
+            let curvatures = edges.map(|(ends, bend)| {
+                let [a, b] = ends.map(|end| self.vertices[vertices[end]]);
+                8.0 * norm(bend) / dot(sub(b, a), sub(b, a))
+            });
+            curvatures.fold(0.0, f64::max)
+        });
+        let neighbors = (0..=self.dimension).map(|facet| self.neighbor(cell, facet));
+        let largest = neighbors
+            .clone()
+            .flatten()
+            .map(|other| self.angle_bend(other));
+        // At a free side, the only neighbors may lie in the same plane.
+        let has_free_side = neighbors.clone().any(|other| other.is_none());
+        let beside = largest.filter(|_| has_free_side).fold(0.0, f64::max);
+        own.max(self.angle_bend(cell)).max(beside)
+    }
+
+    /// The largest curvature between a cell and those next to it.
+    fn angle_bend(&self, cell: usize) -> f64 {
+        const FOLD: f64 = 0.61;
+        let shape = |cell: usize| {
+            let [a, b, c, end] = self.cell_points(cell);
+            (scale(add(add(a, b), c), 1.0 / 3.0), sub(end, a))
+        };
+        let (center, normal) = shape(cell);
+        let others = (0..=self.dimension).filter_map(|facet| self.neighbor(cell, facet));
+        let bends = others.map(|other| {
+            let (other_center, other_normal) = shape(other);
+            // The sides of neighbors may be opposite ones.
+            let angle = norm(cross(normal, other_normal)).min(1.0).asin();
+            if angle < FOLD {
+                angle / norm(sub(other_center, center))
+            } else {
+                0.0
+            }
+        });
+        bends.fold(0.0, f64::max)
     }
 
     /// Total area or length of a boundary.

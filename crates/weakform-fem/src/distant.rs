@@ -134,7 +134,7 @@ impl Problem {
     fn current_corners(&self, movement: &Movement, state: Option<&State>) -> Vec<Vec<Point>> {
         let facets = movement.facets.iter().map(|&(cell, facet, field)| {
             let vertices = self.mesh().cell_vertices(cell);
-            let corners = facet_vertices(self.dimension(), facet);
+            let corners = facet_vertices(self.mesh.dimension(), facet);
             let corner = |&local: &usize| {
                 let mut point = self.mesh().vertices()[vertices[local]];
                 if let Some((field, state)) = field.zip(state) {

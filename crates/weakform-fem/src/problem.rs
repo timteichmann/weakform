@@ -334,8 +334,9 @@ impl Problem {
         &self.mesh
     }
 
+    /// The number of coordinates, which is three for surfaces in space.
     pub fn dimension(&self) -> usize {
-        self.mesh.dimension()
+        self.mesh.axes()
     }
 
     pub fn coordinates(&self) -> Coordinates {
@@ -359,7 +360,7 @@ impl Problem {
         let stride = if element.is_edge() {
             assert_eq!(
                 components,
-                self.dimension(),
+                self.mesh.dimension(),
                 "edge elements represent vectors"
             );
             assert!(components > 1, "edge elements need two or three dimensions");
@@ -450,7 +451,7 @@ impl Problem {
         element: Element,
         gaps: &[BoundaryId],
     ) -> (Vec<usize>, HashMap<usize, Vec<usize>>) {
-        let (mesh, dimension) = (&self.mesh, self.dimension());
+        let (mesh, dimension) = (&self.mesh, self.mesh.dimension());
         let mut closed: HashSet<(usize, usize)> = HashSet::new();
         // Cells around the nodes on gaps, with their local number of the node.
         let mut around: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
@@ -633,7 +634,7 @@ impl Problem {
         for cell in 0..self.mesh.cell_count() {
             let domain = self.mesh.cell_domain(cell);
             if domains.is_none_or(|domains| domains.contains(&domain)) {
-                for local in 0..field.element.local_count(self.dimension()) {
+                for local in 0..field.element.local_count(self.mesh.dimension()) {
                     active[self.node(field, cell, local)] = true;
                 }
             }
@@ -832,13 +833,13 @@ impl Problem {
 
     /// A length that is typical of the whole mesh.
     pub fn mesh_length(&self) -> f64 {
-        self.mesh_volume().powf(1.0 / self.dimension() as f64)
+        self.mesh_volume().powf(1.0 / self.mesh.dimension() as f64)
     }
 
     /// A length that is typical of the cells.
     pub fn mean_cell_length(&self) -> f64 {
         let count = self.mesh.cell_count() as f64;
-        (self.mesh_volume() / count).powf(1.0 / self.dimension() as f64)
+        (self.mesh_volume() / count).powf(1.0 / self.mesh.dimension() as f64)
     }
 
     fn mesh_volume(&self) -> f64 {
@@ -858,7 +859,7 @@ impl Problem {
 
     /// Adds the degrees of freedom of a field in a cell, components varying fastest.
     pub(crate) fn cell_dofs(&self, field: &FieldData, cell: usize, dofs: &mut Vec<usize>) {
-        for local in 0..field.element.local_count(self.dimension()) {
+        for local in 0..field.element.local_count(self.mesh.dimension()) {
             let node = self.node(field, cell, local);
             let first = field.offset + node * field.stride;
             dofs.extend(first..first + field.stride);
@@ -1051,7 +1052,7 @@ impl Problem {
             .flat_map(|facet| {
                 field
                     .element
-                    .facet_nodes(self.dimension(), facet.facet)
+                    .facet_nodes(self.mesh.dimension(), facet.facet)
                     .into_iter()
                     .map(|local| node(facet.cell, local))
             })
@@ -1065,6 +1066,23 @@ impl Problem {
 /// A length that characterizes the size of the current cell.
 pub fn cell_size() -> Expr {
     Expr::symbol(Symbol::CellSize)
+}
+
+/// The largest curvature of a surface in space around the current cell, which is the
+/// inverse of a radius.
+///
+/// Folds do not count, and it is zero in all other meshes.
+pub fn cell_bend() -> Expr {
+    Expr::symbol(Symbol::CellBend)
+}
+
+/// A component of one of the two axes of the current cell of a surface in space.
+///
+/// They are perpendicular and have a length of 1 in the plane through the corners. In a cell
+/// with curved sides they follow its shape: they are the derivatives of the position with
+/// respect to that in the plane.
+pub fn cell_axis(index: usize, axis: usize) -> Expr {
+    Expr::symbol(Symbol::CellAxis(index, axis))
 }
 
 /// The way along an axis to the center of the other control volume, see

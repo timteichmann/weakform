@@ -107,6 +107,19 @@ changes them for one run.
 or is followed by a `[sketch]`. Sketches and drawings can also be turned into solids. With
 `axisymmetric`, a rectangle, sketch or drawing is rotated around the axis `x = 0`; formulas then use `r` and `z`.
 
+**Surfaces.** Thin parts such as tanks, pipes and car bodies need no mesh across their
+thickness. `surfaces = wall, lid` keeps nothing but these boundaries and interfaces of any
+solid, and `surfaces = all` all of them. Each becomes a domain with its name. The edges between
+two of them, or to a boundary that is left out, become boundaries like `wall/lid`. Any number
+of surfaces can meet at an edge. Interfaces between parts are walls inside, such as the web of
+a beam between two blocks of `[domains]`.
+
+On surfaces, `[shell]` describes thin solids, and `[heat]`, `[electric]`, `[species]`, `[sound]`,
+`[porous]` and `[equation.NAME]` work as usual along the surface; the others need a volume. What
+enters through both sides is a source per volume: `source = 25*(300 - T)/0.002` cools a sheet
+that is 2 mm thick. Derivatives such as `T_x` are those along the surface, and `nx`, `ny`, `nz`
+its normal, which points out of the solid.
+
 **STEP files** keep the names of their faces; `weakform mesh part.step` lists
 them. Each solid of an assembly becomes a domain with its name, and the contact
 of two solids is a boundary like `plate/pin`, across which temperature,
@@ -546,6 +559,33 @@ at its edges, which makes it much stiffer. The switch `large_deflection` in `[pl
 `[beam]` includes this, together with a `[solid]` in the same domains. Slopes must remain
 small, up to about 0.3. Beyond the critical load, there are several solutions; a `[sweep]`
 that raises the load in steps and a small sideways load lead to the buckled one.
+
+### Shells
+
+`[shell]` describes thin parts of any shape by their middle surface, which needs `surfaces` in
+`[geometry]`. Unknowns: displacement `ux`, `uy`, `uz` and rotation `rx`, `ry`, `rz` around the
+axes. Derived: `von_mises`, the larger equivalent stress of both sides, `von_mises_outside` on
+that of the normal and `von_mises_inside` on the other one; forces `Nxx`, `Nxy`, ... and
+moments `Mxx`, ... per length, and shear forces `Qx`, ... Shear deformation is included.
+Surfaces that meet at an edge are welded together there.
+
+| Entry | Where | Meaning |
+|---|---|---|
+| `thickness` | `[shell]` or domain | |
+| `load = 0, 0, -770` | `[shell]` or domain | Force per area |
+| `pressure` | `[shell]` or domain | Pressure on the side of the normal; a negative one acts on the other side, as in a tank |
+| `temperature_difference` | `[shell]` or domain | That of the side of the normal minus the other one, with the `expansion` of the material |
+| `reference_temperature` | `[shell]` | Where there is no stress; required for materials with an `expansion` if there is `[heat]` |
+| `shear_factor` | `[shell]` | 5/6 by default |
+| `clamped` | boundary | Neither displacement nor rotation |
+| `supported` | boundary | No displacement, free to rotate |
+| `symmetry = x` | boundary | The other half is a mirror image; the axis is the one across the plane of symmetry |
+| `displacement = 0, 0, free`, `rotation` | boundary | Prescribed components |
+| `force`, `moment` | boundary | Per length of an edge, with three components |
+
+`inertia` and studies with `modes` or a `frequency` work as for solids. Displacements must be
+small compared to the size of the part. Thin shells bend within a distance of about
+`sqrt(radius*thickness)` from edges and folds, where the mesh should be finer than that.
 
 ### Thin films
 

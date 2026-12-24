@@ -40,7 +40,7 @@ impl Problem {
                 result.push((field.offset + edge_count + edge, slope));
             }
         }
-        if field.element == Element::QuadraticEdge && self.dimension() == 3 {
+        if field.element == Element::QuadraticEdge && self.mesh.dimension() == 3 {
             let known = result.iter().copied().collect();
             for facet in self.mesh.boundary_facets() {
                 if facet.boundary == boundary {

@@ -31,6 +31,7 @@ use crate::porous::{add_porous, balanced_density, biot_coefficient, create_porou
 use crate::pulses::{add_pulses, create_pulses};
 use crate::radiation::add_surface_radiation;
 use crate::setup::{Check, MainField, Setup, Target, components, magnitude};
+use crate::shell::{add_shell, check_surface, create_shell, define_surface_normal};
 use crate::species::{Drift, add_species, create_species};
 use crate::waves::{add_waves, create_waves};
 
@@ -215,6 +216,8 @@ pub(crate) fn add_physics(
             }
         }
     }
+    check_surface(setup)?;
+    define_surface_normal(setup)?;
     // All unknowns come first, because any formula may refer to any of them.
     // What a flow with linear elements carries along would not be more accurate.
     let flow_element = match setup.document.section("flow") {
@@ -239,6 +242,7 @@ pub(crate) fn add_physics(
         }
     }
     let plate = create_plate(setup)?;
+    let shell = create_shell(setup)?;
     let electric = create_electric(setup)?;
     let magnetic = create_magnetic(setup, study)?;
     let pulses = create_pulses(setup, study)?;
@@ -284,9 +288,11 @@ pub(crate) fn add_physics(
             // A solid only provides its tension.
             let parts = [&plate.deflection, &plate.rotation, &plate.shear];
             setup.vibrating = parts.map(|part| part.field).to_vec();
+        } else if let Some(shell) = shell.as_ref().filter(|_| setup.vibrating.is_empty()) {
+            setup.vibrating = shell.parts().map(|part| part.field).to_vec();
         } else if setup.vibrating.len() + usize::from(waves.is_some()) != 1 {
-            let message =
-                "natural frequencies need one of [solid], [plate], [beam], [sound] and [waves]";
+            let message = "natural frequencies need one of [solid], [plate], [beam], [shell], [sound] and \
+                 [waves]";
             return Err(ModelError::general(message));
         }
     }
@@ -294,7 +300,8 @@ pub(crate) fn add_physics(
     if setup.unknowns.is_empty() && !has_others {
         let message = "the model needs at least one of the sections [heat], [solid], \
                        [sound], [electric], [magnetic], [waves], [flow], [porous], \
-                       [phases], [species], [gas], [plate], [beam], [equation.NAME] and [global.NAME]";
+                       [phases], [species], [gas], [plate], [beam], [shell], \
+                       [equation.NAME] and [global.NAME]";
         return Err(ModelError::general(message));
     }
 
@@ -527,6 +534,9 @@ pub(crate) fn add_physics(
             return Err(ModelError::new(line, message));
         }
         add_plate(setup, plate, fields.solid, study, &mut initial)?;
+    }
+    if let Some(shell) = &shell {
+        add_shell(setup, shell, heat.as_ref(), study, &mut initial)?;
     }
     add_surface_radiation(setup, heat.as_ref(), study)?;
     add_globals(setup, &globals, has_rates, &mut initial)?;

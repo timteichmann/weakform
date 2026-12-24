@@ -147,6 +147,8 @@ pub(crate) struct LocalMap<'a> {
 #[derive(Clone)]
 pub(crate) struct Shape {
     dimension: usize,
+    is_surface: bool,
+    bend: f64,
     straight: Geometry,
     bends: Option<[Point; 6]>,
 }
@@ -154,10 +156,48 @@ pub(crate) struct Shape {
 impl Shape {
     pub(crate) fn new(mesh: &Mesh, cell: usize) -> Self {
         Shape {
+            bend: mesh.cell_bend(cell),
+            ..Self::outline(mesh, cell)
+        }
+    }
+
+    /// Everything but the curvature, which takes longer.
+    fn outline(mesh: &Mesh, cell: usize) -> Self {
+        Shape {
             dimension: mesh.dimension(),
+            is_surface: mesh.is_surface(),
+            bend: f64::NAN,
             straight: Geometry::new(mesh.cell_points(cell)),
             bends: mesh.cell_bends(cell),
         }
+    }
+
+    /// The normal of a surface in space.
+    pub(crate) fn normal(&self, geometry: &Geometry) -> Point {
+        if self.is_surface {
+            geometry.columns[2]
+        } else {
+            [f64::NAN; 3]
+        }
+    }
+
+    /// See [`crate::cell_bend`].
+    pub(crate) fn bend(&self) -> f64 {
+        self.bend
+    }
+
+    /// See [`crate::cell_axis`].
+    pub(crate) fn axes(&self, geometry: &Geometry) -> [Point; 2] {
+        if !self.is_surface {
+            return [[f64::NAN; 3]; 2];
+        }
+        let [along, _, normal] = self.straight.columns;
+        let length = dot(along, along).sqrt();
+        let first = along.map(|x| x / length);
+        [first, cross(normal, first)].map(|axis| {
+            let reference = self.straight.inverse.map(|row| dot(row, axis));
+            geometry.along(reference)
+        })
     }
 
     /// The length of a side of a cube that is as large as the cell, up to a factor.
@@ -210,6 +250,11 @@ impl Shape {
                     column[i] += tables.quadratic[d + 1][node] * bend[i];
                 }
             }
+        }
+        if self.is_surface {
+            let normal = cross(columns[0], columns[1]);
+            let length = dot(normal, normal).sqrt();
+            columns[2] = normal.map(|x| x / length);
         }
         let geometry = Geometry::from_columns(position, columns);
         (position, Cow::Owned(geometry))
@@ -322,6 +367,8 @@ pub(crate) struct Location {
     /// The normal of the second surface where two bodies meet, as seen from its body.
     pub second_normal: Point,
     pub cell_size: f64,
+    pub cell_bend: f64,
+    pub cell_axes: [Point; 2],
 }
 
 /// Position of the degrees of freedom of each field within those of a cell.
@@ -403,7 +450,7 @@ impl Problem {
         let mut size = 0;
         for field in &self.fields {
             offsets.push(size);
-            size += field.element.local_count(self.dimension()) * field.stride;
+            size += field.element.local_count(self.mesh.dimension()) * field.stride;
         }
         Layout { offsets, size }
     }
@@ -445,7 +492,7 @@ impl Problem {
             values,
             layout.offsets[slot.field.0] + component,
             field.stride,
-            field.element.local_count(self.dimension()),
+            field.element.local_count(self.mesh.dimension()),
         )
     }
 
@@ -485,6 +532,8 @@ impl Problem {
             Symbol::SecondNormal(axis) => location.second_normal[axis],
             Symbol::Boundary(_) => unreachable!("follows from the region"),
             Symbol::CellSize => location.cell_size,
+            Symbol::CellBend => location.cell_bend,
+            Symbol::CellAxis(index, axis) => location.cell_axes[index][axis],
             Symbol::CellMetric(row, column) => side.shape.metric()[row][column],
             Symbol::Time => state.time,
             Symbol::TimeStep => state.time_step,
@@ -520,7 +569,7 @@ impl Problem {
         let has_neighbors = !uses_neighbors(program) || self.has_neighbors(region);
         for symbol in program.symbols() {
             let valid = match symbol {
-                Symbol::Normal(_) => on_facet,
+                Symbol::Normal(_) => on_facet || self.mesh.is_surface(),
                 Symbol::Offset(_) => {
                     matches!(region, Region::VolumeFaces(_) | Region::Meeting(..))
                 }
@@ -688,7 +737,7 @@ impl Problem {
         for (row_field, data) in self.fields.iter().enumerate() {
             let mut node_cells = vec![Vec::new(); self.node_count(data)];
             for cell in 0..self.mesh.cell_count() {
-                for local in 0..data.element.local_count(self.dimension()) {
+                for local in 0..data.element.local_count(self.mesh.dimension()) {
                     node_cells[self.node(data, cell, local)].push(cell);
                 }
             }
@@ -709,7 +758,7 @@ impl Problem {
                             self.cell_dofs(column_data, cell, &mut dofs);
                         }
                         if outer_couplings.contains(&(row_field, column_field)) {
-                            for facet in 0..=self.dimension() {
+                            for facet in 0..=self.mesh.dimension() {
                                 if let Some(neighbor) = connected(cell, facet) {
                                     self.cell_dofs(column_data, neighbor, &mut dofs);
                                 }
@@ -745,7 +794,7 @@ impl Problem {
         let largest = self.fields.iter().map(|f| f.element.degree()).max();
         let largest = largest.unwrap_or(1);
         // Linear elements in a volume need many cells, and are less accurate than this.
-        let usual = usize::from(largest > 1 || self.dimension() < 3);
+        let usual = usize::from(largest > 1 || self.mesh.dimension() < 3);
         2 * largest + self.extra_degree.unwrap_or(usual)
     }
 
@@ -821,7 +870,7 @@ impl Problem {
     }
 
     fn inner_facets(&self, cell: usize) -> impl Iterator<Item = Piece> {
-        (0..=self.dimension()).filter_map(move |facet| {
+        (0..=self.mesh.dimension()).filter_map(move |facet| {
             Some(Piece {
                 cell,
                 facet: Some(facet),
@@ -841,7 +890,7 @@ impl Problem {
         };
         let link = piece.facet.and_then(|f| self.mesh.link(piece.cell, f));
         if let Some(link) = link {
-            let own = facet_vertices(self.dimension(), piece.facet.unwrap_or(0));
+            let own = facet_vertices(self.mesh.dimension(), piece.facet.unwrap_or(0));
             for (&local, &corner) in own.iter().zip(&link.corners) {
                 place(corner, local);
             }
@@ -917,7 +966,7 @@ impl Problem {
             self.visit_touch(facet, touch, rules, (shape, neighbor), visit);
             return;
         }
-        let dimension = self.dimension();
+        let dimension = self.mesh.dimension();
         let mut cell_size = shape.size();
         if let Some(neighbor) = neighbor.filter(|_| is_boundary) {
             // Both sides of an interface have to agree.
@@ -941,6 +990,8 @@ impl Problem {
                 offset: [0.0; 3],
                 second_normal: [f64::NAN; 3],
                 cell_size,
+                cell_bend: shape.bend(),
+                cell_axes: shape.axes(&geometry),
             };
             let own = LocalMap {
                 geometry: &geometry,
@@ -969,7 +1020,7 @@ impl Problem {
     ) -> Mapped<'a> {
         let (position, geometry) = shape.at(point.position, &point.tables);
         let (normal, measure) = match facet {
-            None => ([f64::NAN; 3], geometry.determinant),
+            None => (shape.normal(&geometry), geometry.determinant),
             Some(facet) => {
                 // Weights refer to the reference simplex of the facet, whose size is that of
                 // the cell times the slope.
@@ -1015,7 +1066,7 @@ impl Problem {
         {
             let point = &points[facet][index];
             let mapped = self.map_point(surface, Some(facet), point);
-            let tables = Tables::reference(self.dimension(), place);
+            let tables = Tables::reference(self.mesh.dimension(), place);
             let (position, geometry) = beyond.at(place, &tables);
             let mut location = Location {
                 position: mapped.position,
@@ -1023,6 +1074,8 @@ impl Problem {
                 offset: sub(position, mapped.position),
                 second_normal: facet_normal(&geometry, &tables, second).0,
                 cell_size: shape.size().min(neighbor.size()),
+                cell_bend: 0.0,
+                cell_axes: [[f64::NAN; 3]; 2],
             };
             let first = LocalMap {
                 geometry: &mapped.geometry,
@@ -1136,7 +1189,7 @@ impl Problem {
     ) -> Result<Vec<(usize, f64)>, Error> {
         let program = self.compile_single(integrand, region)?;
         let layout = self.layout();
-        let points = self.rules(region, degree, 2 * degree + self.dimension());
+        let points = self.rules(region, degree, 2 * degree + self.mesh.dimension());
         let is_boundary = region.is_on_boundary();
         let pieces = self.pieces(region, uses_neighbors(&program), Some((state, &points)));
         let parts = map(pieces.len().div_ceil(PART), |index| {
@@ -1187,7 +1240,7 @@ impl Problem {
         let program = graph.compile(&outputs);
         self.check_symbols(&program, region)?;
         let layout = self.layout();
-        let points = self.rules(region, degree, 2 * degree + self.dimension());
+        let points = self.rules(region, degree, 2 * degree + self.mesh.dimension());
         let is_inside = |cell: usize| domains.contains(&self.mesh.cell_domain(cell));
         let mut is_touched = vec![false; self.mesh.vertices().len()];
         for cell in (0..self.mesh.cell_count()).filter(|&cell| is_inside(cell)) {
@@ -1265,7 +1318,7 @@ impl Problem {
         let program = graph.compile(&roots);
         self.check_symbols(&program, region)?;
         let layout = self.layout();
-        let dimension = self.dimension();
+        let dimension = self.mesh.dimension();
         // Expressions may contain a division by the distance from the axis, so
         // points are moved slightly into the cells there.
         let shift = match self.coordinates {
@@ -1292,10 +1345,12 @@ impl Problem {
                     let (position, geometry) = side.shape.at(*point, tables);
                     let location = Location {
                         position,
-                        normal: [f64::NAN; 3],
+                        normal: side.shape.normal(&geometry),
                         offset: [0.0; 3],
                         second_normal: [f64::NAN; 3],
                         cell_size: side.shape.size(),
+                        cell_bend: side.shape.bend(),
+                        cell_axes: side.shape.axes(&geometry),
                     };
                     side.tables = geometry.physical_tables(tables);
                     let sides = (&side, None);
@@ -1357,7 +1412,7 @@ impl Problem {
         let programs = exprs.iter();
         let programs = programs.map(|expr| self.compile_single(expr, Region::Volume));
         let programs: Vec<Program> = programs.collect::<Result<_, _>>()?;
-        let dimension = self.dimension();
+        let dimension = self.mesh.dimension();
         let layout = self.layout();
         let (mut inputs, mut registers) = (Vec::new(), Vec::new());
         let mut last = None;
@@ -1375,10 +1430,12 @@ impl Problem {
             side.tables = geometry.physical_tables(&tables);
             let location = Location {
                 position,
-                normal: [f64::NAN; 3],
+                normal: side.shape.normal(&geometry),
                 offset: [0.0; 3],
                 second_normal: [f64::NAN; 3],
                 cell_size: side.shape.size(),
+                cell_bend: side.shape.bend(),
+                cell_axes: side.shape.axes(&geometry),
             };
             let mut values = Vec::new();
             for program in &programs {
@@ -1398,12 +1455,19 @@ impl Problem {
         // Positions on the surface may lie outside by rounding, and those on
         // round parts because the curved sides of cells are not exactly there.
         let tolerance = if self.mesh.is_curved() { 1e-3 } else { 1e-9 };
-        let dimension = self.dimension();
+        let dimension = self.mesh.dimension();
         // The smallest barycentric coordinate is negative outside a cell.
         let depth = |cell: usize| {
-            let reference = Shape::new(&self.mesh, cell).unmap(position);
+            let shape = Shape::outline(&self.mesh, cell);
+            let reference = shape.unmap(position);
             let rest = 1.0 - reference[..dimension].iter().sum::<f64>();
-            reference[..dimension].iter().copied().fold(rest, f64::min)
+            let inside = reference[..dimension].iter().copied().fold(rest, f64::min);
+            if self.mesh.is_surface() {
+                // The third coordinate is the distance from the surface.
+                inside.min(-reference[2].abs() / shape.size())
+            } else {
+                inside
+            }
         };
         if let Some(guess) = guess.filter(|&guess| depth(guess) > 0.0) {
             return Some(guess);
@@ -1415,7 +1479,7 @@ impl Problem {
                 (best, cell) = (value, candidate);
             }
         }
-        if best < -tolerance || position[dimension..].iter().any(|&x| x != 0.0) {
+        if best < -tolerance || position[self.mesh.axes()..].iter().any(|&x| x != 0.0) {
             return None;
         }
         Some(cell)

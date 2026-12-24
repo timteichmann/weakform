@@ -15,7 +15,7 @@ use crate::setup::{Setup, Target, components};
 
 /// Shear compared to that of a stress that is the same over the cross-section, for
 /// rectangular ones.
-const SHEAR_FACTOR: f64 = 5.0 / 6.0;
+pub(crate) const SHEAR_FACTOR: f64 = 5.0 / 6.0;
 
 /// The unknowns of a plate or beam.
 pub(crate) struct ActivePlate<'a> {
@@ -207,7 +207,7 @@ pub(crate) fn add_plate(
 }
 
 /// An entry of a domain, or else of the whole plate.
-fn find<'a>(
+pub(crate) fn find<'a>(
     setup: &Setup<'a>,
     section: &'a Section,
     domain: DomainId,

@@ -238,7 +238,7 @@ impl MeshCommand {
             }
         }
         if let Some(path) = &self.output {
-            if path.ends_with(".png") && dimension < 3 {
+            if path.ends_with(".png") && mesh.axes() < 3 {
                 return Err(
                     "--output: images need three dimensions; use a [plot] with \"mesh\"".into(),
                 );

@@ -29,13 +29,13 @@ impl Problem {
             None => Some(dof),
         };
         // Vectors with one component per dimension also get rotations.
-        let axes: &[usize] = match self.dimension() {
+        let axes: &[usize] = match self.mesh.dimension() {
             1 => &[],
             2 => &[2],
             _ => &[0, 1, 2],
         };
         let mode_count = |field: &FieldData| {
-            let is_vector = field.components == self.dimension() && field.element.is_nodal();
+            let is_vector = field.components == self.mesh.dimension() && field.element.is_nodal();
             field.components + if is_vector { axes.len() } else { 0 }
         };
         let point_count = match corners {
@@ -127,7 +127,7 @@ impl Problem {
     ///
     /// `with_rotations` adds rigid rotations of vector fields.
     pub(crate) fn nodes(&self, fixed: &[bool], scale: &[f64], with_rotations: bool) -> Nodes {
-        let axes: &[usize] = match self.dimension() {
+        let axes: &[usize] = match self.mesh.dimension() {
             _ if !with_rotations => &[],
             1 => &[],
             2 => &[2],
@@ -137,7 +137,7 @@ impl Problem {
         let shared = self.fields.iter().map(own_count).max().unwrap_or(0);
         let copies: usize = self.fields.iter().map(|field| field.copies.len()).sum();
         let size = self.fields.iter().map(|field| field.stride).sum();
-        let is_vector = |field: &FieldData| field.components == self.dimension();
+        let is_vector = |field: &FieldData| field.components == self.mesh.dimension();
         let mode_count = self
             .fields
             .iter()
@@ -231,7 +231,7 @@ impl Problem {
         }
         // The corners at the ends of each edge.
         let mut ends = vec![[u32::MAX; 2]; self.dof_count()];
-        let dimension = self.dimension();
+        let dimension = self.mesh.dimension();
         for field in nodal().filter(|field| field.element == Element::Quadratic) {
             for cell in 0..self.mesh.cell_count() {
                 for local in dimension + 1..field.element.local_count(dimension) {

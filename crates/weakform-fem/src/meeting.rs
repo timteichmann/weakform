@@ -291,7 +291,7 @@ impl Problem {
     /// # Panics
     /// If the displacement does not have a component for each axis or can jump everywhere.
     pub fn add_meeting(&mut self, displacement: Field, sides: [&[Region]; 2]) -> usize {
-        assert_eq!(displacement.components(), self.dimension());
+        assert_eq!(displacement.components(), self.mesh.dimension());
         assert!(self.data(displacement).element.is_nodal());
         let mut sides: [Vec<(usize, usize)>; 2] = sides.map(|regions| {
             let pieces = regions
@@ -317,7 +317,7 @@ impl Problem {
     fn area(&self, facets: &[(usize, usize)]) -> f64 {
         let vertices = self.mesh.vertices();
         let size = |&(cell, facet): &(usize, usize)| {
-            let corners = facet_vertices(self.dimension(), facet);
+            let corners = facet_vertices(self.mesh.dimension(), facet);
             let at = |i: usize| vertices[self.mesh.cell_vertices(cell)[corners[i]]];
             match corners.len() {
                 2 => distance(at(0), at(1)),
@@ -342,9 +342,9 @@ impl Problem {
         let value = |slot: Slot| self.evaluate_slot(&layout, side, slot, state);
         let mut shift = [0.0; 3];
         let mut gradient = [[0.0; 3]; 3];
-        for i in 0..self.dimension() {
+        for i in 0..self.mesh.dimension() {
             shift[i] = value(displacement.value_slot(i));
-            for (j, slope) in gradient[i][..self.dimension()].iter_mut().enumerate() {
+            for (j, slope) in gradient[i][..self.mesh.dimension()].iter_mut().enumerate() {
                 *slope = value(displacement.derivative_slot(i, j));
             }
         }
@@ -352,7 +352,7 @@ impl Problem {
     }
 
     fn target(&self, displacement: Field, state: &State, (cell, facet): (usize, usize)) -> Target {
-        let dimension = self.dimension();
+        let dimension = self.mesh.dimension();
         let mut side = self.side(cell);
         let mut place = |reference: Point| {
             let tables = Tables::reference(dimension, reference);
@@ -390,7 +390,7 @@ impl Problem {
         /// Facets that a thread processes at a time.
         const PART: usize = 8;
         let meeting = &self.meetings[index];
-        let dimension = self.dimension();
+        let dimension = self.mesh.dimension();
         let displacement = meeting.displacement;
         let others = &meeting.sides[1];
         let targets = map(others.len().div_ceil(PART), |part| {
@@ -493,7 +493,7 @@ impl Problem {
         let mut around: HashMap<usize, Vec<usize>> = HashMap::new();
         for meeting in &self.meetings {
             for &(cell, facet) in meeting.sides.iter().flatten() {
-                for &local in facet_vertices(self.dimension(), facet) {
+                for &local in facet_vertices(self.mesh.dimension(), facet) {
                     let vertex = self.mesh.cell_vertices(cell)[local];
                     around.entry(vertex).or_default().push(cell);
                 }

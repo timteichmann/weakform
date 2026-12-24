@@ -660,7 +660,7 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
         domains: (0..mesh.domain_names().len()).map(DomainId).collect(),
         show_mesh: true,
         cut: None,
-        view: if mesh.dimension() == 3 {
+        view: if mesh.axes() == 3 {
             DEFAULT_VIEW
         } else {
             View::Plane
@@ -992,7 +992,7 @@ impl Quantities {
             domains,
             show_mesh: false,
             cut: None,
-            view: if mesh.dimension() == 3 {
+            view: if mesh.axes() == 3 {
                 DEFAULT_VIEW
             } else {
                 View::Plane

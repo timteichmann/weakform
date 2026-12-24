@@ -17,6 +17,7 @@ Early development. Implemented so far:
   - Linear elasticity, thermal expansion and vibrations with damping, on springs
   - Large deformations of rubber and other solids, natural frequencies and buckling
   - Bending, vibration and buckling of plates and beams, also with large deflections
+  - Shells of any shape in space with junctions, such as tanks, pipes and frames
   - Composites, wood and other materials that depend on the direction
   - Piezoelectric sensors, actuators and resonators
   - Metals that yield and harden, and the stresses that remain afterwards

@@ -51,7 +51,7 @@ impl ControlVolumes {
     /// The volumes of a domain. `fields` must exist there and have values at vertices, or
     /// a single one everywhere.
     pub fn new(problem: &Problem, domain: DomainId, fields: Vec<usize>) -> Self {
-        let dimension = problem.dimension();
+        let dimension = problem.mesh.dimension();
         let corners = dimension + 1;
         let mesh = &problem.mesh;
         let cells = (0..mesh.cell_count()).filter(|&cell| mesh.cell_domain(cell) == domain);
@@ -340,7 +340,9 @@ impl Problem {
                 Symbol::Coordinate(axis) => Input::Coordinate(axis),
                 Symbol::Normal(axis) => Input::Normal(axis),
                 Symbol::Offset(axis) => Input::Offset(axis),
-                Symbol::SecondNormal(_) => unreachable!("volumes do not meet"),
+                Symbol::SecondNormal(_) | Symbol::CellBend | Symbol::CellAxis(..) => {
+                    unreachable!("volumes do not meet or bend")
+                }
                 Symbol::Boundary(_) => unreachable!("follows from the region"),
                 Symbol::CellSize => Input::CellSize,
                 Symbol::CellMetric(row, column) => Input::CellMetric(row, column),

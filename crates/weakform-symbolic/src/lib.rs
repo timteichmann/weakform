@@ -82,6 +82,11 @@ pub enum Symbol {
     SecondNormal(usize),
     /// A length that characterizes the size of the current cell.
     CellSize,
+    /// Curvature of a surface in space at a cell, from the angles to the adjacent ones.
+    CellBend,
+    /// A component of one of the two axes of a cell of a surface in space. The first index is
+    /// that of the axis.
+    CellAxis(usize, usize),
     /// An entry of the metric of the current cell, which is large along its short sides.
     CellMetric(usize, usize),
     Time,

@@ -51,6 +51,8 @@ pub(crate) enum Input {
     Offset(usize),
     SecondNormal(usize),
     CellSize,
+    CellBend,
+    CellAxis(usize, usize),
     CellMetric(usize, usize),
     Domain(usize),
     /// The same everywhere.
@@ -134,7 +136,7 @@ impl Problem {
         Unknowns {
             first: layout.offsets[field] + component,
             stride: data.stride,
-            count: data.element.local_count(self.dimension()),
+            count: data.element.local_count(self.mesh.dimension()),
         }
     }
 
@@ -179,6 +181,8 @@ impl Problem {
             Symbol::SecondNormal(axis) => Input::SecondNormal(axis),
             Symbol::Boundary(_) => unreachable!("follows from the region"),
             Symbol::CellSize => Input::CellSize,
+            Symbol::CellBend => Input::CellBend,
+            Symbol::CellAxis(index, axis) => Input::CellAxis(index, axis),
             Symbol::CellMetric(row, column) => Input::CellMetric(row, column),
             Symbol::Time => Input::Constant(state.time),
             Symbol::TimeStep => Input::Constant(state.time_step),
@@ -415,6 +419,8 @@ impl Worker {
                         Input::Offset(axis) => location.offset[axis],
                         Input::SecondNormal(axis) => location.second_normal[axis],
                         Input::CellSize => location.cell_size,
+                        Input::CellBend => location.cell_bend,
+                        Input::CellAxis(index, axis) => location.cell_axes[index][axis],
                         Input::CellMetric(row, column) => shapes.0.metric()[row][column],
                         Input::Domain(index) => f64::from(u8::from(is_in(index))),
                         Input::Constant(value) => value,

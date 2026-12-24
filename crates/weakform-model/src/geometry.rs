@@ -6,7 +6,7 @@ use std::path::Path;
 use weakform_dxf::{Selection, read_dxf};
 use weakform_geometry::Sketch;
 use weakform_mesh::{
-    BoundaryLayers, Layer, Mesh, MeshOptions, box_mesh, extrude, interval_mesh,
+    BoundaryId, BoundaryLayers, Layer, Mesh, MeshOptions, box_mesh, extrude, interval_mesh,
     mesh_periodic_solid, mesh_sketch, rectangle_mesh, revolve,
 };
 use weakform_msh::read_msh;
@@ -39,21 +39,44 @@ pub(crate) fn build_mesh(
     // Layers have to continue as well.
     mesh.connect(&periodic_pairs(document, &mesh));
     let mut sections = document.subsections("mesh");
-    match sections.find(|section| section.path[1] == "layers") {
-        Some(section) => add_layers(&mesh, section, names),
+    if let Some(section) = sections.find(|section| section.path[1] == "layers") {
+        mesh = add_layers(&mesh, section, names)?;
+    }
+    let geometry = document.section("geometry");
+    match geometry.and_then(|geometry| geometry.get("surfaces")) {
+        Some(entry) => extract_surfaces(&mesh, entry, document),
         None => Ok(mesh),
     }
+}
+
+/// Keeps nothing but some boundaries of a solid.
+fn extract_surfaces(mesh: &Mesh, entry: &Entry, document: &Document) -> Result<Mesh, ModelError> {
+    if mesh.dimension() != 3 {
+        return Err(entry.error("needs a shape in three dimensions"));
+    }
+    let boundaries = if entry.value == "all" {
+        (0..mesh.boundary_names().len()).map(BoundaryId).collect()
+    } else {
+        find_boundaries(mesh, entry, &entry.value)?
+    };
+    let mut surface = mesh.surface(&boundaries);
+    surface.connect(&periodic_pairs(document, &surface));
+    Ok(surface)
+}
+
+fn find_boundaries(mesh: &Mesh, entry: &Entry, list: &str) -> Result<Vec<BoundaryId>, ModelError> {
+    let names = crate::formula::split_list(list).into_iter();
+    let boundaries = names.map(|name| {
+        let id = mesh.boundary(name);
+        id.ok_or_else(|| entry.error(unknown("boundary", name, mesh.boundary_names())))
+    });
+    boundaries.collect()
 }
 
 /// Resolves steep changes next to walls with thin layers of cells.
 fn add_layers(mesh: &Mesh, section: &Section, names: &Names) -> Result<Mesh, ModelError> {
     let entry = section.require("boundaries")?;
-    let boundaries = crate::formula::split_list(&entry.value).into_iter();
-    let boundaries = boundaries.map(|name| {
-        let id = mesh.boundary(name);
-        id.ok_or_else(|| entry.error(unknown("boundary", name, mesh.boundary_names())))
-    });
-    let boundaries = boundaries.collect::<Result<Vec<_>, _>>()?;
+    let boundaries = find_boundaries(mesh, entry, &entry.value)?;
     let mut domains = Vec::new();
     if let Some(entry) = section.get("domains") {
         for name in crate::formula::split_list(&entry.value) {
@@ -100,12 +123,7 @@ fn name_part(mesh: &mut Mesh, entry: &Entry) -> Result<(), ModelError> {
         .value
         .split_once(" of ")
         .ok_or_else(|| entry.error("expected boundaries and domains, such as \"top of chip\""))?;
-    let boundaries = crate::formula::split_list(boundaries);
-    let boundaries = boundaries.into_iter().map(|name| {
-        let id = mesh.boundary(name);
-        id.ok_or_else(|| entry.error(unknown("boundary", name, mesh.boundary_names())))
-    });
-    let boundaries = boundaries.collect::<Result<Vec<_>, _>>()?;
+    let boundaries = find_boundaries(mesh, entry, boundaries)?;
     let domains = crate::formula::split_list(domains).into_iter().map(|name| {
         let id = mesh.domain(name);
         id.ok_or_else(|| entry.error(unknown("domain", name, mesh.domain_names())))

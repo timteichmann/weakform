@@ -234,7 +234,7 @@ impl Problem {
         const INWARDS: f64 = 1e-6;
         assert_eq!(new.parents.len(), self.mesh.cell_count());
         assert_eq!(old.parents.len(), other.mesh.cell_count());
-        let dimension = self.dimension();
+        let dimension = self.mesh.dimension();
         let count = new.parents.iter().chain(&old.parents).max();
         let children = old.children(count.map_or(0, |last| last + 1));
         let center = 1.0 / (dimension as f64 + 1.0);
@@ -289,7 +289,7 @@ impl Problem {
         if !self.fields.iter().any(|field| is_projected(field.element)) {
             return;
         }
-        let dimension = self.dimension();
+        let dimension = self.mesh.dimension();
         let count = dimension + 1;
         let (mut own, mut others) = (Vec::new(), Vec::new());
         for cell in 0..self.mesh.cell_count() {
@@ -413,7 +413,7 @@ impl Problem {
                 ..self.zero_state()
             })
             .collect();
-        let dimension = self.dimension();
+        let dimension = self.mesh.dimension();
         let nodes = crate::basis::reference_nodes(dimension);
         let (mut own, mut others) = (Vec::new(), Vec::new());
         for (new, old) in self.fields.iter().zip(&other.fields) {

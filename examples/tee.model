@@ -1,0 +1,59 @@
+# Two thin pipes that meet, with hot water under pressure inside. Only their middle
+# surfaces are meshed, as shells.
+
+[parameters]
+wall = 0.01
+inside = 1e6
+water = 420
+air = 293
+
+[geometry]
+shapes = tee
+surfaces = main_side, branch_side
+
+[shape.main]
+cylinder = -1.5, 0, 0, 3, 0, 0, 0.5
+
+[shape.branch]
+cylinder = 0, 0, 0, 0, 0, 1.5, 0.35
+
+[shape.tee]
+union = main, branch
+
+[mesh]
+size = 0.12
+
+[material.pipe]
+like = steel
+
+# Heat enters and leaves through both sides of the wall.
+[heat]
+source = (500*(water - T) - 25*(T - air))/wall
+
+[heat.supports]
+boundaries = main_side/main_top, main_side/main_bottom
+temperature = 330
+
+[shell]
+thickness = wall
+pressure = -inside
+reference_temperature = air
+
+[shell.main_side/main_bottom]
+clamped
+
+# This end can move along the pipe, which becomes longer.
+[shell.main_side/main_top]
+displacement = free, 0, 0
+
+# A lid closes the branch, which carries the pressure on it.
+[shell.branch_side/branch_top]
+force = 0, 0, inside*0.35/2
+
+[results]
+largest_stress = max: von_mises
+rise = average(branch_side/branch_top): uz
+
+[plot.tee]
+color = von_mises
+deformation = auto
