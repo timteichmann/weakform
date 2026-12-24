@@ -300,6 +300,29 @@ mod tests {
     }
 
     #[test]
+    fn damaged_fonts_do_no_harm() {
+        let file = font();
+        let check = |file: Vec<u8>| {
+            let Some(font) = TrueType::read(Arc::new(file), 0) else {
+                return;
+            };
+            for glyph in "HI".chars().filter_map(|letter| font.glyph(letter)) {
+                assert!(font.width(glyph) <= 8.0);
+                let shape = font.shape(glyph);
+                assert!(shape.iter().flatten().flatten().all(|x| x.abs() <= 8.0));
+            }
+        };
+        for place in 0..file.len() {
+            check(file[..place].to_vec());
+            for value in [0, 1, 7, 0x7f, 0x80, 0xff] {
+                let mut damaged = file.clone();
+                damaged[place] = value;
+                check(damaged);
+            }
+        }
+    }
+
+    #[test]
     fn glyphs_of_a_font_are_filled() {
         let file = font();
         let font = TrueType::read(Arc::new(file.clone()), 0).unwrap();

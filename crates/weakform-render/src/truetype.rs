@@ -158,14 +158,16 @@ impl TrueType {
     pub fn width(&self, glyph: usize) -> f64 {
         let index = glyph.min(self.width_count - 1);
         let width = Bytes(&self.data).u16(self.widths + 4 * index);
-        f64::from(width.unwrap_or(0)) / self.capital
+        (f64::from(width.unwrap_or(0)) / self.capital).min(8.0)
     }
 
     /// The outline of a glyph compared to the height of capital letters.
     pub fn shape(&self, glyph: usize) -> Vec<Contour> {
+        /// Points that are further away belong to a broken glyph.
+        const FURTHEST: f64 = 8.0;
         let mut outline = self.outline(glyph);
         let points = outline.iter_mut().flatten().flatten();
-        points.for_each(|x| *x /= self.capital);
+        points.for_each(|x| *x = (*x / self.capital).clamp(-FURTHEST, FURTHEST));
         outline
     }
 
@@ -249,7 +251,7 @@ impl TrueType {
             .map(|i| Some(usize::from(bytes.u16(at + 2 * i)?) + 1))
             .collect();
         let ends = ends?;
-        let points = *ends.last()?;
+        let points = *ends.iter().max()?;
         let mut at = at + 2 * count;
         at += 2 + usize::from(bytes.u16(at)?);
         let mut flags = Vec::with_capacity(points);
