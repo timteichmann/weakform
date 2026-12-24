@@ -267,6 +267,7 @@ const GLYPHS: &[(char, f64, &str)] = &[
     ),
     ('…', 6.0, "m 0 0 l 0 0.1 m 3 0 l 3 0.1 m 6 0 l 6 0.1"),
     ('→', 8.0, "m 0 4.2 l 8 4.2 m 5 7 l 8 4.2 5 1.4"),
+    ('∠', 6.5, "m 6 8.5 l 0 0 6.5 0"),
 ];
 
 /// Letters with two dots above.

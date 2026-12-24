@@ -31,8 +31,9 @@ pub fn set_fonts(fonts: Fonts) {
     let _ = FONTS.set(fonts);
 }
 
-/// How the outlines of a face are made: its font, and whether they have to be made bolder.
-fn font(face: Face) -> Option<(&'static TrueType, bool)> {
+/// How the outline of a character is made: a font that has it, and whether it has to be made
+/// bolder.
+fn font(face: Face, character: char) -> Option<(&'static TrueType, bool)> {
     let fonts = FONTS.get()?;
     let normal = fonts.normal.as_ref();
     let (own, is_bolder) = match face {
@@ -40,7 +41,7 @@ fn font(face: Face) -> Option<(&'static TrueType, bool)> {
         Face::Strong => (fonts.strong.as_ref(), true),
         Face::Code => (fonts.code.as_ref(), false),
     };
-    match own {
+    match own.filter(|own| own.glyph(character).is_some()) {
         Some(own) => Some((own, false)),
         None => Some((normal?, is_bolder)),
     }
@@ -50,7 +51,7 @@ fn font(face: Face) -> Option<(&'static TrueType, bool)> {
 const BOLDER: f64 = 0.05;
 
 fn character_width(character: char, height: f64, face: Face) -> f64 {
-    let outline = font(face).and_then(|(font, is_bolder)| {
+    let outline = font(face, character).and_then(|(font, is_bolder)| {
         let glyph = font.glyph(character)?;
         let more = if is_bolder { BOLDER } else { 0.0 };
         Some(font.width(glyph) + more)
@@ -78,7 +79,7 @@ pub struct Stencil {
 /// Draws a character that begins at a fraction of a pixel, with capital letters of a
 /// height in pixels.
 pub fn stencil(character: char, height: f64, fraction: f64, face: Face) -> Stencil {
-    let outline = font(face).and_then(|(font, is_bolder)| {
+    let outline = font(face, character).and_then(|(font, is_bolder)| {
         let shape = font.shape(font.glyph(character)?);
         Some((shape, is_bolder))
     });
