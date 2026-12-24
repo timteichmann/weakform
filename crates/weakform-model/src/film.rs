@@ -170,8 +170,7 @@ fn read_film(
     if let Some(heat) = heat
         && let Some(expansion) = section.get("expansion")
     {
-        let reference = solid.section.require("reference_temperature")?;
-        let reference = reference.formula(&setup.given)?;
+        let reference = solid.section.reference_temperature(&setup.given)?;
         free_strain = thermal_strain(
             &expansion.formula(names)?,
             &temperature(heat.field),

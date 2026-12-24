@@ -43,7 +43,7 @@ pub fn read_optimization(
     let document = Document::parse(text)?;
     let Some(section) = document.section("optimization") else {
         if let Some(section) = document.subsections("optimization").next() {
-            let message = "Section [optimization] missing";
+            let message = "[optimization] missing";
             return Err(ModelError::new(section.line, message));
         }
         return Ok(None);
@@ -132,7 +132,7 @@ pub fn read_optimization(
     }
     let failed = |message: &str| Err(ModelError::new(section.line, message));
     if names.is_empty() {
-        return failed("Section [optimization.variables] missing");
+        return failed("[optimization.variables] missing");
     }
     let formulas = [section.get("minimize"), section.get("maximize")];
     let formula = match (formulas, targets.is_empty()) {

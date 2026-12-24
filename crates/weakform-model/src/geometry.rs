@@ -142,7 +142,7 @@ fn name_part(mesh: &mut Mesh, entry: &Entry) -> Result<(), ModelError> {
 fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result<Mesh, ModelError> {
     let geometry = document
         .section("geometry")
-        .ok_or_else(|| ModelError::general("Section [geometry] missing"))?;
+        .ok_or_else(|| ModelError::general("[geometry] missing"))?;
     let kinds = [
         "interval",
         "rectangle",

@@ -303,8 +303,7 @@ pub(crate) fn add_physics(
     }
     let has_others = magnetic.is_some() || waves.is_some() || pulses.is_some() || gas.is_some();
     if setup.unknowns.is_empty() && !has_others {
-        let message = "No physics defined; available: [heat], [solid], [sound], [electric], [magnetic], [waves], [flow], [porous], [phases], [species], [gas], [plate], [beam], [shell], [equation.NAME], [global.NAME]";
-        return Err(ModelError::general(message));
+        return Err(ModelError::general("No physics defined"));
     }
 
     if let Some(gas) = &gas {
@@ -1501,10 +1500,7 @@ fn add_solid(
         if let Some(heat) = heat.filter(|heat| heat.domains.contains(&domain))
             && let Some(expansion) = setup.optional_property(domain, "expansion")?
         {
-            let reference = solid
-                .section
-                .require("reference_temperature")?
-                .formula(&setup.given)?;
+            let reference = solid.section.reference_temperature(&setup.given)?;
             free_strain = thermal_strain(&expansion, &heat.field.value(0), &reference);
         }
         if deformation.is_none()
@@ -1895,8 +1891,7 @@ fn add_directional(
     if let Some(heat) = heat.filter(|heat| heat.domains.contains(&domain))
         && setup.has_property(domain, "expansion")?
     {
-        let reference = solid.section.require("reference_temperature")?;
-        let reference = reference.formula(&setup.given)?;
+        let reference = solid.section.reference_temperature(&setup.given)?;
         let temperature = heat.field.value(0);
         let strains = triple("expansion")?;
         let strains = strains.map(|value| thermal_strain(&value, &temperature, &reference));

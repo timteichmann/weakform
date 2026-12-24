@@ -318,6 +318,22 @@ impl Simulation {
         Ok(())
     }
 
+    /// The same model with other results, plots or graphs, for the states of this one.
+    ///
+    /// It does not write files.
+    pub fn with_text(&self, text: &str) -> Result<Self, ModelError> {
+        let source = Source {
+            text: text.to_owned(),
+            ..self.source.clone()
+        };
+        let mut other = Simulation::create(source, Some(self.problem.mesh().clone()))?;
+        other.write_no_files();
+        if other.problem.dof_count() != self.problem.dof_count() {
+            return Err(ModelError::general("Solution outdated"));
+        }
+        Ok(other)
+    }
+
     /// Names of the coordinates.
     pub fn axes(&self) -> &'static [&'static str] {
         axis_names(self.problem().coordinates() == Coordinates::Axisymmetric)

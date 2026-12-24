@@ -2,6 +2,10 @@
 
 use std::cell::Cell;
 
+use weakform_symbolic::Expr;
+
+use crate::formula::Names;
+
 /// An error in a model file, with its line if it is known.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelError {
@@ -79,6 +83,14 @@ impl Section {
         self.get(key).ok_or_else(|| {
             ModelError::new(self.line, format!("[{}]: \"{key}\" missing", self.name()))
         })
+    }
+
+    /// The temperature without thermal strain, at room temperature by default.
+    pub fn reference_temperature(&self, names: &Names) -> Result<Expr, ModelError> {
+        match self.get("reference_temperature") {
+            Some(entry) => entry.formula(names),
+            None => Ok(Expr::constant(293.15)),
+        }
     }
 
     /// All entries, for sections in which every key is allowed.

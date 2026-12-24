@@ -463,8 +463,8 @@ Unknowns: displacement `ux`, ... Derived: stress `sxx`, `sxy`, ... (`srr`,
 | `gap = 1e-5` | with `contact` | Distance without load |
 
 Entries of `[solid]`: `out_of_plane = strain` (default) or `stress` for one and
-two dimensions; `reference_temperature`, required for materials with an
-`expansion` if there is `[heat]`; `inertia` for vibrations and waves, otherwise
+two dimensions; `reference_temperature`, where there is no thermal strain
+(default 293.15); `inertia` for vibrations and waves, otherwise
 forces are in balance at all times; `large_deformation` for a rubber-like
 material that may stretch and turn by any amount. In that case stresses are
 those in the deformed shape, a `force` refers to the initial area, and a
@@ -592,7 +592,7 @@ Surfaces that meet at an edge are welded together there.
 | `load = 0, 0, -770` | `[shell]` or domain | Force per area |
 | `pressure` | `[shell]` or domain | Pressure on the side of the normal; a negative one acts on the other side, as in a tank |
 | `temperature_difference` | `[shell]` or domain | That of the side of the normal minus the other one, with the `expansion` of the material |
-| `reference_temperature` | `[shell]` | Where there is no stress; required for materials with an `expansion` if there is `[heat]` |
+| `reference_temperature` | `[shell]` | Where there is no thermal strain (default 293.15) |
 | `shear_factor` | `[shell]` | 5/6 by default |
 | `clamped` | boundary | Neither displacement nor rotation |
 | `supported` | boundary | No displacement, free to rotate |

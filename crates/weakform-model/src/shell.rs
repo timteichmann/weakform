@@ -319,8 +319,7 @@ pub(crate) fn add_shell(
         let expansion = part.optional_property(setup, section, &names, "expansion")?;
         let free_strain = match (&expansion, heat) {
             (Some(expansion), Some(heat)) if is_heated(setup, heat, part) => {
-                let reference = section.require("reference_temperature")?;
-                let reference = reference.formula(&setup.given)?;
+                let reference = section.reference_temperature(&setup.given)?;
                 thermal_strain(expansion, &heat.field.value(0), &reference)
             }
             _ => 0.0.into(),
