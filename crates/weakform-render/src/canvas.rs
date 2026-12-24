@@ -23,8 +23,8 @@ pub struct Corner {
 enum Shape {
     Triangle {
         corners: [Corner; 3],
-        /// Darkens the color.
-        shade: f64,
+        /// Darkens the color at each corner.
+        shades: [f64; 3],
     },
     Line {
         ends: [Corner; 2],
@@ -171,6 +171,8 @@ fn covered(low: f64, high: f64, first: usize, end: usize) -> std::ops::Range<usi
     // Conversions of numbers that are too large or not finite end at the limits.
     let start = ((low - 0.5).ceil().max(0.0) as usize).max(first);
     let stop = ((high - 0.5).floor() + 1.0).max(0.0) as usize;
+    // Something beyond the end covers nothing.
+    let start = start.min(end);
     start..stop.min(end).max(start)
 }
 
@@ -181,7 +183,7 @@ impl Band {
         for row in covered(top, bottom, self.first, end) {
             let y = row as f64 + 0.5;
             match shape {
-                Shape::Triangle { corners, shade } => self.fill(row, y, corners, *shade, palette),
+                Shape::Triangle { corners, shades } => self.fill(row, y, corners, shades, palette),
                 Shape::Line {
                     ends,
                     radius,
@@ -197,7 +199,14 @@ impl Band {
         }
     }
 
-    fn fill(&mut self, row: usize, y: f64, corners: &[Corner; 3], shade: f64, palette: &[Color]) {
+    fn fill(
+        &mut self,
+        row: usize,
+        y: f64,
+        corners: &[Corner; 3],
+        shades: &[f64; 3],
+        palette: &[Color],
+    ) {
         let [a, b, c] = corners.map(|corner| corner.position);
         let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
         if area == 0.0 || !area.is_finite() {
@@ -229,6 +238,10 @@ impl Band {
         };
         let (depth, depth_slope) = sum(|corner| corner.depth);
         let (value, value_slope) = sum(|corner| corner.value);
+        let shade = shades.iter().zip(parts);
+        let (shade, shade_slope) = shade.fold((0.0, 0.0), |(start, slope), (shade, part)| {
+            (start + shade * part.0, slope + shade * part.1)
+        });
         let last = palette.len() - 1;
         let start = (row - self.first) * self.width;
         for column in covered(low, high, 0, self.width) {
@@ -238,7 +251,8 @@ impl Band {
             if depth > self.depths[index] {
                 self.depths[index] = depth;
                 let entry = (value + value_slope * x + 0.5) as usize;
-                self.samples[index] = color::mix([0; 3], palette[entry.min(last)], shade);
+                self.samples[index] =
+                    color::mix([0; 3], palette[entry.min(last)], shade + shade_slope * x);
             }
         }
     }
@@ -331,10 +345,11 @@ impl Canvas {
         }
     }
 
-    /// Fills a triangle where nothing else is closer. `shade` darkens the color.
-    pub fn triangle(&mut self, corners: [Corner; 3], shade: f64) {
+    /// Fills a triangle where nothing else is closer. `shades` darken the color at its
+    /// corners.
+    pub fn triangle(&mut self, corners: [Corner; 3], shades: [f64; 3]) {
         let corners = corners.map(|corner| self.scaled(corner));
-        self.shapes.push(Shape::Triangle { corners, shade });
+        self.shapes.push(Shape::Triangle { corners, shades });
     }
 
     fn add_line(&mut self, ends: [Corner; 2], width: f64, color: Color, tolerance: Option<f64>) {

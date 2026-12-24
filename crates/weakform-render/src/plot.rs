@@ -1,5 +1,8 @@
 //! Complete plots with a scale and axes.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use crate::Image;
 use crate::canvas::{Align, Canvas, Corner};
 use crate::color::{Color, GRID, INK, SECONDARY_INK, SURFACE, Scale, labels, mix, ticks};
@@ -75,6 +78,66 @@ pub struct Triangle {
     pub tag: u32,
 }
 
+/// Directions that are perpendicular to a surface at each corner of its triangles.
+///
+/// Where the surface has no edge, triangles that meet have the same, so that it looks
+/// round.
+#[derive(Clone, Debug, Default)]
+pub struct Normals(OnceLock<Vec<[[f64; 3]; 3]>>);
+
+impl Normals {
+    /// They are found when they are needed first, after which the triangles must not
+    /// change.
+    fn of(&self, triangles: &[Triangle]) -> &[[[f64; 3]; 3]] {
+        self.0.get_or_init(|| {
+            /// Cosine of the largest angle that is no edge, about 40 degrees
+            const ROUND: f64 = 0.77;
+            let corners = triangles.iter().flat_map(|t| t.corners).flatten();
+            let size = corners.fold(0.0, |size: f64, x| size.max(x.abs()));
+            // Positions are the same except for rounding errors.
+            let key = |p: [f64; 3]| p.map(|x| (x / size * 1e7).round() as i64);
+            let flat: Vec<[f64; 3]> = triangles.iter().map(Triangle::normal).collect();
+            let mut around: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
+            for (index, triangle) in triangles.iter().enumerate() {
+                for corner in triangle.corners {
+                    around.entry(key(corner)).or_default().push(index as u32);
+                }
+            }
+            let smooth = triangles.iter().zip(&flat).map(|(triangle, own)| {
+                let own_length = dot(*own, *own).sqrt();
+                triangle.corners.map(|corner| {
+                    let mut sum = [0.0; 3];
+                    for &other in &around[&key(corner)] {
+                        let other = flat[other as usize];
+                        let cosine = dot(*own, other) / (own_length * dot(other, other).sqrt());
+                        // Sides of a surface are not told apart, so signs may differ.
+                        if cosine.abs() > ROUND {
+                            sum = [0, 1, 2].map(|i| sum[i] + cosine.signum() * other[i]);
+                        }
+                    }
+                    let length = dot(sum, sum).sqrt();
+                    sum.map(|x| if length > 0.0 { x / length } else { 0.0 })
+                })
+            });
+            smooth.collect()
+        })
+    }
+}
+
+impl Triangle {
+    /// A vector that is perpendicular to it and as long as twice its area.
+    fn normal(&self) -> [f64; 3] {
+        let [a, b, c] = self.corners;
+        let edge = |p: [f64; 3]| [0, 1, 2].map(|i| p[i] - a[i]);
+        let (u, v) = (edge(b), edge(c));
+        [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ]
+    }
+}
+
 /// A vector at a position.
 #[derive(Clone, Copy, Debug)]
 pub struct Arrow {
@@ -148,6 +211,7 @@ pub struct Scene {
     pub style: Style,
     /// Whether the cells of the mesh are drawn.
     pub has_mesh: bool,
+    pub normals: Normals,
 }
 
 /// Something that can be drawn.
@@ -242,6 +306,7 @@ impl Default for Scene {
             sampling: SAMPLING,
             style: Style::default(),
             has_mesh: true,
+            normals: Normals::default(),
         }
     }
 }
@@ -391,17 +456,19 @@ impl Scene {
                 triangle.values[i].min(PARTS.len() as f64)
             },
         };
-        for triangle in &self.triangles {
-            let shade = if is_plane {
-                1.0
-            } else {
-                self.brightness(triangle, light, front)
-            };
+        let normals = match is_plane {
+            true => &[][..],
+            false => self.normals.of(&self.triangles),
+        };
+        for (index, triangle) in self.triangles.iter().enumerate() {
+            let shades = normals.get(index).map_or([1.0; 3], |normals| {
+                self.brightness(triangle, normals, light, front)
+            });
             let mut corners = [0, 1, 2].map(|i| corner(triangle, i));
             if self.marked.contains(&triangle.tag) {
                 corners.iter_mut().for_each(|c| c.value = marked as f64);
             }
-            canvas.triangle(corners, shade);
+            canvas.triangle(corners, shades);
         }
         let styles = [
             (Side::Mesh, 0.7, mix(ink, surface, 0.45)),
@@ -481,24 +548,22 @@ impl Scene {
         canvas.finish()
     }
 
-    /// Surfaces that face the light are the brightest.
-    fn brightness(&self, triangle: &Triangle, light: [f64; 3], front: [f64; 3]) -> f64 {
-        let [a, b, c] = triangle.corners;
-        let edge = |p: [f64; 3]| [0, 1, 2].map(|i| p[i] - a[i]);
-        let (u, v) = (edge(b), edge(c));
-        let normal = [
-            u[1] * v[2] - u[2] * v[1],
-            u[2] * v[0] - u[0] * v[2],
-            u[0] * v[1] - u[1] * v[0],
-        ];
-        let length = dot(normal, normal).sqrt();
-        if length == 0.0 {
-            return 1.0;
-        }
+    /// How bright the corners of a triangle are. Those that face the viewer have exactly
+    /// the color of the scale.
+    fn brightness(
+        &self,
+        triangle: &Triangle,
+        normals: &[[f64; 3]; 3],
+        light: [f64; 3],
+        front: [f64; 3],
+    ) -> [f64; 3] {
         // Which side is outside is not known, but only sides that face the viewer are seen.
-        let side = dot(normal, front).signum() / length;
-        // What faces the viewer has exactly the color of the scale.
-        0.7 + 0.3 * (side * dot(normal, light) / dot(front, light)).clamp(0.0, 1.0)
+        let side = dot(triangle.normal(), front).signum();
+        // The normals of a flat triangle may point the other way than its own.
+        normals.map(|normal| {
+            let side = side * dot(triangle.normal(), normal).signum();
+            0.7 + 0.3 * (side * dot(normal, light) / dot(front, light)).clamp(0.0, 1.0)
+        })
     }
 
     fn draw_arrows(
@@ -942,5 +1007,32 @@ mod tests {
             let center = image.pixels[170 * 400 + 135];
             assert_eq!(center, scale.color(value));
         }
+        // Without enough room, there is less to see.
+        scene.size = [5, 300];
+        assert_eq!(scene.draw().pixels.len(), 1500);
+    }
+
+    /// Three strips, with a small angle between the first two and a right one at the end.
+    #[test]
+    fn surfaces_without_edges_are_round() {
+        let (sin, cos) = 0.4_f64.sin_cos();
+        let low = [[-1.0, 0.0], [0.0, 0.0], [cos, sin], [cos - sin, sin + cos]];
+        let strip = |i: usize| {
+            let [a, b] = [low[i], low[i + 1]];
+            let corners = [[a[0], 0.0, a[1]], [b[0], 0.0, b[1]], [b[0], 1.0, b[1]]];
+            Triangle {
+                corners,
+                values: [0.0; 3],
+                sides: [Side::Hidden; 3],
+                tag: 0,
+            }
+        };
+        let normals = Normals::default();
+        let normals = normals.of(&[strip(0), strip(1), strip(2)]);
+        let angle = |normal: [f64; 3]| (-normal[0]).atan2(normal[2]);
+        assert!(angle(normals[0][0]).abs() < 1e-9);
+        assert!((angle(normals[0][1]) - 0.2).abs() < 1e-9);
+        assert_eq!(normals[0][1], normals[1][0]);
+        assert!((angle(normals[1][1]) - 0.4).abs() < 1e-9);
     }
 }

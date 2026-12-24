@@ -11,7 +11,8 @@ mod truetype;
 pub use canvas::{Align, Canvas, Corner};
 pub use color::Color;
 pub use plot::{
-    Arrow, Curves, Picture, Placement, SAMPLING, Scene, Series, Side, Style, Triangle, View,
+    Arrow, Curves, Normals, Picture, Placement, SAMPLING, Scene, Series, Side, Style, Triangle,
+    View,
 };
 pub use png::write_png;
 pub use text::{Face, Fonts, Stencil, set_fonts, stencil, text_width};
