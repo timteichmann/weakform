@@ -93,6 +93,8 @@ pub struct Simulation {
     mesh_notes: Vec<String>,
     /// How well the goal of the refinement is known after a solution.
     goal: Option<GoalReport>,
+    /// See [`Report::fluctuation`].
+    fluctuation: Option<f64>,
     source: Source,
 }
 
@@ -184,6 +186,9 @@ pub struct Report {
     pub meshes: usize,
     /// How well the goal of a refinement is known.
     pub goal: Option<GoalReport>,
+    /// How much a flow without a stationary state fluctuates around the solution, which is
+    /// the mean. This compares to its size.
+    pub fluctuation: Option<f64>,
 }
 
 /// The accuracy of a result for which the mesh was refined.
@@ -295,6 +300,7 @@ impl Simulation {
             refinement,
             mesh_notes: setup.mesh_notes,
             goal: None,
+            fluctuation: None,
             source,
         };
         if let Some(signal) = simulation.source.signal {
@@ -404,6 +410,12 @@ impl Simulation {
                     .to_owned(),
             ),
             Some(GoalStatus::Reached) | None => {}
+        }
+        if let Some(fluctuation) = self.fluctuation {
+            warnings.push(format!(
+                "No steady state: solution fluctuates by up to {:.0} %, mean values shown; \"end\" in [study] required for changes in time",
+                100.0 * fluctuation
+            ));
         }
         for field in self.problem.fields() {
             if self.problem.field_name(field) == "flow_velocity"
@@ -529,6 +541,7 @@ impl Simulation {
         let solutions = loop {
             let (solutions, report) = self.solve(start.as_ref())?;
             newton_iterations += report.newton_iterations;
+            self.fluctuation = report.fluctuation;
             let Some(refinement) = &self.refinement else {
                 break solutions;
             };
@@ -617,6 +630,7 @@ impl Simulation {
             meshes: 0,
             newton_iterations,
             goal: goal_report,
+            fluctuation: self.fluctuation,
         };
         Ok((solutions, report))
     }
@@ -771,17 +785,24 @@ impl Simulation {
             }
         };
         let mut newton_iterations = 0;
+        let mut fluctuation: Option<f64> = None;
         let stages = self.problem.stages();
         let all = stages.is_empty().then_some(&self.problem);
         for stage in stages.iter().chain(all) {
             let report = self.solve_stage(stage, &mut state, is_new);
-            newton_iterations += report.map_err(failed)?.newton_iterations;
+            let report = report.map_err(failed)?;
+            newton_iterations += report.newton_iterations;
+            let own = report
+                .fluctuation
+                .map(|own| own.max(fluctuation.unwrap_or(0.0)));
+            fluctuation = own.or(fluctuation);
         }
         let report = Report {
             steps: 0,
             meshes: 0,
             newton_iterations,
             goal: None,
+            fluctuation,
         };
         let Kind::Modes(options) = &self.kind else {
             return Ok((vec![Solution::new(state)], report));
@@ -853,6 +874,7 @@ impl Simulation {
             meshes: 0,
             newton_iterations: report.newton_iterations,
             goal: None,
+            fluctuation: None,
         };
         Ok((vec![Solution::new(state)], report))
     }

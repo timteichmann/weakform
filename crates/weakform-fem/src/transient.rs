@@ -331,6 +331,11 @@ impl Problem {
         const LARGEST_ITERATION_COUNT: usize = 150;
         /// Changes in a step compared to those allowed in an iteration.
         const LARGEST_CHANGE: f64 = 2.0;
+        /// Attempts to find the solution from steps without progress that have to fail before
+        /// it counts as one that fluctuates.
+        const LOST_ATTEMPTS: usize = 2;
+        /// Length of the steps in which it does so. Longer ones would skip changes.
+        const FLUCTUATING_STEP: f64 = 100.0;
         let coarse = SolveOptions {
             tolerance: options.tolerance.max(1e-6),
             max_iterations: options.max_iterations.min(12),
@@ -348,6 +353,7 @@ impl Problem {
             newton_iterations: 0,
             linear_iterations: 0,
             residual: f64::INFINITY,
+            fluctuation: None,
         };
         let mut step = 1.0;
         // Grows slowly where longer steps have failed.
@@ -360,8 +366,13 @@ impl Problem {
         let mut patience = 1;
         let mut smallest_change = f64::INFINITY;
         let mut steps_without_progress = 0;
+        let mut lost_attempts = 0;
+        let mut mean: Option<Mean> = None;
         let dynamic = self.dynamic_fields(true);
-        for _ in 0..LARGEST_STEP_COUNT {
+        for count in 0.. {
+            if count >= LARGEST_STEP_COUNT && mean.as_ref().is_none_or(Mean::is_full) {
+                break;
+            }
             let mut next = state.clone();
             next.time_step = step;
             next.is_approaching = true;
@@ -414,6 +425,18 @@ impl Problem {
             } else {
                 steps_without_progress += 1;
             }
+            if let Some(mean) = &mut mean {
+                next.rates.fill(0.0);
+                next.is_approaching = false;
+                *state = next;
+                step = (2.0 * step).min(FLUCTUATING_STEP).min(largest_step);
+                if let Some(fluctuation) = mean.add(self, &dynamic, state) {
+                    report.fluctuation = Some(fluctuation);
+                    report.residual = change;
+                    return Ok(report);
+                }
+                continue;
+            }
             let is_stuck = steps_without_progress >= STEPS_FOR_PROGRESS;
             let is_close = is_stuck || step >= next_attempt && change <= small_change;
             if is_close {
@@ -463,6 +486,11 @@ impl Problem {
                     Err(error) => last_error = Some(error),
                 }
                 patience = patience.saturating_mul(4);
+                lost_attempts += usize::from(is_stuck);
+                if lost_attempts >= LOST_ATTEMPTS {
+                    mean = Some(Mean::default());
+                    step = step.min(FLUCTUATING_STEP);
+                }
             }
         }
         Err(last_error.unwrap_or(Error::NotConverged {
@@ -553,6 +581,78 @@ impl Problem {
         fields.sort_unstable();
         fields.dedup();
         fields
+    }
+}
+
+/// The mean of the states in successive steps, in two halves.
+#[derive(Default)]
+struct Mean {
+    sums: [Vec<f64>; 2],
+    /// Sums of the squares of the sizes of all fields.
+    squares: Vec<f64>,
+    count: usize,
+    /// How often the number of states has doubled.
+    doublings: u32,
+}
+
+impl Mean {
+    const MOST_DOUBLINGS: u32 = 3;
+
+    /// Whether slower fluctuations are not worth the time.
+    fn is_full(&self) -> bool {
+        self.doublings >= Self::MOST_DOUBLINGS
+    }
+
+    /// Number of states in each half.
+    fn half(&self) -> usize {
+        40 << self.doublings
+    }
+
+    /// Adds a state, which the mean replaces as soon as it hardly changes any more. Returns
+    /// the size of the fluctuations around it then, compared to that of the field for which
+    /// they are largest.
+    fn add(&mut self, problem: &Problem, fields: &[usize], state: &mut State) -> Option<f64> {
+        /// Largest difference between the halves, compared to the fluctuations.
+        const LARGEST_DRIFT: f64 = 1.0;
+        self.squares.resize(problem.fields.len(), 0.0);
+        let sizes = problem.field_sizes(&state.values);
+        let squares = self.squares.iter_mut().zip(&sizes);
+        squares.for_each(|(sum, size)| *sum += size * size);
+        let half = self.half();
+        let sums = &mut self.sums[self.count / half];
+        sums.resize(state.values.len(), 0.0);
+        let sums = sums.iter_mut().zip(&state.values);
+        sums.for_each(|(sum, value)| *sum += value);
+        self.count += 1;
+        if self.count < 2 * half {
+            return None;
+        }
+        let halves = || self.sums[0].iter().zip(&self.sums[1]);
+        let count = self.count as f64;
+        let values: Vec<f64> = halves().map(|(a, b)| (a + b) / count).collect();
+        let drift: Vec<f64> = halves().map(|(a, b)| (b - a) / half as f64).collect();
+        let sizes = problem.field_sizes(&values);
+        let drifts = problem.field_sizes(&drift);
+        let mut largest: f64 = 0.0;
+        let mut is_settled = true;
+        for &field in fields.iter().filter(|&&field| sizes[field] > 0.0) {
+            let square = self.squares[field] / count - sizes[field].powi(2);
+            let fluctuation = square.max(0.0).sqrt();
+            is_settled &= drifts[field] <= LARGEST_DRIFT * fluctuation;
+            largest = largest.max(fluctuation / sizes[field]);
+        }
+        if is_settled {
+            state.values = values;
+            return Some(largest);
+        }
+        // Slow fluctuations need more states.
+        let [first, second] = &mut self.sums;
+        first.iter_mut().zip(second).for_each(|(sum, other)| {
+            *sum += *other;
+            *other = 0.0;
+        });
+        self.doublings += 1;
+        None
     }
 }
 
@@ -651,4 +751,36 @@ pub fn delayed(value: &Expr) -> Expr {
         let change = time_step() * Expr::symbol(rate);
         Some(Expr::symbol(symbol) - approaching() * change)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use weakform_mesh::interval_mesh;
+
+    use super::*;
+    use crate::Element;
+
+    #[test]
+    fn slow_fluctuations_need_a_longer_mean() {
+        let mut problem = Problem::new(interval_mesh(0.0, 1.0, 4));
+        problem.add_field("speed", 1, Element::Linear);
+        let mean_of = |period: f64| {
+            let mut mean = Mean::default();
+            for count in 0..1000 {
+                let mut state = problem.zero_state();
+                let phase = f64::from(count) / period * std::f64::consts::TAU;
+                state.values.fill(3.0 + 0.3 * phase.sin());
+                if let Some(fluctuation) = mean.add(&problem, &[0], &mut state) {
+                    return (count + 1, state.values[0], fluctuation);
+                }
+            }
+            panic!("no mean");
+        };
+        for (period, expected) in [(10.0, 80), (100.0, 160)] {
+            let (count, value, fluctuation) = mean_of(period);
+            assert_eq!(count, expected);
+            assert!((value - 3.0).abs() < 0.1, "{value}");
+            assert!((fluctuation - 0.0707).abs() < 0.01, "{fluctuation}");
+        }
+    }
 }

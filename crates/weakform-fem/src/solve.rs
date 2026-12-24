@@ -132,6 +132,9 @@ pub struct SolveReport {
     pub linear_iterations: usize,
     /// Largest relative residual of any field.
     pub residual: f64,
+    /// Set if there is no stationary solution and the state is the mean of one that
+    /// fluctuates by this much, compared to its size.
+    pub fluctuation: Option<f64>,
 }
 
 /// The compiled equations of a problem with storage for their Jacobian.
@@ -602,6 +605,7 @@ impl Problem {
                     newton_iterations: iteration,
                     linear_iterations,
                     residual: size.min(last_step),
+                    fluctuation: None,
                 });
             }
             let is_far = options
@@ -896,6 +900,7 @@ impl Problem {
                     newton_iterations: iteration + 1,
                     linear_iterations,
                     residual: size,
+                    fluctuation: None,
                 });
             }
             if options.reuse && gap.iter().all(|&gap| gap == 0.0) {
@@ -968,6 +973,7 @@ impl Problem {
                     newton_iterations: 0,
                     linear_iterations: 0,
                     residual: size,
+                    fluctuation: None,
                 }));
             }
             let Some(mut step) = factors.step(system, &residual) else {

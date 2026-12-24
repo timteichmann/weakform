@@ -329,6 +329,7 @@ impl Simulation {
             newton_iterations: evolution.report.newton_iterations,
             meshes,
             goal: None,
+            fluctuation: None,
         };
         Ok((vec![Solution::new(state)], report))
     }

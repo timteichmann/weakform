@@ -948,6 +948,8 @@ On all walls, also of laminar flows, `friction_x` and so on are the force per ar
 friction. The pressure adds `p*nx`, so that `integral(wing): friction_x + p*nx` is a drag.
 
 A stationary flow that is not found directly is approached step by step in time.
+Some flows never come to rest, such as jets that swing to and fro. The solution is their mean
+then, and a warning tells by how much they fluctuate. A study with an `end` shows the changes.
 
 Where the fluid touches a domain with `[solid]`, it sticks to the solid and both
 act on each other, without any condition. With the switch `deforms` in `[flow]`,
