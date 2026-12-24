@@ -118,13 +118,16 @@ fn secants(x: &[f64], y: &[f64]) -> Result<Vec<f64>, String> {
         return Err(format!("{} values for {} points", y.len(), x.len()));
     }
     if x.len() < 2 {
-        return Err("two or more points are needed".to_owned());
+        return Err("At least two points required".to_owned());
     }
     if x.iter().chain(y).any(|value| !value.is_finite()) {
-        return Err("all values must be finite".to_owned());
+        return Err("Finite values required".to_owned());
     }
     if let Some(pair) = x.windows(2).find(|pair| pair[0] >= pair[1]) {
-        return Err(format!("{} follows after {}", pair[1], pair[0]));
+        return Err(format!(
+            "Points not in increasing order: {} after {}",
+            pair[1], pair[0]
+        ));
     }
     let intervals = x.windows(2).zip(y.windows(2));
     Ok(intervals

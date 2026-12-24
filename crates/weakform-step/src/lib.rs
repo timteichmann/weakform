@@ -33,7 +33,7 @@ impl std::fmt::Display for StepError {
         match self {
             StepError::Syntax { line, message } => write!(f, "line {line}: {message}"),
             StepError::Invalid(message) => write!(f, "invalid geometry: {message}"),
-            StepError::Unsupported(message) => write!(f, "not supported yet: {message}"),
+            StepError::Unsupported(message) => write!(f, "not supported: {message}"),
         }
     }
 }
@@ -65,7 +65,7 @@ pub fn read_step(text: &[u8]) -> Result<Solid> {
     };
     reader.unit = match reader.assigned_unit("LENGTH_UNIT")? {
         Some(size) => size,
-        None => return invalid("the unit of length is missing"),
+        None => return invalid("length unit missing"),
     };
     reader.angle_unit = reader.assigned_unit("PLANE_ANGLE_UNIT")?.unwrap_or(1.0);
     reader.extent = reader.largest_distance()?;
@@ -114,13 +114,13 @@ impl<'a> Entity<'a> {
     fn value(&self, index: usize) -> Result<&'a Value> {
         match self.record.values.get(index) {
             Some(value) => Ok(value),
-            None => invalid(format!("#{} has too few values", self.id)),
+            None => invalid(format!("too few values in #{}", self.id)),
         }
     }
 
     fn wrong<T>(&self, index: usize, expected: &str) -> Result<T> {
         invalid(format!(
-            "value {} of #{} ({}) is not {expected}",
+            "value {} of #{} ({}): {expected} expected",
             index + 1,
             self.id,
             self.record.name
@@ -137,7 +137,7 @@ impl<'a> Entity<'a> {
     fn length(&self, index: usize, unit: f64) -> Result<f64> {
         match self.number(index)? {
             value if value > 0.0 => Ok(value * unit),
-            _ => self.wrong(index, "a positive length"),
+            _ => self.wrong(index, "positive length"),
         }
     }
 
@@ -145,14 +145,14 @@ impl<'a> Entity<'a> {
     fn count(&self, index: usize) -> Result<usize> {
         match self.number(index)? {
             value if value >= 0.0 && value.fract() == 0.0 && value < 1e6 => Ok(value as usize),
-            _ => self.wrong(index, "a whole number"),
+            _ => self.wrong(index, "integer"),
         }
     }
 
     fn numbers(&self, index: usize) -> Result<Vec<f64>> {
         match numbers(self.value(index)?) {
             Some(values) => Ok(values),
-            None => self.wrong(index, "a list of numbers"),
+            None => self.wrong(index, "list of numbers"),
         }
     }
 
@@ -162,7 +162,7 @@ impl<'a> Entity<'a> {
         let knots = self.numbers(values)?;
         let valid = |&m: &f64| (0.0..100.0).contains(&m) && m.fract() == 0.0;
         if repeats.len() != knots.len() || !repeats.iter().all(valid) {
-            return self.wrong(multiplicities, "a multiplicity for each knot");
+            return self.wrong(multiplicities, "one multiplicity per knot");
         }
         let repeated = knots.iter().zip(&repeats);
         Ok(repeated
@@ -174,7 +174,7 @@ impl<'a> Entity<'a> {
         match self.value(index)? {
             Value::Enumeration(name) if name == "T" => Ok(true),
             Value::Enumeration(name) if name == "F" => Ok(false),
-            _ => self.wrong(index, "true or false"),
+            _ => self.wrong(index, "boolean"),
         }
     }
 
@@ -193,7 +193,7 @@ impl<'a> Entity<'a> {
             .iter()
             .map(|value| match value {
                 Value::Reference(id) => Ok(*id),
-                _ => self.wrong(index, "a list of references"),
+                _ => self.wrong(index, "list of references"),
             })
             .collect()
     }
@@ -204,7 +204,7 @@ impl<'a> Entity<'a> {
         {
             return Ok([x, y, z]);
         }
-        self.wrong(index, "a list of three numbers")
+        self.wrong(index, "list of three numbers")
     }
 }
 
@@ -212,7 +212,7 @@ impl<'a> Reader<'a> {
     fn records(&self, id: u64) -> Result<&'a [Record]> {
         match self.instances.get(&id) {
             Some(records) => Ok(records),
-            None => invalid(format!("#{id} does not exist")),
+            None => invalid(format!("#{id} missing")),
         }
     }
 
@@ -222,7 +222,7 @@ impl<'a> Reader<'a> {
             [record] => Ok(Entity { id, record }),
             records => {
                 let names: Vec<_> = records.iter().map(|r| r.name.as_str()).collect();
-                unsupported(format!("geometry of type {} (#{id})", names.join("+")))
+                unsupported(format!("geometry type {} (#{id})", names.join("+")))
             }
         }
     }
@@ -232,7 +232,7 @@ impl<'a> Reader<'a> {
         if entity.record.name == name {
             Ok(entity)
         } else {
-            invalid(format!("#{id} is {} instead of {name}", entity.record.name))
+            invalid(format!("#{id}: {} instead of {name}", entity.record.name))
         }
     }
 
@@ -266,7 +266,7 @@ impl<'a> Reader<'a> {
                     }
                     let size = self.unit_size(unit, 0)?;
                     if found.is_some_and(|other| (other / size - 1.0).abs() > 1e-9) {
-                        return unsupported(format!("files with several units of type {kind}"));
+                        return unsupported(format!("multiple units of type {kind}"));
                     }
                     found = Some(size);
                 }
@@ -290,13 +290,13 @@ impl<'a> Reader<'a> {
         }
         match distance(low, high) {
             size if size > 0.0 && size.is_finite() => Ok(size),
-            _ => invalid("the file contains no points"),
+            _ => invalid("no points"),
         }
     }
 
     fn unit_size(&self, id: u64, depth: usize) -> Result<f64> {
         if depth > 8 {
-            return invalid(format!("the definition of unit #{id} is circular"));
+            return invalid(format!("circular definition of unit #{id}"));
         }
         for record in self.records(id)? {
             let entity = Entity { id, record };
@@ -313,9 +313,9 @@ impl<'a> Reader<'a> {
                             "MILLI" => Ok(1e-3),
                             "MICRO" => Ok(1e-6),
                             "NANO" => Ok(1e-9),
-                            other => unsupported(format!("the unit prefix {other}")),
+                            other => unsupported(format!("unit prefix {other}")),
                         },
-                        _ => entity.wrong(offset, "a unit prefix"),
+                        _ => entity.wrong(offset, "unit prefix"),
                     };
                 }
                 "CONVERSION_BASED_UNIT" => {
@@ -345,7 +345,7 @@ impl<'a> Reader<'a> {
                 _ => {}
             }
         }
-        invalid(format!("unit #{id} is not defined"))
+        invalid(format!("unit #{id} not defined"))
     }
 
     fn read_solids(&mut self) -> Result<()> {
@@ -353,7 +353,7 @@ impl<'a> Reader<'a> {
         solids.extend(self.find_all("BREP_WITH_VOIDS"));
         let instances = assembly::instances(self, &solids)?;
         match instances.len() {
-            0 => return invalid("the file contains no solid"),
+            0 => return invalid("no solid"),
             1 => {
                 self.placement = instances[0].placement;
                 self.read_solid(instances[0].solid)?;
@@ -383,7 +383,7 @@ impl<'a> Reader<'a> {
         let mut names = HashSet::new();
         for face in &self.solid.faces {
             if !names.insert(&face.name) {
-                return invalid(format!("the name {} is used twice", face.name));
+                return invalid(format!("duplicate name {}", face.name));
             }
         }
         Ok(())
@@ -458,7 +458,7 @@ impl<'a> Reader<'a> {
                 bound.record.name.as_str(),
                 "FACE_BOUND" | "FACE_OUTER_BOUND"
             ) {
-                return invalid(format!("#{} is not the boundary of a face", bound.id));
+                return invalid(format!("#{} not a face boundary", bound.id));
             }
             let boundary = self.entity(bound.reference(1)?)?;
             if boundary.record.name == "VERTEX_LOOP" {
@@ -466,7 +466,7 @@ impl<'a> Reader<'a> {
                 continue;
             }
             if boundary.record.name != "EDGE_LOOP" {
-                return unsupported(format!("boundaries of type {}", boundary.record.name));
+                return unsupported(format!("boundary type {}", boundary.record.name));
             }
             let mut edges: Vec<EdgeUse> = boundary
                 .references(1)?
@@ -511,7 +511,7 @@ impl<'a> Reader<'a> {
             };
             match Frame::new(origin, direction, None) {
                 Some(frame) => Shape::Revolution { curve, frame },
-                None => return invalid(format!("the axis of #{} has no direction", entity.id)),
+                None => return invalid(format!("axis of #{} without direction", entity.id)),
             }
         };
         self.patch(shape, entity.id)
@@ -538,7 +538,7 @@ impl<'a> Reader<'a> {
                 let vector = self.typed_entity(entity.reference(2)?, "VECTOR")?;
                 let direction = self.read_direction(vector.reference(1)?)?;
                 let Some(direction) = unit(direction) else {
-                    return invalid(format!("line #{id} has no direction"));
+                    return invalid(format!("line #{id} without direction"));
                 };
                 let reach = scale(direction, self.extent);
                 Ok(Curve::Line {
@@ -561,7 +561,7 @@ impl<'a> Reader<'a> {
                     sweep: TAU,
                 })
             }
-            other => unsupported(format!("curves of type {other} (#{id})")),
+            other => unsupported(format!("curve type {other} (#{id})")),
         }
     }
 
@@ -616,7 +616,7 @@ impl<'a> Reader<'a> {
         let count = points.len();
         if degree == 0 || degree > 25 || count <= degree || (count - 1) % degree * (1 - inner) != 0
         {
-            return invalid(format!("the points of #{id} do not fit to its degree"));
+            return invalid(format!("points and degree of #{id} inconsistent"));
         }
         // Inner knots are single, or repeated so that the pieces are independent.
         let repeat = if inner == 1 { 1 } else { degree };
@@ -644,7 +644,7 @@ impl<'a> Reader<'a> {
         let (general, start) = if is_complex {
             match self.part(id, "B_SPLINE_SURFACE")? {
                 Some(general) => (general, 0),
-                None => return invalid(format!("spline surface #{id} has no points")),
+                None => return invalid(format!("spline surface #{id} without points")),
             }
         } else {
             (Entity { ..with_knots }, 1)
@@ -656,11 +656,11 @@ impl<'a> Reader<'a> {
         let mut points = Vec::new();
         for row in rows {
             let Value::List(row) = row else {
-                return general.wrong(start + 2, "a list of lists");
+                return general.wrong(start + 2, "list of lists");
             };
             for point in row {
                 let Value::Reference(point) = point else {
-                    return general.wrong(start + 2, "a grid of references");
+                    return general.wrong(start + 2, "grid of references");
                 };
                 points.push(self.read_point(*point)?);
             }
@@ -680,7 +680,7 @@ impl<'a> Reader<'a> {
                 for row in rows {
                     match numbers(row) {
                         Some(row) => weights.extend(row),
-                        None => return rational.wrong(0, "a grid of numbers"),
+                        None => return rational.wrong(0, "grid of numbers"),
                     }
                 }
                 Some(weights)
@@ -713,7 +713,7 @@ impl<'a> Reader<'a> {
             "CONICAL_SURFACE" => {
                 let half_angle = entity.number(3)? * self.angle_unit;
                 if !(half_angle > 0.0 && half_angle < FRAC_PI_2) {
-                    return entity.wrong(3, "an angle between 0 and 90 degrees");
+                    return entity.wrong(3, "angle between 0 and 90°");
                 }
                 // The radius may be zero if the frame is at the tip.
                 let radius = entity.number(2)? * self.unit;
@@ -737,7 +737,7 @@ impl<'a> Reader<'a> {
                     minor,
                 })
             }
-            other => unsupported(format!("surfaces of type {other} (#{id})")),
+            other => unsupported(format!("surface type {other} (#{id})")),
         }
     }
 
@@ -752,7 +752,7 @@ impl<'a> Reader<'a> {
         let x = direction(3)?.unwrap_or(self.placement.x);
         match Frame::new(origin, z, Some(x)) {
             Some(frame) => Ok(frame),
-            None => invalid(format!("the axis of #{id} has no direction")),
+            None => invalid(format!("axis of #{id} without direction")),
         }
     }
 
@@ -787,7 +787,7 @@ impl<'a> Reader<'a> {
         let size = distance(points[0], points[1]).max(curve.length());
         for (t, point) in [(0.0, points[0]), (1.0, points[1])] {
             if distance(curve.point(t), point) > 1e-4 * size {
-                return invalid(format!("edge #{id} does not end at its vertices"));
+                return invalid(format!("edge #{id} not connected to its vertices"));
             }
         }
         self.solid.edges.push(Edge {
@@ -823,7 +823,7 @@ impl<'a> Reader<'a> {
                     *last += high - low;
                 }
             } else if closed {
-                return invalid(format!("spline #{id} is not closed, unlike its edge"));
+                return invalid(format!("spline #{id} open, but edge closed"));
             }
             return Ok(Curve::Spline {
                 curve: Arc::new(curve),
@@ -833,7 +833,7 @@ impl<'a> Reader<'a> {
         }
         let entity = self.entity(id)?;
         let radii = match entity.record.name.as_str() {
-            "LINE" if closed => return invalid(format!("line #{id} starts where it ends")),
+            "LINE" if closed => return invalid(format!("line #{id} with zero length")),
             "LINE" => return Ok(Curve::Line { start, end }),
             // These wrap a curve in space together with its images on the surfaces.
             "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" => {
@@ -842,13 +842,13 @@ impl<'a> Reader<'a> {
                     self.entity(curve)?.record.name.as_str(),
                     "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE"
                 ) {
-                    return invalid(format!("#{id} is based on another surface curve"));
+                    return invalid(format!("#{id}: nested surface curve"));
                 }
                 return self.read_curve(curve, [start, end], closed, same_direction);
             }
             "CIRCLE" => [entity.length(2, self.unit)?; 2],
             "ELLIPSE" => [entity.length(2, self.unit)?, entity.length(3, self.unit)?],
-            other => return unsupported(format!("edges of type {other} (#{id})")),
+            other => return unsupported(format!("edge type {other} (#{id})")),
         };
         let frame = self.read_frame(entity.reference(1)?)?;
         let angle = |point| {

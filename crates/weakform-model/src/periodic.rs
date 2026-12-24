@@ -15,7 +15,7 @@ pub(crate) fn add_periodic_boundaries(setup: &mut Setup<'_>) -> Result<(), Model
     if let Some(section) = setup.document.section("periodic") {
         return Err(ModelError::new(
             section.line,
-            "expected a section with a name, like [periodic.x]",
+            "Section name missing, e.g. [periodic.x]",
         ));
     }
     for section in setup.document.subsections("periodic") {
@@ -23,7 +23,7 @@ pub(crate) fn add_periodic_boundaries(setup: &mut Setup<'_>) -> Result<(), Model
         if pairs.is_empty() {
             // Explains unknown names.
             setup.target(section)?;
-            let message = "needs \"boundaries\" with two names";
+            let message = "\"boundaries\": two names required";
             return Err(ModelError::new(section.line, message));
         }
         let fields = setup.problem.fields();
@@ -44,8 +44,7 @@ pub(crate) fn add_periodic_boundaries(setup: &mut Setup<'_>) -> Result<(), Model
                 let names = [first, second].map(|id| &setup.problem.mesh().boundary_names()[id.0]);
                 let [a, b] = names;
                 return failed(format!(
-                    "the meshes of \"{a}\" and \"{b}\" do not match; they need the same shape \
-                     and the same size of the mesh"
+                    "Boundary meshes \"{a}\" and \"{b}\" do not match; identical shape and element size required"
                 ));
             }
         }

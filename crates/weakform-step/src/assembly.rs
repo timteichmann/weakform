@@ -94,7 +94,7 @@ pub(crate) fn instances(reader: &Reader<'_>, solids: &[u64]) -> Result<Vec<Insta
             reader.part(id, "REPRESENTATION_RELATIONSHIP")?,
             reader.part(id, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")?,
         ) else {
-            return invalid(format!("#{id} is incomplete"));
+            return invalid(format!("#{id} incomplete"));
         };
         let ends = [relation.reference(2)?, relation.reference(3)?].map(|end| shapes.find(end));
         let transformation =
@@ -189,7 +189,7 @@ fn collect(
     found: &mut Vec<Frame>,
 ) -> Result<()> {
     if depth > MAX_DEPTH || found.len() > MAX_INSTANCES {
-        return invalid("the assembly contains itself or is too large");
+        return invalid("circular or too large assembly");
     }
     match parents.get(&shape) {
         None => found.push(placement),

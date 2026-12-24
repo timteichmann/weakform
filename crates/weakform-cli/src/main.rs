@@ -121,7 +121,7 @@ fn mesh_file(
 
 fn find_boundary(mesh: &Mesh, name: &str) -> Result<BoundaryId, String> {
     mesh.boundary(name)
-        .ok_or_else(|| format!("there is no face \"{name}\", see the mesh command"))
+        .ok_or_else(|| format!("{name}: unknown face; list of faces: weakform mesh"))
 }
 
 fn capitalized(text: &str) -> String {
@@ -164,7 +164,7 @@ impl MeshCommand {
                     let value = value()?;
                     let (around, above) = value
                         .split_once(',')
-                        .ok_or_else(|| format!("{name}: expected AROUND,ABOVE"))?;
+                        .ok_or_else(|| format!("{name}: AROUND,ABOVE expected"))?;
                     let angles = [parse_number(&name, around)?, parse_number(&name, above)?];
                     options.view = Some(angles);
                 }
@@ -172,7 +172,7 @@ impl MeshCommand {
             }
         }
         if options.file.is_empty() {
-            return Err("the file is missing".to_owned());
+            return Err("FILE required".to_owned());
         }
         Ok(options)
     }
@@ -181,7 +181,7 @@ impl MeshCommand {
         let start = Instant::now();
         let (faces, mesh) = if self.file.ends_with(".model") {
             if self.size.is_some() {
-                return Err("--mesh-size: a model file contains the size of its mesh".into());
+                return Err("--mesh-size: not available for model files".into());
             }
             let in_file = |error: &dyn Error| format!("{}: {error}", self.file);
             let text = std::fs::read_to_string(&self.file).map_err(|e| in_file(&e))?;
@@ -240,7 +240,7 @@ impl MeshCommand {
         if let Some(path) = &self.output {
             if path.ends_with(".png") && mesh.axes() < 3 {
                 return Err(
-                    "--output: images need three dimensions; use a [plot] with \"mesh\"".into(),
+                    "--output: images only for 3D meshes; [plot] with \"mesh\" required".into(),
                 );
             }
             let in_file = |error| format!("{path}: {error}");
@@ -276,7 +276,7 @@ impl RunCommand {
                     .ok_or_else(|| format!("{name}: missing value"))?;
                 let (parameter, value) = value
                     .split_once('=')
-                    .ok_or_else(|| format!("{name}: expected NAME=VALUE"))?;
+                    .ok_or_else(|| format!("{name}: NAME=VALUE expected"))?;
                 overrides.push((parameter.to_owned(), parse_number(parameter, value)?));
             } else if name == "--timings" {
                 timings = true;
@@ -287,7 +287,7 @@ impl RunCommand {
             }
         }
         Ok(RunCommand {
-            file: file.ok_or("the model file is missing")?,
+            file: file.ok_or("model FILE required")?,
             overrides,
             timings,
         })
@@ -382,10 +382,10 @@ impl RunCommand {
             }
         }
         if !best.has_converged {
-            println!("Warning: these are not accurate yet; allow more \"solutions\"");
+            println!("Warning: optimization not converged; increase \"solutions\"");
         }
         if !best.meets_limits {
-            println!("Warning: no parameters were found that meet all limits");
+            println!("Warning: no feasible parameters found");
         }
         println!();
         Ok(best.parameters)
@@ -538,7 +538,7 @@ impl Default for ThermalStress {
 fn parse_number(name: &str, text: &str) -> Result<f64, String> {
     match text.parse::<f64>() {
         Ok(value) if value.is_finite() => Ok(value),
-        _ => Err(format!("{name}: \"{text}\" is not a valid number")),
+        _ => Err(format!("{name}: invalid number \"{text}\"")),
     }
 }
 
@@ -547,7 +547,7 @@ fn parse_triple<T: FromStr>(name: &str, text: &str) -> Result<[T; 3], String> {
         .map(|part| part.trim().parse().ok())
         .collect::<Option<Vec<T>>>()
         .and_then(|values| values.try_into().ok())
-        .ok_or_else(|| format!("{name}: expected three numbers like 1,2,3, not \"{text}\""))
+        .ok_or_else(|| format!("{name}: X,Y,Z expected instead of \"{text}\""))
 }
 
 impl ThermalStress {
@@ -607,20 +607,23 @@ impl ThermalStress {
         let check = |valid: bool, message: &str| valid.then_some(()).ok_or(message.to_owned());
         check(
             self.size.iter().all(|&s| s > 0.0 && s.is_finite()),
-            "--size: dimensions must be positive",
+            "--size: positive values required",
         )?;
         check(
             self.divisions.iter().all(|&n| n > 0),
-            "--divisions: at least one block is needed per axis",
+            "--divisions: values ≥ 1 required",
         )?;
-        check(self.conductivity > 0.0, "--conductivity: must be positive")?;
+        check(
+            self.conductivity > 0.0,
+            "--conductivity: positive value required",
+        )?;
         check(
             self.youngs_modulus > 0.0,
-            "--youngs-modulus: must be positive",
+            "--youngs-modulus: positive value required",
         )?;
         check(
             self.poisson_ratio > -1.0 && self.poisson_ratio < 0.5,
-            "--poisson-ratio: must be between -1 and 0.5",
+            "--poisson-ratio: value between -1 and 0.5 required",
         )
     }
 
@@ -632,7 +635,7 @@ impl ThermalStress {
         };
         let face = |name: &Option<String>, option: &str, default: &str| match name {
             Some(name) => find_boundary(&mesh, name),
-            None if self.geometry.is_some() => Err(format!("{option} is required with --geometry")),
+            None if self.geometry.is_some() => Err(format!("{option} required with --geometry")),
             None => find_boundary(&mesh, default),
         };
         let clamped = face(&self.clamped_face, "--clamped-face", "x_min")?;

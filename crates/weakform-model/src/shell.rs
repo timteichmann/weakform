@@ -90,7 +90,7 @@ impl Part {
         }
         let value = self.optional_property(setup, section, names, key)?;
         value.ok_or_else(|| {
-            let message = format!("[shell] needs an entry \"{key}\" or \"like\" with a material");
+            let message = format!("[shell]: \"{key}\" or library material \"like\" missing");
             ModelError::new(section.line, message)
         })
     }
@@ -121,9 +121,7 @@ pub(crate) fn check_surface(setup: &Setup<'_>) -> Result<(), ModelError> {
     for name in VOLUMES_ONLY {
         let below = document.subsections(name).next();
         if let Some(section) = document.section(name).or(below) {
-            let message = format!(
-                "[{name}] is not possible on surfaces; thin parts are described by [shell]"
-            );
+            let message = format!("[{name}] not available on surfaces; thin solids: [shell]");
             return Err(ModelError::new(section.line, message));
         }
     }
@@ -167,11 +165,11 @@ fn create_on_boundaries<'a>(
     solid: Option<&Active<'a>>,
 ) -> Result<ActiveShell<'a>, ModelError> {
     if setup.problem.mesh().dimension() != 3 {
-        let message = "[shell] needs a model in three dimensions";
+        let message = "[shell] requires a 3D model";
         return Err(ModelError::new(section.line, message));
     }
     let Some(entry) = section.get("boundaries") else {
-        let message = "[shell] needs an entry \"boundaries\", or \"surfaces\" in [geometry]";
+        let message = "[shell]: \"boundaries\", or \"surfaces\" in [geometry] required";
         return Err(ModelError::new(section.line, message));
     };
     let boundaries = setup.boundary_list(entry)?;
@@ -203,7 +201,7 @@ fn create_on_boundaries<'a>(
         (Some(own), _) => own,
         (None, Some(solid)) => {
             if setup.problem.element(solid.field) != Element::Quadratic {
-                let message = "[shell] needs a [solid] of \"order = 2\"";
+                let message = "[shell] requires [solid] with \"order = 2\"";
                 return Err(ModelError::new(section.line, message));
             }
             setup.problem.extend_to(solid.field, &boundaries);
@@ -262,7 +260,7 @@ impl ActiveShell<'_> {
         let section = self.displacement.section;
         let boundaries = &self.displacement.boundaries;
         if solid.is_some_and(|solid| solid.deformation.is_some()) {
-            let message = "[shell] cannot be combined with \"large_deformation\" so far";
+            let message = "[shell] not compatible with \"large_deformation\"";
             return Err(ModelError::new(section.line, message));
         }
         if !self.is_skin {
@@ -270,7 +268,7 @@ impl ActiveShell<'_> {
             return Ok(());
         }
         if let Some(entry) = section.get("inertia") {
-            let message = "belongs to [solid], whose displacement the shell shares";
+            let message = "Defined in [solid]; displacement shared with shell";
             return Err(entry.error(message));
         }
         let Some(moving) = solid.and_then(|solid| solid.motion) else {
@@ -316,7 +314,7 @@ pub(crate) fn add_shell(
         let region = part.region();
         let property = |setup: &Setup<'_>, key| part.property(setup, section, &names, key);
         let entry = part.find(setup, section, "thickness");
-        let missing = || ModelError::new(section.line, "[shell] needs a \"thickness\"");
+        let missing = || ModelError::new(section.line, "[shell]: \"thickness\" missing");
         let thickness = entry.ok_or_else(missing)?.formula(&names)?;
         let expansion = part.optional_property(setup, section, &names, "expansion")?;
         let free_strain = match (&expansion, heat) {
@@ -459,7 +457,7 @@ fn read_motion(
         create_motion(setup, &active.rotation, "rotation_rate", study),
     ];
     let [Some(moving), Some(turning)] = motions else {
-        let message = "needs a study with an \"end\", \"modes\" or a \"frequency\"";
+        let message = "Study with \"end\", \"modes\" or \"frequency\" required";
         return Err(entry.error(message));
     };
     Ok(Some([moving, turning]))
@@ -492,7 +490,7 @@ fn find_places(
         places.extend(edges.map(Place::Edge));
         if places.len() == count {
             let name = &setup.problem.mesh().boundary_names()[target.0];
-            let message = format!("\"{name}\" does not meet the shell");
+            let message = format!("Boundary \"{name}\" not adjacent to shell");
             return Err(ModelError::new(section.line, message));
         }
     }
@@ -547,7 +545,7 @@ fn load_shell(
         }
         let places = match &target {
             Target::Domains(_) if is_volume => {
-                let message = "a shell in a volume consists of boundaries, not of domains";
+                let message = "Shell in a volume model requires boundaries, not domains";
                 return Err(ModelError::new(part.line, message));
             }
             Target::Domains(_) if any => continue,
@@ -571,7 +569,7 @@ fn load_shell(
         }
         if let Some(entry) = part.get("symmetry") {
             let axis = setup.axes().iter().position(|axis| *axis == entry.value);
-            let message = "expected the axis across the plane of symmetry: x, y or z";
+            let message = "Normal axis of symmetry plane required: x, y or z";
             let axis = axis.ok_or_else(|| entry.error(message))?;
             let zero = |is_zero: bool| is_zero.then(|| Expr::constant(0.0));
             moving.push((entry, (0..3).map(|i| zero(i == axis)).collect()));
@@ -589,7 +587,7 @@ fn load_shell(
                 any = true;
                 for (given, value) in given.iter_mut().zip(&values) {
                     if *given && value.is_some() {
-                        return Err(entry.error("this is prescribed by another entry already"));
+                        return Err(entry.error("Already prescribed by another entry"));
                     }
                     *given |= value.is_some();
                 }

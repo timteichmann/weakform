@@ -126,7 +126,7 @@ pub fn combine(
             let own_normal = own.contains(&index).then_some(normal);
             let sides = probe.sides(body, sample, own_normal).ok_or_else(|| {
                 let name = &all.bodies[index].name;
-                format!("the faces of \"{name}\" do not enclose a volume")
+                format!("Faces of \"{name}\" without enclosed volume")
             })?;
             let (solid, body) = owners[index];
             for (inside, is_inside) in inside.iter_mut().zip(sides) {
@@ -160,7 +160,7 @@ pub fn combine(
     };
     for (name, faces) in names.iter().zip(faces) {
         if faces.is_empty() {
-            return Err(format!("nothing remains of \"{name}\""));
+            return Err(format!("Empty result for \"{name}\""));
         }
         let first = result.faces.len();
         result.faces.extend(faces);
@@ -172,7 +172,7 @@ pub fn combine(
     remove_unused(&mut result);
     result
         .validate()
-        .map_err(|error| format!("the solids do not intersect cleanly: {error}"))?;
+        .map_err(|error| format!("Boolean operation failed: {error}"))?;
     Ok(result)
 }
 

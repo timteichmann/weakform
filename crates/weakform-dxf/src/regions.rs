@@ -245,7 +245,7 @@ impl Arrangement {
         let [low, high] = bounds(&corners);
         let size = distance(low, high);
         if size == 0.0 || !size.is_finite() {
-            return Err(DxfError::Invalid("the drawing has no extent".to_owned()));
+            return Err(DxfError::Invalid("Drawing has zero size".to_owned()));
         }
         let tolerance = SAME_POINT * size;
 

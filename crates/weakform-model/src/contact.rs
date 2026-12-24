@@ -43,14 +43,14 @@ pub(crate) fn interfaces(
                 Ok([a, b]) if a != b && domains.contains(&a) && domains.contains(&b) => [a, b],
                 _ => {
                     let message = format!(
-                        "\"{name}\" is not everywhere between two domains with this physics"
+                        "Boundary \"{name}\": domains with this physics required on both sides"
                     );
                     return Err(entry.error(message));
                 }
             };
             if pair.is_some_and(|pair| pair != sides) {
                 let message =
-                    format!("\"{name}\" separates several pairs of domains; use different names");
+                    format!("Boundary \"{name}\": several domain pairs, separate names required");
                 return Err(entry.error(message));
             }
             pair = Some(sides);
@@ -96,7 +96,7 @@ fn find_interfaces(
     let mut rest = ids.to_vec();
     for contact in sliding {
         if !contact.boundaries.iter().all(|id| ids.contains(id)) {
-            let message = "has to apply to all boundaries of the contact of the solids, or to none";
+            let message = "All or no boundaries of the solid contact must be selected";
             return Err(entry.error(message));
         }
         if contact
@@ -105,7 +105,7 @@ fn find_interfaces(
             .iter()
             .any(|(_, side)| !domains.contains(side))
         {
-            return Err(entry.error("needs this physics in both solids"));
+            return Err(entry.error("This physics required in both solids"));
         }
         rest.retain(|id| !contact.boundaries.contains(id));
         found.push(contact.interface.clone());
@@ -138,7 +138,7 @@ fn by_domain(
         let mut sides = sides.into_iter().map(DomainId);
         let (Some(domain), None) = (sides.next(), sides.next()) else {
             let name = &mesh.boundary_names()[id.0];
-            let message = format!("\"{name}\" has to be the surface of a single solid");
+            let message = format!("Boundary \"{name}\": outer surface of a single solid required");
             return Err(entry.error(message));
         };
         let region = Region::Side(id, domain);
@@ -161,17 +161,17 @@ pub(crate) fn find_sliding(setup: &mut Setup<'_>, solid: &Active<'_>) -> Result<
         let own;
         if let Some(entry) = section.get("contact_with") {
             if section.get("contact").is_some() {
-                return Err(entry.error("cannot be combined with \"contact\""));
+                return Err(entry.error("Not compatible with \"contact\""));
             }
             if dimension == 1 {
-                return Err(entry.error("needs a model in two or three dimensions"));
+                return Err(entry.error("2D or 3D model required"));
             }
             let others = setup.boundary_list(entry)?;
             let ids = boundaries(entry, &target)?;
             for a in by_domain(setup, entry, ids, solid)? {
                 for b in by_domain(setup, entry, &others, solid)? {
                     if a.0 == b.0 {
-                        return Err(entry.error("needs surfaces of different solids"));
+                        return Err(entry.error("Surfaces of different solids required"));
                     }
                     pairs.push([a.1.clone(), b.1]);
                 }
@@ -244,7 +244,7 @@ pub(crate) fn read_contact(
         return Ok(false);
     };
     if matches!(study, StudyKind::Harmonic(_)) {
-        return Err(entry.error("is not possible with a single frequency"));
+        return Err(entry.error("Not available for frequency-domain studies"));
     }
     let gap = read_gap(setup, section)?;
     let friction = match section.get("friction") {

@@ -213,7 +213,7 @@ pub(crate) fn add_physics(
         for section in ["flow", "gas"] {
             if let Some(section) = setup.document.section(section) {
                 let message =
-                    "flow does not oscillate with a single frequency; use a study in time";
+                    "Flow not supported in frequency-domain studies; time-dependent study required";
                 return Err(ModelError::new(section.line, message));
             }
         }
@@ -297,17 +297,13 @@ pub(crate) fn add_physics(
             .is_some_and(|shell| !shell.displacement.boundaries.is_empty())
             || setup.vibrating.len() + usize::from(waves.is_some()) != 1
         {
-            let message = "natural frequencies need one of [solid], [plate], [beam], [shell], [sound] and \
-                 [waves]";
+            let message = "Eigenfrequency study requires [solid], [plate], [beam], [shell], [sound] or [waves]";
             return Err(ModelError::general(message));
         }
     }
     let has_others = magnetic.is_some() || waves.is_some() || pulses.is_some() || gas.is_some();
     if setup.unknowns.is_empty() && !has_others {
-        let message = "the model needs at least one of the sections [heat], [solid], \
-                       [sound], [electric], [magnetic], [waves], [flow], [porous], \
-                       [phases], [species], [gas], [plate], [beam], [shell], \
-                       [equation.NAME] and [global.NAME]";
+        let message = "No physics defined; available: [heat], [solid], [sound], [electric], [magnetic], [waves], [flow], [porous], [phases], [species], [gas], [plate], [beam], [shell], [equation.NAME], [global.NAME]";
         return Err(ModelError::general(message));
     }
 
@@ -330,7 +326,7 @@ pub(crate) fn add_physics(
         if let Some(porous) = &porous
             && let Some(domain) = shared(setup, &flow.velocity, &porous.domains)
         {
-            let message = format!("[flow] and [porous] are both active in \"{domain}\"");
+            let message = format!("[flow] and [porous] both active in \"{domain}\"");
             return Err(ModelError::new(porous.section.line, message));
         }
     }
@@ -551,7 +547,7 @@ pub(crate) fn add_physics(
     if let Some(plate) = &plate {
         if !setup.shapes.is_empty() {
             let line = plate.deflection.section.line;
-            let message = "plates cannot be combined with changing shapes so far";
+            let message = "Plates not supported with moving mesh";
             return Err(ModelError::new(line, message));
         }
         add_plate(setup, plate, fields.solid, study, &mut initial)?;
@@ -602,14 +598,13 @@ fn check_gas<'a>(
 ) -> Result<(), ModelError> {
     let section = gas.active.section;
     if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
-        let message = "[gas] needs a stationary study or one in time";
+        let message = "[gas] requires a stationary or time-dependent study";
         return Err(ModelError::new(section.line, message));
     }
     for (name, other) in others {
         if let Some(domain) = shared(setup, &gas.active, &other.domains) {
-            let message = format!(
-                "[gas] and [{name}] are both active in \"{domain}\"; use entries \"domains\""
-            );
+            let message =
+                format!("[gas] and [{name}] both active in \"{domain}\"; restrict \"domains\"");
             return Err(ModelError::new(section.line, message));
         }
     }
@@ -625,11 +620,11 @@ fn check_flow(
 ) -> Result<(), ModelError> {
     let section = flow.velocity.section;
     if let Some(domain) = solid.and_then(|solid| shared(setup, &flow.velocity, &solid.domains)) {
-        let message = format!("[flow] and [solid] are both active in \"{domain}\"");
+        let message = format!("[flow] and [solid] both active in \"{domain}\"");
         return Err(ModelError::new(section.line, message));
     }
     if matches!(study, StudyKind::Modes) {
-        let message = "natural frequencies are not available together with [flow]";
+        let message = "Eigenfrequency study not supported with [flow]";
         return Err(ModelError::new(section.line, message));
     }
     Ok(())
@@ -701,8 +696,7 @@ pub(crate) fn find_contacts(
     if let Some((boundary, _)) = contacts.iter().find(|(id, _)| others.contains(id)) {
         let name = &mesh.boundary_names()[boundary.0];
         let message = format!(
-            "\"{name}\" is only partly a contact between the fluid and the solid; \
-             use different names for these parts"
+            "Boundary \"{name}\": only partly a fluid-solid interface, separate names required"
         );
         return Err(ModelError::new(flow.section.line, message));
     }
@@ -763,7 +757,7 @@ pub(crate) fn read_element(section: &Section, default: Element) -> Result<Elemen
         Some(entry) => match entry.value.as_str() {
             "1" => Ok(Element::Linear),
             "2" => Ok(Element::Quadratic),
-            _ => Err(entry.error("must be 1 or 2")),
+            _ => Err(entry.error("Valid values: 1, 2")),
         },
     }
 }
@@ -782,7 +776,7 @@ pub(crate) fn read_flow_method(
         Some(entry) => match entry.value.as_str() {
             "elements" => false,
             "volumes" => true,
-            _ => return Err(entry.error("must be elements or volumes")),
+            _ => return Err(entry.error("Valid values: \"elements\", \"volumes\"")),
         },
     };
     let default = if is_linear || has_volumes {
@@ -793,7 +787,7 @@ pub(crate) fn read_flow_method(
     let element = read_element(section, default)?;
     if has_volumes && element != Element::Linear {
         let entry = section.require("order")?;
-        return Err(entry.error("must be 1 with \"method = volumes\""));
+        return Err(entry.error("\"method = volumes\" requires order 1"));
     }
     Ok((element, has_volumes))
 }
@@ -884,7 +878,7 @@ pub(crate) fn boundaries<'t>(
 ) -> Result<&'t [BoundaryId], ModelError> {
     match target {
         Target::Boundaries(ids) => Ok(ids),
-        Target::Domains(_) => Err(entry.error("is only possible on a boundary")),
+        Target::Domains(_) => Err(entry.error("Only available on boundaries")),
     }
 }
 
@@ -971,10 +965,7 @@ fn read_forces(
 }
 
 pub(crate) fn no_condition(section: &Section, known: &str) -> ModelError {
-    let message = format!(
-        "[{}] has no effect; it needs one of {known}",
-        section.name()
-    );
+    let message = format!("[{}] without effect; available: {known}", section.name());
     ModelError::new(section.line, message)
 }
 
@@ -1050,8 +1041,7 @@ pub(crate) fn stabilize(
         let name = &setup.problem.mesh().domain_names()[domain.0];
         setup.checks.push(Check {
             message: format!(
-                "the mesh in \"{name}\" is coarse for this flow; if the results oscillate, use \
-                 a smaller size or the entry \"stabilized\" in [{section}]"
+                "Mesh in \"{name}\" too coarse for this flow; reduce \"size\" or set \"stabilized\" in [{section}]"
             ),
             domain,
             value: ratio,
@@ -1124,7 +1114,7 @@ fn add_melting(
         if let [Some(low), Some(high)] = values
             && low >= high
         {
-            let message = "melting_range needs the lower temperature first";
+            let message = "melting_range: solidus below liquidus required";
             return Err(ModelError::new(heat.section.line, message));
         }
         let stream = fluids.stream(domain);
@@ -1253,7 +1243,7 @@ fn add_heat(
                 let mut is_shielded = false;
                 for layer in layers.iter().filter(|layer| layer.boundary == boundary) {
                     if layer.is_interface {
-                        let message = "cannot be prescribed between a turbulent flow and a solid";
+                        let message = "Not allowed between turbulent flow and solid";
                         return Err(entry.error(message));
                     }
                     is_shielded = true;
@@ -1281,7 +1271,7 @@ fn add_heat(
             let (regions, names) = setup.load_regions(section, &target, &heat.domains)?;
             let [source, flux, convection, radiation] = entries;
             if let (Some(entry), Target::Boundaries(_)) = (source, &target) {
-                return Err(entry.error("is only possible in a domain; use \"flux\" instead"));
+                return Err(entry.error("Only available in domains; use \"flux\" on boundaries"));
             }
             for entry in [source, flux].into_iter().flatten() {
                 if entry.key == "flux" {
@@ -1302,7 +1292,7 @@ fn add_heat(
                     // the fluid.
                     for layer in layers.iter().filter(|layer| ids.contains(&layer.boundary)) {
                         if ids.len() > 1 {
-                            let message = "needs a section for each wall next to turbulent flow";
+                            let message = "Separate condition required for each wall adjacent to turbulent flow";
                             return Err(entry.error(message));
                         }
                         let transfer = &layer.transfer;
@@ -1372,7 +1362,7 @@ fn add_wall_layers(
         for &(_, inside, outside) in others {
             if is_interface {
                 let name = &setup.problem.mesh().boundary_names()[boundary.0];
-                let message = format!("several domains lie beyond the wall \"{name}\"");
+                let message = format!("Wall \"{name}\": several adjacent domains");
                 return Err(ModelError::new(heat.section.line, message));
             }
             is_interface = true;
@@ -1416,12 +1406,12 @@ fn add_solid(
         Some(entry)
             if dimension == 3 || setup.problem.coordinates() == Coordinates::Axisymmetric =>
         {
-            return Err(entry.error("only applies to models in one or two dimensions"));
+            return Err(entry.error("Only available for 1D and 2D models"));
         }
         Some(entry) => match entry.value.as_str() {
             "strain" => OutOfPlane::Strain,
             "stress" => OutOfPlane::Stress,
-            _ => return Err(entry.error("must be \"strain\" or \"stress\"")),
+            _ => return Err(entry.error("Valid values: \"strain\", \"stress\"")),
         },
     };
     let deformation = match solid.section.get("large_deformation") {
@@ -1444,7 +1434,7 @@ fn add_solid(
         .get("plastic_heating")
         .filter(|_| heat.is_none())
     {
-        return Err(entry.error("needs the section [heat]"));
+        return Err(entry.error("[heat] required"));
     }
     let inelastic = create_inelastic(setup, solid, deformation.is_some(), study)?;
     constrain_axis(setup, solid);
@@ -1454,7 +1444,7 @@ fn add_solid(
         Some(entry) => {
             entry.switch()?;
             let motion = create_motion(setup, solid, "velocity", study);
-            let message = "needs a study with an \"end\", \"modes\" or a \"frequency\"";
+            let message = "Study with \"end\", \"modes\" or \"frequency\" required";
             Some(motion.ok_or_else(|| entry.error(message))?)
         }
     };
@@ -1462,9 +1452,7 @@ fn add_solid(
         for &domain in &solid.domains {
             let is_inelastic = inelastic.as_ref().is_some_and(|i| i.contains(domain));
             if is_inelastic || is_directional(setup, domain)? {
-                let message = "large deflections of plates and beams cannot be combined with \
-                               plasticity, creep, relaxation and materials that depend on the \
-                               direction so far";
+                let message = "Large deflection of plates and beams not compatible with plasticity, creep, relaxation or anisotropic materials";
                 return Err(ModelError::new(solid.section.line, message));
             }
         }
@@ -1659,7 +1647,7 @@ fn read_rubber(
             continue;
         }
         if !energy.is_empty() {
-            let message = "a material is described by either \"mooney_rivlin\" or \"yeoh\"";
+            let message = "\"mooney_rivlin\" and \"yeoh\" are mutually exclusive";
             return Err(ModelError::new(solid.section.line, message));
         }
         let values = setup.vector_property(domain, name, powers.len())?;
@@ -1670,7 +1658,7 @@ fn read_rubber(
         return Ok(None);
     }
     if !is_large {
-        let message = "materials such as rubber need the switch \"large_deformation\" in [solid]";
+        let message = "Hyperelastic material requires \"large_deformation\" in [solid]";
         return Err(ModelError::new(solid.section.line, message));
     }
     Ok(Some(Rubber {
@@ -1762,8 +1750,7 @@ fn damp(
         StudyKind::Modes | StudyKind::Stationary => return Ok(()),
         StudyKind::Harmonic(frequency) => loss.map(|loss| loss / frequency),
         StudyKind::Transient if loss.is_some() => {
-            let message = "a \"loss_factor\" belongs to a single frequency; describe damping in \
-                           time by \"mass_damping\" and \"stiffness_damping\"";
+            let message = "\"loss_factor\" only valid in frequency domain; time domain: \"mass_damping\", \"stiffness_damping\"";
             return Err(ModelError::new(solid.section.line, message));
         }
         StudyKind::Transient => None,
@@ -1809,7 +1796,7 @@ fn read_springs(
         boundaries(entry, target)?;
         let is_useless = matches!(study, StudyKind::Modes | StudyKind::Stationary);
         if key == "damper" && is_useless {
-            let message = "needs a study with an \"end\" or a \"frequency\"";
+            let message = "Study with \"end\" or \"frequency\" required";
             return Err(entry.error(message));
         }
         let (_, names) = setup.load_regions(section, target, &solid.domains)?;
@@ -1837,7 +1824,7 @@ fn add_forces_of_fields(setup: &mut Setup<'_>, solid: &Active<'_>) -> Result<(),
     };
     entry.switch()?;
     if setup.field_stresses.is_empty() {
-        return Err(entry.error("needs [magnetic] or [electric] of \"kind = static\""));
+        return Err(entry.error("[magnetic] or [electric] with \"kind = static\" required"));
     }
     let stresses = setup.field_stresses.clone();
     let outside: Vec<DomainId> = stresses.iter().map(|(domain, _)| *domain).collect();
@@ -1924,7 +1911,7 @@ fn add_directional(
         && let Some(electric) = electric
     {
         if electric.is_conducting {
-            let message = "a piezoelectric material needs \"kind = static\"";
+            let message = "Piezoelectric material requires \"kind = static\"";
             return Err(ModelError::new(electric.potential.section.line, message));
         }
         let direction = setup.direction(domain, "polarization")?;
@@ -2029,7 +2016,7 @@ fn load_solid(
         }
         if let Some(entry) = section.get("displacement") {
             if values.is_some() {
-                return Err(entry.error("cannot be combined with \"fixed\""));
+                return Err(entry.error("Not compatible with \"fixed\""));
             }
             values = Some((entry, components(entry, &setup.given, dimension)?));
         }
@@ -2097,7 +2084,7 @@ fn add_sound_waves(
 ) -> Result<(), ModelError> {
     let pressure = sound.field;
     let Some(motion) = create_motion(setup, sound, "sound_pressure_rate", study) else {
-        let message = "[sound] needs a study with an \"end\", \"modes\" or a \"frequency\"";
+        let message = "[sound] requires a study with \"end\", \"modes\" or \"frequency\"";
         return Err(ModelError::new(sound.section.line, message));
     };
     for &domain in &sound.domains {
@@ -2118,7 +2105,7 @@ fn add_sound_waves(
     if let Some((solid, motion_of_solid)) = solid {
         if let Some(domain) = sound.domains.iter().find(|id| solid.domains.contains(id)) {
             let name = &setup.problem.mesh().domain_names()[domain.0];
-            let message = format!("[sound] and [solid] are both active in \"{name}\"");
+            let message = format!("[sound] and [solid] both active in \"{name}\"");
             return Err(ModelError::new(sound.section.line, message));
         }
         contacts = find_contacts(setup, sound, solid)?;
@@ -2139,7 +2126,7 @@ fn add_sound_waves(
         if let Target::Boundaries(ids) = &target
             && contacts.iter().any(|(contact, _)| ids.contains(contact))
         {
-            let message = "the sound acts on a solid here without a condition";
+            let message = "Acoustic-structure interface; no condition required";
             return Err(ModelError::new(section.line, message));
         }
         if let Some(entry) = section.get("pressure") {
@@ -2170,7 +2157,7 @@ fn add_sound_waves(
                 continue;
             };
             if matches!(study, StudyKind::Modes) {
-                return Err(entry.error("is not available for natural frequencies"));
+                return Err(entry.error("Not supported in eigenfrequency studies"));
             }
             for &id in ids {
                 for &domain in &sound.domains {
@@ -2226,7 +2213,7 @@ fn create_electric<'a>(setup: &mut Setup<'a>) -> Result<Option<Electric<'a>>, Mo
     let is_conducting = match kind.value.as_str() {
         "currents" => true,
         "static" => false,
-        _ => return Err(kind.error("must be \"currents\" or \"static\"")),
+        _ => return Err(kind.error("Valid values: \"currents\", \"static\"")),
     };
     setup.define_unknown("V", potential.field, 0)?;
     let field = electric_field(&setup.problem, potential.field);
@@ -2353,7 +2340,7 @@ fn add_electric(
         if let Some(entry) = section.get("contact_conductance") {
             any = true;
             if !electric.is_conducting {
-                return Err(entry.error("needs \"kind = currents\""));
+                return Err(entry.error("\"kind = currents\" required"));
             }
             let (_, names) = setup.load_regions(section, &target, &active.domains)?;
             let conductance = entry.formula(&names)?;
@@ -2363,7 +2350,7 @@ fn add_electric(
             }
         }
         if let Some(entry) = section.get(wrong_key) {
-            return Err(entry.error(format!("this kind of model uses \"{key}\"")));
+            return Err(entry.error(format!("Use \"{key}\" for this formulation")));
         }
         if let Some(entry) = section.get(key) {
             any = true;
@@ -2394,7 +2381,7 @@ fn add_electrode(
         ("charge", "current")
     };
     if let Some(entry) = section.get(wrong_key) {
-        return Err(entry.error(format!("this kind of model uses \"{key}\"")));
+        return Err(entry.error(format!("Use \"{key}\" for this formulation")));
     }
     let entries = [key, "floating", "circuit"].map(|key| section.get(key));
     let mut given = entries.iter().flatten();
@@ -2402,7 +2389,7 @@ fn add_electrode(
         return Ok(false);
     };
     if let Some(other) = given.next().copied().or(section.get("potential")) {
-        return Err(other.error(format!("cannot be combined with \"{}\"", entry.key)));
+        return Err(other.error(format!("Not compatible with \"{}\"", entry.key)));
     }
     let active = &electric.potential;
     let targets = boundaries(entry, target)?;
@@ -2420,7 +2407,7 @@ fn add_electrode(
         }
         "circuit" => {
             if !electric.is_conducting {
-                return Err(entry.error("needs \"kind = currents\""));
+                return Err(entry.error("\"kind = currents\" required"));
             }
             let values = entry.formulas(&names, 2)?;
             Some((&values[0] - active.field.value(0)) / &values[1])
@@ -2453,7 +2440,7 @@ fn create_magnetic<'a>(
     };
     let angular_frequency = match section.get("frequency") {
         Some(entry) if matches!(study, StudyKind::Harmonic(_)) => {
-            return Err(entry.error("[study] already has a frequency"));
+            return Err(entry.error("Frequency already defined in [study]"));
         }
         Some(entry) => Some(TAU * entry.positive(&setup.given)?),
         None => None,
@@ -2509,7 +2496,7 @@ fn create_magnetic_part<'a>(
                 Some(entry) => match entry.value.as_str() {
                     "1" => Element::Edge,
                     "2" => Element::QuadraticEdge,
-                    _ => return Err(entry.error("must be 1 or 2")),
+                    _ => return Err(entry.error("Valid values: 1, 2")),
                 },
             };
             let potential = create_field(setup, section, &name, 3, element)?;
@@ -2613,8 +2600,7 @@ fn add_magnetic_part(
         let mut strength: Vec<Expr> = flux_density.iter().map(|b| b / &permeability).collect();
         if let Some(magnetization) = setup.vector_property(domain, "magnetization", dimension)? {
             if magnetic.angular_frequency.is_some() {
-                let message = "a material with a magnetization cannot be combined with a \
-                               \"frequency\", because its field does not oscillate";
+                let message = "Magnetization not compatible with \"frequency\"";
                 return Err(ModelError::new(active.section.line, message));
             }
             // The magnetization is that without a field, so it adds to the flux
@@ -2728,7 +2714,7 @@ fn create_flow<'a>(
     };
     let dimension = setup.problem.dimension();
     if dimension == 1 {
-        let message = "[flow] needs a model in two or three dimensions";
+        let message = "[flow] requires a 2D or 3D model";
         return Err(ModelError::new(section.line, message));
     }
     let (element, has_volumes) = read_flow_method(setup, section)?;
@@ -2757,13 +2743,12 @@ fn create_flow<'a>(
                 "spalart_allmaras" => TurbulenceModel::Viscosity,
                 _ if entry.switch().is_ok() => TurbulenceModel::Viscosity,
                 _ => {
-                    let message = "expected no value or a model: spalart_allmaras, k_epsilon \
-                                   or sst";
+                    let message = "Valid values: spalart_allmaras, k_epsilon, sst";
                     return Err(entry.error(message));
                 }
             };
             if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
-                return Err(entry.error("needs a stationary study or one in time"));
+                return Err(entry.error("Stationary or time-dependent study required"));
             }
             let mut turbulence = Turbulence::add_fields(&mut setup.problem, model);
             turbulence.swirl = swirl.as_ref().map(|swirl| swirl.field);
@@ -2796,7 +2781,7 @@ fn create_swirl(
     };
     entry.switch()?;
     if setup.problem.coordinates() != Coordinates::Axisymmetric {
-        return Err(entry.error("needs a model with axial symmetry"));
+        return Err(entry.error("Axisymmetric model required"));
     }
     let element = setup.problem.element(velocity.field);
     let field = setup.problem.add_field("swirl_velocity", 1, element);
@@ -2819,14 +2804,14 @@ fn read_swirl(
     let entry = given.find_map(|key| section.get(key));
     let Some(swirl) = &flow.swirl else {
         return match entry {
-            Some(entry) => Err(entry.error("needs the switch \"swirl\" in [flow]")),
+            Some(entry) => Err(entry.error("\"swirl\" in [flow] required")),
             None => Ok(false),
         };
     };
     let (entry, value) = match entry {
         Some(entry) if entry.key == "rotation" => {
             if section.get("swirl").is_some() {
-                return Err(entry.error("cannot be combined with \"swirl\""));
+                return Err(entry.error("Not compatible with \"swirl\""));
             }
             (entry, Expr::coordinate(0) * entry.formula(&setup.given)?)
         }
@@ -3051,7 +3036,7 @@ fn add_flow(
         if setup.is_transient && !contacts.is_empty() {
             let moving: Vec<DomainId> = setup.shapes.displacements().map(|(id, _)| id).collect();
             if contacts.iter().any(|(_, domain)| !moving.contains(domain)) {
-                let message = "turbulent flow around solids that move needs the entry \"deforms\"";
+                let message = "Turbulent flow around moving solids requires \"deforms\"";
                 return Err(ModelError::new(active.section.line, message));
             }
         }
@@ -3113,13 +3098,13 @@ fn add_flow(
     for (section, target) in conditions(setup, "flow")? {
         let mut any = section.get("mesh_displacement").is_some();
         if any && active.section.get("deforms").is_none() {
-            let message = "\"mesh_displacement\" needs an entry \"deforms\" in [flow]";
+            let message = "\"mesh_displacement\" requires \"deforms\" in [flow]";
             return Err(ModelError::new(section.line, message));
         }
         if let Target::Boundaries(ids) = &target
             && contacts.iter().any(|(contact, _)| ids.contains(contact))
         {
-            let message = "the fluid touches a solid here, to which it sticks without a condition";
+            let message = "Fluid-solid interface; no condition required";
             return Err(ModelError::new(section.line, message));
         }
         let mut values = None;
@@ -3273,7 +3258,7 @@ fn wall_motion(
         for &boundary in boundaries(entry, &target)? {
             for (motion, value) in motion.iter_mut().zip(&values) {
                 let Some(value) = value else {
-                    let message = "a wall needs all components of the velocity";
+                    let message = "Wall requires all velocity components";
                     return Err(entry.error(message));
                 };
                 *motion = &*motion + on(boundary) * value;
@@ -3346,7 +3331,7 @@ fn add_turbulent_inlet(
     let intensity = match (section.get("intensity"), turbulence.frequency) {
         (Some(entry), Some(_)) => entry.formula(&setup.given)?,
         (Some(entry), None) => {
-            return Err(entry.error("needs one of the models k_epsilon and sst"));
+            return Err(entry.error("Turbulence model k_epsilon or sst required"));
         }
         (None, _) => INCOMING_INTENSITY.into(),
     };

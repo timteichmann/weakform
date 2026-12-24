@@ -709,7 +709,7 @@ impl Region {
             };
             let (bend, hits) = drawing
                 .walk(start, end, check)
-                .ok_or("a face has too many corners in a row")?;
+                .ok_or("too many consecutive face corners")?;
             let starts_left = cross2(piece, sub2(bend, start)) > 0.0;
             let starts_inside = hits.len() % 2 == 1;
             let is_left = starts_left == starts_inside;
@@ -943,7 +943,7 @@ pub(crate) fn divide(
     for (from, to, shift) in pairs {
         let walk = drawing
             .connect(from, to, shift)
-            .ok_or("curves on a face are too close to each other")?;
+            .ok_or("curves on face too close")?;
         let side = |line: usize, is_left: bool| cycle_at[line][usize::from(!is_left)];
         let mut current = side(from, walk.starts_left);
         for hit in &walk.hits {
@@ -1028,7 +1028,7 @@ fn cycles(drawing: &Drawing, used: &[usize], edges: &[Edge]) -> Result<Vec<Vec<E
         let mut current = first;
         loop {
             if !visited.insert((current.edge, current.reversed)) {
-                return Err("edges cross each other".to_owned());
+                return Err("intersecting edges".to_owned());
             }
             cycle.push(current);
             let around = &leaving[&end(current, 1)];

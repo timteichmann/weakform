@@ -34,7 +34,7 @@ pub(crate) fn create_plate<'a>(
     for (name, needed, count) in kinds {
         if let Some(section) = document.section(name) {
             if dimension != needed || setup.is_axisymmetric() {
-                let message = format!("[{name}] needs a planar model in {count} dimension(s)");
+                let message = format!("[{name}] requires a planar {count}D model");
                 return Err(ModelError::new(section.line, message));
             }
             found = Some(section);
@@ -82,7 +82,7 @@ impl ActivePlate<'_> {
         };
         entry.switch()?;
         if matches!(study, StudyKind::Harmonic(_)) {
-            return Err(entry.error("is not possible with a single frequency"));
+            return Err(entry.error("Not available for frequency-domain studies"));
         }
         let covered = solid.is_some_and(|solid| {
             let domains = self.deflection.domains.iter();
@@ -90,8 +90,7 @@ impl ActivePlate<'_> {
                 && domains.clone().all(|id| solid.domains.contains(id))
         });
         if !covered {
-            let message = "needs a section [solid] in the same domains, which describes the \
-                           movement in the plane";
+            let message = "Large deflection requires [solid] in the same domains";
             return Err(entry.error(message));
         }
         Ok(Some(self.plate().stretch(&setup.problem)))
@@ -128,7 +127,7 @@ pub(crate) fn add_plate(
             None => Expr::constant(0.0),
             Some(entry) => {
                 let height = shape.height.as_ref().ok_or_else(|| {
-                    entry.error("needs a \"height\" instead of a \"second_moment\"")
+                    entry.error("\"height\" required instead of \"second_moment\"")
                 })?;
                 let expansion = setup.property(domain, "expansion")?;
                 // The warmer upper side becomes longer.
@@ -228,7 +227,7 @@ fn read_shape(setup: &Setup<'_>, section: &Section, domain: DomainId) -> Result<
         entry.map(|entry| entry.formula(&setup.names)).transpose()
     };
     if setup.problem.dimension() == 2 {
-        let missing = || ModelError::new(section.line, "[plate] needs a \"thickness\"");
+        let missing = || ModelError::new(section.line, "[plate]: \"thickness\" missing");
         let thickness = value("thickness")?.ok_or_else(missing)?;
         return Ok(Shape {
             second_moment: thickness.pow(3.0) / 12.0,
@@ -254,8 +253,8 @@ fn read_shape(setup: &Setup<'_>, section: &Section, domain: DomainId) -> Result<
             height,
         }),
         _ => {
-            let message = "[beam] needs either a \"width\" and a \"height\", or an \"area\" and \
-                           a \"second_moment\"";
+            let message =
+                "[beam]: \"width\" and \"height\", or \"area\" and \"second_moment\" required";
             Err(ModelError::new(section.line, message))
         }
     }
@@ -276,7 +275,7 @@ fn read_motion(
                 create_motion(setup, &active.rotation, "rotation_rate", study),
             ];
             let [Some(across), Some(turning)] = motions else {
-                let message = "needs a study with an \"end\", \"modes\" or a \"frequency\"";
+                let message = "Study with \"end\", \"modes\" or \"frequency\" required";
                 return Err(entry.error(message));
             };
             Ok(Some([across, turning]))
@@ -299,7 +298,7 @@ fn tension(
     {
         let is_flat = solid.section.get("out_of_plane");
         if is_flat.is_none_or(|entry| entry.value != "stress") {
-            let message = "plates and beams need \"out_of_plane = stress\"";
+            let message = "Plates and beams require \"out_of_plane = stress\"";
             return Err(ModelError::new(solid.section.line, message));
         }
         stress = Some(own);

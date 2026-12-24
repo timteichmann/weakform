@@ -19,7 +19,7 @@ pub(crate) fn create_equations<'a>(setup: &mut Setup<'a>) -> Result<Vec<Active<'
     for section in setup.document.subsections("equation") {
         let name = &section.path[1];
         if !is_name(name) {
-            let message = format!("\"{name}\" cannot be the name of an unknown");
+            let message = format!("Invalid name of unknown: \"{name}\"");
             return Err(ModelError::new(section.line, message));
         }
         let element = read_element(section, Element::Quadratic)?;
@@ -85,7 +85,7 @@ fn add_equation(
         }
     }
     if unknown.section.get("initial").is_some() && has_rates && !storage_used {
-        let message = "\"initial\" has no effect without an entry \"storage\"";
+        let message = "\"initial\" requires \"storage\"";
         return Err(ModelError::new(unknown.section.line, message));
     }
     read_initial(setup, unknown, initial)?;
@@ -94,7 +94,7 @@ fn add_equation(
         if let Target::Domains(targets) = &target {
             if let Some(other) = targets.iter().find(|id| !unknown.domains.contains(id)) {
                 let name = &setup.problem.mesh().domain_names()[other.0];
-                let message = format!("this equation does not apply in \"{name}\"");
+                let message = format!("Equation not active in \"{name}\"");
                 return Err(ModelError::new(section.line, message));
             }
             any = ["flux", "source", "storage"]

@@ -133,16 +133,15 @@ pub(crate) fn add_pulses(
     for &domain in &pulses.electric.domains {
         let material = Material::read(setup, section, domain)?;
         if constant(&material.loss_tangent) != Some(0.0) {
-            let message = "a \"loss_tangent\" belongs to a single frequency; describe losses in \
-                           time by an \"electrical_conductivity\"";
+            let message = "\"loss_tangent\" only valid in frequency domain; time domain: \"electrical_conductivity\"";
             return Err(ModelError::new(section.line, message));
         }
         let layer = pulses.layers.iter().find(|(id, _)| *id == domain);
         if let Some((_, entry)) = layer
             && material.loses_energy()
         {
-            let message = "is only possible without an \"electrical_conductivity\" in a study in \
-                           time";
+            let message =
+                "Not compatible with \"electrical_conductivity\" in time-dependent studies";
             return Err(entry.error(message));
         }
         materials.push((domain, material));
@@ -192,7 +191,7 @@ pub(crate) fn add_pulses(
             constrain_axis(setup, &pulses.potential);
         }
     } else if let Some(entry) = section.get("initial") {
-        return Err(entry.error("is only possible for a field with a single component"));
+        return Err(entry.error("Only available for single-component fields"));
     }
     add_conditions(setup, pulses, &materials)?;
     Ok(heating)
@@ -209,7 +208,7 @@ fn add_conditions(
         let mut any = section.get("absorbing").is_some();
         for key in ["metal", "phase"] {
             if let Some(entry) = section.get(key) {
-                return Err(entry.error("is only possible for waves of a single frequency"));
+                return Err(entry.error("Only available in frequency domain"));
             }
         }
         if let Some(entry) = section.get("conductor") {
@@ -239,7 +238,7 @@ fn add_conditions(
         }
         match ["open", "impedance"].map(|key| section.get(key)) {
             [Some(_), Some(other)] => {
-                return Err(other.error("open and impedance exclude each other"));
+                return Err(other.error("\"open\" and \"impedance\" are mutually exclusive"));
             }
             [Some(entry), None] | [None, Some(entry)] => {
                 any = true;
@@ -247,7 +246,7 @@ fn add_conditions(
             }
             [None, None] => {
                 if let Some(entry) = section.get("incoming") {
-                    let message = "needs a boundary that is \"open\" or has an \"impedance\"";
+                    let message = "\"open\" or \"impedance\" required on this boundary";
                     return Err(entry.error(message));
                 }
             }

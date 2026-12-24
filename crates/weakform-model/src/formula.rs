@@ -37,7 +37,7 @@ pub(crate) fn parse(text: &str, names: &Names) -> Result<Expr, String> {
     let result = parser.sum()?;
     match parser.peek() {
         None => Ok(result),
-        Some(c) => Err(format!("unexpected \"{c}\" in \"{text}\"")),
+        Some(c) => Err(format!("Unexpected \"{c}\" in \"{text}\"")),
     }
 }
 
@@ -74,7 +74,7 @@ impl Entry {
     pub fn formulas(&self, names: &Names, count: usize) -> Result<Vec<Expr>, ModelError> {
         let parts = split_list(&self.value);
         if parts.len() != count {
-            return Err(self.error(format!("expected {count} values separated by commas")));
+            return Err(self.error(format!("{count} comma-separated values required")));
         }
         parts
             .into_iter()
@@ -84,20 +84,20 @@ impl Entry {
 
     /// Evaluates a formula that may only contain constants.
     pub fn number(&self, names: &Names) -> Result<f64, ModelError> {
-        constant(&self.formula(names)?).ok_or_else(|| self.error("expected a constant number"))
+        constant(&self.formula(names)?).ok_or_else(|| self.error("Constant number required"))
     }
 
     pub fn numbers(&self, names: &Names, count: usize) -> Result<Vec<f64>, ModelError> {
         self.formulas(names, count)?
             .iter()
-            .map(|e| constant(e).ok_or_else(|| self.error("expected constant numbers")))
+            .map(|e| constant(e).ok_or_else(|| self.error("Constant numbers required")))
             .collect()
     }
 
     pub fn positive(&self, names: &Names) -> Result<f64, ModelError> {
         match self.number(names)? {
             value if value > 0.0 => Ok(value),
-            _ => Err(self.error("must be positive")),
+            _ => Err(self.error("Positive value required")),
         }
     }
 
@@ -107,7 +107,7 @@ impl Entry {
         if value.fract() == 0.0 && value < 1e6 {
             Ok(value as usize)
         } else {
-            Err(self.error("must be a positive whole number"))
+            Err(self.error("Positive integer required"))
         }
     }
 
@@ -116,7 +116,7 @@ impl Entry {
         if self.value.is_empty() {
             Ok(())
         } else {
-            Err(self.error("does not take a value"))
+            Err(self.error("No value allowed"))
         }
     }
 }
@@ -153,7 +153,7 @@ impl Parser<'_> {
     fn sum(&mut self) -> Result<Expr, String> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
-            return Err("the formula is nested too deeply".to_owned());
+            return Err("Expression nested too deeply".to_owned());
         }
         let mut result = self.product()?;
         loop {
@@ -201,7 +201,7 @@ impl Parser<'_> {
         }
         self.depth += 1;
         if self.depth > MAX_DEPTH {
-            return Err("the formula is nested too deeply".to_owned());
+            return Err("Expression nested too deeply".to_owned());
         }
         // Powers are evaluated from right to left.
         let exponent = self.signed()?;
@@ -222,11 +222,11 @@ impl Parser<'_> {
             }
             Some(c) if c.is_ascii_digit() || c == '.' => self.number(),
             Some(c) if c.is_alphabetic() || c == '_' => self.named(),
-            Some(c) => Err(format!("unexpected \"{c}\" in \"{}\"", self.text)),
+            Some(c) => Err(format!("Unexpected \"{c}\" in \"{}\"", self.text)),
             None => Err(if self.text.is_empty() {
-                "a value is missing".to_owned()
+                "Value missing".to_owned()
             } else {
-                format!("\"{}\" is incomplete", self.text)
+                format!("Incomplete expression: \"{}\"", self.text)
             }),
         }
     }
@@ -235,7 +235,7 @@ impl Parser<'_> {
         if self.accept(')') {
             Ok(())
         } else {
-            Err(format!("\")\" is missing in \"{}\"", self.text))
+            Err(format!("\")\" missing in \"{}\"", self.text))
         }
     }
 
@@ -257,7 +257,7 @@ impl Parser<'_> {
         let text = &self.text[start..end];
         text.parse::<f64>()
             .map(Expr::constant)
-            .map_err(|_| format!("\"{text}\" is not a valid number"))
+            .map_err(|_| format!("Invalid number: \"{text}\""))
     }
 
     fn named(&mut self) -> Result<Expr, String> {
@@ -274,7 +274,7 @@ impl Parser<'_> {
                     .names
                     .get(name)
                     .cloned()
-                    .ok_or_else(|| format!("\"{name}\" is not known here")),
+                    .ok_or_else(|| format!("Unknown variable \"{name}\"")),
             };
         }
         let mut arguments = vec![self.sum()?];
@@ -289,7 +289,7 @@ impl Parser<'_> {
             }));
         }
         let [x, others @ ..] = arguments.as_slice() else {
-            return Err(format!("{name} needs an argument"));
+            return Err(format!("Function {name}: argument missing"));
         };
         match (name, others) {
             ("sin", []) => Ok(x.sin()),
@@ -306,7 +306,7 @@ impl Parser<'_> {
             ("step", [width]) => Ok(1.0 - 1.0 / ((4.0 * x / width).exp() + 1.0)),
             ("derivative", [by]) => derivative(x, by),
             _ => Err(format!(
-                "there is no function {name} with {} values",
+                "Function {name}: no version with {} arguments",
                 arguments.len()
             )),
         }
@@ -330,11 +330,11 @@ fn derivative(value: &Expr, by: &Expr) -> Result<Expr, String> {
     };
     let symbol = match symbols(by).as_slice() {
         &[symbol] if is_known(&symbol) && is_plain(symbol) => symbol,
-        _ => return Err("derivatives are possible by a coordinate or by t".to_owned()),
+        _ => return Err("Derivative variable: coordinate or t required".to_owned()),
     };
     if !symbols(value).iter().all(is_known) {
         // Its dependence on the place is not part of the formula.
-        return Err("only formulas without unknowns have a derivative".to_owned());
+        return Err("Derivative of unknowns not supported".to_owned());
     }
     Ok(value.derivative(symbol))
 }
@@ -404,7 +404,7 @@ mod tests {
         ] {
             assert!(value(text).is_err(), "{text}");
         }
-        assert_eq!(value("b + 1").unwrap_err(), "\"b\" is not known here");
+        assert_eq!(value("b + 1").unwrap_err(), "Unknown variable \"b\"");
     }
 
     #[test]

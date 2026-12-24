@@ -30,7 +30,7 @@ pub fn parse(data: &[u8]) -> Result<Vec<[Point; 3]>, StlError> {
         return parse_text(data);
     }
     Err(StlError::Syntax(
-        "it is neither a text nor a binary file of the right length".to_owned(),
+        "neither ASCII nor binary format of correct length".to_owned(),
     ))
 }
 
@@ -45,7 +45,7 @@ fn read_record(record: &[u8; RECORD]) -> Result<[Point; 3], StlError> {
     if triangle.iter().flatten().all(|x| x.is_finite()) {
         Ok(triangle)
     } else {
-        Err(StlError::Syntax("a coordinate is not a number".to_owned()))
+        Err(StlError::Syntax("invalid coordinate".to_owned()))
     }
 }
 
@@ -64,12 +64,12 @@ fn parse_text(data: &[u8]) -> Result<Vec<[Point; 3]>, StlError> {
                     [x, y, z] if x.is_finite() && y.is_finite() && z.is_finite() => {
                         corners.push([x, y, z]);
                     }
-                    _ => return failed("expected three coordinates"),
+                    _ => return failed("three coordinates expected"),
                 }
             }
             Some("endfacet") => {
                 let Ok(triangle) = <[Point; 3]>::try_from(std::mem::take(&mut corners)) else {
-                    return failed("expected three corners before the end of the facet");
+                    return failed("three facet corners expected");
                 };
                 triangles.push(triangle);
             }
@@ -79,6 +79,6 @@ fn parse_text(data: &[u8]) -> Result<Vec<[Point; 3]>, StlError> {
     if corners.is_empty() {
         Ok(triangles)
     } else {
-        Err(StlError::Syntax("the end is missing".to_owned()))
+        Err(StlError::Syntax("end missing".to_owned()))
     }
 }

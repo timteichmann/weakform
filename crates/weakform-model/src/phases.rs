@@ -27,7 +27,7 @@ pub(crate) fn create_phases<'a>(
         return Ok(None);
     };
     if !matches!(study, StudyKind::Transient) {
-        let message = "[phases] needs a [study] with an \"end\"";
+        let message = "[phases] requires [study] with \"end\"";
         return Err(ModelError::new(section.line, message));
     }
     // What a flow with linear elements carries along would not be more accurate, and at
@@ -96,15 +96,14 @@ pub(crate) fn add_phases(
         if let Some(flow) = flow.filter(|flow| flow.domains.contains(&domain))
             && !phase.add_flow(&mut setup.problem, region, flow.field, method)
         {
-            return Err(tension.error("must not depend on derivatives"));
+            return Err(tension.error("Derivatives not allowed"));
         }
         let slopes = (0..setup.problem.dimension()).map(|axis| active.field.derivative(0, axis));
         let steepness = sum(slopes.map(|slope| slope.pow(2.0))).sqrt();
         let name = &setup.problem.mesh().domain_names()[domain.0];
         setup.checks.push(Check {
             message: format!(
-                "the mesh in \"{name}\" is coarse for the interface between the phases; use a \
-                 smaller size or a larger \"thickness\" in [phases]"
+                "Mesh in \"{name}\" too coarse for the phase interface; reduce \"size\" or increase \"thickness\" in [phases]"
             ),
             domain,
             value: steepness * cell_size(),
@@ -113,12 +112,12 @@ pub(crate) fn add_phases(
     }
     let start = match (section.get("distance"), section.get("initial")) {
         (Some(entry), Some(_)) => {
-            return Err(entry.error("cannot be combined with \"initial\""));
+            return Err(entry.error("Not compatible with \"initial\""));
         }
         (Some(entry), None) => PhaseField::profile(&entry.formula(&setup.given)?, &thickness),
         (None, Some(entry)) => entry.formula(&setup.given)?,
         (None, None) => {
-            let message = "[phases] needs an entry \"distance\" or \"initial\"";
+            let message = "[phases]: \"distance\" or \"initial\" required";
             return Err(ModelError::new(section.line, message));
         }
     };

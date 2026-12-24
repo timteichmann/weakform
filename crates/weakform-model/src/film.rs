@@ -28,7 +28,7 @@ pub(crate) fn add_films(
 ) -> Result<(), ModelError> {
     let document = setup.document;
     if let Some(section) = document.section("film") {
-        let message = "a film needs a name, such as [film.coating]";
+        let message = "Film name missing, e.g. [film.coating]";
         return Err(ModelError::new(section.line, message));
     }
     for section in document.subsections("film") {
@@ -36,10 +36,9 @@ pub(crate) fn add_films(
             let own = ["boundaries", "thickness", "source", "prestress"];
             let known = [&own[..], &PROPERTIES[..]].concat();
             if !known.contains(&entry.key.as_str()) {
-                return Err(entry.error(format!(
-                    "not a known property; there are {}",
-                    known.join(", ")
-                )));
+                return Err(
+                    entry.error(format!("Unknown property; available: {}", known.join(", ")))
+                );
             }
         }
         add_film(setup, fields, section, has_rates)?;
@@ -78,9 +77,8 @@ fn add_film(
             let sides = setup.sides(section.line, boundary, &active.domains)?;
             if sides.len() > 1 {
                 let name = &mesh.boundary_names()[boundary.0];
-                let message = format!(
-                    "\"{name}\" touches several domains in different places; use a film for each"
-                );
+                let message =
+                    format!("Film \"{name}\": several adjacent domains, separate films required");
                 return Err(ModelError::new(section.line, message));
             }
             regions.extend(sides);
@@ -122,7 +120,7 @@ fn add_film(
             }
             if let Some((conductance, square, domains)) = &heating {
                 if domains.iter().any(|domain| !heat.domains.contains(domain)) {
-                    let message = "a film that conducts needs [heat] in all domains with currents";
+                    let message = "Conducting film: [heat] required in all domains with currents";
                     return Err(ModelError::new(section.line, message));
                 }
                 // All of these are per initial area, for the initial thickness.
@@ -154,8 +152,7 @@ fn add_film(
         }
     }
     if !is_used {
-        let message = "the film has no effect; it needs [heat], [solid] with a \
-                       \"youngs_modulus\" or currents with an \"electrical_conductivity\"";
+        let message = "Film without effect; [heat], [solid] with \"youngs_modulus\", or currents with \"electrical_conductivity\" required";
         return Err(ModelError::new(section.line, message));
     }
     Ok(())

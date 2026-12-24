@@ -71,7 +71,7 @@ pub(crate) fn read_plots(setup: &Setup<'_>) -> Result<Vec<Plot>, ModelError> {
 pub(crate) fn read_file_name(section: &Section) -> Result<String, ModelError> {
     Ok(match section.get("file") {
         Some(entry) if !entry.value.ends_with(".png") => {
-            return Err(entry.error("the name must end with .png"));
+            return Err(entry.error("File extension .png required"));
         }
         Some(entry) => entry.value.clone(),
         None => format!("{}.png", section.path[1]),
@@ -84,7 +84,7 @@ pub(crate) fn read_size(setup: &Setup<'_>, section: &Section) -> Result<[usize; 
         Some(entry) => {
             let values = entry.numbers(&setup.given, 2)?;
             if values.iter().any(|size| !(200.0..=8000.0).contains(size)) {
-                return Err(entry.error("must be between 200 and 8000 pixels"));
+                return Err(entry.error("Valid range: 200 to 8000 px"));
             }
             [values[0] as usize, values[1] as usize]
         }
@@ -100,10 +100,7 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
             return Ok(());
         }
         let known: Vec<String> = dimensions.iter().map(usize::to_string).collect();
-        let message = format!(
-            "only applies to models in {} dimensions",
-            known.join(" or ")
-        );
+        let message = format!("Only available for {}D models", known.join(" or "));
         Err(entry.error(message))
     };
     let color = section.require("color")?;
@@ -112,10 +109,10 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
     if let Some(entry) = section.get("boundaries") {
         only_in(entry, &[3])?;
         if setup.problem.mesh().is_surface() {
-            return Err(entry.error("only applies to models of volumes"));
+            return Err(entry.error("Only available for volume meshes"));
         }
         if let Some(domains) = section.get("domains") {
-            return Err(domains.error("cannot be combined with \"boundaries\""));
+            return Err(domains.error("Not compatible with \"boundaries\""));
         }
         shown = setup.boundary_list(entry)?;
         setup.define_normal(&mut names);
@@ -132,8 +129,8 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
     let deformation = match section.get("deformation") {
         Some(entry) => {
             only_in(entry, &[2, 3])?;
-            let displacement = displacement(setup, &names)
-                .ok_or_else(|| entry.error("needs the section [solid]"))?;
+            let displacement =
+                displacement(setup, &names).ok_or_else(|| entry.error("[solid] required"))?;
             let factor = match entry.value.as_str() {
                 "auto" => None,
                 _ => Some(entry.number(&setup.given)?),
@@ -186,7 +183,7 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         Some(entry) => {
             let values = entry.numbers(&setup.given, 2)?;
             if values[0] >= values[1] {
-                return Err(entry.error("the first value must be smaller"));
+                return Err(entry.error("Minimum must be less than maximum"));
             }
             Some([values[0], values[1]])
         }
@@ -238,13 +235,13 @@ fn read_cut(setup: &Setup<'_>, entry: &Entry) -> Result<Cut, ModelError> {
         .first()
         .and_then(|name| setup.axes().iter().position(|axis| axis == name));
     let (Some(axis), [_, position]) = (axis, parts.as_slice()) else {
-        return Err(entry.error("expected an axis and a position, as in \"x, 0.1\""));
+        return Err(entry.error("Axis and position required, e.g. \"x, 0.1\""));
     };
     let position = crate::formula::parse(position, &setup.given)
         .ok()
         .as_ref()
         .and_then(crate::formula::constant)
-        .ok_or_else(|| entry.error("the position must be a number"))?;
+        .ok_or_else(|| entry.error("Numeric position required"))?;
     Ok(Cut { axis, position })
 }
 

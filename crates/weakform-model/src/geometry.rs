@@ -52,7 +52,7 @@ pub(crate) fn build_mesh(
 /// Keeps nothing but some boundaries of a solid.
 fn extract_surfaces(mesh: &Mesh, entry: &Entry, document: &Document) -> Result<Mesh, ModelError> {
     if mesh.dimension() != 3 {
-        return Err(entry.error("needs a shape in three dimensions"));
+        return Err(entry.error("3D geometry required"));
     }
     let boundaries = if entry.value == "all" {
         (0..mesh.boundary_names().len()).map(BoundaryId).collect()
@@ -96,12 +96,12 @@ fn add_layers(mesh: &Mesh, section: &Section, names: &Names) -> Result<Mesh, Mod
     let mut heights: Vec<f64> = (0..count).map(|layer| growth.powi(layer as i32)).collect();
     let factor = match (section.get("first"), section.get("thickness")) {
         (Some(_), Some(entry)) => {
-            return Err(entry.error("cannot be combined with \"first\""));
+            return Err(entry.error("Not compatible with \"first\""));
         }
         (Some(entry), None) => entry.positive(names)?,
         (None, Some(entry)) => entry.positive(names)? / heights.iter().sum::<f64>(),
         (None, None) => {
-            let message = "needs an entry \"first\" or \"thickness\"";
+            let message = "\"first\" or \"thickness\" required";
             return Err(ModelError::new(section.line, message));
         }
     };
@@ -122,7 +122,7 @@ fn name_part(mesh: &mut Mesh, entry: &Entry) -> Result<(), ModelError> {
     let (boundaries, domains) = entry
         .value
         .split_once(" of ")
-        .ok_or_else(|| entry.error("expected boundaries and domains, such as \"top of chip\""))?;
+        .ok_or_else(|| entry.error("Boundaries and domains required, e.g. \"top of chip\""))?;
     let boundaries = find_boundaries(mesh, entry, boundaries)?;
     let domains = crate::formula::split_list(domains).into_iter().map(|name| {
         let id = mesh.domain(name);
@@ -130,11 +130,11 @@ fn name_part(mesh: &mut Mesh, entry: &Entry) -> Result<(), ModelError> {
     });
     let domains = domains.collect::<Result<Vec<_>, _>>()?;
     if mesh.boundary(&entry.key).is_some() || mesh.domain(&entry.key).is_some() {
-        return Err(entry.error("this name exists already"));
+        return Err(entry.error("Duplicate name"));
     }
     match mesh.split_boundary(&entry.key, &boundaries, &domains) {
-        [0, _] => Err(entry.error("these boundaries and domains do not touch")),
-        [_, 0] => Err(entry.error("this is all of the boundary, which has a name already")),
+        [0, _] => Err(entry.error("Selected boundaries and domains not adjacent")),
+        [_, 0] => Err(entry.error("Selection equals the entire boundary")),
         _ => Ok(()),
     }
 }
@@ -142,7 +142,7 @@ fn name_part(mesh: &mut Mesh, entry: &Entry) -> Result<(), ModelError> {
 fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result<Mesh, ModelError> {
     let geometry = document
         .section("geometry")
-        .ok_or_else(|| ModelError::general("the section [geometry] is missing"))?;
+        .ok_or_else(|| ModelError::general("Section [geometry] missing"))?;
     let kinds = [
         "interval",
         "rectangle",
@@ -156,18 +156,17 @@ fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result
     let mut chosen = kinds.iter().filter_map(|kind| geometry.get(kind));
     let shape = chosen.next();
     if let Some(second) = chosen.next() {
-        return Err(second.error("only one shape is possible"));
+        return Err(second.error("Only one shape allowed"));
     }
     let sketch = document.section("sketch");
     let options = document.section("mesh");
     match (shape, sketch) {
         (None, None) => {
-            let message = "[geometry] needs one of \"interval\", \"rectangle\", \"box\", \
-                           \"step\", \"stl\", \"dxf\", \"msh\" and \"shapes\", or a section [sketch]";
+            let message = "[geometry]: \"interval\", \"rectangle\", \"box\", \"step\", \"stl\", \"dxf\", \"msh\", \"shapes\" or [sketch] required";
             Err(ModelError::new(geometry.line, message))
         }
         (Some(_), Some(sketch)) => {
-            let message = "a [sketch] cannot be combined with another shape";
+            let message = "[sketch] not compatible with another shape";
             Err(ModelError::new(sketch.line, message))
         }
         (None, Some(section)) => {
@@ -185,7 +184,7 @@ fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result
                 return Ok(mesh);
             }
             if mesh.dimension() != 2 {
-                return Err(entry.error("only planar meshes can be extruded or revolved"));
+                return Err(entry.error("Extrusion and revolution require a planar mesh"));
             }
             let options = mesh_options(options, names, mesh_diagonal(&mesh))?;
             sweep(mesh, geometry, document, names, &options)
@@ -271,7 +270,7 @@ fn import_drawing(
             "domains" => &mut selection.domains,
             "boundaries" => &mut selection.boundaries,
             _ => {
-                let message = "only [drawing.domains] and [drawing.boundaries] are possible";
+                let message = "Valid sections: [drawing.domains], [drawing.boundaries]";
                 return Err(ModelError::new(section.line, message));
             }
         };
@@ -292,7 +291,7 @@ fn import_drawing(
         let size = entry.positive(names)?;
         let edges = edges(&sketch, &entry.key);
         if edges.is_empty() {
-            return Err(entry.error("there is no such curve in the drawing"));
+            return Err(entry.error("Curve not found in drawing"));
         }
         for edge in edges {
             sketch.refine(edge, size);
@@ -316,7 +315,7 @@ fn curve_sizes(document: &Document) -> Result<Vec<&Entry>, ModelError> {
             "curves" => entries.extend(section.all()),
             "layers" => {}
             _ => {
-                let message = "only [mesh.curves] and [mesh.layers] are possible here";
+                let message = "Valid sections: [mesh.curves], [mesh.layers]";
                 return Err(ModelError::new(section.line, message));
             }
         }
@@ -362,36 +361,35 @@ fn sweep(
     if let Some(entry) = geometry.get("revolve") {
         let other = geometry.get("extrude").map(|entry| entry.line);
         if let Some(line) = other.or(layers.first().map(|section| section.line)) {
-            let message = "a sketch can be either extruded or revolved";
+            let message = "\"extrude\" and \"revolve\" are mutually exclusive";
             return Err(ModelError::new(line, message));
         }
         let angle = entry.positive(names)?;
         if angle > 360.0 {
-            return Err(entry.error("must be an angle of up to 360 degrees"));
+            return Err(entry.error("Maximum angle: 360°"));
         }
         let radii = base.vertices().iter().map(|point| point[0]);
         let largest = radii.clone().fold(0.0, f64::max);
         if radii.fold(f64::INFINITY, f64::min) < -1e-9 * largest {
-            return Err(entry.error("the sketch must not have points with a negative x"));
+            return Err(entry.error("Revolution requires x ≥ 0 for all sketch points"));
         }
         let angle = angle.to_radians();
         let default = (angle / options.max_angle).max(angle * largest / options.size);
         let count = divisions(number, default)?;
         if angle / count as f64 > 2.2 {
-            return Err(entry.error("needs more divisions"));
+            return Err(entry.error("Number of divisions too low"));
         }
         return Ok(revolve(&base, angle, count));
     }
     let same = || base.domain_names().iter().cloned().map(Some);
     if let Some(entry) = geometry.get("extrude") {
         if let Some(section) = layers.first() {
-            let message = "use either \"extrude\" or layers";
+            let message = "\"extrude\" and layers are mutually exclusive";
             return Err(ModelError::new(section.line, message));
         }
         let ends = ["bottom", "top"];
         if let Some(name) = ends.iter().find(|name| base.boundary(name).is_some()) {
-            let message =
-                format!("the ends are called \"bottom\" and \"top\"; rename the curve \"{name}\"");
+            let message = format!("Curve name \"{name}\" reserved for end faces");
             return Err(entry.error(message));
         }
         let thickness = entry.positive(names)?;
@@ -431,7 +429,7 @@ fn sweep(
                 new = vec![new[0]; selected.len()];
             }
             if new.len() != selected.len() {
-                let message = format!("expected {} names for the domains", selected.len());
+                let message = format!("{} domain names required", selected.len());
                 return Err(entry.error(message));
             }
             for (index, name) in selected.into_iter().zip(new) {
@@ -463,39 +461,88 @@ fn structured_mesh(
     let limits = entry.numbers(names, 2 * dimension)?;
     let (low, high) = limits.split_at(dimension);
     if low.iter().zip(high).any(|(a, b)| a >= b) {
-        return Err(entry.error("expected the lowest corner followed by the highest"));
+        return Err(entry.error("Minimum corner required before maximum corner"));
     }
-    let options = options
-        .ok_or_else(|| entry.error("the section [mesh] with an entry \"divisions\" is missing"))?;
-    let divisions = options.require("divisions")?;
-    let counts: Vec<usize> = divisions
-        .numbers(names, dimension)?
-        .into_iter()
-        .map(|n| {
-            if n >= 1.0 && n.fract() == 0.0 && n < 1e6 {
-                Ok(n as usize)
-            } else {
-                Err(divisions.error("must be positive whole numbers"))
+    let divisions = options.and_then(|options| options.get("divisions"));
+    let grid: Vec<Vec<f64>> = match divisions {
+        Some(divisions) => {
+            let counts = divisions.numbers(names, dimension)?;
+            if counts
+                .iter()
+                .any(|n| *n < 1.0 || n.fract() != 0.0 || *n >= 1e6)
+            {
+                return Err(divisions.error("Positive integers required"));
             }
-        })
-        .collect::<Result<_, _>>()?;
-    if counts.iter().map(|&n| n as f64).product::<f64>() > 1e8 {
-        return Err(divisions.error("the mesh would be too large"));
-    }
-    let mesh = match dimension {
-        1 => interval_mesh(low[0], high[0], counts[0]),
-        2 => rectangle_mesh([low[0], low[1]], [high[0], high[1]], [counts[0], counts[1]]),
-        _ => {
-            if low.iter().any(|&x| x != 0.0) {
-                return Err(entry.error("a box must start at 0, 0, 0"));
-            }
-            box_mesh(
-                [high[0], high[1], high[2]],
-                [counts[0], counts[1], counts[2]],
-            )
+            let limits = low.iter().zip(high).zip(counts);
+            limits
+                .map(|((low, high), count)| {
+                    let position = |i: usize| low + (high - low) * i as f64 / count;
+                    (0..=count as usize).map(position).collect()
+                })
+                .collect()
         }
+        None => fitting_grid(low, high, options, document, names)?,
     };
+    let counts: Vec<usize> = grid.iter().map(|positions| positions.len() - 1).collect();
+    if counts.iter().map(|&n| n as f64).product::<f64>() > 1e8 {
+        let place = divisions.unwrap_or(entry);
+        return Err(place.error("Mesh too large"));
+    }
+    let ends = |axis: usize| counts[axis] as f64;
+    let mesh = match dimension {
+        1 => interval_mesh(0.0, ends(0), counts[0]),
+        2 => rectangle_mesh([0.0; 2], [0, 1].map(ends), [counts[0], counts[1]]),
+        _ => box_mesh([0, 1, 2].map(ends), [counts[0], counts[1], counts[2]]),
+    };
+    let mesh = mesh.with_positions(|vertex| {
+        [0, 1, 2].map(|axis| {
+            let positions = grid.get(axis);
+            positions.map_or(0.0, |positions| positions[vertex[axis].round() as usize])
+        })
+    });
     divide(mesh, document, names)
+}
+
+/// Positions of grid lines for a size of the cells, with some at the sides of all blocks.
+fn fitting_grid(
+    low: &[f64],
+    high: &[f64],
+    options: Option<&Section>,
+    document: &Document,
+    names: &Names,
+) -> Result<Vec<Vec<f64>>, ModelError> {
+    let dimension = low.len();
+    let sizes = low.iter().zip(high).map(|(low, high)| high - low);
+    let diagonal = sizes.map(|size| size * size).sum::<f64>().sqrt();
+    let size = match options.and_then(|options| options.get("size")) {
+        Some(entry) => entry.positive(names)?,
+        None => diagonal / 30.0,
+    };
+    let mut corners: Vec<Vec<f64>> = (0..dimension).map(|i| vec![low[i], high[i]]).collect();
+    if let Some(section) = document.section("domains") {
+        for entry in section.all() {
+            let limits = entry.numbers(names, 2 * dimension)?;
+            for (index, position) in limits.into_iter().enumerate() {
+                let axis = index % dimension;
+                if low[axis] < position && position < high[axis] {
+                    corners[axis].push(position);
+                }
+            }
+        }
+    }
+    let grid = corners.into_iter().map(|mut corners| {
+        corners.sort_by(f64::total_cmp);
+        corners.dedup_by(|a, b| (*a - *b).abs() < 1e-9 * diagonal);
+        let mut positions = vec![corners[0]];
+        for pair in corners.windows(2) {
+            let length = pair[1] - pair[0];
+            let count = (length / size - 1e-9).ceil().clamp(1.0, 1e8);
+            let position = |i: usize| pair[0] + length * i as f64 / count;
+            positions.extend((1..=count as usize).map(position));
+        }
+        positions
+    });
+    Ok(grid.collect())
 }
 
 /// Assigns the cells of a structured mesh to the blocks in the section `[domains]`.
@@ -521,7 +568,7 @@ fn divide(mesh: Mesh, document: &Document, names: &Names) -> Result<Mesh, ModelE
             });
             if is_inside {
                 if *domain != 0 {
-                    return Err(entry.error("overlaps with another domain"));
+                    return Err(entry.error("Overlap with another domain"));
                 }
                 *domain = index;
                 measure += mesh.cell_measure(cell);
@@ -529,7 +576,7 @@ fn divide(mesh: Mesh, document: &Document, names: &Names) -> Result<Mesh, ModelE
         }
         let expected: f64 = low.iter().zip(high).map(|(a, b)| b - a).product();
         if measure == 0.0 || (measure - expected).abs() > 1e-6 * expected {
-            return Err(entry.error("does not line up with the divisions of the mesh"));
+            return Err(entry.error("Block not aligned with mesh divisions"));
         }
     }
     if !domains.contains(&0) {
@@ -540,7 +587,7 @@ fn divide(mesh: Mesh, document: &Document, names: &Names) -> Result<Mesh, ModelE
         }
     }
     if let Some(unused) = (0..domain_names.len()).find(|index| !domains.contains(index)) {
-        let message = format!("the domain \"{}\" is empty", domain_names[unused]);
+        let message = format!("Domain \"{}\" empty", domain_names[unused]);
         return Err(ModelError::new(section.line, message));
     }
     Ok(mesh.with_domains(domain_names, &domains).with_interfaces())
@@ -560,7 +607,7 @@ impl Drawing {
         let index = self.points.get(name);
         index
             .copied()
-            .ok_or_else(|| entry.error(format!("there is no point \"{name}\" above")))
+            .ok_or_else(|| entry.error(format!("Unknown point \"{name}\"")))
     }
 
     fn position(&self, point: usize) -> [f64; 2] {
@@ -574,7 +621,7 @@ impl Drawing {
             .map(|name| self.point(entry, name))
             .collect::<Result<Vec<_>, _>>()?;
         if points.len() < 2 || points.windows(2).any(|w| w[0] == w[1]) {
-            return Err(entry.error("a line needs at least two different points"));
+            return Err(entry.error("Line requires at least two different points"));
         }
         let edges = points
             .windows(2)
@@ -590,13 +637,13 @@ impl Drawing {
             .map(|name| self.point(entry, name))
             .collect::<Result<Vec<_>, _>>()?;
         let [center, start, end] = points[..] else {
-            return Err(entry.error("an arc needs a center, a start and an end"));
+            return Err(entry.error("Arc requires center, start and end point"));
         };
         let [c, a, b] = [center, start, end].map(|p| self.position(p));
         let radius = |p: [f64; 2]| (p[0] - c[0]).hypot(p[1] - c[1]);
         if start == end || radius(a) == 0.0 || (radius(a) - radius(b)).abs() >= 1e-9 * radius(a) {
-            let message = "start and end must be different points at the same distance \
-                           from the center";
+            let message =
+                "Arc start and end must be different points at equal distance from the center";
             return Err(entry.error(message));
         }
         let edge = self.sketch.arc(&entry.key, c, start, end);
@@ -626,43 +673,111 @@ impl Drawing {
             .map(|name| {
                 let name = name.trim();
                 let chain = self.chains.get(name);
-                chain.ok_or_else(|| entry.error(format!("there is no curve \"{name}\" above")))
+                chain.ok_or_else(|| entry.error(format!("Unknown curve \"{name}\"")))
             })
             .collect::<Result<Vec<&Chain>, _>>()?;
+        // Each curve continues where the one before ends, in any order and direction.
         for first_end in [0, 1] {
-            let start = chains[0].ends[first_end];
-            let mut position = start;
-            let mut edges = Vec::new();
-            let connected = chains.iter().enumerate().all(|(index, chain)| {
-                let forward = if index == 0 {
-                    first_end == 0
-                } else {
-                    chain.ends[0] == position
-                };
-                let [from, to] = if forward {
-                    chain.ends
-                } else {
-                    [chain.ends[1], chain.ends[0]]
-                };
-                let fits = from == position;
-                position = to;
-                if forward {
+            let mut rest = chains.clone();
+            let first = rest.remove(0);
+            let start = first.ends[first_end];
+            let mut position = first.ends[1 - first_end];
+            let mut edges = first.edges.clone();
+            if first_end == 1 {
+                edges.reverse();
+            }
+            while let Some(index) = rest.iter().position(|chain| chain.ends.contains(&position)) {
+                let chain = rest.remove(index);
+                if chain.ends[0] == position {
+                    position = chain.ends[1];
                     edges.extend(&chain.edges);
                 } else {
+                    position = chain.ends[0];
                     edges.extend(chain.edges.iter().rev());
                 }
-                fits
-            });
-            if connected && position == start {
+            }
+            if rest.is_empty() && position == start {
                 return Ok(edges);
             }
         }
-        let message = format!(
-            "\"{}\" is not a closed loop of consecutive curves",
-            names.trim()
-        );
+        let message = format!("\"{}\": curves do not form a closed loop", names.trim());
         Err(entry.error(message))
     }
+}
+
+/// What an entry of a sketch draws.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outline {
+    Point([f64; 2]),
+    Line(Vec<[f64; 2]>),
+    /// Center, start and end, counterclockwise.
+    Arc([[f64; 2]; 3]),
+    Circle([f64; 2], f64),
+    /// Names of the curves of each loop.
+    Domain(Vec<Vec<String>>),
+}
+
+/// Reads as much of a sketch as possible, also from a model with mistakes elsewhere.
+/// Returns the names of its entries with what they draw.
+pub fn read_outlines(text: &str) -> Vec<(String, Outline)> {
+    let Ok(document) = Document::parse(text) else {
+        return Vec::new();
+    };
+    let names = crate::setup::read_valid_parameters(&document);
+    let Some(section) = document.section("sketch") else {
+        return Vec::new();
+    };
+    let words = |entry: &Entry| -> (String, String) {
+        let parts = entry.value.split_once(char::is_whitespace);
+        let (kind, rest) = parts.unwrap_or((&entry.value, ""));
+        (kind.to_owned(), rest.to_owned())
+    };
+    let numbers = |text: &str| -> Option<Vec<f64>> {
+        let values = crate::formula::split_list(text).into_iter();
+        values
+            .map(|text| crate::formula::constant(&crate::formula::parse(text, &names).ok()?))
+            .collect()
+    };
+    let mut points: HashMap<&str, [f64; 2]> = HashMap::new();
+    for entry in &section.entries {
+        let (kind, rest) = words(entry);
+        if kind == "point"
+            && let Some([x, y]) = numbers(&rest).as_deref()
+        {
+            points.insert(&entry.key, [*x, *y]);
+        }
+    }
+    let positions = |rest: &str| -> Option<Vec<[f64; 2]>> {
+        let names = rest.split(',').map(str::trim);
+        names.map(|name| points.get(name).copied()).collect()
+    };
+    let outline = |entry: &Entry| {
+        let (kind, rest) = words(entry);
+        match kind.as_str() {
+            "point" => points.get(entry.key.as_str()).copied().map(Outline::Point),
+            "line" => positions(&rest).map(Outline::Line),
+            "arc" => {
+                let points = positions(&rest)?;
+                points.try_into().ok().map(Outline::Arc)
+            }
+            "circle" => match numbers(&rest)?[..] {
+                [x, y, radius] => Some(Outline::Circle([x, y], radius)),
+                _ => None,
+            },
+            "domain" => {
+                let names = |text: &str| {
+                    let names = text.split(',').map(|name| name.trim().to_owned());
+                    names.collect()
+                };
+                Some(Outline::Domain(rest.split(';').map(names).collect()))
+            }
+            _ => None,
+        }
+    };
+    let entries = section.entries.iter();
+    entries
+        .filter_map(|entry| Some((entry.key.clone(), outline(entry)?)))
+        .collect()
 }
 
 fn build_sketch(
@@ -671,7 +786,14 @@ fn build_sketch(
     names: &Names,
 ) -> Result<Sketch, ModelError> {
     let mut drawing = Drawing::default();
-    for entry in section.all() {
+    // The order of the entries does not matter.
+    let mut entries: Vec<&Entry> = section.all().collect();
+    entries.sort_by_key(|entry| match entry.value.split_whitespace().next() {
+        Some("point") => 0,
+        Some("domain") => 2,
+        _ => 1,
+    });
+    for entry in entries {
         let (kind, rest) = entry
             .value
             .split_once(char::is_whitespace)
@@ -684,7 +806,7 @@ fn build_sketch(
                         .map_err(|message| entry.error(message))
                         .and_then(|value| {
                             crate::formula::constant(&value)
-                                .ok_or_else(|| entry.error("expected constant numbers"))
+                                .ok_or_else(|| entry.error("Constant numbers required"))
                         })
                 })
                 .collect::<Result<Vec<f64>, _>>()
@@ -692,7 +814,7 @@ fn build_sketch(
                     if values.len() == count {
                         Ok(values)
                     } else {
-                        Err(entry.error(format!("{kind} needs {count} numbers")))
+                        Err(entry.error(format!("{kind}: {count} numbers required")))
                     }
                 })
         };
@@ -707,7 +829,7 @@ fn build_sketch(
             "circle" => {
                 let values = numbers(3)?;
                 if values[2] <= 0.0 {
-                    return Err(entry.error("the radius must be positive"));
+                    return Err(entry.error("Positive radius required"));
                 }
                 let edge = drawing
                     .sketch
@@ -717,20 +839,20 @@ fn build_sketch(
             }
             "domain" => drawing.add_domain(entry, rest)?,
             _ => {
-                let message = "expected \"point\", \"line\", \"arc\", \"circle\" or \"domain\"";
+                let message = "Valid types: \"point\", \"line\", \"arc\", \"circle\", \"domain\"";
                 return Err(entry.error(message));
             }
         }
     }
     if drawing.sketch.geometry().faces.is_empty() {
-        return Err(ModelError::new(section.line, "the sketch has no domain"));
+        return Err(ModelError::new(section.line, "No domain in sketch"));
     }
     for entry in curve_sizes(document)? {
         let size = entry.positive(names)?;
         let chain = drawing
             .chains
             .get(&entry.key)
-            .ok_or_else(|| entry.error("there is no such curve in the sketch"))?;
+            .ok_or_else(|| entry.error("Curve not found in sketch"))?;
         for &edge in &chain.edges {
             drawing.sketch.refine(edge, size);
         }
@@ -744,4 +866,36 @@ fn build_sketch(
         }
     }
     Ok(drawing.sketch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regular_meshes_fit_blocks() {
+        let text = "[parameters]\nh = 0.3\n[geometry]\nbox = -1, 0, 1, 1, 1, 2\n\
+             [mesh]\nsize = 0.4\n[domains]\nchip = 0, 0, 1, 0.1, h, 1.1";
+        let document = Document::parse(text).unwrap();
+        let names = crate::setup::read_parameters(&document, &[], false).unwrap();
+        let mesh = build_mesh(&document, &names, Path::new("")).unwrap();
+        // 3 + 1 + 3, 1 + 2 and 1 + 3 blocks with 6 cells each
+        assert_eq!(mesh.cell_count(), 6 * 7 * 3 * 4);
+        assert_eq!(mesh.domain_names(), ["rest", "chip"]);
+        assert_eq!(mesh.vertices()[0], [-1.0, 0.0, 1.0]);
+        let id = mesh.boundary("z_max").unwrap();
+        assert!((mesh.boundary_measure(id) - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn sketches_with_mistakes_are_drawn() {
+        let text = "[parameters]\nwrong = 1 +\nw = 2\n[sketch]\nedge = line a, b\n\
+             half = domain edge, rim\na = point 0, w\nb = point 0, -w/2\nc = point q, 0\n\
+             rim = arc a, b, c\nhole = circle 0, 1, w";
+        let outlines = read_outlines(text);
+        let names: Vec<&str> = outlines.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["edge", "half", "a", "b", "hole"]);
+        assert_eq!(outlines[0].1, Outline::Line(vec![[0.0, 2.0], [0.0, -1.0]]));
+        assert_eq!(outlines[4].1, Outline::Circle([0.0, 1.0], 2.0));
+    }
 }

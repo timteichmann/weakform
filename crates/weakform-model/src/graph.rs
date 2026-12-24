@@ -112,18 +112,18 @@ fn read_graph(
     let (content, names) = match (section.get("results"), section.get("values")) {
         (Some(entry), None) => {
             if !has_history {
-                let message = "needs a study with an \"end\" or a [sweep]";
+                let message = "Study with \"end\" or [sweep] required";
                 return Err(entry.error(message));
             }
             if let Some(entry) = section.get("line") {
-                return Err(entry.error("belongs to \"values\", not to \"results\""));
+                return Err(entry.error("Requires \"values\", not \"results\""));
             }
             (Content::Results(read_names(entry, results)?), entry)
         }
         (None, Some(entry)) => (read_line(setup, section, entry)?, entry),
         _ => {
             let message = format!(
-                "[{}] needs either \"results\" or \"values\" along a \"line\"",
+                "[{}]: \"results\", or \"values\" with \"line\" required",
                 section.name()
             );
             return Err(ModelError::new(section.line, message));
@@ -134,7 +134,7 @@ fn read_graph(
         Content::Line { formulas, .. } => formulas.len(),
     };
     if count > Curves::LARGEST_COUNT {
-        let message = format!("at most {} curves are possible", Curves::LARGEST_COUNT);
+        let message = format!("Maximum number of curves: {}", Curves::LARGEST_COUNT);
         return Err(names.error(message));
     }
     let is_logarithmic = match section.get("logarithmic") {
@@ -148,10 +148,10 @@ fn read_graph(
     let range = range.map(|entry| {
         let values = entry.numbers(&setup.given, 2)?;
         if values[0] >= values[1] {
-            return Err(entry.error("the first value must be smaller"));
+            return Err(entry.error("Minimum must be less than maximum"));
         }
         if is_logarithmic && values[0] <= 0.0 {
-            return Err(entry.error("must be positive with \"logarithmic\""));
+            return Err(entry.error("\"logarithmic\" requires positive values"));
         }
         Ok([values[0], values[1]])
     });
@@ -202,7 +202,7 @@ fn read_line(setup: &Setup<'_>, section: &Section, values: &Entry) -> Result<Con
         .filter(|&axis| ends[0][axis] != ends[1][axis])
         .collect();
     if changing.is_empty() {
-        return Err(entry.error("both ends are at the same place"));
+        return Err(entry.error("Line start and end are identical"));
     }
     let formulas = split_list(&values.value).into_iter().map(|text| {
         let expr = parse(text, &setup.names).map_err(|message| values.error(message))?;

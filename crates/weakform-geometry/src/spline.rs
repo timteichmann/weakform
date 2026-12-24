@@ -20,17 +20,17 @@ impl Basis {
     /// Checks that the knots fit to a number of control points.
     fn new(degree: usize, knots: Vec<f64>, count: usize) -> Result<Self, String> {
         if degree == 0 || degree > MAX_DEGREE {
-            return Err(format!("splines of degree {degree} are not possible"));
+            return Err(format!("spline degree {degree} not supported"));
         }
         if count <= degree || knots.len() != count + degree + 1 {
-            return Err("the numbers of knots and points of a spline do not match".to_owned());
+            return Err("numbers of spline knots and points inconsistent".to_owned());
         }
         let increasing = knots.windows(2).all(|pair| pair[0] <= pair[1]);
         if !increasing || knots.iter().any(|knot| !knot.is_finite()) {
-            return Err("the knots of a spline are not in increasing order".to_owned());
+            return Err("spline knots not in increasing order".to_owned());
         }
         if knots[degree] >= knots[count] {
-            return Err("the parameters of a spline have no range".to_owned());
+            return Err("empty spline parameter range".to_owned());
         }
         Ok(Basis { degree, knots })
     }
@@ -127,7 +127,7 @@ type Weighted = [f64; 4];
 
 fn weighted(points: &[Point], weights: Option<&[f64]>) -> Result<Vec<Weighted>, String> {
     if weights.is_some_and(|w| w.len() != points.len() || w.iter().any(|&w| w <= 0.0)) {
-        return Err("a spline needs a positive weight for every point".to_owned());
+        return Err("positive weight per spline point required".to_owned());
     }
     let weight = |i: usize| weights.map_or(1.0, |weights| weights[i]);
     Ok(points
@@ -329,7 +329,7 @@ impl SplineSurface {
         weights: Option<&[f64]>,
     ) -> Result<Self, String> {
         if counts[0] * counts[1] != points.len() {
-            return Err("the points of a spline surface do not form a grid".to_owned());
+            return Err("spline surface points without grid structure".to_owned());
         }
         let [first, second] = knots;
         Ok(SplineSurface {

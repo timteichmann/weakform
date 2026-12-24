@@ -184,7 +184,7 @@ pub(crate) fn add_porous(
             any = true;
             if is_boundary != matches!(target, Target::Boundaries(_)) {
                 let place = if is_boundary { "boundary" } else { "domain" };
-                return Err(entry.error(format!("is only possible in a {place}")));
+                return Err(entry.error(format!("Only available for a {place}")));
             }
             let (regions, names) = setup.load_regions(section, &target, &porous.domains)?;
             let supply = entry.formula(&names)?;
@@ -219,8 +219,7 @@ fn add_contacts(
         if contacts[..index].iter().any(is_repeated) {
             let name = &setup.problem.mesh().boundary_names()[boundary.0];
             let message = format!(
-                "the flow touches several porous domains at \"{name}\"; \
-                 use different names for these parts"
+                "Boundary \"{name}\": several adjacent porous domains, separate names required"
             );
             return Err(ModelError::new(porous.section.line, message));
         }

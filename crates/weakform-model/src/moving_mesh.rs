@@ -37,7 +37,7 @@ pub(crate) fn create_moving_mesh<'a>(
     let entry = flow.and_then(|flow| flow.get("deforms"));
     let section = match (entry, setup.document.section("moving_mesh")) {
         (Some(entry), Some(_)) => {
-            return Err(entry.error("cannot be combined with the section [moving_mesh]"));
+            return Err(entry.error("Not compatible with [moving_mesh]"));
         }
         (Some(entry), None) => {
             entry.switch()?;
@@ -148,7 +148,7 @@ fn constrain_edges(
         };
         for id in boundaries(entry, &target)? {
             let Some((_, values)) = outer.iter_mut().find(|(other, _)| other == id) else {
-                let message = "is only possible at the edge of the region, where no solid moves it";
+                let message = "Only available on outer boundaries without moving solid";
                 return Err(entry.error(message));
             };
             *values = components(entry, &setup.given, dimension)?;

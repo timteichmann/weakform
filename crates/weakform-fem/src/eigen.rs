@@ -142,9 +142,7 @@ impl Problem {
             .filter(|&ratio| ratio > 0.0)
             .fold(f64::INFINITY, f64::min);
         if free == 0 || ratio.is_infinite() {
-            return Err(Error::Eigenvalues(
-                "the equations have no terms with time derivatives".to_owned(),
-            ));
+            return Err(Error::Eigenvalues("no time derivative terms".to_owned()));
         }
         let shift = options.near - OFFSET * ratio;
         let mut matrix = stiffness;
@@ -202,9 +200,7 @@ impl Problem {
                     if (forward - backward).abs() > 1e-4 * sum
                         && sum > 1e-6 * dot(&basis.products[j], &images[j]).abs()
                     {
-                        return Err(Error::Eigenvalues(
-                            "the equations are not symmetric".to_owned(),
-                        ));
+                        return Err(Error::Eigenvalues("equations not symmetric".to_owned()));
                     }
                     projected[i][j] = (forward + backward) / 2.0;
                     projected[j][i] = projected[i][j];
@@ -255,7 +251,7 @@ impl Problem {
             }
             if images.len() > limit {
                 return Err(Error::Eigenvalues(format!(
-                    "no convergence after {} vectors",
+                    "no convergence with {} vectors",
                     images.len()
                 )));
             }

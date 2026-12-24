@@ -97,7 +97,7 @@ changes them for one run.
 |---|---|
 | `interval = x0, x1` | One dimension |
 | `rectangle = x0, y0, x1, y1` | Two dimensions |
-| `box = 0, 0, 0, x1, y1, z1` | Three dimensions |
+| `box = x0, y0, z0, x1, y1, z1` | Three dimensions |
 | `step = part.step` | Solids from a STEP file, relative to the model file |
 | `stl = part.stl` | Solids from an STL file, with `unit = 0.001` for millimeters |
 | `dxf = part.dxf` | A planar drawing from a DXF file |
@@ -165,9 +165,10 @@ boundaries their names; without them they are `domain_1` and `face_1` with the n
 in the file. What belongs to no group is the boundary `outside`. A planar mesh can be
 used with `axisymmetric`, `extrude`, `revolve` and layers.
 
-**Simple shapes** need `divisions` in `[mesh]`, one number per dimension. Their
+**Simple shapes** have a regular mesh with the `size` in `[mesh]`, by default 1/30 of the
+diagonal, or with `divisions`, one number per dimension. Their
 boundaries are `x_min`, `x_max`, `y_min` and so on, also with axial symmetry.
-`[domains]` divides them into blocks that must line up with the divisions:
+`[domains]` divides them into blocks, which must line up with `divisions` if they are given:
 
 ```
 [domains]

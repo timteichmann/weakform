@@ -41,17 +41,16 @@ pub(crate) fn create_waves<'a>(
     };
     let (angular_frequency, is_separate) = match (section.get("frequency"), study) {
         (Some(entry), StudyKind::Harmonic(_)) => {
-            return Err(entry.error("[study] already has a frequency"));
+            return Err(entry.error("Frequency already defined in [study]"));
         }
         (Some(entry), StudyKind::Modes) => {
-            return Err(entry.error("has no meaning for natural frequencies"));
+            return Err(entry.error("Without effect in eigenfrequency studies"));
         }
         (Some(entry), _) => (Some(TAU * entry.positive(&setup.given)?), true),
         (None, StudyKind::Harmonic(frequency)) => (Some(frequency), false),
         (None, StudyKind::Modes) => (None, false),
         (None, _) => {
-            let message = "[waves] needs a \"frequency\", either here or in [study], or a study \
-                           of \"modes\" or with an \"end\"";
+            let message = "[waves]: \"frequency\" missing; alternatives: [study] with \"frequency\", \"modes\" or \"end\"";
             return Err(ModelError::new(section.line, message));
         }
     };
@@ -109,12 +108,12 @@ pub(crate) fn read_shape(setup: &Setup<'_>, section: &Section) -> Result<Shape, 
     let is_axisymmetric = !setup.axis.is_empty() || setup.axes()[0] == "r";
     let in_plane = match section.get("polarization") {
         Some(entry) if dimension != 2 => {
-            return Err(entry.error("is only possible in two dimensions"));
+            return Err(entry.error("Only available for 2D models"));
         }
         Some(entry) => match entry.value.as_str() {
             "out_of_plane" => false,
             "in_plane" => true,
-            _ => return Err(entry.error("must be \"out_of_plane\" or \"in_plane\"")),
+            _ => return Err(entry.error("Valid values: \"out_of_plane\", \"in_plane\"")),
         },
         None => false,
     };
@@ -152,13 +151,13 @@ pub(crate) fn add_waves(
     }
     let layers = find_layers(setup, &waves.active.domains)?;
     if let (Some((_, entry)), None) = (layers.first(), &waves.wave) {
-        return Err(entry.error("is not available for natural frequencies"));
+        return Err(entry.error("Not supported in eigenfrequency studies"));
     }
     let layers = absorption_rates(setup, &layers, &materials);
     let Some(wave) = waves.wave else {
         for (domain, material) in &materials {
             if material.loses_energy() {
-                let message = "natural frequencies are only possible without losses";
+                let message = "Eigenfrequency study requires lossless materials";
                 return Err(ModelError::new(section.line, message));
             }
             // Eigenvalues are the squares of angular frequencies.
@@ -230,8 +229,7 @@ pub(crate) fn add_waves(
         let domain_name = &setup.problem.mesh().domain_names()[domain.0];
         setup.checks.push(Check {
             message: format!(
-                "the mesh in \"{domain_name}\" is coarse for the wavelength; use at least \
-                 five cells per wavelength"
+                "Mesh in \"{domain_name}\" too coarse; at least 5 elements per wavelength required"
             ),
             domain: *domain,
             value: omega * index * cell_size(),
@@ -281,8 +279,7 @@ impl Material {
             // The parts of complex numbers are needed separately.
             if setup.given.contains_key("i") && depends_on(&value, Symbol::Time) {
                 let message = format!(
-                    "[waves] needs a real {name}; describe losses by \"loss_tangent\" or \
-                     \"electrical_conductivity\""
+                    "[waves]: real {name} required; losses: \"loss_tangent\", \"electrical_conductivity\""
                 );
                 return Err(ModelError::new(section.line, message));
             }
@@ -350,10 +347,10 @@ pub(crate) fn find_layers<'d>(
         };
         entry.switch()?;
         let Target::Domains(domains) = &target else {
-            return Err(entry.error("is only possible in a domain; boundaries can be \"open\""));
+            return Err(entry.error("Only available in domains; boundaries: \"open\""));
         };
         if domains.iter().any(|domain| !active.contains(domain)) {
-            return Err(entry.error("[waves] is not active in this domain"));
+            return Err(entry.error("[waves] not active in this domain"));
         }
         found.extend(domains.iter().map(|&domain| (domain, entry)));
     }
@@ -362,7 +359,7 @@ pub(crate) fn find_layers<'d>(
             .iter()
             .all(|id| found.iter().any(|(domain, _)| domain == id))
     {
-        return Err(entry.error("at least one domain must not be absorbing"));
+        return Err(entry.error("At least one non-absorbing domain required"));
     }
     Ok(found)
 }
@@ -486,12 +483,14 @@ fn add_conditions(
         if let Some(entry) = given.next() {
             any = true;
             if let Some(other) = given.next() {
-                return Err(other.error("open, impedance and metal exclude each other"));
+                return Err(
+                    other.error("\"open\", \"impedance\" and \"metal\" are mutually exclusive")
+                );
             }
             let wave = require_wave(waves, entry)?;
             add_open_boundary(setup, waves, wave, materials, section, (entry, target))?;
         } else if let Some(entry) = section.get("incoming") {
-            return Err(entry.error("needs a boundary that is \"open\" or has an \"impedance\""));
+            return Err(entry.error("\"open\" or \"impedance\" required on this boundary"));
         }
         if !any {
             let known = "conductor, open, impedance, metal, electric_field, current_density and \
@@ -512,7 +511,7 @@ fn add_conditions(
 
 fn require_wave<'w>(waves: &'w Waves<'_>, entry: &Entry) -> Result<&'w Wave, ModelError> {
     let wave = waves.wave.as_ref();
-    wave.ok_or_else(|| entry.error("is not available for natural frequencies"))
+    wave.ok_or_else(|| entry.error("Not supported in eigenfrequency studies"))
 }
 
 /// Prescribes the tangential electric field on boundaries.
@@ -560,7 +559,7 @@ pub(crate) fn read_direction(
 ) -> Result<Option<Vec<Expr>>, ModelError> {
     Ok(match section.get("direction") {
         Some(entry) if !is_incoming => {
-            return Err(entry.error("needs an \"incoming\" wave"));
+            return Err(entry.error("\"incoming\" required"));
         }
         Some(entry) => {
             let values = entry.formulas(names, dimension)?;

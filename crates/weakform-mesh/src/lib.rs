@@ -545,6 +545,19 @@ impl Mesh {
             .sum()
     }
 
+    /// The same cells with every vertex at another position.
+    ///
+    /// # Panics
+    /// If a cell is curved or the movement inverts one.
+    pub fn with_positions(mut self, position: impl Fn(Point) -> Point) -> Self {
+        assert!((0..self.cell_count()).all(|cell| self.cell_bend(cell) == 0.0));
+        for vertex in &mut self.vertices {
+            *vertex = position(*vertex);
+        }
+        self.check_orientation();
+        self
+    }
+
     /// Moves every vertex that is not on a boundary or interface.
     ///
     /// # Panics

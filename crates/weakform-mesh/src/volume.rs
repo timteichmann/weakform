@@ -67,26 +67,22 @@ pub enum MeshError {
 impl std::fmt::Display for MeshError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MeshError::InvalidOptions => write!(f, "mesh sizes must be positive numbers"),
-            MeshError::InvalidSolid(message) => write!(f, "invalid solid: {message}"),
-            MeshError::Face { face, reason } => write!(f, "cannot mesh {face}: {reason}"),
-            MeshError::NoRoom => write!(f, "there is not enough room for the layers of the mesh"),
+            MeshError::InvalidOptions => write!(f, "Positive mesh size required"),
+            MeshError::InvalidSolid(message) => write!(f, "Invalid solid: {message}"),
+            MeshError::Face { face, reason } => write!(f, "Meshing of {face} failed: {reason}"),
+            MeshError::NoRoom => write!(f, "Insufficient space for boundary layer mesh"),
             MeshError::Crossing {
                 curves: [a, b],
                 point: [x, y],
             } => write!(
                 f,
-                "the curves \"{a}\" and \"{b}\" cross near ({x:.4e}, {y:.4e})"
+                "Curves \"{a}\" and \"{b}\" intersect near ({x:.4e}, {y:.4e})"
             ),
             MeshError::NoTermination => write!(
                 f,
-                "mesh refinement does not end; \
-                 the geometry may intersect itself or have very sharp angles"
+                "Mesh refinement not converged; check geometry for self-intersections and sharp angles"
             ),
-            MeshError::Inconsistent => write!(
-                f,
-                "the surface mesh does not enclose a volume, or bodies overlap"
-            ),
+            MeshError::Inconsistent => write!(f, "Surface mesh not closed or bodies overlapping"),
         }
     }
 }

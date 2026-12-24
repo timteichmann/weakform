@@ -77,10 +77,7 @@ impl Section {
 
     pub fn require(&self, key: &str) -> Result<&Entry, ModelError> {
         self.get(key).ok_or_else(|| {
-            ModelError::new(
-                self.line,
-                format!("[{}] needs an entry \"{key}\"", self.name()),
-            )
+            ModelError::new(self.line, format!("[{}]: \"{key}\" missing", self.name()))
         })
     }
 
@@ -111,13 +108,14 @@ impl Document {
             if let Some(name) = line.strip_prefix('[') {
                 let name = name
                     .strip_suffix(']')
-                    .ok_or_else(|| ModelError::new(number, "expected \"]\" at the end"))?;
+                    .ok_or_else(|| ModelError::new(number, "\"]\" missing"))?;
                 let path: Vec<String> = name.split('.').map(|p| p.trim().to_owned()).collect();
                 if path.iter().any(String::is_empty) {
-                    return Err(ModelError::new(number, "a section needs a name"));
+                    return Err(ModelError::new(number, "Section name missing"));
                 }
                 if let Some(other) = sections.iter().find(|s| s.path == path) {
-                    let message = format!("[{name}] already exists in line {}", other.line);
+                    let message =
+                        format!("Duplicate section [{name}], first in line {}", other.line);
                     return Err(ModelError::new(number, message));
                 }
                 sections.push(Section {
@@ -128,17 +126,20 @@ impl Document {
                 });
                 continue;
             }
-            let section = sections
-                .last_mut()
-                .ok_or_else(|| ModelError::new(number, "expected a section like [geometry]"))?;
+            let section = sections.last_mut().ok_or_else(|| {
+                ModelError::new(number, "Section header missing, e.g. [geometry]")
+            })?;
             // Entries without a value are switches, such as "fixed".
             let (key, value) = line.split_once('=').unwrap_or((line, ""));
             let key = key.trim().to_owned();
             if key.is_empty() {
-                return Err(ModelError::new(number, "expected a name before \"=\""));
+                return Err(ModelError::new(number, "Name missing before \"=\""));
             }
             if section.entries.iter().any(|entry| entry.key == key) {
-                return Err(ModelError::new(number, format!("\"{key}\" is given twice")));
+                return Err(ModelError::new(
+                    number,
+                    format!("Duplicate entry \"{key}\""),
+                ));
             }
             let value = value.trim().to_owned();
             section.entries.push(Entry::new(number, key, value));
@@ -182,15 +183,12 @@ impl Document {
     pub fn check_unused(&self) -> Result<(), ModelError> {
         for section in &self.sections {
             if !section.used.get() {
-                let message = format!(
-                    "the section [{}] is not known or has no effect here",
-                    section.name()
-                );
+                let message = format!("Unknown or unused section [{}]", section.name());
                 return Err(ModelError::new(section.line, message));
             }
             if let Some(entry) = section.unused() {
                 let message = format!(
-                    "\"{}\" is not known or has no effect in [{}]",
+                    "Unknown or unused entry \"{}\" in [{}]",
                     entry.key,
                     section.name()
                 );

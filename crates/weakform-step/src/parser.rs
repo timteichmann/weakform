@@ -41,7 +41,7 @@ pub(crate) fn parse(text: &[u8]) -> Result<Instances, StepError> {
     if !parser.text[parser.position..].starts_with(b"ISO-10303-21") {
         return Err(StepError::Syntax {
             line: 1,
-            message: "this is not a STEP file".to_owned(),
+            message: "invalid STEP file".to_owned(),
         });
     }
     let mut instances = HashMap::new();
@@ -49,7 +49,7 @@ pub(crate) fn parse(text: &[u8]) -> Result<Instances, StepError> {
     loop {
         parser.skip_space();
         match parser.peek() {
-            None => return Err(parser.error("the file ends unexpectedly")),
+            None => return Err(parser.error("unexpected end of file")),
             Some(b'#') if in_data => {
                 let id = parser.reference()?;
                 parser.expect(b'=')?;
@@ -65,7 +65,7 @@ pub(crate) fn parse(text: &[u8]) -> Result<Instances, StepError> {
                 };
                 parser.expect(b';')?;
                 if instances.insert(id, records).is_some() {
-                    return Err(parser.error(&format!("#{id} is defined twice")));
+                    return Err(parser.error(&format!("duplicate definition of #{id}")));
                 }
             }
             Some(_) => {
@@ -120,7 +120,7 @@ impl Parser<'_> {
         if self.accept(c) {
             Ok(())
         } else {
-            Err(self.error(&format!("expected \"{}\"", c as char)))
+            Err(self.error(&format!("\"{}\" expected", c as char)))
         }
     }
 
@@ -137,7 +137,7 @@ impl Parser<'_> {
         let name =
             self.take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'!'));
         if name.is_empty() {
-            return Err(self.error("expected a name"));
+            return Err(self.error("name expected"));
         }
         Ok(name.to_ascii_uppercase())
     }
@@ -147,7 +147,7 @@ impl Parser<'_> {
         loop {
             self.skip_space();
             match self.peek() {
-                None => return Err(self.error("the file ends unexpectedly")),
+                None => return Err(self.error("unexpected end of file")),
                 Some(b'\'') => {
                     self.text()?;
                 }
@@ -165,7 +165,7 @@ impl Parser<'_> {
         self.expect(b'#')?;
         self.take_while(|c| c.is_ascii_digit())
             .parse()
-            .map_err(|_| self.error("expected an instance number"))
+            .map_err(|_| self.error("instance number expected"))
     }
 
     fn record(&mut self) -> Result<Record, StepError> {
@@ -178,7 +178,7 @@ impl Parser<'_> {
     /// Parses values up to and including the closing parenthesis.
     fn list(&mut self, depth: usize) -> Result<Vec<Value>, StepError> {
         if depth > MAX_DEPTH {
-            return Err(self.error("lists are nested too deeply"));
+            return Err(self.error("list nesting too deep"));
         }
         let mut values = Vec::new();
         if self.accept(b')') {
@@ -200,7 +200,7 @@ impl Parser<'_> {
         loop {
             text += &self.take_while(|c| c != b'\'');
             if self.peek().is_none() {
-                return Err(self.error("a string is not closed"));
+                return Err(self.error("unterminated string"));
             }
             self.position += 1;
             if self.peek() != Some(b'\'') {
@@ -242,7 +242,7 @@ impl Parser<'_> {
                 });
                 match number.parse::<f64>() {
                     Ok(value) if value.is_finite() => Ok(Value::Number(value)),
-                    _ => Err(self.error(&format!("\"{number}\" is not a valid number"))),
+                    _ => Err(self.error(&format!("invalid number \"{number}\""))),
                 }
             }
             Some(c) if c.is_ascii_alphabetic() => {
@@ -250,7 +250,7 @@ impl Parser<'_> {
                 self.expect(b'(')?;
                 Ok(Value::Typed(name, self.list(depth + 1)?))
             }
-            _ => Err(self.error("expected a value")),
+            _ => Err(self.error("value expected")),
         }
     }
 }
@@ -303,6 +303,6 @@ mod tests {
         assert!(parse(b"solid cube").is_err());
         assert!(parse(b"ISO-10303-21; /*").is_err());
         let error = data("#1=A(\n?);").unwrap_err();
-        assert_eq!(error.to_string(), "line 7: expected a value");
+        assert_eq!(error.to_string(), "line 7: value expected");
     }
 }

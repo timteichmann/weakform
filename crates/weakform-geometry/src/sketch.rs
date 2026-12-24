@@ -46,7 +46,7 @@ impl Sketch {
         let radius = norm(a);
         assert!(
             (norm(b) - radius).abs() < 1e-9 * radius,
-            "the points are not on a circle around the center"
+            "arc points not on common circle"
         );
         let [from, to] = [a, b].map(|p| p[1].atan2(p[0]));
         let sweep = (to - from).rem_euclid(std::f64::consts::TAU);
@@ -164,7 +164,7 @@ impl Sketch {
                 }
                 (position == start).then_some(path)
             })
-            .expect("the edges of a loop must be connected in the given order")
+            .expect("loop edges not connected in given order")
     }
 
     /// The domains as faces, with their edges and vertices.

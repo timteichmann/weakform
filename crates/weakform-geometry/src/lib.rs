@@ -396,7 +396,7 @@ impl Solid {
     /// Checks that loops are closed and that faces form a watertight boundary.
     pub fn validate(&self) -> Result<(), String> {
         if self.faces.is_empty() {
-            return Err("the solid has no faces".to_owned());
+            return Err("solid without faces".to_owned());
         }
         if self.bodies.is_empty() {
             return self.validate_body(self.faces.iter());
@@ -406,14 +406,14 @@ impl Solid {
             for &face in &body.faces {
                 if std::mem::replace(&mut owned[face], true) {
                     let name = &self.faces[face].name;
-                    return Err(format!("{name} belongs to two bodies"));
+                    return Err(format!("{name} in two bodies"));
                 }
             }
             self.validate_body(body.faces.iter().map(|&face| &self.faces[face]))
                 .map_err(|message| format!("{}: {message}", body.name))?;
         }
         match owned.iter().position(|&owned| !owned) {
-            Some(face) => Err(format!("{} belongs to no body", self.faces[face].name)),
+            Some(face) => Err(format!("{} not in any body", self.faces[face].name)),
             None => Ok(()),
         }
     }
@@ -423,20 +423,20 @@ impl Solid {
         for face in faces {
             for boundary in &face.loops {
                 if boundary.is_empty() {
-                    return Err(format!("{} has an empty boundary loop", face.name));
+                    return Err(format!("empty boundary loop in {}", face.name));
                 }
                 for (index, current) in boundary.iter().enumerate() {
                     uses[current.edge] += 1;
                     let next = boundary[(index + 1) % boundary.len()];
                     if self.end(*current, 1) != self.end(next, 0) {
-                        return Err(format!("{} has a boundary loop with a gap", face.name));
+                        return Err(format!("gap in boundary loop of {}", face.name));
                     }
                 }
             }
         }
         match uses.iter().find(|&&count| count != 0 && count != 2) {
             Some(count) => Err(format!(
-                "the boundary is not watertight: an edge is used {count} times instead of twice"
+                "boundary not watertight: edge used {count} times instead of 2"
             )),
             None => Ok(()),
         }

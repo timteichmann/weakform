@@ -64,7 +64,7 @@ pub(crate) fn create_inelastic(
             _ => false,
         };
         if !is_possible {
-            let message = "needs a study with an \"end\", because the order of the loads matters";
+            let message = "Load history dependent; study with \"end\" required";
             return Err(entry.error(message));
         }
         let mut domains = Vec::new();
@@ -74,7 +74,7 @@ pub(crate) fn create_inelastic(
             }
         }
         if domains.is_empty() {
-            return Err(entry.error(format!("needs a material with an entry \"{property}\"")));
+            return Err(entry.error(format!("Material property \"{property}\" required")));
         }
         Ok(domains)
     };
@@ -82,7 +82,7 @@ pub(crate) fn create_inelastic(
     let creeping = find("creep", "creep_rate")?;
     let relaxing = find("relaxation", "relaxation_times")?;
     if let Some(entry) = heating.filter(|_| yielding.is_empty() && creeping.is_empty()) {
-        return Err(entry.error("needs the switch \"plasticity\" or \"creep\""));
+        return Err(entry.error("\"plasticity\" or \"creep\" required"));
     }
     if !any {
         return Ok(None);
@@ -161,7 +161,7 @@ fn read_parts(setup: &Setup<'_>, domain: DomainId) -> Result<Vec<(Expr, Expr)>, 
     let (_, times) = read("relaxation_times")?;
     let (entry, fractions) = read("relaxation_fractions")?;
     if times.len() != fractions.len() {
-        return Err(entry.error("needs as many values as \"relaxation_times\""));
+        return Err(entry.error("Number of values must equal \"relaxation_times\""));
     }
     Ok(fractions.into_iter().zip(times).collect())
 }
@@ -230,7 +230,7 @@ impl Inelastic {
                 shear_modulus,
                 free_stretch,
             } => {
-                let deformation = deformation.expect("rubber has large deformations");
+                let deformation = deformation.expect("Hyperelastic material not supported");
                 let mut elastic = deformation.logarithmic_strain(terms);
                 if let Some(plasticity) = plasticity {
                     let plastic = plasticity.strain_tensor(&setup.problem);

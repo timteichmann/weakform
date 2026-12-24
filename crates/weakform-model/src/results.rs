@@ -52,7 +52,7 @@ pub(crate) fn read_results(setup: &Setup<'_>) -> Result<Vec<Quantity>, ModelErro
 fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelError> {
     // Names of faces may contain any character, so the last colon counts.
     let Some((head, formula)) = entry.value.rsplit_once(':') else {
-        return Err(entry.error("expected an operation like \"max: T\" or \"integral(left): T\""));
+        return Err(entry.error("Operation required, e.g. \"max: T\", \"integral(left): T\""));
     };
     let head = head.trim();
     let (kind, arguments) = match head.split_once('(') {
@@ -60,7 +60,7 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
         Some((kind, rest)) => {
             let arguments = rest
                 .strip_suffix(')')
-                .ok_or_else(|| entry.error("\")\" is missing"))?;
+                .ok_or_else(|| entry.error("\")\" missing"))?;
             (kind.trim(), split_list(arguments))
         }
     };
@@ -75,7 +75,7 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             })
             .collect::<Result<Vec<_>, _>>()?;
         if boundaries.is_empty() {
-            return Err(entry.error("expected boundaries, as in \"reaction(left): T\""));
+            return Err(entry.error("Boundaries required, e.g. \"reaction(left): T\""));
         }
         let unknowns = &setup.unknowns;
         let Some((_, field, component)) = unknowns.iter().find(|(name, ..)| name == formula) else {
@@ -102,7 +102,7 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             })
             .collect::<Result<Vec<_>, _>>()?;
         if domains.is_empty() {
-            return Err(entry.error(format!("expected domains, as in \"{kind}(magnet): x\"")));
+            return Err(entry.error(format!("Domains required, e.g. \"{kind}(magnet): x\"")));
         }
         let flux = field_force(setup, kind == "torque", formula);
         return Ok(Operation::Around(
@@ -120,7 +120,7 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             .map(|text| parse(text, &setup.given).ok().as_ref().and_then(constant))
             .collect::<Option<Vec<f64>>>()
             .filter(|coordinates| coordinates.len() == dimension)
-            .ok_or_else(|| entry.error(format!("expected {dimension} coordinates")))?;
+            .ok_or_else(|| entry.error(format!("{dimension} coordinates required")))?;
         let position = std::array::from_fn(|i| coordinates.get(i).copied().unwrap_or(0.0));
         return Ok(Operation::At(position, expr));
     }
@@ -162,9 +162,7 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
         }
         _ => {
             let known = "max, min, integral, average, at, reaction, force and torque";
-            Err(entry.error(format!(
-                "there is no operation \"{kind}\"; there are {known}"
-            )))
+            Err(entry.error(format!("Unknown operation \"{kind}\"; available: {known}")))
         }
     }
 }
@@ -172,7 +170,7 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
 /// The stress of electric and magnetic fields along an axis, or its moment around it.
 fn field_force(setup: &Setup<'_>, is_torque: bool, axis: &str) -> Result<Vec<Expr>, String> {
     if setup.field_stresses.is_empty() {
-        return Err("needs [magnetic] or [electric] of \"kind = static\"".to_owned());
+        return Err("[magnetic] or [electric] with \"kind = static\" required".to_owned());
     }
     let dimension = setup.problem.dimension();
     let is_axisymmetric = setup.problem.coordinates() == Coordinates::Axisymmetric;
@@ -181,7 +179,7 @@ fn field_force(setup: &Setup<'_>, is_torque: bool, axis: &str) -> Result<Vec<Exp
         (false, ..) => setup.axes(),
         (true, 2, false) => &["z"],
         (true, 3, _) => &["x", "y", "z"],
-        (true, ..) => return Err("needs a model in x and y or in three dimensions".to_owned()),
+        (true, ..) => return Err("Planar 2D or 3D model required".to_owned()),
     };
     if !known.contains(&axis) {
         return Err(format!("expected {}", known.join(", ")));
@@ -228,7 +226,7 @@ pub(crate) fn regions(
         };
         selected.retain(|&domain| is_defined(setup, expr, domain, boundary));
         if selected.is_empty() {
-            return Err(entry.error("the fields of this formula do not exist there"));
+            return Err(entry.error("Expression not defined in the selection"));
         }
         Ok(selected)
     };
@@ -259,7 +257,7 @@ pub(crate) fn regions(
             .iter()
             .any(|region| !matches!(region, Region::Boundary(_)))
     {
-        let message = "quantities of [shell] cannot be combined with those of a single side here";
+        let message = "Quantities of [shell] not compatible with a one-sided selection";
         return Err(entry.error(message));
     }
     Ok(regions)
@@ -347,7 +345,7 @@ impl Quantity {
         let failed = |message: String| ModelError::general(format!("{}: {message}", self.name));
         self.compute(problem, state)
             .map_err(|error| failed(error.to_string()))?
-            .ok_or_else(|| failed("the position is outside of the model".to_owned()))
+            .ok_or_else(|| failed("Position outside the model".to_owned()))
     }
 
     fn compute(

@@ -19,10 +19,10 @@ pub(crate) fn create_globals<'a>(setup: &mut Setup<'a>) -> Result<Vec<Active<'a>
         let name = &section.path[1];
         let failed = |message: String| Err(ModelError::new(section.line, message));
         if !is_name(name) {
-            return failed(format!("\"{name}\" cannot be the name of an unknown"));
+            return failed(format!("Invalid name of unknown: \"{name}\""));
         }
         if let Some(entry) = section.get("domains") {
-            return Err(entry.error("a global unknown is the same everywhere"));
+            return Err(entry.error("Global unknown has no spatial derivative"));
         }
         let unknown = create_field(setup, section, name, 1, Element::Uniform)?;
         setup.define(name, unknown.field.value(0))?;
@@ -86,7 +86,7 @@ pub(crate) fn add_globals(
             let entries = ["integral", "average"].map(|key| part.get(key));
             if entries.iter().all(Option::is_none) {
                 let message = format!(
-                    "[{}] has no effect; it needs one of integral and average",
+                    "[{}] without effect; \"integral\" or \"average\" required",
                     part.name()
                 );
                 return Err(ModelError::new(part.line, message));
@@ -108,7 +108,7 @@ pub(crate) fn add_globals(
         }
         if !any {
             let message = format!(
-                "[{}] needs an entry \"source\" or sections below it with integrals",
+                "[{}]: \"source\" or integral coupling required",
                 section.name()
             );
             return Err(ModelError::new(section.line, message));

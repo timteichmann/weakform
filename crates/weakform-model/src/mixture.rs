@@ -21,11 +21,11 @@ pub(crate) fn add_mixture(
     if species.domains.len() != domains.len()
         || !domains.iter().all(|id| species.domains.contains(id))
     {
-        let message = "[species] needs the same domains as the [gas] that carries the substances";
+        let message = "[species] and [gas] must have the same domains";
         return Err(ModelError::new(section.line, message));
     }
     if let Some(entry) = section.get("charges") {
-        return Err(entry.error("cannot be combined with [gas] so far"));
+        return Err(entry.error("Not compatible with [gas]"));
     }
     let count = species.parts.len();
     let substances: Vec<Substance<'_>> = species
@@ -42,7 +42,7 @@ pub(crate) fn add_mixture(
         has_diffusion |= setup.has_property(domain, "diffusivity")?;
     }
     if has_diffusion && setup.problem.element(flow.active.field) == Element::Constant {
-        let message = "a \"diffusivity\" in a gas needs an entry \"order = 1\" in [gas]";
+        let message = "\"diffusivity\" in gas requires \"order = 1\" in [gas]";
         return Err(ModelError::new(section.line, message));
     }
     let mut diffusivities = Vec::new();
@@ -76,7 +76,7 @@ pub(crate) fn add_mixture(
     for (section, target) in conditions(setup, "species")? {
         let mut any = species.supply(setup, section, &target)?;
         if let Some(entry) = section.get("membrane") {
-            return Err(entry.error("cannot be combined with [gas] so far"));
+            return Err(entry.error("Not compatible with [gas]"));
         }
         if let Some(entry) = section.get("concentration") {
             any = true;
@@ -94,7 +94,7 @@ pub(crate) fn add_mixture(
                 for &(_, domain) in place.walls.iter().filter(|(id, _)| *id == boundary) {
                     is_found = true;
                     if !has_diffusion {
-                        let message = "needs a \"diffusivity\" at a wall";
+                        let message = "Wall requires \"diffusivity\"";
                         return Err(entry.error(message));
                     }
                     let region = Region::Side(boundary, domain);
@@ -107,7 +107,7 @@ pub(crate) fn add_mixture(
                     }
                 }
                 if !is_found {
-                    return Err(entry.error("is only possible at the edge of the gas"));
+                    return Err(entry.error("Only available on outer gas boundaries"));
                 }
             }
         }

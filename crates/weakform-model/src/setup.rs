@@ -85,14 +85,14 @@ pub(crate) fn check_property(entry: &Entry, value: &Expr) -> Result<(), ModelErr
         return Ok(());
     };
     if POSITIVE.contains(&key) && value <= 0.0 {
-        return Err(entry.error("must be larger than zero"));
+        return Err(entry.error("Value > 0 required"));
     }
     if NOT_NEGATIVE.contains(&key) && value < 0.0 {
-        return Err(entry.error("must not be negative"));
+        return Err(entry.error("Value ≥ 0 required"));
     }
     if key == "poisson_ratio" && !(value > -1.0 && value < 0.5) {
-        let message = "must lie between -1 and 0.5; rubber that keeps its volume is described \
-                       by \"mooney_rivlin\" or \"yeoh\"";
+        let message =
+            "Valid range: -1 to 0.5; incompressible material: \"mooney_rivlin\", \"yeoh\"";
         return Err(entry.error(message));
     }
     Ok(())
@@ -209,7 +209,7 @@ pub(crate) fn read_parameters(
     if let Some(section) = document.section("parameters") {
         for entry in section.all() {
             if given.contains_key(&entry.key) || entry.key == "pi" {
-                return Err(entry.error("the name is already in use"));
+                return Err(entry.error("Duplicate name"));
             }
             check_name(entry)?;
             let replaced = overrides.iter().rfind(|(name, _)| *name == entry.key);
@@ -222,10 +222,37 @@ pub(crate) fn read_parameters(
         }
     }
     if let Some(name) = unused.first() {
-        let message = format!("there is no parameter \"{name}\" to change");
+        let message = format!("Unknown parameter \"{name}\"");
         return Err(ModelError::general(message));
     }
     Ok(given)
+}
+
+/// Parameters that can be evaluated, for a model with mistakes.
+pub(crate) fn read_valid_parameters(document: &Document) -> Names {
+    let mut names = Names::new();
+    if let Some(section) = document.section("parameters") {
+        for entry in &section.entries {
+            if let Ok(value) = entry.formula(&names) {
+                names.insert(entry.key.clone(), value);
+            }
+        }
+    }
+    names
+}
+
+/// The values of all parameters that are numbers.
+pub fn parameter_values(text: &str) -> Vec<(String, f64)> {
+    let Ok(document) = Document::parse(text) else {
+        return Vec::new();
+    };
+    let names = read_valid_parameters(&document);
+    let entries = document.section("parameters").map(|s| s.entries.iter());
+    let values = entries.into_iter().flatten().filter_map(|entry| {
+        let value = crate::formula::constant(names.get(&entry.key)?)?;
+        Some((entry.key.clone(), value))
+    });
+    values.collect()
 }
 
 impl<'a> Setup<'a> {
@@ -253,10 +280,10 @@ impl<'a> Setup<'a> {
         let mut axis = Vec::new();
         if let Some(entry) = axisymmetric {
             if mesh.dimension() != 2 {
-                return Err(entry.error("needs a rectangle or a sketch"));
+                return Err(entry.error("Rectangle or sketch required"));
             }
             if mesh.vertices().iter().any(|v| v[0] < 0.0) {
-                return Err(entry.error("the distance r from the axis must not be negative"));
+                return Err(entry.error("Radius r ≥ 0 required"));
             }
             axis = (0..mesh.boundary_names().len())
                 .map(BoundaryId)
@@ -329,7 +356,7 @@ impl<'a> Setup<'a> {
     /// Defines a name for formulas that follow.
     pub fn define(&mut self, name: &str, value: Expr) -> Result<(), ModelError> {
         if self.names.insert(name.to_owned(), value).is_some() {
-            let message = format!("the name \"{name}\" has two meanings; rename the parameter");
+            let message = format!("Ambiguous name \"{name}\"; rename the parameter");
             return Err(ModelError::general(message));
         }
         Ok(())
@@ -435,7 +462,7 @@ impl<'a> Setup<'a> {
         let mesh = self.problem.mesh();
         match (section.get("boundaries"), section.get("domains")) {
             (Some(_), Some(entry)) => {
-                Err(entry.error("a section applies either to boundaries or to domains"))
+                Err(entry.error("\"boundaries\" and \"domains\" are mutually exclusive"))
             }
             (None, Some(entry)) => self.domain_list(entry).map(Target::Domains),
             (Some(entry), None) => self.boundary_list(entry).map(Target::Boundaries),
@@ -483,7 +510,7 @@ impl<'a> Setup<'a> {
         }
         let name = &mesh.boundary_names()[boundary.0];
         if touching.is_empty() {
-            let message = format!("\"{name}\" does not touch a domain with these fields");
+            let message = format!("Boundary \"{name}\" not adjacent to a domain with this physics");
             return Err(ModelError::new(line, message));
         }
         if all_first {
@@ -491,8 +518,7 @@ impl<'a> Setup<'a> {
         }
         if any_both {
             let message = format!(
-                "\"{name}\" lies partly inside and partly at the edge of the domains with \
-                 this physics; use different names for these parts"
+                "Boundary \"{name}\": partly interior, partly exterior; separate names required"
             );
             return Err(ModelError::new(line, message));
         }
@@ -514,7 +540,7 @@ impl<'a> Setup<'a> {
             Target::Domains(targets) => {
                 if let Some(other) = targets.iter().find(|id| !domains.contains(id)) {
                     let name = &self.problem.mesh().domain_names()[other.0];
-                    let message = format!("this physics is not active in \"{name}\"");
+                    let message = format!("Physics not active in \"{name}\"");
                     return Err(ModelError::new(section.line, message));
                 }
                 Ok((
@@ -557,7 +583,7 @@ impl<'a> Setup<'a> {
             for domain in self.active_domains(section)? {
                 if described.contains(&domain) {
                     let name = &self.problem.mesh().domain_names()[domain.0];
-                    let message = format!("the domain \"{name}\" already has a material");
+                    let message = format!("Domain \"{name}\": duplicate material");
                     return Err(ModelError::new(section.line, message));
                 }
                 described.push(domain);
@@ -566,7 +592,7 @@ impl<'a> Setup<'a> {
             for entry in section.all().filter(|entry| entry.key != "domains") {
                 if !PROPERTIES.contains(&entry.key.as_str()) {
                     let known = PROPERTIES.join(", ");
-                    return Err(entry.error(format!("not a known property; there are {known}")));
+                    return Err(entry.error(format!("Unknown property; available: {known}")));
                 }
             }
         }
@@ -638,7 +664,7 @@ impl<'a> Setup<'a> {
     pub fn missing_property(&self, domain: DomainId, name: &str) -> ModelError {
         let domain = &self.problem.mesh().domain_names()[domain.0];
         ModelError::general(format!(
-            "the material of the domain \"{domain}\" needs an entry \"{name}\""
+            "Domain \"{domain}\": material property \"{name}\" missing"
         ))
     }
 
@@ -666,7 +692,7 @@ impl<'a> Setup<'a> {
             return Ok(None);
         };
         if self.problem.dimension() == 1 {
-            return Err(entry.error("needs a model in two or three dimensions"));
+            return Err(entry.error("2D or 3D model required"));
         }
         Ok(Some(
             entry.formula(&self.names)? * (std::f64::consts::PI / 180.0),
@@ -808,7 +834,7 @@ pub(crate) fn components(
 ) -> Result<Vec<Option<Expr>>, ModelError> {
     let parts = split_list(&entry.value);
     if parts.len() != count {
-        return Err(entry.error(format!("expected {count} values separated by commas")));
+        return Err(entry.error(format!("{count} comma-separated values required")));
     }
     parts
         .into_iter()
@@ -823,7 +849,7 @@ pub(crate) fn components(
 
 pub(crate) fn unknown(kind: &str, name: &str, available: &[String]) -> String {
     format!(
-        "there is no {kind} \"{name}\"; there are {}",
+        "Unknown {kind} \"{name}\"; available: {}",
         available.join(", ")
     )
 }
@@ -839,6 +865,6 @@ pub(crate) fn check_name(entry: &Entry) -> Result<(), ModelError> {
     if is_name(&entry.key) {
         Ok(())
     } else {
-        Err(entry.error("a name may only consist of letters, digits and underscores"))
+        Err(entry.error("Invalid name; allowed: letters, digits, underscore"))
     }
 }

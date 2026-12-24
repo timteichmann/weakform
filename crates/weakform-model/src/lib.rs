@@ -47,6 +47,7 @@ use weakform_fem::{
 pub use document::ModelError;
 use document::{Document, Section};
 use formula::Names;
+pub use geometry::{Outline, read_outlines};
 pub use graph::History;
 use graph::{Graph, read_graphs};
 pub use materials::MATERIAL_LIBRARY;
@@ -58,6 +59,7 @@ use plot::{Plot, Quantities, read_plots};
 use refinement::{Refinement, read_refinement};
 pub use results::OscillatingResult;
 use results::{Quantity, read_results};
+pub use setup::parameter_values;
 use setup::{Check, Setup, axis_names, check_name};
 use weakform_mesh::Mesh;
 use weakform_render::{Curves, Picture};
@@ -222,7 +224,7 @@ impl Simulation {
                     .insert(entry.key.clone(), value.clone())
                     .is_some()
                 {
-                    return Err(entry.error("the name is already in use"));
+                    return Err(entry.error("Duplicate name"));
                 }
                 setup.output(&entry.key, vec![value]);
             }
@@ -240,8 +242,7 @@ impl Simulation {
                 let is_edge = |element| matches!(element, Element::Edge | Element::QuadraticEdge);
                 let mut fields = problem.fields().into_iter();
                 if is_transient && fields.any(|field| is_edge(problem.element(field))) {
-                    let message = "[refinement] is not possible for magnetic fields in \
-                        three-dimensional space in studies with an \"end\"";
+                    let message = "[refinement] not supported for 3D magnetic fields in time-dependent studies";
                     return Err(ModelError::new(section.line, message));
                 }
                 Some(read_refinement(&mut setup, section, is_transient)?)
@@ -295,22 +296,22 @@ impl Simulation {
     ) -> Result<(), ModelError> {
         if let Some(entry) = section.get("file") {
             if !entry.value.ends_with(".vtu") {
-                return Err(entry.error("the name must end with .vtu"));
+                return Err(entry.error("File extension .vtu required"));
             }
             self.output_file = Some(entry.value.clone());
         }
         if let Some(entry) = section.get("interval") {
             if !self.is_transient() || self.output_file.is_none() {
-                return Err(entry.error("needs a study with an \"end\" and an output \"file\""));
+                return Err(entry.error("Study with \"end\" and output \"file\" required"));
             }
             self.output_interval = Some(entry.positive(names)?);
         }
         if let Some(entry) = section.get("table") {
             if !self.is_transient() && !is_swept {
-                return Err(entry.error("needs a study with an \"end\" or a [sweep]"));
+                return Err(entry.error("Study with \"end\" or [sweep] required"));
             }
             if entry.value.is_empty() {
-                return Err(entry.error("a file name is missing"));
+                return Err(entry.error("File name missing"));
             }
             self.table_file = Some(entry.value.clone());
         }
@@ -698,7 +699,7 @@ impl Simulation {
             .quantities
             .plot(name, is_deformed, &self.problem, state)
             .map_err(failed)?
-            .ok_or_else(|| ModelError::general(format!("there is no quantity \"{name}\"")))?;
+            .ok_or_else(|| ModelError::general(format!("Unknown quantity \"{name}\"")))?;
         plot.picture(&self.problem, state).map_err(failed)
     }
 
@@ -860,7 +861,7 @@ fn read_study(
             "automatic" => LinearSolver::Automatic,
             "direct" => LinearSolver::Direct,
             "iterative" => LinearSolver::Iterative,
-            _ => return Err(entry.error("must be \"automatic\", \"direct\" or \"iterative\"")),
+            _ => return Err(entry.error("Valid values: \"automatic\", \"direct\", \"iterative\"")),
         };
     }
     if let Some(entry) = section.get("frequency") {
@@ -881,7 +882,7 @@ fn read_study(
     let mut options = match section.get("step") {
         Some(entry) => {
             if let Some(tolerance) = section.get("tolerance") {
-                return Err(tolerance.error("has no effect with a fixed \"step\""));
+                return Err(tolerance.error("Without effect for fixed \"step\""));
             }
             TransientOptions::fixed(end, entry.positive(names)?)
         }
@@ -921,7 +922,7 @@ pub fn plain_results(
     solutions: &[Solution],
 ) -> Result<Vec<(String, f64)>, ModelError> {
     let Some(last) = solutions.last() else {
-        return Err(ModelError::general("there is no solution"));
+        return Err(ModelError::general("No solution available"));
     };
     if let Some(oscillation) = &last.oscillation {
         let results = simulation.oscillating_results(oscillation)?;
@@ -961,7 +962,7 @@ pub fn read_sweep(text: &str) -> Result<Option<(String, Vec<f64>)>, ModelError> 
     let entry = match (entries.next(), entries.next()) {
         (Some(entry), None) => entry,
         _ => {
-            let message = "[sweep] needs exactly one entry with a parameter";
+            let message = "[sweep]: exactly one parameter required";
             return Err(ModelError::new(section.line, message));
         }
     };

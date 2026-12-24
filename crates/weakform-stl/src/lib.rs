@@ -21,7 +21,7 @@ pub enum StlError {
 impl std::fmt::Display for StlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            StlError::Syntax(message) => write!(f, "not an STL file: {message}"),
+            StlError::Syntax(message) => write!(f, "Invalid STL file: {message}"),
             StlError::Invalid(message) => write!(f, "invalid geometry: {message}"),
         }
     }
@@ -81,7 +81,7 @@ fn root(parents: &mut [usize], mut index: usize) -> usize {
 /// Unites the corners of triangles that are at the same position.
 fn weld(triangles: &[[Point; 3]], unit: f64) -> Result<Triangulation, StlError> {
     if triangles.is_empty() {
-        return Err(StlError::Invalid("there are no triangles".to_owned()));
+        return Err(StlError::Invalid("No triangles".to_owned()));
     }
     let corners = || triangles.iter().flatten().map(|&point| scale(point, unit));
     let extent: Point = std::array::from_fn(|axis| {
@@ -91,7 +91,7 @@ fn weld(triangles: &[[Point; 3]], unit: f64) -> Result<Triangulation, StlError> 
     });
     let size = norm(extent);
     if !(size > 0.0 && size.is_finite()) {
-        return Err(StlError::Invalid("the triangles have no extent".to_owned()));
+        return Err(StlError::Invalid("Triangles with zero size".to_owned()));
     }
     let tolerance = SAME_POINT * size;
     // Each point is found in the grid cell around it or one of those next to it.
@@ -149,8 +149,7 @@ impl Triangulation {
                 if owners.insert(edge, (index, side)).is_some() {
                     let place = self.points[edge[0]];
                     let message = format!(
-                        "more than two triangles meet at an edge or their sides are mixed up, \
-                         near {place:.4?} m"
+                        "Edge with more than two triangles or inconsistent orientation near {place:.4?} m"
                     );
                     return Err(StlError::Invalid(message));
                 }
@@ -160,7 +159,7 @@ impl Triangulation {
         for (&[start, end], &(index, side)) in &owners {
             let Some(&(neighbor, _)) = owners.get(&[end, start]) else {
                 let place = self.points[start];
-                let message = format!("the surface has a hole near {place:.4?} m");
+                let message = format!("Surface not closed: hole near {place:.4?} m");
                 return Err(StlError::Invalid(message));
             };
             self.neighbors[index][side] = neighbor;
@@ -302,7 +301,7 @@ impl Triangulation {
                 .and_then(|&normal| Frame::new(self.corners(seed)[0], normal, None));
             let Some(frame) = frame else {
                 let place = self.corners(seed)[0];
-                let message = format!("there is a triangle without an area near {place:.4?} m");
+                let message = format!("Triangle with zero area near {place:.4?} m");
                 return Err(StlError::Invalid(message));
             };
             faces.push(Plane {
@@ -358,7 +357,7 @@ impl Triangulation {
                     .collect();
                 if corners.len() < 3 {
                     let place = self.points[outline[0]];
-                    let message = format!("there is a face without an area near {place:.4?} m");
+                    let message = format!("Face with zero area near {place:.4?} m");
                     return Err(StlError::Invalid(message));
                 }
                 let ends = corners.iter().zip(corners.iter().cycle().skip(1));
@@ -414,7 +413,7 @@ impl Triangulation {
         let (outer, inner): (Vec<usize>, Vec<usize>) =
             shells.iter().partition(|&&shell| volume(shell) > 0.0);
         if outer.is_empty() {
-            let message = "the triangles have their front sides inside";
+            let message = "Inverted triangle orientation";
             return Err(StlError::Invalid(message.to_owned()));
         }
         if shells.len() == 1 {
@@ -432,7 +431,7 @@ impl Triangulation {
                 self.solid_angle_or_volume(faces, shell, Some(point)).abs() > 1.0
             });
             let Some(owner) = around.min_by(|&&a, &&b| volume(a).total_cmp(&volume(b))) else {
-                let message = "a cavity lies outside of all bodies";
+                let message = "Cavity outside of all bodies";
                 return Err(StlError::Invalid(message.to_owned()));
             };
             owners.insert(cavity, owners[owner]);

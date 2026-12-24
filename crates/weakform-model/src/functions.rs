@@ -25,7 +25,7 @@ pub(crate) fn define_functions(
     for section in document.subsections("table") {
         let name = &section.path[1];
         if !is_name(name) {
-            let message = format!("\"{name}\" cannot be the name of a function");
+            let message = format!("Invalid function name: \"{name}\"");
             return Err(ModelError::new(section.line, message));
         }
         let table = Arc::new(read_table(section, names, directory)?);
@@ -36,7 +36,7 @@ pub(crate) fn define_functions(
         return Ok(());
     };
     for entry in section.all() {
-        let wrong = || entry.error("expected a function such as k(T) on the left");
+        let wrong = || entry.error("Function definition required, e.g. k(T)");
         let (name, rest) = entry.key.split_once('(').ok_or_else(wrong)?;
         let arguments = rest.strip_suffix(')').ok_or_else(wrong)?;
         let arguments = split_list(arguments);
@@ -51,7 +51,7 @@ pub(crate) fn define_functions(
         let value = parse(&entry.value, &inside).map_err(|message| entry.error(message))?;
         let key = function_key(name.trim(), arguments.len());
         if names.insert(key, value).is_some() {
-            return Err(entry.error("this function exists already"));
+            return Err(entry.error("Duplicate function"));
         }
     }
     Ok(())
@@ -65,7 +65,7 @@ fn read_table(section: &Section, names: &Names, directory: &Path) -> Result<Tabl
                 let entry = section.require(key)?;
                 let parts = split_list(&entry.value).into_iter().map(|part| {
                     let value = parse(part, names).map_err(|message| entry.error(message))?;
-                    constant(&value).ok_or_else(|| entry.error("expected constant numbers"))
+                    constant(&value).ok_or_else(|| entry.error("Constant numbers required"))
                 });
                 parts.collect::<Result<Vec<f64>, _>>()
             };
@@ -77,7 +77,7 @@ fn read_table(section: &Section, names: &Names, directory: &Path) -> Result<Tabl
         Some(entry) => match entry.value.as_str() {
             "constant" => Outside::Constant,
             "linear" => Outside::Linear,
-            _ => return Err(entry.error("must be \"constant\" or \"linear\"")),
+            _ => return Err(entry.error("Valid values: \"constant\", \"linear\"")),
         },
     };
     let create = match section.get("interpolation") {
@@ -85,7 +85,7 @@ fn read_table(section: &Section, names: &Names, directory: &Path) -> Result<Tabl
         Some(entry) => match entry.value.as_str() {
             "smooth" => Table::smooth,
             "linear" => Table::linear,
-            _ => return Err(entry.error("must be \"smooth\" or \"linear\"")),
+            _ => return Err(entry.error("Valid values: \"smooth\", \"linear\"")),
         },
     };
     create(x, y, outside).map_err(|message| ModelError::new(section.line, message))
@@ -102,7 +102,7 @@ fn read_columns(
         Some(entry) => {
             let columns = entry.numbers(&Names::new(), 2)?;
             if columns.iter().any(|&c| c < 1.0 || c.fract() != 0.0) {
-                return Err(entry.error("must be positive whole numbers"));
+                return Err(entry.error("Positive integers required"));
             }
             [columns[0] as usize, columns[1] as usize]
         }
@@ -127,7 +127,7 @@ fn read_columns(
         }
         let [a, b] = columns.map(|column| parts.get(column - 1)?.parse::<f64>().ok());
         let (Some(a), Some(b)) = (a, b) else {
-            let message = format!("{}: line {} is not complete", path.display(), index + 1);
+            let message = format!("{}: line {} incomplete", path.display(), index + 1);
             return Err(entry.error(message));
         };
         x.push(a);

@@ -43,13 +43,13 @@ pub fn read_optimization(
     let document = Document::parse(text)?;
     let Some(section) = document.section("optimization") else {
         if let Some(section) = document.subsections("optimization").next() {
-            let message = "the section [optimization] is missing";
+            let message = "Section [optimization] missing";
             return Err(ModelError::new(section.line, message));
         }
         return Ok(None);
     };
     if let Some(sweep) = document.section("sweep") {
-        let message = "[sweep] is not possible together with [optimization]";
+        let message = "[sweep] and [optimization] are mutually exclusive";
         return Err(ModelError::new(sweep.line, message));
     }
     let given = read_parameters(&document, overrides, false)?;
@@ -80,17 +80,17 @@ pub fn read_optimization(
                 "variables" => {
                     let limits = entry.numbers(&given, 2)?;
                     if limits[0] >= limits[1] {
-                        return Err(entry.error("expected the lowest and the highest value"));
+                        return Err(entry.error("Minimum and maximum value required"));
                     }
                     let is_parameter = document
                         .section("parameters")
                         .is_some_and(|section| section.get(&entry.key).is_some());
                     let start = given.get(&entry.key).filter(|_| is_parameter);
-                    let start = start.ok_or_else(|| entry.error("there is no such parameter"))?;
+                    let start = start.ok_or_else(|| entry.error("Unknown parameter"))?;
                     let start = constant(start)
-                        .ok_or_else(|| entry.error("the parameter is not a constant number"))?;
+                        .ok_or_else(|| entry.error("Constant parameter value required"))?;
                     if start < limits[0] || start > limits[1] {
-                        let message = format!("the parameter starts at {start}, outside of this");
+                        let message = format!("Initial value {start} outside range");
                         return Err(entry.error(message));
                     }
                     names.push(entry.key.clone());
@@ -114,7 +114,7 @@ pub fn read_optimization(
                     deviations += count - 1;
                     let deviation = values.get(1).copied().unwrap_or(values[0].abs());
                     if deviation <= 0.0 {
-                        let message = "needs a positive uncertainty as a second number";
+                        let message = "Positive uncertainty required as second number";
                         return Err(entry.error(message));
                     }
                     targets.push(Target {
@@ -124,8 +124,7 @@ pub fn read_optimization(
                     });
                 }
                 _ => {
-                    let message = "expected [optimization.variables], [optimization.limits] or \
-                                   [optimization.targets]";
+                    let message = "Valid sections: [optimization.variables], [optimization.limits], [optimization.targets]";
                     return Err(ModelError::new(part.line, message));
                 }
             }
@@ -133,7 +132,7 @@ pub fn read_optimization(
     }
     let failed = |message: &str| Err(ModelError::new(section.line, message));
     if names.is_empty() {
-        return failed("the section [optimization.variables] is missing");
+        return failed("Section [optimization.variables] missing");
     }
     let formulas = [section.get("minimize"), section.get("maximize")];
     let formula = match (formulas, targets.is_empty()) {
@@ -141,13 +140,11 @@ pub fn read_optimization(
         ([None, Some(entry)], true) => Some((entry.value.clone(), entry.line, true)),
         ([None, None], false) => None,
         _ => {
-            return failed(
-                "needs either \"minimize\", \"maximize\" or the section [optimization.targets]",
-            );
+            return failed("\"minimize\", \"maximize\" or [optimization.targets] required");
         }
     };
     if deviations != 0 && deviations != targets.len() {
-        return failed("either all targets need an uncertainty or none");
+        return failed("Uncertainty required for all or no targets");
     }
     task.goal = match formula {
         Some(_) => Goal::Minimize(outputs.len()),
@@ -216,7 +213,7 @@ impl Optimization {
         }
         let optimum: Optimum = optimum.ok_or_else(|| {
             E::from(ModelError::general(
-                "a result is not a finite number at the start of the optimization",
+                "Non-finite result at initial parameter values",
             ))
         })?;
         let deviations = match &self.task.goal {
@@ -238,7 +235,7 @@ impl Optimization {
         for (name, line) in &self.outputs {
             let found = results.iter().find(|(other, _)| other == name);
             let (_, value) = found.ok_or_else(|| {
-                ModelError::new(*line, format!("there is no result \"{name}\" in [results]"))
+                ModelError::new(*line, format!("Unknown result \"{name}\" in [results]"))
             })?;
             outputs.push(*value);
         }
@@ -250,7 +247,8 @@ impl Optimization {
             let failed = |message: String| ModelError::new(*line, message);
             let value = parse(formula, &names).map_err(failed)?;
             let value = constant(&value);
-            let value = value.ok_or_else(|| failed("expected a formula of results".to_owned()))?;
+            let value =
+                value.ok_or_else(|| failed("Expression of derived values required".to_owned()))?;
             outputs.push(if *is_maximum { -value } else { value });
         }
         Ok(outputs)

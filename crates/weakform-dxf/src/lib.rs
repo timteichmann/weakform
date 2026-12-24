@@ -23,7 +23,7 @@ pub enum DxfError {
 impl std::fmt::Display for DxfError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DxfError::Syntax(message) => write!(f, "not a DXF file: {message}"),
+            DxfError::Syntax(message) => write!(f, "Invalid DXF file: {message}"),
             DxfError::Invalid(message) => write!(f, "{message}"),
         }
     }
@@ -68,7 +68,7 @@ pub fn read_dxf(data: &[u8], selection: &Selection) -> Result<Sketch, DxfError> 
                 known.sort_unstable();
                 known.dedup();
                 let message = format!(
-                    "there is no layer \"{layer}\" with curves; there are {}",
+                    "Unknown or empty layer \"{layer}\"; available: {}",
                     known.join(", ")
                 );
                 return Err(DxfError::Invalid(message));
@@ -94,7 +94,7 @@ fn build(pieces: Vec<Piece>, selection: &Selection) -> Result<Sketch, DxfError> 
         let point = [*x, *y, 0.0];
         let (nearest, gap) = arrangement.nearest_edge(point);
         if gap > NEAR_CURVE * size {
-            let message = format!("there is no curve at ({x}, {y}) for \"{name}\"");
+            let message = format!("No curve at ({x}, {y}) for \"{name}\"");
             return Err(DxfError::Invalid(message));
         }
         names[nearest].clone_from(name);
@@ -105,11 +105,11 @@ fn build(pieces: Vec<Piece>, selection: &Selection) -> Result<Sketch, DxfError> 
         let point = [*x, *y, 0.0];
         let containing = regions.iter().position(|region| region.contains(point));
         let Some(region) = containing else {
-            let message = format!("the point ({x}, {y}) of \"{name}\" is in no closed region");
+            let message = format!("Point ({x}, {y}) of \"{name}\" outside of all closed regions");
             return Err(DxfError::Invalid(message));
         };
         if let Some((other, _)) = chosen.iter().find(|(_, index)| *index == region) {
-            let message = format!("\"{other}\" and \"{name}\" are the same region");
+            let message = format!("Same region for \"{other}\" and \"{name}\"");
             return Err(DxfError::Invalid(message));
         }
         chosen.push((name.clone(), region));
@@ -119,8 +119,7 @@ fn build(pieces: Vec<Piece>, selection: &Selection) -> Result<Sketch, DxfError> 
             let ends = arrangement.open.iter().take(4);
             let ends: Vec<String> = ends.map(|[x, y, _]| format!("({x:.6}, {y:.6})")).collect();
             let message = format!(
-                "curves end at {} without enclosing a region; close the outline, select \
-                 layers or name the domains",
+                "Open outline at {}; closed outline, layer selection or named domains required",
                 ends.join(", ")
             );
             return Err(DxfError::Invalid(message));

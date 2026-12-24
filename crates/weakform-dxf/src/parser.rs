@@ -47,7 +47,7 @@ impl<'a> Entity<'a> {
 
 fn number(text: &str) -> Result<f64, DxfError> {
     let value = text.parse::<f64>().ok().filter(|value| value.is_finite());
-    value.ok_or_else(|| DxfError::Syntax(format!("\"{text}\" is not a number")))
+    value.ok_or_else(|| DxfError::Syntax(format!("number expected instead of \"{text}\"")))
 }
 
 /// A movement in the plane: `x`, `y` and the offset.
@@ -85,7 +85,7 @@ impl Placement {
 /// Reads all curves and converts them to meters. The file may tell the unit as well.
 pub(crate) fn read_curves(text: &str, unit: Option<f64>) -> Result<Vec<Piece>, DxfError> {
     if text.starts_with("AutoCAD Binary DXF") {
-        let message = "the file is a binary one; save the drawing as text";
+        let message = "binary format not supported, ASCII format required";
         return Err(DxfError::Syntax(message.to_owned()));
     }
     let mut groups = Vec::new();
@@ -96,7 +96,7 @@ pub(crate) fn read_curves(text: &str, unit: Option<f64>) -> Result<Vec<Piece>, D
                 continue;
             }
             return Err(DxfError::Syntax(format!(
-                "\"{code:.40}\" is not a group code"
+                "invalid group code \"{code:.40}\""
             )));
         };
         let Some(value) = lines.next() else {
@@ -167,10 +167,10 @@ pub(crate) fn read_curves(text: &str, unit: Option<f64>) -> Result<Vec<Piece>, D
     };
     convert(&entities, &blocks, &to_meters, None, 0, &mut pieces)?;
     if pieces.is_empty() {
-        return Err(DxfError::Syntax("there are no curves in it".to_owned()));
+        return Err(DxfError::Syntax("no curves".to_owned()));
     }
     if unit.is_none() {
-        let message = "the drawing does not tell its unit of length; give the \"unit\"";
+        let message = "Length unit not defined in drawing; \"unit\" required";
         return Err(DxfError::Invalid(message.to_owned()));
     }
     Ok(pieces)
@@ -281,11 +281,11 @@ fn convert(
             "INSERT" => {
                 let name = entity.text(2).unwrap_or("");
                 let Some((base, content)) = blocks.get(name) else {
-                    let message = format!("the block \"{name}\" is missing");
+                    let message = format!("block \"{name}\" missing");
                     return Err(DxfError::Syntax(message));
                 };
                 if depth == DEEPEST_BLOCK {
-                    let message = format!("the block \"{name}\" contains itself");
+                    let message = format!("circular reference in block \"{name}\"");
                     return Err(DxfError::Syntax(message));
                 }
                 let (sin, cos) = entity.number(50, 0.0)?.to_radians().sin_cos();
@@ -360,12 +360,12 @@ fn spline(entity: &Entity<'_>, placement: &Placement) -> Result<Curve, DxfError>
         .map(|(&x, &y)| placement.moved([x, y, 0.0]))
         .collect();
     if points.is_empty() {
-        let message = "a spline has no control points; only fit points are not enough";
+        let message = "spline without control points";
         return Err(DxfError::Syntax(message.to_owned()));
     }
     let weights = (weights.len() == points.len()).then_some(weights.as_slice());
     let curve = SplineCurve::new(degree, &points, knots, weights)
-        .map_err(|message| DxfError::Syntax(format!("a spline is not valid: {message}")))?;
+        .map_err(|message| DxfError::Syntax(format!("invalid spline: {message}")))?;
     let [start, end] = curve.range();
     Ok(Curve::Spline {
         curve: Arc::new(curve),

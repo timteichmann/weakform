@@ -128,11 +128,11 @@ fn mistakes_are_reported() {
     assert!(message(&binary(&cube[1..])).contains("hole"));
     let mut inverted = cube.clone();
     inverted.iter_mut().for_each(|triangle| triangle.reverse());
-    assert!(message(&binary(&inverted)).contains("front sides"));
+    assert!(message(&binary(&inverted)).contains("Inverted"));
     inverted[1..].clone_from_slice(&cube[1..]);
-    assert!(message(&binary(&inverted)).contains("mixed up"));
+    assert!(message(&binary(&inverted)).contains("orientation"));
     let data = binary(&cube);
     assert!(message(&data[..data.len() - 1]).contains("length"));
     assert!(message(b"solid x\nvertex 1 2 a\n").contains("line 2"));
-    assert!(message(b"solid x\nendsolid x\n").contains("no triangles"));
+    assert!(message(b"solid x\nendsolid x\n").contains("No triangles"));
 }

@@ -67,7 +67,7 @@ pub(crate) fn build_shapes(
     let mut bodies: Vec<&str> = Vec::new();
     for body in solids.iter().flat_map(|solid| &solid.bodies) {
         if bodies.contains(&body.name.as_str()) {
-            return Err(entry.error(format!("there are two bodies called \"{}\"", body.name)));
+            return Err(entry.error(format!("Duplicate body name \"{}\"", body.name)));
         }
         bodies.push(&body.name);
     }
@@ -94,8 +94,8 @@ impl Builder<'_> {
         let list = split_list(&entry.value);
         if list.len() < least || list.iter().any(|name| name.is_empty()) {
             let message = match least {
-                1 => "expected the names of shapes",
-                _ => "expected the names of at least two shapes",
+                1 => "Shape names required",
+                _ => "At least two shapes required",
             };
             return Err(entry.error(message));
         }
@@ -116,7 +116,7 @@ impl Builder<'_> {
             return Err(user.error(unknown("shape", name, &names.collect::<Vec<_>>())));
         };
         if self.started.iter().any(|other| other == name) {
-            return Err(user.error(format!("the shape \"{name}\" contains itself")));
+            return Err(user.error(format!("Shape \"{name}\" contains itself")));
         }
         self.started.push(name.to_owned());
         let mut solid = self.create(section)?;
@@ -139,11 +139,11 @@ impl Builder<'_> {
         let name = &section.path[1];
         let mut chosen = KINDS.iter().filter_map(|kind| section.get(kind));
         let Some(entry) = chosen.next() else {
-            let message = format!("[{}] needs one of {}", section.name(), KINDS.join(", "));
+            let message = format!("[{}]: one of {} required", section.name(), KINDS.join(", "));
             return Err(ModelError::new(section.line, message));
         };
         if let Some(second) = chosen.next() {
-            return Err(second.error("only one kind of shape is possible"));
+            return Err(second.error("Only one shape type allowed"));
         }
         let point = |numbers: &[f64]| -> Point { [numbers[0], numbers[1], numbers[2]] };
         let numbers = |count: usize| entry.numbers(self.names, count);
@@ -190,7 +190,7 @@ impl Builder<'_> {
                 return result.map_err(|error| entry.error(error));
             }
         };
-        simple.ok_or_else(|| entry.error("this shape has no volume"))
+        simple.ok_or_else(|| entry.error("Shape has zero volume"))
     }
 
     /// Where a shape is moved to. It is turned around the origin before.
@@ -199,7 +199,7 @@ impl Builder<'_> {
         if let Some(entry) = section.get("turn") {
             let n = entry.numbers(self.names, 4)?;
             let frame = Frame::rotation([n[0], n[1], n[2]], n[3].to_radians());
-            place = Some(frame.ok_or_else(|| entry.error("the axis needs a direction"))?);
+            place = Some(frame.ok_or_else(|| entry.error("Non-zero axis direction required"))?);
         }
         if let Some(entry) = section.get("move") {
             let n = entry.numbers(self.names, 3)?;

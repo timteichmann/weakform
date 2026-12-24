@@ -58,7 +58,7 @@ pub(crate) fn create_species<'a>(
     let mut parts = Vec::new();
     for name in &names {
         if !is_name(name) {
-            return Err(entry.error(format!("\"{name}\" cannot be the name of a substance")));
+            return Err(entry.error(format!("Invalid species name: \"{name}\"")));
         }
         let part = create_field(setup, section, name, 1, element)?;
         setup.define_unknown(name, part.field, 0)?;
@@ -121,7 +121,7 @@ impl Species<'_> {
             any = true;
             if is_boundary != matches!(target, Target::Boundaries(_)) {
                 let place = if is_boundary { "boundary" } else { "domain" };
-                return Err(entry.error(format!("is only possible in a {place}")));
+                return Err(entry.error(format!("Only available for a {place}")));
             }
             let (regions, names) = setup.load_regions(section, target, &self.domains)?;
             let supplies = entry.formulas(&names, self.parts.len())?;
@@ -148,7 +148,7 @@ pub(crate) fn add_species(
     let charges = match species.section.get("charges") {
         None => None,
         Some(entry) if drift.is_none() => {
-            return Err(entry.error("needs the section [electric]"));
+            return Err(entry.error("[electric] required"));
         }
         Some(entry) => Some(entry.formulas(&setup.given, count)?),
     };

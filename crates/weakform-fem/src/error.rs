@@ -32,32 +32,25 @@ pub enum Error {
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        const HINT: &str = "check that every field is sufficiently constrained";
+        const HINT: &str = "check boundary conditions for underconstrained fields";
         match self {
             Error::InvalidSymbol(message) | Error::Exchange(message) => write!(f, "{message}"),
             Error::Factorization(pivot) => {
-                write!(
-                    f,
-                    "the linear system could not be factorized ({pivot}); {HINT}"
-                )
+                write!(f, "Singular matrix ({pivot}); {HINT}")
             }
-            Error::Eigenvalues(message) => write!(f, "eigenvalues cannot be found: {message}"),
-            Error::Stopped => write!(f, "stopped"),
-            Error::NotLinear => write!(
-                f,
-                "oscillations need linear equations, but these depend on the solution"
-            ),
+            Error::Eigenvalues(message) => write!(f, "Eigenvalue solver failed: {message}"),
+            Error::Stopped => write!(f, "Stopped"),
+            Error::NotLinear => write!(f, "Linear equations required for frequency response"),
             Error::ImaginaryUnit => write!(
                 f,
-                "the imaginary unit may only be multiplied, up to its third power"
+                "Imaginary unit only allowed as factor, up to third power"
             ),
-            Error::Singular => write!(f, "the linear system has no solution; {HINT}"),
+            Error::Singular => write!(f, "Singular linear system; {HINT}"),
             Error::NotConverged {
                 field, residual, ..
             } if !residual.is_finite() && !field.is_empty() => write!(
                 f,
-                "the equations of the field \"{field}\" have no finite value; check formulas for \
-                 divisions by zero, roots at zero and the like"
+                "Residual of field \"{field}\" not finite; check expressions for division by zero or invalid arguments"
             ),
             Error::NotConverged {
                 iterations,
@@ -65,11 +58,10 @@ impl std::fmt::Display for Error {
                 residual,
             } => write!(
                 f,
-                "no convergence after {iterations} iterations: \
-                 field \"{field}\" has a relative residual of {residual:.2e}"
+                "No convergence after {iterations} iterations; relative residual of field \"{field}\": {residual:.2e}"
             ),
             Error::StepTooSmall { time } => {
-                write!(f, "the time step became too small at time {time}")
+                write!(f, "Minimum time step reached at t = {time} s")
             }
         }
     }

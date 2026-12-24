@@ -1,7 +1,7 @@
 # Typical properties at room temperature in SI units. Real materials differ, in
 # particular in their yield stress, so check them for anything that matters.
 
-[steel]                      # structural steel
+[steel]                      # structural
 conductivity = 50
 density = 7850
 heat_capacity = 475
@@ -10,7 +10,7 @@ poisson_ratio = 0.3
 expansion = 12e-6
 yield_stress = 250e6
 electrical_conductivity = 5e6
-relative_permeability = 200  # far from saturation
+relative_permeability = 200  # linear range
 
 [stainless_steel]            # 304
 conductivity = 15
@@ -30,7 +30,7 @@ youngs_modulus = 211e9
 poisson_ratio = 0.29
 expansion = 11.8e-6
 electrical_conductivity = 1e7
-relative_permeability = 4000 # far from saturation
+relative_permeability = 4000 # linear range
 
 [aluminium]                  # 6061-T6
 conductivity = 167
@@ -98,7 +98,7 @@ poisson_ratio = 0.44
 expansion = 14.2e-6
 electrical_conductivity = 4.1e7
 
-[silicon]                    # averaged over the directions of the crystal
+[silicon]                    # polycrystalline
 conductivity = 148
 density = 2330
 heat_capacity = 705
@@ -141,7 +141,7 @@ viscosity = 1.002e-3
 sound_speed = 1482
 relative_permittivity = 80
 
-[air]                        # at normal pressure
+[air]                        # 101325 Pa
 conductivity = 0.0257
 density = 1.204
 heat_capacity = 1005

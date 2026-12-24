@@ -1377,7 +1377,7 @@ impl PointFunction {
         for symbol in program.symbols() {
             if !matches!(symbol, Symbol::Coordinate(_) | Symbol::Time) {
                 return Err(Error::InvalidSymbol(format!(
-                    "a prescribed value may only depend on position and time, not on {symbol:?}"
+                    "Prescribed value only as function of position and time, not of {symbol:?}"
                 )));
             }
         }

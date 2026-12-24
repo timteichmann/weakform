@@ -54,7 +54,7 @@ impl Patch {
             Shape::Spline(surface) => (surface.ranges(), surface.samples()),
             Shape::Extrusion { direction, .. } => {
                 if norm(*direction) == 0.0 {
-                    return Err("an extrusion needs a direction".to_owned());
+                    return Err("extrusion direction missing".to_owned());
                 }
                 let reach = extent / norm(*direction);
                 let ranges = [[0.0, 1.0], [-reach, reach]];
@@ -83,7 +83,7 @@ impl Patch {
             }
         }
         if lengths.iter().any(|&sum| sum == 0.0 || !sum.is_finite()) {
-            return Err("a surface has no area".to_owned());
+            return Err("surface with zero area".to_owned());
         }
         let first = patch.samples[0].1;
         let distances = patch.samples.iter().map(|(_, p)| distance(first, *p));

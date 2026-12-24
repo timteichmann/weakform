@@ -215,7 +215,7 @@ fn flow_through_a_pipe_cools_its_wall() {
     let model = format!("{model}wall_speed = max(wall): speed");
     let simulation = Simulation::new(&model, Path::new(""), &[]);
     let error = simulation.err().unwrap().to_string();
-    assert!(error.contains("do not exist there"), "{error}");
+    assert!(error.contains("not defined in the selection"), "{error}");
 }
 
 #[test]
@@ -900,15 +900,15 @@ temperature = 0
 top = max: T";
     assert!(Simulation::new(valid, Path::new(""), &[]).is_ok());
     for (old, new, line, message) in [
-        ("[geometry]", "geometry", 1, "expected a section"),
-        ("0, 0, 1, 1", "0, 0, 0, 1", 2, "lowest corner"),
-        ("0, 0, 1, 1", "0, 0, x, 1", 2, "constant"),
-        ("2, 2", "2, 1.5", 4, "whole"),
-        ("divisions", "division", 3, "divisions"),
-        ("conductivity", "conductvity", 6, "not a known property"),
-        ("conductivity = 1", "conductivity = -1", 6, "negative"),
-        ("source = 1", "source = 1 +", 8, "incomplete"),
-        ("source = 1", "source = U", 8, "\"U\" is not known"),
+        ("[geometry]", "geometry", 1, "Section header"),
+        ("0, 0, 1, 1", "0, 0, 0, 1", 2, "Minimum corner"),
+        ("0, 0, 1, 1", "0, 0, x, 1", 2, "Constant numbers"),
+        ("2, 2", "2, 1.5", 4, "integers"),
+        ("divisions", "division", 4, "Unknown or unused entry"),
+        ("conductivity", "conductvity", 6, "Unknown property"),
+        ("conductivity = 1", "conductivity = -1", 6, "≥ 0"),
+        ("source = 1", "source = 1 +", 8, "Incomplete"),
+        ("source = 1", "source = U", 8, "variable \"U\""),
         ("source = 1", "sauce = 1", 8, "sauce"),
         (
             "[heat.x_min]",
@@ -916,25 +916,20 @@ top = max: T";
             9,
             "x_min, x_max, y_min, y_max",
         ),
-        ("[heat.x_min]", "[heat.domain_1]", 10, "on a boundary"),
+        ("[heat.x_min]", "[heat.domain_1]", 10, "on boundaries"),
+        ("temperature = 0", "temperature = T", 10, "variable \"T\""),
+        ("temperature = 0", "temperature = z", 10, "variable \"z\""),
+        ("temperature = 0", "", 9, "without effect"),
         (
             "temperature = 0",
-            "temperature = T",
+            "convection = 1",
             10,
-            "\"T\" is not known",
+            "2 comma-separated values",
         ),
-        (
-            "temperature = 0",
-            "temperature = z",
-            10,
-            "\"z\" is not known",
-        ),
-        ("temperature = 0", "", 9, "has no effect"),
-        ("temperature = 0", "convection = 1", 10, "2 values"),
-        ("max: T", "maximum: T", 12, "no operation"),
+        ("max: T", "maximum: T", 12, "Unknown operation"),
         ("max: T", "at(1): T", 12, "2 coordinates"),
-        ("max: T", "reaction(x_min): q", 12, "there are T"),
-        ("[results]", "[result]", 11, "not known"),
+        ("max: T", "reaction(x_min): q", 12, "available: T"),
+        ("[results]", "[result]", 11, "Unknown or unused section"),
         (
             "[material.a]",
             "[mesh.layers]\nboundaries = x_mx\nfirst = 1\n[material.a]",
@@ -6975,12 +6970,12 @@ fn imported_shapes_are_placed() {
 
     for (old, new, line, message) in [
         ("pegs, second, air", "pegs, first", 3, "pegs, second, air"),
-        ("pegs, second, air", "pegs, pegs", 3, "two bodies"),
+        ("pegs, second, air", "pegs, pegs", 3, "Duplicate body name"),
         ("copy = pegs", "copy = second", 8, "contains itself"),
-        ("copy = pegs", "union = pegs", 8, "at least two"),
-        ("copy = pegs", "", 7, "needs one of"),
+        ("copy = pegs", "union = pegs", 8, "At least two"),
+        ("copy = pegs", "", 7, "one of box"),
         ("0, 0, 1, 90", "0, 0, 0, 90", 9, "direction"),
-        ("0.4, 0.4, 0.3", "-0.4, 0.4, 0.3", 12, "no volume"),
+        ("0.4, 0.4, 0.3", "-0.4, 0.4, 0.3", 12, "zero volume"),
         ("pegs, second, air", "pegs, air", 20, "second_base_plate"),
     ] {
         let text = text.replacen(old, new, 1);
@@ -7508,10 +7503,7 @@ fn equations_without_a_value_are_named() {
         );
         let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
         let error = simulation.run(None, |_| ()).err().unwrap().to_string();
-        assert!(
-            error.contains("\"temperature\" have no finite value"),
-            "{error}"
-        );
+        assert!(error.contains("\"temperature\" not finite"), "{error}");
     }
 }
 

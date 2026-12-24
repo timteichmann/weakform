@@ -594,7 +594,7 @@ impl SurfaceMesh {
         let mut used = HashSet::new();
         let mut uses = part.loops.iter().flatten();
         if !is_torus && !uses.all(|edge| used.insert(edge.edge)) {
-            return Err("its boundary touches itself");
+            return Err("boundary touches itself");
         }
         let turn = chart.periods().into_iter().flatten().fold(0.0, f64::max);
         let same = 1e-9 * if turn > 0.0 { turn } else { self.sizes.maximum };
@@ -648,7 +648,7 @@ impl SurfaceMesh {
                     charts.push(index);
                     if is_last {
                         if turns[0].abs() + turns[1].abs() != 1.0 {
-                            return Err("its boundary winds around it several times");
+                            return Err("boundary with multiple turns around axis");
                         }
                         outline.rings.push((std::mem::take(&mut path), turns));
                     }
@@ -710,7 +710,7 @@ impl SurfaceMesh {
             }
             Surface::Sphere { frame, radius } => {
                 let chart = sphere_chart(frame.origin, radius, &loops)
-                    .ok_or("its boundary does not enclose an area")?;
+                    .ok_or("boundary without enclosed area")?;
                 let outline = self.trace(part, &chart)?;
                 Ok((chart, outline))
             }
@@ -718,7 +718,7 @@ impl SurfaceMesh {
                 let radii = || loops.iter().flatten().map(|&p| cone.radius_at(p));
                 let reference = radii().fold(0.0, f64::max);
                 if radii().any(|r| r < -1e-6 * reference) {
-                    return Err("it extends to both sides of the tip of its cone");
+                    return Err("cone extends beyond both sides of tip");
                 }
                 let has_tip = radii().any(|r| r < 1e-6 * reference);
                 if !has_tip {
@@ -776,14 +776,14 @@ impl SurfaceMesh {
             [] => {}
             [(first, first_turns), (second, second_turns)] => {
                 if first_turns[0] == 0.0 || second_turns[0] == 0.0 {
-                    return Err("its boundary winds around it in two directions");
+                    return Err("boundary with turns in two directions");
                 }
                 let mut paths = [first.clone(), second.clone()];
                 if let Some(period) = chart.periods()[1] {
                     // The face lies to the left of its boundary, so it extends
                     // upwards from the ring that runs in positive direction.
                     if first_turns[0] == second_turns[0] {
-                        return Err("the directions of its boundary contradict each other");
+                        return Err("inconsistent boundary orientation");
                     }
                     if first_turns[0] < 0.0 {
                         paths.reverse();
@@ -800,7 +800,7 @@ impl SurfaceMesh {
                 }
                 loops.push(self.cut_open(&mut outline, &chart, &paths, options, limit.clone()));
             }
-            _ => return Err("its boundary does not enclose a finite area"),
+            _ => return Err("boundary without finite enclosed area"),
         }
 
         let polygon = |outline: &Outline, path: &[usize]| -> Vec<Point2> {
@@ -809,7 +809,7 @@ impl SurfaceMesh {
         let area = |path: &Vec<usize>| polygon_area(&polygon(&outline, path)).abs();
         let outer = (0..loops.len())
             .max_by(|&a, &b| area(&loops[a]).total_cmp(&area(&loops[b])))
-            .ok_or("it has no boundary")?;
+            .ok_or("boundary missing")?;
         let periods = chart.periods();
         if periods[0].is_some() {
             // Openings may have been placed in another period than the outer loop.
@@ -827,7 +827,7 @@ impl SurfaceMesh {
                             polygon_contains(&outer_polygon, [x + shift[0], y + shift[1]])
                         })
                     })
-                    .ok_or("an opening crosses its seam")?;
+                    .ok_or("opening across seam")?;
                 for &v in path {
                     outline.charts[v][0] += shift[0];
                     outline.charts[v][1] += shift[1];
@@ -847,7 +847,7 @@ impl SurfaceMesh {
         for &chart_point in &outline.charts {
             triangulation
                 .insert(chart_point, shape(&chart, chart_point))
-                .ok_or("its boundary touches itself")?;
+                .ok_or("boundary touches itself")?;
         }
         let mut vertices = vec![usize::MAX; offset];
         vertices.extend(&outline.vertices);

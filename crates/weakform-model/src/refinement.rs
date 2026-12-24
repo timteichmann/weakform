@@ -54,11 +54,11 @@ pub(crate) fn read_refinement(
     }
     if let Some(entry) = section.get("fraction") {
         if is_transient {
-            return Err(entry.error("has no effect in studies with an \"end\""));
+            return Err(entry.error("Without effect in studies with \"end\""));
         }
         refinement.fraction = entry.positive(names)?;
         if refinement.fraction > 1.0 {
-            return Err(entry.error("must not be larger than 1"));
+            return Err(entry.error("Maximum value: 1"));
         }
     }
     if let Some(entry) = section.get("cells") {

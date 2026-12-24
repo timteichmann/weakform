@@ -19,7 +19,7 @@ pub enum MshError {
 impl std::fmt::Display for MshError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MshError::Syntax(message) => write!(f, "not an MSH file: {message}"),
+            MshError::Syntax(message) => write!(f, "Invalid MSH file: {message}"),
             MshError::Invalid(message) => write!(f, "{message}"),
         }
     }
@@ -58,7 +58,7 @@ impl Words<'_> {
         let value = word.and_then(|word| word.parse().ok());
         value.ok_or_else(|| {
             let found = word.map_or("its end".to_owned(), |word| format!("\"{word:.40}\""));
-            let message = format!("${} contains {found} in place of a number", self.section);
+            let message = format!("number expected instead of {found} in ${}", self.section);
             MshError::Syntax(message)
         })
     }
@@ -80,8 +80,7 @@ fn shape(kind: usize) -> Result<(usize, usize, usize), MshError> {
         11 => (3, 4, 10),
         _ => {
             let message = format!(
-                "elements of type {kind} are not supported, only segments, triangles and \
-                 tetrahedra, straight or with one more node on each edge"
+                "element type {kind} not supported; supported: linear and quadratic lines, triangles, tetrahedra"
             );
             return Err(MshError::Invalid(message));
         }
@@ -106,7 +105,7 @@ fn read(text: &str) -> Result<File, MshError> {
         let name = &rest[..length];
         let end = format!("$End{name}");
         let Some(position) = rest.find(&end) else {
-            return syntax(format!("the end of ${name:.40} is missing"));
+            return syntax(format!("end of ${name:.40} missing"));
         };
         sections.insert(name, &rest[length..position]);
         rest = &rest[position + end.len()..];
@@ -117,19 +116,19 @@ fn read(text: &str) -> Result<File, MshError> {
             section: name,
             words,
         });
-        words.ok_or_else(|| MshError::Syntax(format!("${name} is missing")))
+        words.ok_or_else(|| MshError::Syntax(format!("${name} missing")))
     };
 
     let mut format = section("MeshFormat")?;
     let version: f64 = format.next()?;
     let is_binary = format.next::<usize>()? != 0;
     if is_binary {
-        return syntax("the file is a binary one; save the mesh as text");
+        return syntax("binary format not supported, ASCII format required");
     }
     let is_old = (2.0..3.0).contains(&version);
     if !is_old && !(4.1..5.0).contains(&version) {
         return syntax(format!(
-            "version {version} is not supported, only 2 and 4.1"
+            "version {version} not supported; supported: 2, 4.1"
         ));
     }
 
@@ -292,7 +291,7 @@ pub fn read_msh(data: &[u8], unit: f64) -> Result<Mesh, MshError> {
         Some(1) => build::<2>(&file, unit),
         Some(2) => build::<3>(&file, unit),
         Some(3) => build::<4>(&file, unit),
-        _ => Err(MshError::Invalid("the mesh has no cells".to_owned())),
+        _ => Err(MshError::Invalid("mesh without cells".to_owned())),
     }
 }
 
@@ -303,7 +302,7 @@ fn build<const N: usize>(file: &File, unit: f64) -> Result<Mesh, MshError> {
     let mut vertices: Vec<Point> = Vec::new();
     let position = |node: usize| match file.nodes.get(&node) {
         Some(point) => Ok(point.map(|x| x * unit)),
-        None => syntax(format!("the node {node} is missing")),
+        None => syntax(format!("node {node} missing")),
     };
     let mut cells: Vec<[usize; N]> = Vec::new();
     let mut domains = Numbering::default();
@@ -343,10 +342,7 @@ fn build<const N: usize>(file: &File, unit: f64) -> Result<Mesh, MshError> {
         }
         let measure = measure(&cell.map(|v| vertices[v]));
         if measure == 0.0 || !measure.is_finite() {
-            return invalid(format!(
-                "the cell with the nodes {:?} is flat",
-                element.nodes
-            ));
+            return invalid(format!("degenerate cell with nodes {:?}", element.nodes));
         }
         if measure < 0.0 {
             cell.swap(0, 1);
@@ -366,7 +362,7 @@ fn build<const N: usize>(file: &File, unit: f64) -> Result<Mesh, MshError> {
             .fold(0.0_f64, |a, x| a.max(x.abs()));
         if high - low > 1e-9 * extent {
             let axes = ["y and z", "z"][dimension - 1];
-            return invalid(format!("the cells must have the same {axes} everywhere"));
+            return invalid(format!("constant {axes} required for all cells"));
         }
         vertices.iter_mut().for_each(|vertex| vertex[axis] = 0.0);
         middles.values_mut().for_each(|middle| middle[axis] = 0.0);
@@ -399,7 +395,7 @@ fn build<const N: usize>(file: &File, unit: f64) -> Result<Mesh, MshError> {
     }
     if let Some((corners, _)) = counts.iter().find(|(_, count)| **count > 2) {
         let place = vertices[corners[0]];
-        return invalid(format!("more than two cells share a facet at {place:?}"));
+        return invalid(format!("facet shared by more than two cells at {place:?}"));
     }
     let mut rest = None;
     for (corners, count) in &counts {

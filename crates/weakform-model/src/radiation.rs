@@ -29,16 +29,16 @@ pub(crate) fn add_surface_radiation(
     study: StudyKind,
 ) -> Result<(), ModelError> {
     if let Some(section) = setup.document.section("radiation") {
-        let message = "expected a section with a name, like [radiation.oven]";
+        let message = "Section name missing, e.g. [radiation.oven]";
         return Err(ModelError::new(section.line, message));
     }
     for section in setup.document.subsections("radiation") {
         let failed = |message: &str| Err(ModelError::new(section.line, message));
         let Some(heat) = heat else {
-            return failed("radiation needs the section [heat]");
+            return failed("Radiation requires [heat]");
         };
         if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
-            return failed("radiation is not linear and needs a stationary study or one in time");
+            return failed("Radiation requires a stationary or time-dependent study");
         }
         add_exchange(setup, heat, section)?;
     }
@@ -50,7 +50,7 @@ fn emissivity(setup: &Setup<'_>, entry: &Entry) -> Result<f64, ModelError> {
     if (0.0..=1.0).contains(&value) {
         Ok(value)
     } else {
-        Err(entry.error("must be between 0 and 1"))
+        Err(entry.error("Valid range: 0 to 1"))
     }
 }
 
@@ -130,9 +130,7 @@ impl Space {
             if let Some(worst) = worst.filter(|&i| gap(i) > LARGEST_GAP) {
                 let [x, y, z] = patches[worst].corners[0];
                 return Err(format!(
-                    "\"{}\" sees others in only {:.0} % of the directions near ({x:.3e}, \
-                     {y:.3e}, {z:.3e}); list all surfaces around it or give the temperature of \
-                     the \"surroundings\"",
+                    "Boundary \"{}\": view factor sum {:.0} % near ({x:.3e}, {y:.3e}, {z:.3e}); add missing surfaces or set \"surroundings\"",
                     self.names[worst],
                     100.0 * filled[worst],
                 ));
@@ -171,14 +169,14 @@ fn add_exchange(
     let mut special: HashMap<BoundaryId, f64> = HashMap::new();
     for part in setup.document.sections_below(&section.path) {
         let Target::Boundaries(targets) = setup.target(part)? else {
-            let message = "is only possible for boundaries";
+            let message = "Only available on boundaries";
             return Err(ModelError::new(part.line, message));
         };
         let value = emissivity(setup, part.require("emissivity")?)?;
         for id in targets {
             if !ids.contains(&id) {
                 let message = format!(
-                    "the boundary is not listed in \"boundaries\" of [{}]",
+                    "Boundary not included in \"boundaries\" of [{}]",
                     section.name()
                 );
                 return Err(ModelError::new(part.line, message));
@@ -217,20 +215,19 @@ fn add_exchange(
             .find(|(cell, _)| transparent.contains(&mesh.cell_domain(*cell)));
         if solid.len() == 2 {
             return failed(format!(
-                "\"{}\" has heat conduction on both sides; radiation needs an empty side or \
-                 one in \"domains\"",
+                "Boundary \"{}\": heat conduction on both sides; set the transparent domain in \"domains\"",
                 name(facet)
             ));
         }
         if clear.is_none() && !transparent.is_empty() {
-            let message = format!("\"{}\" does not touch the \"domains\"", name(facet));
+            let message = format!("Boundary \"{}\" not adjacent to \"domains\"", name(facet));
             return failed(message);
         }
         let Some(&(cell, side)) = solid.first().copied().or(clear) else {
-            return failed(format!("there is no [heat] at \"{}\"", name(facet)));
+            return failed(format!("[heat] not active at \"{}\"", name(facet)));
         };
         if !heat.domains.contains(&mesh.cell_domain(cell)) {
-            return failed(format!("there is no [heat] at \"{}\"", name(facet)));
+            return failed(format!("[heat] not active at \"{}\"", name(facet)));
         }
         // Towards the empty or transparent side.
         let normal = match clear {
@@ -253,7 +250,7 @@ fn add_exchange(
         let Some(value) = value else {
             return Err(ModelError::new(
                 section.line,
-                format!("needs an \"emissivity\" for \"{}\"", name(facet)),
+                format!("Boundary \"{}\": \"emissivity\" missing", name(facet)),
             ));
         };
         facets.push((cell, side));
@@ -266,14 +263,11 @@ fn add_exchange(
         LARGEST_COUNT
     };
     if count > largest {
-        let message = format!(
-            "there are {count} facets, but at most {largest} can exchange heat; use a coarser \
-             mesh there"
-        );
+        let message = format!("{count} radiating facets, maximum {largest}; use a coarser mesh");
         return Err(ModelError::new(surfaces.line, message));
     }
     if dimension == 1 && count != 2 {
-        let message = "radiation in one dimension needs two boundaries";
+        let message = "1D radiation requires two boundaries";
         return Err(ModelError::new(surfaces.line, message));
     }
 
@@ -313,7 +307,9 @@ fn add_exchange(
         };
         let position = entry.number(&setup.given)?;
         let axis = match (setup.is_axisymmetric(), index) {
-            (true, 0) => return Err(entry.error("there is no mirror at a distance from the axis")),
+            (true, 0) => {
+                return Err(entry.error("Axisymmetric model: radial mirror plane not allowed"));
+            }
             (true, _) => 2,
             _ => index,
         };

@@ -77,7 +77,7 @@ pub(crate) fn create_gas<'a>(
     };
     let values = start.formulas(&setup.given, count)?;
     let (Some(density), Some(pressure)) = (typical(&values[0]), typical(&values[count - 1])) else {
-        return Err(start.error("density and pressure must be positive"));
+        return Err(start.error("Positive density and pressure required"));
     };
     let gas = Gas {
         typical_density: density,
@@ -90,14 +90,14 @@ pub(crate) fn create_gas<'a>(
     if gas.heat_capacity_ratio <= 1.0 {
         return Err(section
             .require("heat_capacity_ratio")?
-            .error("must be larger than 1"));
+            .error("Value > 1 required"));
     }
     let element = match section.get("order") {
         None => Element::Constant,
         Some(entry) => match entry.value.as_str() {
             "0" => Element::Constant,
             "1" => Element::DiscontinuousLinear,
-            _ => return Err(entry.error("must be 0 or 1")),
+            _ => return Err(entry.error("Valid values: 0, 1")),
         },
     };
     let active = create_field(setup, section, "conserved", count, element)?;
@@ -172,7 +172,7 @@ pub(crate) fn add_gas(
             Beyond::Same => {
                 let name = &setup.problem.mesh().boundary_names()[edge.boundary.0];
                 let message =
-                    format!("[shell] on \"{name}\" needs different domains of [gas] on both sides");
+                    format!("[shell] on \"{name}\": separate [gas] domains required on both sides");
                 return Err(ModelError::new(section.line, message));
             }
             _ => {}
@@ -184,7 +184,7 @@ pub(crate) fn add_gas(
     let motions: Vec<Option<MeshMotion>> = motions.collect();
     let is_moving = motions.iter().any(Option::is_some);
     if is_moving && motions.iter().any(Option::is_none) {
-        let message = "either all or no domains of [gas] can be part of [moving_mesh]";
+        let message = "[moving_mesh] must contain all or no domains of [gas]";
         return Err(ModelError::new(section.line, message));
     }
     let place = GasRegions {
@@ -209,7 +209,7 @@ pub(crate) fn add_gas(
     let friction = read_friction(setup, domains)?;
     if let Some((viscosity, conductivity)) = &friction {
         if setup.problem.element(field) == Element::Constant {
-            let message = "friction needs an entry \"order = 1\"";
+            let message = "Wall friction requires \"order = 1\"";
             return Err(ModelError::new(section.line, message));
         }
         let problem = &mut setup.problem;
@@ -248,24 +248,24 @@ pub(crate) fn add_gas(
             return Err(no_condition(section, "state, slip and wall"));
         };
         if let Some(second) = given.next() {
-            return Err(second.error("only one condition is possible here"));
+            return Err(second.error("Only one condition allowed"));
         }
         for &boundary in boundaries(entry, &target)? {
             let name = &setup.problem.mesh().boundary_names()[boundary.0];
             let touching = edges.iter().filter(|edge| edge.boundary == boundary);
             if touching.clone().count() == 0 {
-                return Err(entry.error(format!("\"{name}\" does not touch the gas")));
+                return Err(entry.error(format!("Boundary \"{name}\" not adjacent to gas")));
             }
             if touching
                 .clone()
                 .any(|e| matches!(e.beyond, Beyond::Gas | Beyond::Same))
             {
-                return Err(entry.error(format!("\"{name}\" lies inside the gas")));
+                return Err(entry.error(format!("Boundary \"{name}\" inside gas domain")));
             }
             let (selected, rest): (Vec<Edge>, Vec<Edge>) =
                 open.iter().partition(|edge| edge.boundary == boundary);
             if selected.is_empty() {
-                return Err(entry.error(format!("\"{name}\" already has a condition")));
+                return Err(entry.error(format!("Boundary \"{name}\": duplicate condition")));
             }
             open = rest;
             for edge in selected {
@@ -293,8 +293,7 @@ pub(crate) fn add_gas(
                     }
                     _ => {
                         let Some(friction) = &friction else {
-                            let message = "needs a material with viscosity and conductivity; \
-                                           use \"slip\" without friction";
+                            let message = "Material with viscosity and conductivity required; frictionless wall: \"slip\"";
                             return Err(entry.error(message));
                         };
                         let temperature = if entry.value == "insulated" {
@@ -447,7 +446,7 @@ fn push(
     };
     if let Some((flow, pressure)) = others.flow.filter(|(flow, _)| is_beyond(edge, flow)) {
         if motion.is_some() {
-            let message = "the surface between [gas] and [flow] cannot move so far";
+            let message = "Moving interface between [gas] and [flow] not supported";
             return Err(ModelError::new(flow.section.line, message));
         }
         // Whatever keeps the surface in place also carries the force through it.
@@ -552,8 +551,7 @@ fn find_edges(
                 Some(edge) if edge.beyond != beyond => {
                     let name = &mesh.boundary_names()[boundary.0];
                     let message = format!(
-                        "different things lie beyond \"{name}\", seen from the gas; use \
-                         different names for its parts"
+                        "Boundary \"{name}\": several adjacent domains, separate names required"
                     );
                     return Err(ModelError::new(section.line, message));
                 }
