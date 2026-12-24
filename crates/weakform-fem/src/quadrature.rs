@@ -1,6 +1,6 @@
 //! Quadrature on reference simplices.
 //!
-//! Gauss-Jacobi rules on collapsed coordinates work for any degree and have
+//! Triangles have symmetric rules. Gauss-Jacobi rules on collapsed coordinates work for any degree and have
 //! only positive weights and interior points.
 
 /// Value of the Jacobi polynomial of degree `n` with parameters `a` and `b`.
@@ -58,6 +58,73 @@ pub fn gauss_points(count: usize) -> Vec<(f64, f64)> {
     gauss_jacobi(count, 0.0)
 }
 
+/// A weight and the first two barycentric coordinates of a point in a triangle. It stands for
+/// all points whose coordinates have another order.
+struct Orbit(f64, [f64; 2]);
+
+impl Orbit {
+    fn points(&self) -> impl Iterator<Item = ([f64; 3], f64)> {
+        let &Orbit(weight, [a, b]) = self;
+        let c = 1.0 - a - b;
+        let all = [[a, b], [b, c], [c, a], [b, a], [c, b], [a, c]];
+        let count = if a != b {
+            6
+        } else if (a - c).abs() < 1e-12 {
+            1
+        } else {
+            3
+        };
+        // The reference triangle has an area of 1/2.
+        let points = all.into_iter().take(count);
+        points.map(move |[x, y]| ([x, y, 0.0], weight / 2.0))
+    }
+}
+
+/// Rules that treat all corners of a triangle alike.
+///
+/// Cells on both sides of a facet have different first corners there. With these rules, they
+/// share their points, so that forces between both sides cancel. They also need fewer points
+/// than general ones.
+fn triangle_orbits(degree: usize) -> Option<&'static [Orbit]> {
+    const THIRD: f64 = 1.0 / 3.0;
+    const SECOND: [Orbit; 1] = [Orbit(THIRD, [1.0 / 6.0; 2])];
+    const FOURTH: [Orbit; 2] = [
+        Orbit(0.223_381_589_678_011_47, [0.445_948_490_915_964_9; 2]),
+        Orbit(0.109_951_743_655_321_87, [0.091_576_213_509_770_74; 2]),
+    ];
+    const FIFTH: [Orbit; 3] = [
+        Orbit(0.225, [THIRD; 2]),
+        Orbit(0.125_939_180_544_827_14, [0.101_286_507_323_456_34; 2]),
+        Orbit(0.132_394_152_788_506_19, [0.470_142_064_105_115_1; 2]),
+    ];
+    const SIXTH: [Orbit; 3] = [
+        Orbit(0.116_786_275_726_379_37, [0.249_286_745_170_910_43; 2]),
+        Orbit(0.050_844_906_370_206_82, [0.063_089_014_491_502_23; 2]),
+        Orbit(
+            0.082_851_075_618_373_57,
+            [0.053_145_049_844_816_95, 0.310_352_451_033_784_4],
+        ),
+    ];
+    const EIGHTH: [Orbit; 5] = [
+        Orbit(0.144_315_607_677_787_17, [THIRD; 2]),
+        Orbit(0.095_091_634_267_284_62, [0.459_292_588_292_723_2; 2]),
+        Orbit(0.103_217_370_534_718_24, [0.170_569_307_751_760_2; 2]),
+        Orbit(0.032_458_497_623_198_08, [0.050_547_228_317_030_98; 2]),
+        Orbit(
+            0.027_230_314_174_434_99,
+            [0.263_112_829_634_638_1, 0.008_394_777_409_957_61],
+        ),
+    ];
+    match degree {
+        2 => Some(&SECOND),
+        3 | 4 => Some(&FOURTH),
+        5 => Some(&FIFTH),
+        6 => Some(&SIXTH),
+        7 | 8 => Some(&EIGHTH),
+        _ => None,
+    }
+}
+
 /// Points and weights that integrate polynomials up to `degree` exactly.
 ///
 /// The domain is the reference simplex of the given dimension, whose corners
@@ -71,6 +138,11 @@ pub(crate) fn simplex(dimension: usize, degree: usize) -> Vec<([f64; 3], f64)> {
             (std::array::from_fn(place), 1.0 / 24.0)
         });
         return corners.collect();
+    }
+    if dimension == 2
+        && let Some(orbits) = triangle_orbits(degree)
+    {
+        return orbits.iter().flat_map(Orbit::points).collect();
     }
     let mut points = vec![([0.0; 3], 1.0)];
     for axis in 0..dimension {
@@ -121,6 +193,23 @@ mod tests {
                         / factorial(total + dimension);
                     assert!((sum - exact).abs() < 1e-14, "{dimension}D: {powers:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn triangles_have_no_first_corner() {
+        for degree in 0..=8 {
+            let rule = simplex(2, degree);
+            let has = |x: f64, y: f64, w: f64| {
+                let differs = |(p, v): &([f64; 3], f64)| [p[0] - x, p[1] - y, v - w];
+                let differences = rule.iter().map(differs);
+                differences
+                    .map(|d| d.iter().map(|d| d.abs()).fold(0.0, f64::max))
+                    .any(|largest| largest < 1e-14)
+            };
+            for ([x, y, _], w) in &rule {
+                assert!(has(*y, *x, *w) && has(1.0 - x - y, *x, *w), "{degree}");
             }
         }
     }

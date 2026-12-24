@@ -8234,3 +8234,38 @@ fn a_goal_is_reached_or_found_to_be_singular() {
     assert_eq!(goal.status, weakform_model::GoalStatus::Singular);
     assert!(has_warning);
 }
+
+#[test]
+fn forces_balance_in_a_partly_open_press_fit() {
+    let force = 1e8;
+    let results = solve(&format!(
+        "[geometry]
+         shapes = shaft, block
+         [shape.shaft]
+         cylinder = 0, 0, 0, 0, 0, 1, 0.3
+         [shape.block]
+         box = -1, -1, 0, 1, 1, 1
+         [mesh]
+         size = 0.5
+         [material.steel]
+         like = steel
+         [solid]
+         order = 1
+         [solid.hold]
+         boundaries = block_x_min
+         fixed
+         [solid.seat]
+         boundaries = shaft/block
+         contact
+         friction = 0.2
+         gap = -1e-5
+         [solid.load]
+         domains = shaft
+         force = 0, {force}, 0
+         [results]
+         load = integral(shaft): {force}
+         hold = reaction(block_x_min): uy"
+    ));
+    let load = find(&results, "load");
+    check(&results, "hold", -load, 1e-6);
+}

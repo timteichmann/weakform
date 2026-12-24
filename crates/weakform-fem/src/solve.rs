@@ -63,6 +63,9 @@ const SLOW_CONVERGENCE: f64 = 0.4;
 const REUSED_TOLERANCE: f64 = 1e-3;
 /// The same for a new Jacobian.
 const ITERATIVE_TOLERANCE: f64 = 1e-4;
+/// Iterations after which a less accurate step is taken, as the next one with a new Jacobian
+/// comes closer to the solution than many more of them.
+const ENOUGH_ITERATIONS: usize = 300;
 /// Largest number of steps with the same factors.
 const LARGEST_REUSE: usize = 12;
 /// Largest relative change of the time step for which old factors may still be useful.
@@ -793,9 +796,29 @@ impl Problem {
             } else {
                 options.linear
             };
-            let outcome = timed(Phase::Solution, || {
-                gmres(&jacobian, preconditioner, &rhs, &mut step, &linear)
-            });
+            // A step with this accuracy is good enough to go on.
+            let largest = (3.0 * options.linear.tolerance).max(1e-2);
+            let mut solve = |max_iterations: usize| {
+                let linear = GmresOptions {
+                    max_iterations,
+                    ..linear
+                };
+                timed(Phase::Solution, || {
+                    gmres(&jacobian, preconditioner, &rhs, &mut step, &linear)
+                })
+            };
+            let enough = match options.reuse {
+                true => ENOUGH_ITERATIONS.min(linear.max_iterations),
+                false => linear.max_iterations,
+            };
+            let mut outcome = solve(enough);
+            if !outcome.converged && outcome.relative_residual > largest {
+                let first = outcome.iterations;
+                if first < linear.max_iterations {
+                    outcome = solve(linear.max_iterations - first);
+                    outcome.iterations += first;
+                }
+            }
             linear_iterations += outcome.iterations;
             if uses_corners && !is_unlimited && !outcome.converged {
                 // Repeats this iteration with another solver.
@@ -805,7 +828,6 @@ impl Problem {
             }
             let is_slow = changes_locally && is_automatic && !is_direct && !outcome.converged;
             system.needs_direct |= is_slow;
-            let largest = (3.0 * options.linear.tolerance).max(1e-2);
             if is_slow || outcome.relative_residual.is_nan() || outcome.relative_residual > largest
             {
                 let is_large = self.mesh.dimension() == 3 && self.unknown_count() > DIRECT_LIMIT;
