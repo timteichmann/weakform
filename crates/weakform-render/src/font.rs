@@ -322,7 +322,7 @@ impl Glyph {
                     last = None;
                     vec![[x, y]]
                 }
-                _ => numbers.chunks_exact(2).map(|p| [p[0], p[1]]).collect(),
+                _ => numbers.as_chunks::<2>().0.to_vec(),
             };
             for point in points {
                 if let Some(last) = last.filter(|&last| last != point) {

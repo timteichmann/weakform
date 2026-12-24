@@ -110,6 +110,9 @@ dependencies = [
 [[package]]
 name = "weakform-render"
 version = "0.1.0"
+dependencies = [
+ "weakform-kernels",
+]
 
 [[package]]
 name = "weakform-solids"

@@ -1,11 +1,12 @@
 //! Drawing with smooth edges.
 
-use crate::color::Color;
-use crate::font::{STROKE_WIDTH, text_strokes, text_width};
-use crate::{Image, color};
+use std::sync::{Mutex, PoisonError};
 
-/// Samples per pixel in each direction.
-const SAMPLES: usize = 3;
+use weakform_kernels::{map, thread_count};
+
+use crate::Image;
+use crate::color::{self, Color};
+use crate::font::{STROKE_WIDTH, text_strokes, text_width};
 
 /// A corner of a triangle on the canvas.
 #[derive(Clone, Copy, Debug, Default)]
@@ -14,15 +15,68 @@ pub struct Corner {
     pub position: [f64; 2],
     /// Larger values are closer to the viewer.
     pub depth: f64,
-    /// Which color of the scale to use.
+    /// Which color of the palette to use. Those between two entries belong to the nearest.
     pub value: f64,
 }
 
+/// Something that is drawn, with positions in samples.
+enum Shape {
+    Triangle {
+        corners: [Corner; 3],
+        /// Darkens the color.
+        shade: f64,
+    },
+    Line {
+        ends: [Corner; 2],
+        radius: f64,
+        color: Color,
+        /// Surfaces that are closer by more than this hide the line.
+        tolerance: Option<f64>,
+    },
+    Rectangle {
+        low: [f64; 2],
+        high: [f64; 2],
+        color: Color,
+    },
+}
+
+impl Shape {
+    /// The first and last row it could touch.
+    fn rows(&self) -> [f64; 2] {
+        let limits = |rows: &[f64], margin: f64| {
+            let low = rows.iter().copied().fold(f64::INFINITY, f64::min);
+            let high = rows.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            [low - margin, high + margin]
+        };
+        match self {
+            Shape::Triangle { corners, .. } => limits(&corners.map(|c| c.position[1]), 0.0),
+            Shape::Line { ends, radius, .. } => limits(&ends.map(|e| e.position[1]), *radius),
+            Shape::Rectangle { low, high, .. } => [low[1], high[1]],
+        }
+    }
+}
+
+/// Some rows of samples.
+struct Band {
+    first: usize,
+    width: usize,
+    samples: Vec<Color>,
+    depths: Vec<f32>,
+}
+
+/// A picture on which shapes are drawn. They cover what was there before.
 pub struct Canvas {
     width: usize,
     height: usize,
-    samples: Vec<Color>,
-    depths: Vec<f64>,
+    /// Samples per pixel in each direction.
+    sampling: usize,
+    /// Colors that the values of triangles stand for.
+    palette: Vec<Color>,
+    /// Shapes that have not been drawn yet.
+    shapes: Vec<Shape>,
+    /// Number of rows of samples in each band but the last.
+    rows: usize,
+    bands: Vec<Mutex<Band>>,
 }
 
 /// Where text is relative to its position.
@@ -33,72 +87,186 @@ pub enum Align {
     Right,
 }
 
-impl Canvas {
-    pub fn new(width: usize, height: usize) -> Self {
-        let count = width * height * SAMPLES * SAMPLES;
-        Canvas {
-            width,
-            height,
-            samples: vec![color::SURFACE; count],
-            depths: vec![f64::NEG_INFINITY; count],
-        }
-    }
+/// The samples whose centers lie between two positions.
+fn covered(low: f64, high: f64, first: usize, end: usize) -> std::ops::Range<usize> {
+    // Conversions of numbers that are too large or not finite end at the limits.
+    let start = ((low - 0.5).ceil().max(0.0) as usize).max(first);
+    let stop = ((high - 0.5).floor() + 1.0).max(0.0) as usize;
+    start..stop.min(end).max(start)
+}
 
-    /// Calls a function with the index and position of all samples in a rectangle.
-    fn samples_in(&self, low: [f64; 2], high: [f64; 2], mut visit: impl FnMut(usize, [f64; 2])) {
-        let scale = SAMPLES as f64;
-        let limits = [self.width * SAMPLES, self.height * SAMPLES];
-        let range = |axis: usize| {
-            let first = (low[axis] * scale - 0.5).ceil().max(0.0) as usize;
-            let end = (high[axis] * scale - 0.5).floor() + 1.0;
-            first..(end.max(0.0) as usize).min(limits[axis])
-        };
-        for row in range(1) {
-            for column in range(0) {
-                let position = [column, row].map(|i| (i as f64 + 0.5) / scale);
-                visit(row * limits[0] + column, position);
+impl Band {
+    fn draw(&mut self, shape: &Shape, palette: &[Color]) {
+        let [top, bottom] = shape.rows();
+        let end = self.first + self.samples.len() / self.width;
+        for row in covered(top, bottom, self.first, end) {
+            let y = row as f64 + 0.5;
+            match shape {
+                Shape::Triangle { corners, shade } => self.fill(row, y, corners, *shade, palette),
+                Shape::Line {
+                    ends,
+                    radius,
+                    color,
+                    tolerance,
+                } => self.stroke(row, y, (ends, *radius), *color, *tolerance),
+                Shape::Rectangle { low, high, color } => {
+                    let columns = covered(low[0], high[0], 0, self.width);
+                    let start = (row - self.first) * self.width;
+                    self.samples[start + columns.start..start + columns.end].fill(*color);
+                }
             }
         }
     }
 
-    /// Fills a triangle where nothing else is closer. `shade` darkens the color.
-    pub fn triangle(&mut self, corners: [Corner; 3], shade: f64, color: impl Fn(f64) -> Color) {
+    fn fill(&mut self, row: usize, y: f64, corners: &[Corner; 3], shade: f64, palette: &[Color]) {
         let [a, b, c] = corners.map(|corner| corner.position);
         let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
         if area == 0.0 || !area.is_finite() {
             return;
         }
-        let low = [0, 1].map(|i| a[i].min(b[i]).min(c[i]));
-        let high = [0, 1].map(|i| a[i].max(b[i]).max(c[i]));
-        let mut hits = Vec::new();
-        self.samples_in(low, high, |index, [x, y]| {
-            let part = |p: [f64; 2], q: [f64; 2]| {
-                ((p[0] - x) * (q[1] - y) - (p[1] - y) * (q[0] - x)) / area
-            };
-            let weights = [part(b, c), part(c, a), part(a, b)];
+        // The part of each corner at a position is `start + slope * x`.
+        let part = |p: [f64; 2], q: [f64; 2]| {
+            let slope = (p[1] - q[1]) / area;
+            ((p[0] * (q[1] - y) - (p[1] - y) * q[0]) / area, slope)
+        };
+        let parts = [part(b, c), part(c, a), part(a, b)];
+        let (mut low, mut high) = (0.0_f64, self.width as f64);
+        for (start, slope) in parts {
             // Samples on a common side belong to both triangles, which is harmless.
-            if weights.iter().all(|&weight| weight >= -1e-9) {
-                hits.push((index, weights));
+            let limit = -(start + 1e-9) / slope;
+            if slope > 0.0 {
+                low = low.max(limit);
+            } else if slope < 0.0 {
+                high = high.min(limit);
+            } else if start < -1e-9 {
+                return;
             }
-        });
-        for (index, weights) in hits {
-            let sum = |get: fn(&Corner) -> f64| -> f64 {
-                corners.iter().zip(weights).map(|(c, w)| get(c) * w).sum()
-            };
-            let depth = sum(|corner| corner.depth);
+        }
+        let sum = |get: fn(&Corner) -> f64| {
+            let terms = corners.iter().zip(parts);
+            terms.fold((0.0, 0.0), |(start, slope), (corner, part)| {
+                (start + get(corner) * part.0, slope + get(corner) * part.1)
+            })
+        };
+        let (depth, depth_slope) = sum(|corner| corner.depth);
+        let (value, value_slope) = sum(|corner| corner.value);
+        let last = palette.len() - 1;
+        let start = (row - self.first) * self.width;
+        for column in covered(low, high, 0, self.width) {
+            let x = column as f64 + 0.5;
+            let depth = (depth + depth_slope * x) as f32;
+            let index = start + column;
             if depth > self.depths[index] {
                 self.depths[index] = depth;
-                let color = color(sum(|corner| corner.value));
-                self.samples[index] = color::mix([0; 3], color, shade);
+                let entry = (value + value_slope * x + 0.5) as usize;
+                self.samples[index] = color::mix([0; 3], palette[entry.min(last)], shade);
             }
         }
     }
 
+    fn stroke(
+        &mut self,
+        row: usize,
+        y: f64,
+        (ends, radius): (&[Corner; 2], f64),
+        color: Color,
+        tolerance: Option<f64>,
+    ) {
+        let [a, b] = ends.map(|end| end.position);
+        let along = [b[0] - a[0], b[1] - a[1]];
+        let square = along[0] * along[0] + along[1] * along[1];
+        if !square.is_finite() {
+            return;
+        }
+        let (mut low, mut high) = (a[0].min(b[0]) - radius, a[0].max(b[0]) + radius);
+        if along[1].abs() > 1e-9 * square.sqrt() {
+            // Where the endless line crosses the row, and how far its edges are from there.
+            let middle = a[0] + (y - a[1]) * along[0] / along[1];
+            let reach = radius * square.sqrt() / along[1].abs();
+            (low, high) = (low.max(middle - reach), high.min(middle + reach));
+        }
+        let start = (row - self.first) * self.width;
+        for column in covered(low, high, 0, self.width) {
+            let offset = [column as f64 + 0.5 - a[0], y - a[1]];
+            let fraction = if square > 0.0 {
+                ((offset[0] * along[0] + offset[1] * along[1]) / square).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let away = [0, 1].map(|i| offset[i] - fraction * along[i]);
+            if away[0] * away[0] + away[1] * away[1] > radius * radius {
+                continue;
+            }
+            let depth = ends[0].depth + fraction * (ends[1].depth - ends[0].depth);
+            let index = start + column;
+            let is_hidden = tolerance
+                .is_some_and(|tolerance| ((depth + tolerance) as f32) < self.depths[index]);
+            if !is_hidden {
+                self.samples[index] = color;
+            }
+        }
+    }
+}
+
+impl Canvas {
+    /// A white picture. More `sampling` makes edges smoother.
+    pub fn new([width, height]: [usize; 2], sampling: usize, palette: Vec<Color>) -> Self {
+        assert!(!palette.is_empty() && sampling > 0);
+        let (columns, all_rows) = (width * sampling, height * sampling);
+        // Bands consist of whole pixels.
+        let rows = sampling * height.div_ceil(4 * thread_count()).max(1);
+        let bands = (0..all_rows.div_ceil(rows)).map(|index| {
+            let first = index * rows;
+            let count = rows.min(all_rows - first) * columns;
+            Mutex::new(Band {
+                first,
+                width: columns,
+                samples: vec![color::SURFACE; count],
+                depths: vec![f32::NEG_INFINITY; count],
+            })
+        });
+        Canvas {
+            width,
+            height,
+            sampling,
+            palette,
+            shapes: Vec::new(),
+            rows,
+            bands: bands.collect(),
+        }
+    }
+
+    fn scaled(&self, corner: Corner) -> Corner {
+        Corner {
+            position: corner.position.map(|x| x * self.sampling as f64),
+            ..corner
+        }
+    }
+
+    /// Fills a triangle where nothing else is closer. `shade` darkens the color.
+    pub fn triangle(&mut self, corners: [Corner; 3], shade: f64) {
+        let corners = corners.map(|corner| self.scaled(corner));
+        self.shapes.push(Shape::Triangle { corners, shade });
+    }
+
+    fn add_line(&mut self, ends: [Corner; 2], width: f64, color: Color, tolerance: Option<f64>) {
+        // Thinner lines would fall between the samples.
+        let radius = (width * self.sampling as f64 / 2.0).max(0.5);
+        self.shapes.push(Shape::Line {
+            ends: ends.map(|end| self.scaled(end)),
+            radius,
+            color,
+            tolerance,
+        });
+    }
+
     /// Draws a line with round ends on top of everything.
     pub fn line(&mut self, ends: [[f64; 2]; 2], width: f64, color: Color) {
-        for (index, _) in self.samples_near(ends, width / 2.0) {
-            self.samples[index] = color;
-        }
+        let ends = ends.map(|position| Corner {
+            position,
+            ..Corner::default()
+        });
+        self.add_line(ends, width, color, None);
     }
 
     /// Draws a line that surfaces may hide.
@@ -106,43 +274,16 @@ impl Canvas {
     /// Surfaces must be closer by more than `tolerance`, so that lines on a surface
     /// are visible.
     pub fn hidden_line(&mut self, ends: [Corner; 2], width: f64, color: Color, tolerance: f64) {
-        let positions = ends.map(|end| end.position);
-        for (index, fraction) in self.samples_near(positions, width / 2.0) {
-            let depth = ends[0].depth + fraction * (ends[1].depth - ends[0].depth);
-            if depth + tolerance >= self.depths[index] {
-                self.samples[index] = color;
-            }
-        }
-    }
-
-    /// Samples around a line, with the fraction of the way to its end.
-    fn samples_near(&self, [a, b]: [[f64; 2]; 2], radius: f64) -> Vec<(usize, f64)> {
-        let along = [b[0] - a[0], b[1] - a[1]];
-        let square = along[0] * along[0] + along[1] * along[1];
-        let low = [0, 1].map(|i| a[i].min(b[i]) - radius);
-        let high = [0, 1].map(|i| a[i].max(b[i]) + radius);
-        let mut hits = Vec::new();
-        self.samples_in(low, high, |index, [x, y]| {
-            let offset = [x - a[0], y - a[1]];
-            let fraction = if square > 0.0 {
-                ((offset[0] * along[0] + offset[1] * along[1]) / square).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let distance = (offset[0] - fraction * along[0]).hypot(offset[1] - fraction * along[1]);
-            if distance <= radius {
-                hits.push((index, fraction));
-            }
-        });
-        hits
+        self.add_line(ends, width, color, Some(tolerance));
     }
 
     pub fn rectangle(&mut self, low: [f64; 2], high: [f64; 2], color: Color) {
-        let mut hits = Vec::new();
-        self.samples_in(low, high, |index, _| hits.push(index));
-        for index in hits {
-            self.samples[index] = color;
-        }
+        let scale = self.sampling as f64;
+        self.shapes.push(Shape::Rectangle {
+            low: low.map(|x| x * scale),
+            high: high.map(|x| x * scale),
+            color,
+        });
     }
 
     /// Writes text at a point at half of its height.
@@ -167,13 +308,18 @@ impl Canvas {
 
     /// Writes text with a light edge, centered at a point, unless something hides it.
     pub fn label(&mut self, text: &str, at: Corner, height: f64, tolerance: f64) {
-        let [column, row] = at.position.map(|x| (x * SAMPLES as f64) as usize);
-        let index = row * self.width * SAMPLES + column;
-        let is_hidden = self
-            .depths
-            .get(index)
-            .is_none_or(|&d| d > at.depth + tolerance);
-        if is_hidden {
+        self.flush();
+        let [column, row] = at.position;
+        let is_outside =
+            column < 0.0 || row < 0.0 || column >= self.width as f64 || row >= self.height as f64;
+        if is_outside {
+            return;
+        }
+        let [column, row] = [column, row].map(|x| (x * self.sampling as f64) as usize);
+        let band = self.bands[row / self.rows].get_mut();
+        let band = band.unwrap_or_else(PoisonError::into_inner);
+        let depth = band.depths[(row - band.first) * band.width + column];
+        if f64::from(depth) > at.depth + tolerance {
             return;
         }
         let left = at.position[0] - text_width(text, height) / 2.0;
@@ -188,29 +334,63 @@ impl Canvas {
         }
     }
 
-    /// Averages the samples of each pixel.
-    pub fn finish(self) -> Image {
-        let mut image = Image {
-            width: self.width,
-            height: self.height,
-            pixels: Vec::with_capacity(self.width * self.height),
-        };
-        let count = SAMPLES * SAMPLES;
-        for row in 0..self.height {
-            for column in 0..self.width {
-                let mut sum = [0_usize; 3];
-                for sample in 0..count {
-                    let (dx, dy) = (sample % SAMPLES, sample / SAMPLES);
-                    let index = (row * SAMPLES + dy) * self.width * SAMPLES;
-                    let color = self.samples[index + column * SAMPLES + dx];
-                    for (sum, part) in sum.iter_mut().zip(color) {
-                        *sum += usize::from(part);
-                    }
-                }
-                let pixel = sum.map(|sum| ((sum + count / 2) / count) as u8);
-                image.pixels.push(pixel);
+    /// Draws all shapes that are waiting, on several threads.
+    fn flush(&mut self) {
+        if self.shapes.is_empty() {
+            return;
+        }
+        let shapes = std::mem::take(&mut self.shapes);
+        let mut lists: Vec<Vec<u32>> = vec![Vec::new(); self.bands.len()];
+        for (index, shape) in shapes.iter().enumerate() {
+            let [low, high] = shape.rows();
+            let rows = covered(low, high, 0, self.height * self.sampling);
+            if !rows.is_empty() {
+                let bands = rows.start / self.rows..=(rows.end - 1) / self.rows;
+                bands.for_each(|band| lists[band].push(index as u32));
             }
         }
-        image
+        map(self.bands.len(), |index| {
+            let mut band = self.bands[index]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for &shape in &lists[index] {
+                band.draw(&shapes[shape as usize], &self.palette);
+            }
+        });
+    }
+
+    /// Averages the samples of each pixel.
+    pub fn finish(mut self) -> Image {
+        self.flush();
+        let (sampling, width) = (self.sampling, self.width);
+        let count = sampling * sampling;
+        let parts = map(self.bands.len(), |index| {
+            let band = self.bands[index]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if sampling == 1 {
+                return band.samples.clone();
+            }
+            let mut pixels = Vec::with_capacity(band.samples.len() / count);
+            for rows in band.samples.chunks_exact(sampling * band.width) {
+                for column in 0..width {
+                    let mut sum = [0_usize; 3];
+                    for row in rows.chunks_exact(band.width) {
+                        for sample in &row[column * sampling..(column + 1) * sampling] {
+                            for (sum, part) in sum.iter_mut().zip(sample) {
+                                *sum += usize::from(*part);
+                            }
+                        }
+                    }
+                    pixels.push(sum.map(|sum| ((sum + count / 2) / count) as u8));
+                }
+            }
+            pixels
+        });
+        Image {
+            width,
+            height: self.height,
+            pixels: parts.concat(),
+        }
     }
 }

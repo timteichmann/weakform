@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use weakform_fem::{Problem, Region, State};
 use weakform_mesh::{BoundaryId, DomainId, EDGE_VERTICES, Mesh, Point, facet_vertices};
-use weakform_render::{Arrow, Curves, Image, Scene, Series, Side, Triangle, View};
+use weakform_render::{
+    Arrow, Curves, Image, Picture, Placement, SAMPLING, Scene, Series, Side, Triangle, View,
+};
 use weakform_symbolic::{Expr, Symbol};
 
 use crate::ModelError;
@@ -417,7 +419,12 @@ fn section(
 }
 
 impl Plot {
-    pub fn draw(&self, problem: &Problem, state: &State) -> Result<Image, weakform_fem::Error> {
+    /// What the plot shows for a solution.
+    pub fn picture(
+        &self,
+        problem: &Problem,
+        state: &State,
+    ) -> Result<Picture, weakform_fem::Error> {
         let mesh = problem.mesh();
         let evaluate = |domain: DomainId, expr: &Expr| {
             problem.nodal_average(state, Region::Domain(domain), expr)
@@ -456,7 +463,7 @@ impl Plot {
             }
         }
         if mesh.dimension() == 1 {
-            return Ok(Curves {
+            return Ok(Picture::Curves(Curves {
                 title: self.title.clone(),
                 series: vec![Series {
                     name: self.title.clone(),
@@ -466,22 +473,22 @@ impl Plot {
                 axis: self.axes[0].clone(),
                 range: self.range,
                 size: self.size,
-            }
-            .draw());
+            }));
         }
-        Ok(Scene {
+        Ok(Picture::Scene(Scene {
             title: self.title.clone(),
             triangles,
             arrows,
             arrow_length: 0.9 * spacing,
             axes: self.axes.clone(),
             view: self.view,
+            placement: Placement::Fitting,
             parts: Vec::new(),
             labels: Vec::new(),
             range: self.range,
             size: self.size,
-        }
-        .draw())
+            sampling: SAMPLING,
+        }))
     }
 
     /// A factor that makes the displacement clearly visible.
@@ -656,10 +663,12 @@ pub fn draw_mesh(mesh: &Mesh, title: &str, [around, above]: [f64; 2]) -> Image {
         arrow_length: 0.0,
         axes: plot.axes,
         view: plot.view,
+        placement: Placement::Fitting,
         parts: mesh.domain_names().to_vec(),
         labels,
         range: None,
         size: plot.size,
+        sampling: SAMPLING,
     }
     .draw()
 }

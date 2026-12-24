@@ -5,6 +5,8 @@ use crate::canvas::{Align, Canvas, Corner};
 use crate::color::{Color, GRID, INK, SECONDARY_INK, SURFACE, Scale, labels, mix, ticks};
 use crate::font::text_width;
 
+/// Samples per pixel in each direction for pictures that are kept.
+pub const SAMPLING: usize = 3;
 /// Height of capital letters in pixels.
 const TEXT: f64 = 11.0;
 const TITLE: f64 = 14.0;
@@ -20,6 +22,8 @@ const PARTS: [Color; 8] = [
     [0x6a, 0x4c, 0xe2],
     [0xec, 0x46, 0x47],
 ];
+/// Number of colors between the smallest and the largest value.
+const PALETTE: usize = 512;
 /// Pixels to the right of the drawing for the scale.
 const SCALE_WIDTH: f64 = 130.0;
 
@@ -75,6 +79,15 @@ impl View {
     }
 }
 
+/// Where a scene is in its picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Placement {
+    /// As large as there is room.
+    Fitting,
+    /// A position is in the middle, and `scale` pixels are as long as one unit.
+    Free { center: [f64; 3], scale: f64 },
+}
+
 /// Everything that a plot of a surface shows.
 #[derive(Clone, Debug)]
 pub struct Scene {
@@ -85,6 +98,7 @@ pub struct Scene {
     pub arrow_length: f64,
     pub axes: [String; 3],
     pub view: View,
+    pub placement: Placement,
     /// Names of parts. If there are any, the values are the indices of parts, which
     /// decide on the colors.
     pub parts: Vec<String>,
@@ -94,6 +108,24 @@ pub struct Scene {
     pub range: Option<[f64; 2]>,
     /// Width and height in pixels.
     pub size: [usize; 2],
+    /// Samples per pixel in each direction, for smooth edges.
+    pub sampling: usize,
+}
+
+/// Something that can be drawn.
+#[derive(Clone, Debug)]
+pub enum Picture {
+    Scene(Scene),
+    Curves(Curves),
+}
+
+impl Picture {
+    pub fn draw(&self) -> Image {
+        match self {
+            Picture::Scene(scene) => scene.draw(),
+            Picture::Curves(curves) => curves.draw(),
+        }
+    }
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -126,7 +158,6 @@ impl Axis {
 impl Scene {
     pub fn draw(&self) -> Image {
         let [width, height] = self.size.map(|size| size as f64);
-        let mut canvas = Canvas::new(self.size[0], self.size[1]);
         let values = self.triangles.iter().flat_map(|t| t.values);
         let range = limits(values);
         let scale = match self.range {
@@ -137,11 +168,17 @@ impl Scene {
             },
             None => Scale::covering(range[0], range[1]),
         };
+        let palette = if self.parts.is_empty() {
+            let step = (scale.high - scale.low) / (PALETTE - 1) as f64;
+            let entries = 0..PALETTE;
+            entries
+                .map(|i| scale.color(scale.low + i as f64 * step))
+                .collect()
+        } else {
+            (0..=PARTS.len()).map(part_color).collect()
+        };
+        let mut canvas = Canvas::new(self.size, self.sampling, palette);
         let [right, up, front] = self.view.directions();
-        let corners = || self.triangles.iter().flat_map(|t| t.corners);
-        let [left, end] = limits(corners().map(|p| dot(p, right)));
-        let [bottom, top] = limits(corners().map(|p| dot(p, up)));
-
         let is_plane = self.view == View::Plane;
         let frame_low = [MARGIN + if is_plane { 60.0 } else { 0.0 }, MARGIN + 50.0];
         let frame_high = [
@@ -149,18 +186,26 @@ impl Scene {
             height - MARGIN - if is_plane { 40.0 } else { 0.0 },
         ];
         let room = [0, 1].map(|i| (frame_high[i] - frame_low[i]).max(1.0));
-        let extent = [(end - left).max(1e-300), (top - bottom).max(1e-300)];
-        let factor = (room[0] / extent[0]).min(room[1] / extent[1]);
+        let corners = || self.triangles.iter().flat_map(|t| t.corners);
+        let [left, end] = limits(corners().map(|p| dot(p, right)));
+        let [bottom, top] = limits(corners().map(|p| dot(p, up)));
         // The drawing is in the middle of the room.
-        let gap = [0, 1].map(|i| (room[i] - factor * extent[i]) / 2.0);
+        let (center, factor) = match self.placement {
+            Placement::Fitting => {
+                let extent = [(end - left).max(1e-300), (top - bottom).max(1e-300)];
+                let factor = (room[0] / extent[0]).min(room[1] / extent[1]);
+                ([(left + end) / 2.0, (bottom + top) / 2.0], factor)
+            }
+            Placement::Free { center, scale } => ([right, up].map(|axis| dot(center, axis)), scale),
+        };
         let horizontal = Axis {
-            start: left,
-            origin: frame_low[0] + gap[0],
+            start: center[0],
+            origin: frame_low[0] + room[0] / 2.0,
             factor,
         };
         let vertical = Axis {
-            start: bottom,
-            origin: frame_high[1] - gap[1],
+            start: center[1],
+            origin: frame_low[1] + room[1] / 2.0,
             factor: -factor,
         };
         let project = |p: [f64; 3]| [horizontal.pixel(dot(p, right)), vertical.pixel(dot(p, up))];
@@ -168,14 +213,12 @@ impl Scene {
         let corner = |triangle: &Triangle, i: usize| Corner {
             position: project(triangle.corners[i]),
             depth: factor * dot(triangle.corners[i], front),
-            value: triangle.values[i],
-        };
-        let color = |value: f64| {
-            if self.parts.is_empty() {
-                scale.color(value)
+            value: if self.parts.is_empty() {
+                let position = (triangle.values[i] - scale.low) / (scale.high - scale.low);
+                position * (PALETTE - 1) as f64
             } else {
-                part_color(value.round() as usize)
-            }
+                triangle.values[i]
+            },
         };
         for triangle in &self.triangles {
             let shade = if is_plane {
@@ -184,7 +227,7 @@ impl Scene {
                 self.brightness(triangle, front)
             };
             let corners = [0, 1, 2].map(|i| corner(triangle, i));
-            canvas.triangle(corners, shade, color);
+            canvas.triangle(corners, shade);
         }
         let styles = [
             (Side::Mesh, 0.7, mix(INK, SURFACE, 0.35)),
@@ -463,7 +506,7 @@ impl Curves {
         /// More names at the ends of curves would be in each other's way.
         const LARGEST_NAMED: usize = 4;
         let [width, height] = self.size.map(|size| size as f64);
-        let mut canvas = Canvas::new(self.size[0], self.size[1]);
+        let mut canvas = Canvas::new(self.size, SAMPLING, vec![SURFACE]);
         // Values are logarithms from here on if the axis is logarithmic.
         let map = |value: f64| match self.is_logarithmic {
             true if value > 0.0 => value.log10(),
@@ -653,10 +696,12 @@ mod tests {
             arrow_length: 0.0,
             axes: ["x", "y", "z"].map(str::to_owned),
             view: View::Plane,
+            placement: Placement::Fitting,
             parts: Vec::new(),
             labels: Vec::new(),
             range: None,
             size: [400, 300],
+            sampling: SAMPLING,
         };
         let scale = Scale::covering(0.0, 1.0);
         for (above, value) in [(90.0, 1.0), (-90.0, 0.0)] {

@@ -629,9 +629,10 @@ impl Simulation {
     /// Draws all plots. `suffix` becomes part of the names of the files.
     fn write_plots(&self, suffix: &str, state: &State) -> Result<(), ModelError> {
         for plot in &self.plots {
-            let image = plot
-                .draw(&self.problem, state)
-                .map_err(|error| ModelError::general(format!("{}: {error}", plot.file)))?;
+            let picture = plot.picture(&self.problem, state);
+            let image = picture
+                .map_err(|error| ModelError::general(format!("{}: {error}", plot.file)))?
+                .draw();
             let stem = plot.file.strip_suffix(".png").unwrap_or(&plot.file);
             write_file(&format!("{stem}{suffix}.png"), |writer| {
                 weakform_render::write_png(writer, &image)
