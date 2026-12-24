@@ -23,6 +23,7 @@ mod problem;
 mod quadrature;
 mod refine;
 mod solve;
+mod stages;
 mod tangential;
 mod transient;
 mod volume;

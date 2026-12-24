@@ -561,7 +561,7 @@ impl Problem {
         // Changes in time are mostly local, so few iterations are needed for them.
         let changes_locally = self.is_discontinuous()
             && rates.factors.iter().any(|&factor| factor != 0.0)
-            && self.dof_count() > LOCAL_LIMIT;
+            && self.unknown_count() > LOCAL_LIMIT;
         let is_automatic = options.linear_solver == LinearSolver::Automatic;
         let mut is_direct = match options.linear_solver {
             LinearSolver::Direct => true,
@@ -580,7 +580,7 @@ impl Problem {
                 // Distant sources couple too much for incomplete factors.
                 self.mesh.dimension() < 3
                     || !self.distant.is_empty()
-                    || system.matrix.size() < direct_limit
+                    || self.unknown_count() < direct_limit
             }
         };
         let mut is_open = is_automatic && !is_direct && !self.is_discontinuous();
@@ -703,7 +703,7 @@ impl Problem {
             let mut step = vec![0.0; rhs.len()];
             let matrix = &system.matrix;
             let has_corners = !system.has_slow_corners && self.has_corner_space(matrix);
-            let is_large = self.has_edges() && has_corners && matrix.size() > DIRECT_EDGES;
+            let is_large = self.has_edges() && has_corners && self.unknown_count() > DIRECT_EDGES;
             if std::mem::take(&mut is_open)
                 && !is_large
                 && (0..matrix.size()).any(|row| matrix.get(row, row) <= 0.0)
@@ -804,7 +804,7 @@ impl Problem {
             let largest = (3.0 * options.linear.tolerance).max(1e-2);
             if is_slow || outcome.relative_residual.is_nan() || outcome.relative_residual > largest
             {
-                let is_large = self.mesh.dimension() == 3 && matrix.size() > DIRECT_LIMIT;
+                let is_large = self.mesh.dimension() == 3 && self.unknown_count() > DIRECT_LIMIT;
                 let gives_up = is_unlimited || options.patience.is_some() && is_large;
                 if is_direct || gives_up || options.linear_solver == LinearSolver::Iterative {
                     return Err(Error::Singular);
@@ -1010,14 +1010,14 @@ impl Problem {
     fn is_discontinuous(&self) -> bool {
         let is_discontinuous =
             |element| matches!(element, Element::Constant | Element::DiscontinuousLinear);
-        self.fields.iter().all(|field| {
+        self.solved_fields().all(|field| {
             is_discontinuous(field.element) && field.united.is_empty() && field.copies.is_empty()
         })
     }
 
     /// Whether all fields are linear in each cell and continuous.
     fn is_linear(&self) -> bool {
-        self.fields.iter().all(|f| f.element == Element::Linear)
+        self.solved_fields().all(|f| f.element == Element::Linear)
     }
 
     /// Combines solutions on small parts, exact or not, with those for smooth changes.
@@ -1081,7 +1081,7 @@ impl Problem {
     }
 
     pub(crate) fn has_edges(&self) -> bool {
-        self.fields.iter().any(|f| f.element.is_edge())
+        self.solved_fields().any(|f| f.element.is_edge())
     }
 
     /// Whether [`Self::nested_solver`] applies: for quadratic fields of which some unknowns
@@ -1092,7 +1092,7 @@ impl Problem {
             return self.mesh.dimension() == 3;
         }
         // Fields on boundaries are solved exactly.
-        let mut fields = self.fields.iter().filter(|field| field.facets.is_none());
+        let mut fields = self.solved_fields().filter(|field| field.facets.is_none());
         fields.clone().all(|f| f.element.is_nodal())
             && fields.clone().any(|f| f.element == Element::Quadratic)
             && fields.any(|f| self.dof_range(f).any(|row| matrix.get(row, row) <= 0.0))

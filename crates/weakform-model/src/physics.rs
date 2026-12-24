@@ -142,7 +142,7 @@ pub(crate) type Initial = (Field, usize, Expr);
 
 /// What the turbulence needs before the solution starts.
 pub(crate) struct TurbulenceStart {
-    turbulence: Turbulence,
+    pub turbulence: Turbulence,
     walls: Vec<BoundaryId>,
     /// Kinematic viscosities of the fluid.
     viscosities: Vec<(DomainId, Expr)>,

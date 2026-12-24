@@ -42,7 +42,7 @@ use std::sync::atomic::AtomicBool;
 
 use weakform_fem::{
     Coordinates, EigenOptions, Element, Error, Field, LinearSolver, Oscillation, Output, Problem,
-    Region, SolveOptions, State, TransientOptions, write_vtu,
+    Region, SolveOptions, SolveReport, State, TransientOptions, write_vtu,
 };
 
 pub use document::ModelError;
@@ -755,8 +755,7 @@ impl Simulation {
             return Ok((vec![solution], Report::default()));
         }
         let start = start.filter(|start| self.problem.fits(start));
-        // Turbulence is always far from its initial values.
-        let is_far = start.is_none() && self.turbulence.is_some() && self.can_approach;
+        let is_new = start.is_none();
         let mut state = match start {
             None => {
                 let mut state = self.initial_state()?;
@@ -771,28 +770,17 @@ impl Simulation {
                 state
             }
         };
-        let first = state.clone();
-        let attempt = if is_far {
-            self.problem.solve_gradually(&mut state, &self.solver)
-        } else {
-            let options = SolveOptions {
-                patience: self.can_approach.then_some(3),
-                ..self.solver
-            };
-            self.problem.solve(&mut state, &options)
-        };
-        let report = match attempt {
-            Err(Error::NotConverged { .. } | Error::Singular) if self.can_approach && !is_far => {
-                state = first;
-                self.problem.solve_gradually(&mut state, &self.solver)
-            }
-            report => report,
+        let mut newton_iterations = 0;
+        let stages = self.problem.stages();
+        let all = stages.is_empty().then_some(&self.problem);
+        for stage in stages.iter().chain(all) {
+            let report = self.solve_stage(stage, &mut state, is_new);
+            newton_iterations += report.map_err(failed)?.newton_iterations;
         }
-        .map_err(failed)?;
         let report = Report {
             steps: 0,
             meshes: 0,
-            newton_iterations: report.newton_iterations,
+            newton_iterations,
             goal: None,
         };
         let Kind::Modes(options) = &self.kind else {
@@ -805,6 +793,36 @@ impl Simulation {
             ..Solution::new(mode.state)
         });
         Ok((solutions.collect(), report))
+    }
+
+    /// Solves equations that depend on each other. `is_new` is whether the state consists of
+    /// initial values.
+    fn solve_stage(
+        &self,
+        stage: &Problem,
+        state: &mut State,
+        is_new: bool,
+    ) -> Result<SolveReport, Error> {
+        // Turbulence is always far from its initial values.
+        let has_turbulence = self.turbulence.as_ref().is_some_and(|start| {
+            let mut unknowns = start.turbulence.unknowns();
+            unknowns.any(|field| stage.is_solved(field))
+        });
+        if is_new && has_turbulence && self.can_approach {
+            return stage.solve_gradually(state, &self.solver);
+        }
+        let options = SolveOptions {
+            patience: self.can_approach.then_some(3),
+            ..self.solver
+        };
+        let first = state.clone();
+        match stage.solve(state, &options) {
+            Err(Error::NotConverged { .. } | Error::Singular) if self.can_approach => {
+                *state = first;
+                stage.solve_gradually(state, &self.solver)
+            }
+            report => report,
+        }
     }
 
     fn run_transient(
