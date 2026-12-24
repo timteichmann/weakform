@@ -6,6 +6,7 @@ use std::path::Path;
 ///
 /// Limits for a group of processes, such as those in a container, count as well.
 pub fn available_memory() -> Option<f64> {
+    weakform_kernels::release_freed_memory();
     let text = std::fs::read_to_string("/proc/meminfo").ok()?;
     let line = text.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
     let whole = 1024.0
@@ -29,10 +30,12 @@ fn left_in_group(group: &Path) -> Option<f64> {
     let used: f64 = read("memory.current")?.trim().parse().ok()?;
     // Files that were read before make room if necessary.
     let stat = read("memory.stat").unwrap_or_default();
-    let files = stat.lines().find_map(|l| l.strip_prefix("inactive_file "));
-    let files: f64 = files
-        .and_then(|size| size.trim().parse().ok())
-        .unwrap_or(0.0);
+    let files: f64 = stat
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(name, _)| matches!(*name, "active_file" | "inactive_file"))
+        .filter_map(|(_, size)| size.trim().parse::<f64>().ok())
+        .sum();
     Some((limit - used + files).max(0.0))
 }
 
