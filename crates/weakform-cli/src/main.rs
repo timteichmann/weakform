@@ -461,6 +461,7 @@ impl RunCommand {
                     unknowns,
                     error,
                     goal,
+                    ..
                 } => {
                     let goal = goal.map_or(String::new(), |value| format!(" goal {value:.6e},"));
                     let error = match error {

@@ -58,7 +58,7 @@ use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
 pub use plot::{NO_BOUNDARY, boundary_lines, draw_mesh, mesh_scene};
 use plot::{Plot, Quantities, read_plots};
 pub use refinement::GoalStatus;
-use refinement::{Convergence, Errors, Refinement, read_refinement};
+use refinement::{Convergence, Errors, Refinement, Target, read_goal, read_refinement};
 pub use results::OscillatingResult;
 use results::{Quantity, read_results};
 pub use setup::parameter_values;
@@ -114,15 +114,18 @@ pub enum Progress<'a> {
         time: f64,
         /// The state at that time, unless the mesh changes.
         state: Option<&'a State>,
+        /// The present mesh if it changes.
+        mesh: Option<&'a Mesh>,
     },
     /// The model was solved on a mesh that may become finer now.
     Refinement {
+        mesh: &'a Mesh,
         cells: usize,
         unknowns: usize,
         /// The estimated relative error of the goal, or of gradients without one. It is not
         /// known for a goal on the first meshes.
         error: Option<f64>,
-        /// The value of the goal.
+        /// The value of the goal if it is a number.
         goal: Option<f64>,
     },
 }
@@ -264,15 +267,9 @@ impl Simulation {
                     let message = "[refinement] not supported for 3D magnetic fields in time-dependent studies";
                     return Err(ModelError::new(section.line, message));
                 }
-                let refinement = read_refinement(&mut setup, section, is_transient)?;
-                if let Some((goal, _)) = &refinement.goal {
-                    let is_mode = matches!(kind, Kind::Modes(_)) && goal.starts_with("frequency_");
-                    if !is_mode && !names.contains(&goal.as_str()) {
-                        let known: Vec<String> = names.iter().map(|&name| name.into()).collect();
-                        let entry = section.require("goal")?;
-                        return Err(entry.error(setup::unknown("result", goal, &known)));
-                    }
-                }
+                let has_modes = matches!(kind, Kind::Modes(_));
+                let goal = read_goal(&setup, section, &names, has_modes)?;
+                let refinement = read_refinement(&mut setup, section, goal, is_transient)?;
                 Some(refinement)
             }
         };
@@ -501,6 +498,7 @@ impl Simulation {
                 progress(Progress::Time {
                     time: state.time,
                     state: Some(state),
+                    mesh: None,
                 });
             });
         }
@@ -509,6 +507,8 @@ impl Simulation {
         let mut newton_iterations = 0;
         let mut convergence = Convergence::default();
         let mut goal_report = None;
+        // The solution on the mesh before, on the present one.
+        let mut before: Vec<State> = Vec::new();
         let solutions = loop {
             let (solutions, report) = self.solve(start.as_ref())?;
             newton_iterations += report.newton_iterations;
@@ -523,19 +523,26 @@ impl Simulation {
             let mut goal = None;
             let mut is_done = false;
             let mut excess = None;
-            if let Some((name, accuracy)) = &refinement.goal {
-                if let Some(weighted) = self.weigh_errors(refinement, name, &solutions)? {
+            if let Some((target, accuracy)) = &refinement.goal {
+                if let Some(weighted) = self.weigh_errors(refinement, target, &solutions)? {
                     errors = weighted;
                 }
-                let results = plain_results(self, &solutions)?;
-                let value = results.into_iter().find(|(other, _)| other == name);
-                let Some((_, value)) = value else {
-                    return Err(ModelError::general(format!(
-                        "Result \"{name}\" not available"
-                    )));
-                };
-                goal = Some(value);
-                convergence.add(value, errors.squares.iter().sum());
+                if let Target::Field(regions, expr) = &**target {
+                    let field = (regions.as_slice(), expr);
+                    // Phases of an oscillation count together.
+                    let states = states.first().map_or(&[][..], Vec::as_slice);
+                    let change = refinement::field_change(&self.problem, field, states, &before);
+                    // Without weights, squares belong to the errors of gradients.
+                    let indicator = match errors.is_weighted() {
+                        true => errors.squares.iter().sum(),
+                        false => errors.total(),
+                    };
+                    convergence.add_change(change.map_err(failed)?, indicator);
+                } else {
+                    let value = self.value_of(target, &solutions)?;
+                    goal = Some(value);
+                    convergence.add(value, errors.squares.iter().sum());
+                }
                 error = convergence.error();
                 let status = if error.is_some_and(|error| error <= *accuracy) {
                     GoalStatus::Reached
@@ -549,6 +556,7 @@ impl Simulation {
                 goal_report = Some(GoalReport { status, error });
             }
             progress(Progress::Refinement {
+                mesh: self.problem.mesh(),
                 cells: self.problem.mesh().cell_count(),
                 unknowns: self.problem.dof_count(),
                 error,
@@ -571,16 +579,17 @@ impl Simulation {
             };
             let mut next = Simulation::create(self.source.clone(), Some(mesh))?;
             next.take_file_names(self);
-            start = match (&self.kind, solutions.as_slice()) {
-                (Kind::Stationary, [solution]) => {
-                    let state = &solution.state;
-                    Some(match &parts {
-                        Some(parts) => next.problem.transfer(&self.problem, state, parts),
-                        None => next.problem.transfer_from(&self.problem, state),
-                    })
-                }
-                _ => None,
+            let transfer = |state: &State| match &parts {
+                Some(parts) => next.problem.transfer(&self.problem, state, parts),
+                None => next.problem.transfer_from(&self.problem, state),
             };
+            let is_field = refinement.goal.is_some() && !refinement.has_result();
+            let is_start = matches!(self.kind, Kind::Stationary) && solutions.len() == 1;
+            before.clear();
+            if is_field || is_start {
+                before.extend(states[0].iter().map(transfer));
+            }
+            start = before.first().filter(|_| is_start).cloned();
             next.mesh_notes = std::mem::take(&mut self.mesh_notes);
             *self = next;
         };
@@ -599,19 +608,48 @@ impl Simulation {
     fn weigh_errors(
         &self,
         refinement: &Refinement,
-        name: &str,
+        target: &Target,
         solutions: &[Solution],
     ) -> Result<Option<Errors>, ModelError> {
         let (Kind::Stationary, [solution]) = (&self.kind, solutions) else {
             return Ok(None);
         };
-        let result = self.results.iter().find(|result| result.name == name);
-        let Some(goal) = result.and_then(Quantity::goal) else {
+        let goal = match target {
+            Target::Result(name) => {
+                let result = self.results.iter().find(|result| result.name == *name);
+                result.and_then(Quantity::goal)
+            }
+            Target::Quantity(quantity) => quantity.goal(),
+            Target::Field(regions, expr) => {
+                let goal = refinement::field_goal(&self.problem, (regions, expr), &solution.state);
+                Some(goal.map_err(failed)?)
+            }
+        };
+        let Some(goal) = goal else {
             return Ok(None);
         };
         refinement
             .estimate_goal(&self.problem, &solution.state, &goal)
             .map_err(failed)
+    }
+
+    /// The value of a goal that is a number.
+    fn value_of(&self, target: &Target, solutions: &[Solution]) -> Result<f64, ModelError> {
+        let value = match (target, solutions) {
+            (Target::Result(name), _) => {
+                let results = plain_results(self, solutions)?;
+                let value = results.into_iter().find(|(other, _)| other == name);
+                value.map(|(_, value)| value)
+            }
+            (Target::Quantity(quantity), [first, ..]) => Some(match &first.oscillation {
+                Some(oscillation) => quantity
+                    .evaluate_oscillation(&self.problem, oscillation)?
+                    .plain(),
+                None => quantity.evaluate(&self.problem, &first.state)?,
+            }),
+            _ => None,
+        };
+        value.ok_or_else(|| ModelError::general("Goal not available"))
     }
 
     /// Writes the same files as another simulation of the same model.
@@ -1076,6 +1114,21 @@ pub fn read_mesh(text: &str, directory: &Path) -> Result<(Mesh, Vec<String>), Mo
     Ok((setup.problem.mesh().clone(), setup.mesh_notes))
 }
 
+/// The names that formulas of a model can use, for a mesh that is known already.
+pub fn read_quantities(
+    text: &str,
+    directory: &Path,
+    mesh: &Mesh,
+) -> Result<Vec<String>, ModelError> {
+    let source = Source {
+        text: text.to_owned(),
+        directory: directory.to_owned(),
+        overrides: Vec::new(),
+        signal: None,
+    };
+    Simulation::create(source, Some(mesh.clone())).map(|simulation| simulation.quantities())
+}
+
 /// The results as plain numbers, which an optimization needs.
 ///
 /// Natural frequencies are called `frequency_1` and so on, and the other results are
@@ -1090,16 +1143,9 @@ pub fn plain_results(
     };
     if let Some(oscillation) = &last.oscillation {
         let results = simulation.oscillating_results(oscillation)?;
-        let plain = |result| match result {
-            OscillatingResult::Extreme(value) => value,
-            OscillatingResult::Wave {
-                mean, amplitude, ..
-            } if mean.abs() <= 1e-9 * amplitude => amplitude,
-            OscillatingResult::Wave { mean, .. } => mean,
-        };
         return Ok(results
             .into_iter()
-            .map(|(name, result)| (name, plain(result)))
+            .map(|(name, result)| (name, result.plain()))
             .collect());
     }
     let is_mode = last.frequency.is_some();

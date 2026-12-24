@@ -273,6 +273,7 @@ impl Simulation {
                 progress(Progress::Time {
                     time: state.time,
                     state: None,
+                    mesh: Some(self.problem.mesh()),
                 });
                 recorder.record(self, state)?;
                 let is_time = steps_on_mesh == FIRST_STEPS_TO_COARSER

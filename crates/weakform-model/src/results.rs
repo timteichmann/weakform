@@ -40,12 +40,7 @@ pub(crate) fn read_results(setup: &Setup<'_>) -> Result<Vec<Quantity>, ModelErro
     };
     section
         .all()
-        .map(|entry| {
-            Ok(Quantity {
-                name: entry.key.clone(),
-                operation: read_operation(setup, entry)?,
-            })
-        })
+        .map(|entry| Quantity::read(setup, entry))
         .collect()
 }
 
@@ -304,7 +299,28 @@ pub enum OscillatingResult {
     },
 }
 
+impl OscillatingResult {
+    /// The mean value or, if that vanishes, the amplitude.
+    pub fn plain(self) -> f64 {
+        match self {
+            OscillatingResult::Extreme(value) => value,
+            OscillatingResult::Wave {
+                mean, amplitude, ..
+            } if mean.abs() <= 1e-9 * amplitude => amplitude,
+            OscillatingResult::Wave { mean, .. } => mean,
+        }
+    }
+}
+
 impl Quantity {
+    /// Reads an operation like those of results, such as `max: T`.
+    pub fn read(setup: &Setup<'_>, entry: &Entry) -> Result<Self, ModelError> {
+        Ok(Quantity {
+            name: entry.key.clone(),
+            operation: read_operation(setup, entry)?,
+        })
+    }
+
     pub fn evaluate_oscillation(
         &self,
         problem: &Problem,

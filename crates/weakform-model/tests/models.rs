@@ -7994,6 +7994,78 @@ fn thin_skins_of_conductors_are_resolved_automatically() {
     );
 }
 
+/// Heat between a small hole and the surrounding circle, which are at 1 and 0 K.
+const HOT_HOLE: &str = "
+    [geometry]
+    [sketch]
+    inner = circle 0, 0, 0.02
+    outer = circle 0, 0, 1
+    ring = domain outer; inner
+    [mesh]
+    accuracy = coarse
+    [material.solid]
+    conductivity = 1
+    [heat]
+    [heat.inner]
+    temperature = 1
+    [heat.outer]
+    temperature = 0
+    ";
+
+#[test]
+fn a_mesh_is_refined_for_any_quantity() {
+    let run = |refinement: &str| {
+        let text = format!(
+            "{HOT_HOLE}
+            [functions]
+            exact(x, y) = -log(sqrt(x^2 + y^2))/log(50)
+            [results]
+            error = integral: (T - exact(x, y))^2
+            mean = average: T
+            square = average: T^2
+            volume = integral: 1
+            point = at(0.1, 0): T
+            {refinement}"
+        );
+        let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        let mut meshes = 0;
+        let count = |progress: Progress| {
+            meshes += usize::from(matches!(progress, Progress::Refinement { .. }));
+        };
+        let (solutions, report) = simulation.run(None, count).unwrap();
+        let results = simulation.results(&solutions[0].state).unwrap();
+        let values: Vec<f64> = results.iter().map(|(_, value)| *value).collect();
+        (values, report.goal, meshes)
+    };
+    let reached = Some(weakform_model::GoalStatus::Reached);
+    // The whole field, relative to how much it varies
+    let (values, goal, _) = run("[refinement]\ngoal = T\naccuracy = 0.2 %");
+    let [error, mean, square, volume, _] = values[..] else {
+        panic!("{values:?}")
+    };
+    assert_eq!(goal.map(|goal| goal.status), reached);
+    let error = (error / volume / (square - mean * mean)).sqrt();
+    assert!(error < 2e-3, "{error}");
+    // A value at a point that is no result
+    let (values, goal, _) = run("[refinement]\ngoal = at(0.1, 0): T\naccuracy = 0.001");
+    let exact = 10.0f64.ln() / 50.0f64.ln();
+    assert_eq!(goal.map(|goal| goal.status), reached);
+    assert!((values[4] / exact - 1.0).abs() < 1e-3, "{}", values[4]);
+    // Nothing has to be given at all.
+    let (_, goal, meshes) = run("[refinement]");
+    assert!(goal.is_none());
+    assert_eq!(meshes, 4);
+
+    let error_of = |refinement: &str| {
+        let text = format!("{HOT_HOLE}\n[refinement]\n{refinement}");
+        let error = Simulation::new(&text, Path::new(""), &[]).err();
+        error.map(|error| error.message).unwrap_or_default()
+    };
+    assert!(error_of("goal = Q").contains("Unknown variable \"Q\""));
+    assert!(error_of("accuracy = 1 %").contains("\"goal\" required"));
+    assert!(error_of("goal = T\naccuracy = small").contains("Relative error required"));
+}
+
 #[test]
 fn a_goal_is_reached_or_found_to_be_singular() {
     let run = |text: &str| {
@@ -8003,27 +8075,14 @@ fn a_goal_is_reached_or_found_to_be_singular() {
         let has_warning = !simulation.warnings(&solutions[0].state).unwrap().is_empty();
         (results[0].1, report.goal.unwrap(), has_warning)
     };
-    // Heat between a point-like hole and the surrounding circle.
-    let (heat, goal, _) = run("
-        [geometry]
-        [sketch]
-        inner = circle 0, 0, 0.02
-        outer = circle 0, 0, 1
-        ring = domain outer; inner
-        [mesh]
-        accuracy = coarse
-        [material.solid]
-        conductivity = 1
-        [heat]
-        [heat.inner]
-        temperature = 1
-        [heat.outer]
-        temperature = 0
+    let (heat, goal, _) = run(&format!(
+        "{HOT_HOLE}
         [results]
         heat = reaction(inner): T
         [refinement]
         goal = heat, 0.1 %
-        ");
+        "
+    ));
     let exact = 2.0 * std::f64::consts::PI / 50.0f64.ln();
     assert_eq!(goal.status, weakform_model::GoalStatus::Reached);
     assert!((heat / exact - 1.0).abs() < 1e-3, "{heat} {exact}");

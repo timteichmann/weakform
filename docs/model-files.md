@@ -324,19 +324,30 @@ shocks, and larger elsewhere. They are long along layers and thin across them:
 
 | Entry | Meaning |
 |---|---|
-| `goal = drag, 1 %` | A name in `[results]` and the relative error it may have, see below |
-| `steps` | Largest number of refinements, 12 with a `goal` |
+| `goal` | What has to be accurate, see below |
+| `accuracy = 1 %` | The relative error that the `goal` may have, 1 % by default |
+| `steps` | Largest number of refinements: 12 with a `goal` or `tolerance`, otherwise 3 |
 | `tolerance` | Relative error of gradients that is accurate enough |
 | `cells` | No refinement beyond this number of cells, 200000 |
 | `fraction` | Divides cells instead, which have this part of the squared error |
 | `physics = heat, solid` | Sections whose errors count, by default all |
 
-With a `goal`, the mesh is refined until this result is known accurately enough, and only where
+With a `goal`, the mesh is refined until it is known accurately enough, and only where
 it depends on the solution. This is usually the best choice, as nothing else has to be decided.
+A goal is one of these:
+
+| Goal | Meaning |
+|---|---|
+| `goal = drag` | A name in `[results]` |
+| `goal = max: von_mises` | A value like those in `[results]`, with `max`, `min`, `average`, `integral` or `at` |
+| `goal = T` | A quantity or formula in the whole model. The error is relative to how much it varies |
+| `goal = frequency_1` | A natural frequency |
+
+The accuracy can also be in the same line: `goal = drag, 1 %`. A whole field is not possible
+with natural frequencies, nor with magnetic fields and waves in three-dimensional space.
 The error is estimated from the changes between meshes, of which there are at least three. The
 largest stress at a sharp inner corner has no limit; a warning tells if the goal does not
-settle. A `goal` is not possible in studies with an `end`. Natural frequencies can be goals by
-the names `frequency_1`, ....
+settle. A `goal` is not possible in studies with an `end`.
 
 Errors are estimated from jumps between cells. They refer to temperature gradients,
 strains, fields and so on, and to the values of pressures in flows and of gases. Quantities at a corner where the exact

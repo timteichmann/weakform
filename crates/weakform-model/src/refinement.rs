@@ -1,11 +1,17 @@
 //! Meshes that are refined where a first solution is not accurate.
 
-use weakform_fem::{Adaptation, Error, ErrorEstimate, Goal, Problem, State};
+use std::sync::Arc;
+
+use weakform_fem::{
+    Adaptation, Coordinates, Element, Error, ErrorEstimate, Goal, Problem, Region, State,
+};
 use weakform_mesh::Mesh;
+use weakform_symbolic::Expr;
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
 use crate::formula::split_list;
+use crate::results::{Quantity, regions};
 use crate::setup::{MainField, Setup, unknown};
 
 /// How the mesh is refined.
@@ -23,8 +29,18 @@ pub(crate) struct Refinement {
     pub tolerance: f64,
     fields: Vec<MainField>,
     is_transient: bool,
-    /// A result with the relative error it may have.
-    pub goal: Option<(String, f64)>,
+    /// What the mesh is made for, with the relative error it may have.
+    pub goal: Option<(Arc<Target>, f64)>,
+}
+
+/// What a mesh can be made for.
+pub(crate) enum Target {
+    /// A result by its name.
+    Result(String),
+    /// A number that is no result otherwise.
+    Quantity(Quantity),
+    /// A formula everywhere in some domains.
+    Field(Vec<Region>, Expr),
 }
 
 /// How well a result that the mesh is refined for is known.
@@ -41,38 +57,45 @@ pub enum GoalStatus {
 /// The values of a result on meshes that become finer.
 #[derive(Default)]
 pub(crate) struct Convergence {
+    /// These are missing for fields.
     values: Vec<f64>,
+    /// The changes since the mesh before, relative to the size.
+    changes: Vec<f64>,
     /// Sums of the expected contributions of all cells to the error.
     indicators: Vec<f64>,
 }
 
 impl Convergence {
     pub fn add(&mut self, value: f64, indicator: f64) {
+        let last = self.values.last().copied().unwrap_or(0.0);
         self.values.push(value);
+        let change = (value - last).abs() / value.abs().max(f64::MIN_POSITIVE);
+        self.add_change(change, indicator);
+    }
+
+    /// Adds the relative change of something that is no number. The first one is ignored.
+    pub fn add_change(&mut self, change: f64, indicator: f64) {
+        self.changes.push(change);
         self.indicators.push(indicator);
     }
 
-    /// The estimated error of the last value relative to it, from the third mesh on.
+    /// The estimated relative error on the last mesh, from the third one on.
     ///
     /// One small change may be a coincidence, so that the change before counts as well.
     pub fn error(&self) -> Option<f64> {
-        let count = self.values.len();
+        let count = self.changes.len();
         if count < 3 {
             return None;
         }
-        let change = |i: usize| (self.values[i] - self.values[i - 1]).abs();
-        let ratio = |i: usize| {
-            let ratio = self.indicators[i - 1] / self.indicators[i];
-            // Neither standstill nor miracles are credible.
-            if ratio.is_finite() {
-                ratio.clamp(1.1, 8.0)
-            } else {
-                1.1
-            }
+        let ratio = self.indicators[count - 2] / self.indicators[count - 1];
+        // Neither standstill nor miracles are credible.
+        let ratio = if ratio.is_finite() {
+            ratio.clamp(1.1, 8.0)
+        } else {
+            1.1
         };
-        let last = ratio(count - 1);
-        let change = change(count - 1).max(change(count - 2) / last);
-        Some(change / (last - 1.0) / self.values[count - 1].abs().max(f64::MIN_POSITIVE))
+        let change = self.changes[count - 1].max(self.changes[count - 2] / ratio);
+        Some(change / (ratio - 1.0))
     }
 
     /// Whether the value keeps growing in the same direction without slowing down.
@@ -104,10 +127,16 @@ impl Errors {
     pub fn total(&self) -> f64 {
         self.squares.iter().sum::<f64>().sqrt()
     }
+
+    /// Whether they are contributions to the error of a goal.
+    pub fn is_weighted(&self) -> bool {
+        self.influence.is_some()
+    }
 }
 
-/// Refinements for a goal unless their number is given.
-const GOAL_STEPS: usize = 12;
+/// Refinements unless their number is given, with and without a known accuracy.
+const MOST_STEPS: usize = 12;
+const USUAL_STEPS: usize = 3;
 
 /// How many times as many cells a new mesh has at most, without and with a known accuracy.
 const USUAL_GROWTH: f64 = 1.5;
@@ -122,36 +151,90 @@ const MARGIN: f64 = 1.2;
 /// For a goal, at least one of this number of cells is refined.
 const LEAST_PART: usize = 8;
 
-/// Reads the name of a result and its accuracy, such as `drag, 1 %`.
-fn read_goal(entry: &Entry) -> Result<(String, f64), ModelError> {
-    let message = "Result and relative error required, e.g. \"drag, 1 %\"";
-    let [name, error] = split_list(&entry.value)[..] else {
-        return Err(entry.error(message));
-    };
-    let (number, unit) = match error.strip_suffix('%') {
+/// What has to be accurate if nothing else is said.
+const USUAL_ACCURACY: f64 = 0.01;
+
+/// Reads a relative error such as `1 %` or `0.01`.
+fn read_accuracy(text: &str) -> Option<f64> {
+    let (number, unit) = match text.strip_suffix('%') {
         Some(number) => (number, 0.01),
-        None => (error, 1.0),
+        None => (text, 1.0),
     };
-    let error = number.trim().parse::<f64>().ok().map(|x| x * unit);
-    let error = error.filter(|error| *error > 0.0 && *error < 1.0);
-    Ok((name.to_owned(), error.ok_or_else(|| entry.error(message))?))
+    let error = number.trim().parse::<f64>().ok()? * unit;
+    (error > 0.0 && error < 1.0).then_some(error)
+}
+
+/// Reads what the mesh is refined for, and its accuracy.
+///
+/// `results` are the names of results, to which natural frequencies are added by `modes`.
+pub(crate) fn read_goal(
+    setup: &Setup<'_>,
+    section: &Section,
+    results: &[&str],
+    has_modes: bool,
+) -> Result<Option<(Target, f64)>, ModelError> {
+    let Some(entry) = section.get("goal") else {
+        if let Some(accuracy) = section.get("accuracy") {
+            return Err(accuracy.error("\"goal\" required"));
+        }
+        return Ok(None);
+    };
+    let mut text = entry.value.trim();
+    let accuracy = match section.get("accuracy") {
+        Some(accuracy) => read_accuracy(accuracy.value.trim())
+            .ok_or_else(|| accuracy.error("Relative error required, e.g. \"1 %\""))?,
+        // Both can be in one line.
+        None => match text.rsplit_once(',') {
+            Some((start, end)) if read_accuracy(end.trim()).is_some() => {
+                text = start.trim();
+                read_accuracy(end.trim()).unwrap_or(USUAL_ACCURACY)
+            }
+            _ => USUAL_ACCURACY,
+        },
+    };
+    let is_mode = has_modes && text.starts_with("frequency_");
+    if is_mode || results.contains(&text) {
+        return Ok(Some((Target::Result(text.to_owned()), accuracy)));
+    }
+    let part = Entry::new(entry.line, entry.key.clone(), text.to_owned());
+    if text.contains(':') {
+        let quantity = Quantity::read(setup, &part)?;
+        return Ok(Some((Target::Quantity(quantity), accuracy)));
+    }
+    let expr = part.formula(&setup.names)?;
+    if has_modes {
+        let message = "Whole field not supported for modes; \"frequency_1\" or an operation such as \"max: ...\" required";
+        return Err(entry.error(message));
+    }
+    let problem = &setup.problem;
+    let is_edge = |element| matches!(element, Element::Edge | Element::QuadraticEdge);
+    if problem
+        .fields()
+        .into_iter()
+        .any(|field| is_edge(problem.element(field)))
+    {
+        let message = "Whole field not supported with 3D magnetic fields or waves; operation such as \"max: ...\" required";
+        return Err(entry.error(message));
+    }
+    let regions = regions(setup, &part, &expr, &[], &[])?;
+    Ok(Some((Target::Field(regions, expr), accuracy)))
 }
 
 pub(crate) fn read_refinement(
     setup: &mut Setup<'_>,
     section: &Section,
+    goal: Option<(Target, f64)>,
     is_transient: bool,
 ) -> Result<Refinement, ModelError> {
+    let goal = goal.map(|(target, accuracy)| (Arc::new(target), accuracy));
     let names = &setup.given;
-    let goal = section.get("goal").map(read_goal).transpose()?;
-    if goal.is_some() && is_transient {
-        let entry = section.require("goal")?;
+    if let Some(entry) = section.get("goal").filter(|_| is_transient) {
         return Err(entry.error("Not supported in studies with \"end\""));
     }
     let steps = match section.get("steps") {
         Some(entry) => entry.count(names)?,
-        None if goal.is_some() => GOAL_STEPS,
-        None => section.require("steps")?.count(names)?,
+        None if goal.is_some() || section.get("tolerance").is_some() => MOST_STEPS,
+        None => USUAL_STEPS,
     };
     let mut refinement = Refinement {
         steps,
@@ -356,7 +439,8 @@ impl Refinement {
             }
         }
         // The error of a result is a sum of contributions, not of their squares.
-        let power = if self.goal.is_some() { 1 } else { 2 };
+        let is_sum = self.has_result() || errors.influence.is_some();
+        let power = if is_sum { 1 } else { 2 };
         let reduction = excess.map_or(USUAL_REDUCTION, |excess| {
             (MARGIN * excess)
                 .recip()
@@ -372,6 +456,12 @@ impl Refinement {
         let reduction = reduction.powi(power);
         let metrics = adaptation.metrics(problem, squares, roughness, reduction, limit);
         Ok(Some(problem.mesh().remeshed(&metrics)))
+    }
+
+    /// Whether the goal is a single number.
+    pub fn has_result(&self) -> bool {
+        let goal = self.goal.as_ref();
+        goal.is_some_and(|(target, _)| !matches!(**target, Target::Field(..)))
     }
 
     /// Whether new meshes are made instead of dividing cells.
@@ -407,6 +497,71 @@ impl Refinement {
         order.truncate(count);
         Some(order)
     }
+}
+
+/// A number that is accurate if a formula is: the square of its deviation from the mean.
+pub(crate) fn field_goal(
+    problem: &Problem,
+    (regions, expr): (&[Region], &Expr),
+    state: &State,
+) -> Result<Goal, Error> {
+    const DEGREE: usize = 2;
+    let mut sums = [0.0; 2];
+    for &region in regions {
+        sums[0] += problem.integrate(state, region, expr, DEGREE)?;
+        sums[1] += problem.integrate(state, region, &1.0.into(), DEGREE)?;
+    }
+    let square = (expr - sums[0] / sums[1]).pow(2.0);
+    let parts = regions.iter().map(|&region| (region, square.clone()));
+    Ok(Goal::Integrals(parts.collect()))
+}
+
+/// How much a formula differs between two states, relative to how much it varies itself.
+pub(crate) fn field_change(
+    problem: &Problem,
+    (regions, expr): (&[Region], &Expr),
+    states: &[State],
+    others: &[State],
+) -> Result<f64, Error> {
+    let mesh = problem.mesh();
+    let is_axisymmetric = problem.coordinates() == Coordinates::Axisymmetric;
+    let mut change = 0.0;
+    // The sums of weights, of values and of their squares.
+    let mut sums = [0.0; 3];
+    for (state, other) in states.iter().zip(others) {
+        for &region in regions {
+            let new = problem.nodal_average(state, region, expr)?;
+            let old = problem.nodal_average(other, region, expr)?;
+            for cell in 0..mesh.cell_count() {
+                if region != Region::Domain(mesh.cell_domain(cell)) {
+                    continue;
+                }
+                let corners = mesh.cell_vertices(cell);
+                let edges = mesh.cell_edges(cell).iter();
+                let middles = edges.map(|edge| mesh.vertices().len() + edge);
+                let nodes: Vec<usize> = corners.iter().copied().chain(middles).collect();
+                let mut weight = mesh.cell_measure(cell) / nodes.len() as f64;
+                if is_axisymmetric {
+                    let radii = corners.iter().map(|&v| mesh.vertices()[v][0]);
+                    weight *= radii.sum::<f64>() / corners.len() as f64;
+                }
+                for node in nodes {
+                    let (new, old) = (new[node], old[node]);
+                    if new.is_finite() && old.is_finite() {
+                        change += weight * (new - old).powi(2);
+                        sums[0] += weight;
+                        sums[1] += weight * new;
+                        sums[2] += weight * new * new;
+                    }
+                }
+            }
+        }
+    }
+    let [total, sum, square] = sums;
+    let variation = square - sum * sum / total;
+    // A constant field has no variation apart from rounding errors.
+    let size = variation.max(1e-12 * square).max(f64::MIN_POSITIVE);
+    Ok((change / size).sqrt())
 }
 
 #[cfg(test)]
