@@ -538,7 +538,10 @@ impl Scene {
                 depth: factor * dot(*position, front),
                 value: 0.0,
             };
-            if (0..2).all(|i| (frame_low[i]..frame_high[i]).contains(&at.position[i])) {
+            // Those of the outermost boundaries are on the edge of the frame.
+            let is_inside =
+                |i: usize| (frame_low[i] - 1.0..frame_high[i] + 1.0).contains(&at.position[i]);
+            if (0..2).all(is_inside) {
                 canvas.label(text, at, 9.0, 4.0, [ink, surface]);
             }
         }
