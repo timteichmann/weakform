@@ -28,7 +28,7 @@ fn body(mut problem: Problem, material: Elasticity, limit: impl Fn(Expr) -> Expr
     plasticity.add_flow_rule(
         &mut problem,
         Region::Volume,
-        &material,
+        &material.shear_modulus(),
         &stress,
         Some(&limit),
         None,

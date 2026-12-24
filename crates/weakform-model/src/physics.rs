@@ -19,7 +19,7 @@ use crate::film::{Fields, add_films};
 use crate::formula::{constant, split_list};
 use crate::gas::{GasFlow, GasNeighbors, add_gas, create_gas};
 use crate::global::{add_globals, create_globals};
-use crate::inelastic::{Inelastic, create_inelastic};
+use crate::inelastic::{Inelastic, Law, create_inelastic};
 use crate::mixture::add_mixture;
 use crate::moving_mesh::{add_moving_mesh, check_moving_mesh, convert_names, create_moving_mesh};
 use crate::periodic::{add_periodic_boundaries, total_area};
@@ -1452,12 +1452,32 @@ fn add_solid(
             free_strain = free_strain + pressure / (3.0 * bulk);
         }
         let inelastic = inelastic.as_ref().filter(|i| i.contains(domain));
-        if rubber.is_some() && inelastic.is_some() {
-            let message = "rubber cannot be combined with plasticity, creep and relaxation so far";
-            return Err(ModelError::new(solid.section.line, message));
-        }
-        let mut stress = if let Some(inelastic) = inelastic {
-            let place = (domain, displacement, deformation.as_ref());
+        let place = (domain, displacement, deformation.as_ref());
+        let mut stress = if let (Some(rubber), Some(deformation)) = (&rubber, &deformation) {
+            let free_stretch = 1.0 + free_strain;
+            let tension = rubber.add_tension(
+                setup,
+                domain,
+                deformation,
+                &free_stretch,
+                inelastic.is_some(),
+            );
+            if let Some(inelastic) = inelastic {
+                let law = Law::Rubber {
+                    energy: &rubber.energy,
+                    shear_modulus: &(youngs_modulus / 3.0),
+                    free_stretch: &free_stretch,
+                };
+                let mut stress = inelastic.add(setup, place, law, heat)?;
+                let mean = deformation.pressure_stress(&-tension);
+                for (stress, mean) in stress.iter_mut().flatten().zip(mean.iter().flatten()) {
+                    *stress = &*stress + mean;
+                }
+                stress
+            } else {
+                deformation.rubber_stress(&rubber.energy, &tension, &free_stretch)
+            }
+        } else if let Some(inelastic) = inelastic {
             let material = Elasticity::new(youngs_modulus, poisson_ratio);
             let material = if deformation.is_some() {
                 material.with_free_strain((1.0 + free_strain).ln())
@@ -1466,14 +1486,10 @@ fn add_solid(
                     .with_free_strain(free_strain)
                     .with_out_of_plane(out_of_plane)
             };
-            inelastic.add(setup, place, &material, heat)?
+            inelastic.add(setup, place, Law::Linear(&material), heat)?
         } else if let Some(deformation) = &deformation {
             let free_stretch = 1.0 + free_strain;
-            if let Some(rubber) = &rubber {
-                rubber.add(setup, domain, deformation, &free_stretch)
-            } else {
-                deformation.neo_hookean_stress(&youngs_modulus, &poisson_ratio, &free_stretch)
-            }
+            deformation.neo_hookean_stress(&youngs_modulus, &poisson_ratio, &free_stretch)
         } else {
             let material = Elasticity::new(youngs_modulus, poisson_ratio)
                 .with_free_strain(free_strain)
@@ -1596,14 +1612,15 @@ impl Rubber {
         6.0 * sum(linear.map(|(coefficient, _)| coefficient.clone()))
     }
 
-    /// Adds what keeps the volume and returns the stress per initial area.
-    fn add(
+    /// Adds what keeps the volume and returns the mean stress for it.
+    fn add_tension(
         &self,
         setup: &mut Setup<'_>,
         domain: DomainId,
         deformation: &Deformation,
         free_stretch: &Expr,
-    ) -> Tensor {
+        is_inelastic: bool,
+    ) -> Expr {
         // The mean stress jumps between materials.
         let name = &setup.problem.mesh().domain_names()[domain.0];
         let name = format!("tension_{name}");
@@ -1615,8 +1632,9 @@ impl Rubber {
         };
         let region = Region::Domain(domain);
         let problem = &mut setup.problem;
-        deformation.add_volume_constraint(problem, region, tension, &compliance, free_stretch);
-        deformation.rubber_stress(&self.energy, &tension.value(0), free_stretch)
+        let shear_modulus = self.youngs_modulus() / 3.0;
+        let moduli = (&compliance, is_inelastic.then_some(&shear_modulus));
+        deformation.add_volume_constraint(problem, region, tension, moduli, free_stretch)
     }
 }
 
@@ -1861,9 +1879,12 @@ fn add_directional(
         },
     };
     let stress = match deformation {
-        Some(_) if let Some(inelastic) = inelastic => {
-            inelastic.add(setup, (domain, solid.field, deformation), &material, heat)?
-        }
+        Some(_) if let Some(inelastic) = inelastic => inelastic.add(
+            setup,
+            (domain, solid.field, deformation),
+            Law::Linear(&material),
+            heat,
+        )?,
         Some(deformation) => {
             let stress = material.stress_for(&setup.problem, &deformation.strain());
             deformation.nominal_stress(&stress)
@@ -1879,9 +1900,12 @@ fn add_directional(
                 }
             }
             match inelastic {
-                Some(inelastic) => {
-                    inelastic.add(setup, (domain, solid.field, None), &material, heat)?
-                }
+                Some(inelastic) => inelastic.add(
+                    setup,
+                    (domain, solid.field, None),
+                    Law::Linear(&material),
+                    heat,
+                )?,
                 None => material.stress(&setup.problem, solid.field),
             }
         }

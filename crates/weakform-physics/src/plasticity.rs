@@ -126,8 +126,8 @@ impl Plasticity {
     }
 
     /// The equivalent stress, which has a derivative and a direction without any stress.
-    pub fn equivalent_stress(material: &dyn LinearLaw, stress: &Tensor) -> Expr {
-        let small = 1e-12 * material.shear_modulus();
+    pub fn equivalent_stress(shear_modulus: &Expr, stress: &Tensor) -> Expr {
+        let small = 1e-12 * shear_modulus;
         (von_mises_squared(stress) + small.pow(2.0)).sqrt()
     }
 
@@ -135,22 +135,22 @@ impl Plasticity {
     ///
     /// The yield stress may depend on the accumulated strain, which makes the material
     /// harder. The rate of creep is that of the accumulated strain. `stress` must be
-    /// that of [`stress_without`].
+    /// that of [`stress_without`] or [`rubber_deviator`](crate::rubber_deviator).
     pub fn add_flow_rule(
         &self,
         problem: &mut Problem,
         region: Region,
-        material: &dyn LinearLaw,
+        shear_modulus: &Expr,
         stress: &Tensor,
         yield_stress: Option<&Expr>,
         creep_rate: Option<&Expr>,
     ) {
-        let equivalent = Self::equivalent_stress(material, stress);
+        let equivalent = Self::equivalent_stress(shear_modulus, stress);
         // Changes in a step rather than rates, since the speed does not matter for
         // plastic flow.
         let change = time_step() * self.accumulated.rate(0);
         // As a factor, it makes the equations similar in size to the balance of forces.
-        let shear = material.shear_modulus();
+        let shear = shear_modulus;
         let creep = creep_rate.map(|rate| time_step() * rate);
         let sudden = match &creep {
             Some(creep) => &change - creep,
@@ -160,17 +160,17 @@ impl Plasticity {
             // Either the stress is below the limit and nothing happens, or it is at the
             // limit. This holds exactly, whatever the positive factor of the excess.
             Some(yield_stress) => {
-                let excess = (&equivalent - yield_stress) / (3.0 * &shear);
+                let excess = (&equivalent - yield_stress) / (3.0 * shear);
                 &sudden - (&sudden + excess).max(&Expr::constant(0.0))
             }
             None => sudden,
         };
-        problem.add_term(region, self.accumulated.value_slot(0), &shear * condition);
+        problem.add_term(region, self.accumulated.value_slot(0), shear * condition);
         let deviators = deviators(problem, stress);
         for (component, deviator) in deviators.into_iter().enumerate() {
             let direction = 1.5 * deviator / &equivalent;
             let flow = time_step() * self.strain.rate(component) - &change * direction;
-            problem.add_term(region, self.strain.value_slot(component), &shear * flow);
+            problem.add_term(region, self.strain.value_slot(component), shear * flow);
         }
     }
 
@@ -203,27 +203,26 @@ impl Relaxation {
         traceless(problem, |component| fraction * self.strain.value(component))
     }
 
-    /// Adds the equation by which the strain is reached after some `time`.
+    /// The strain that this part has adapted to.
+    pub fn whole_strain(&self, problem: &Problem) -> Tensor {
+        self.strain_tensor(problem, &Expr::constant(1.0))
+    }
+
+    /// Adds the equation by which a strain is reached after some `time`.
     ///
-    /// `inelastic` and `stress` are those of [`stress_without`].
+    /// `target` is the strain that causes stress if it comes suddenly. Its mean part
+    /// does not matter.
     pub fn add_equation(
         &self,
         problem: &mut Problem,
         region: Region,
-        material: &dyn LinearLaw,
-        inelastic: &[Tensor],
-        stress: &Tensor,
+        shear_modulus: &Expr,
+        target: &Tensor,
         time: &Expr,
     ) {
-        let shear = material.shear_modulus();
-        let deviators = deviators(problem, &material.strain_for(stress));
-        let positions = COMPONENTS[problem.dimension() - 1];
-        for (component, &[i, j]) in positions.iter().enumerate() {
-            // The deviator of the whole strain that causes stress.
-            let strain =
-                &deviators[component] + sum(inelastic.iter().map(|part| part[i][j].clone()));
-            let missing = strain - self.strain.value(component);
-            let term = &shear * (time * self.strain.rate(component) - missing);
+        for (component, target) in deviators(problem, target).into_iter().enumerate() {
+            let missing = target - self.strain.value(component);
+            let term = shear_modulus * (time * self.strain.rate(component) - missing);
             problem.add_term(region, self.strain.value_slot(component), term);
         }
     }

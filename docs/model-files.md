@@ -499,8 +499,12 @@ A smaller `tolerance` in `[study]` helps to follow stresses that become small.
 
 All three also work with materials that depend on the direction, and with
 `large_deformation`. The strain is the logarithmic one then, so `ep` is 0.69 if a metal bar
-has become twice as long, and `yield_stress` refers to the current area. Only the laws for
-rubber cannot be combined with them so far.
+has become twice as long, and `yield_stress` refers to the current area. If the yield stress
+rises by less than the stress itself as the strain grows by one, the material gives way in
+narrow bands, and a solution may not be found any more.
+
+The laws for rubber can be combined with all three as well. `relaxation_fractions` are
+then parts of all its coefficients.
 
 ### Plates and beams
 

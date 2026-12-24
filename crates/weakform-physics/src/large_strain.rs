@@ -1,8 +1,9 @@
-use weakform_fem::{Element, Field, Problem, Region};
+use weakform_fem::{Element, Field, Problem, Region, gauss_points};
 use weakform_symbolic::{Expr, Part, Symbol, sum};
 
 use crate::motion::rate_of;
 use crate::operators::{Tensor, add_tensor_flux, gradient};
+use crate::rubber::{RubberEnergy, slopes};
 
 /// A deformation of any size, relative to the initial shape.
 #[derive(Clone, Debug)]
@@ -17,16 +18,6 @@ pub struct Deformation {
     /// How much the directions without extent stretch, if there is no stress in them.
     pub thickening: Option<Field>,
 }
-
-/// Points and weights to integrate from 0 to 1.
-const POINTS: [(f64, f64); 6] = [
-    (0.033_765_242_898_423_975, 0.085_662_246_189_585_25),
-    (0.169_395_306_766_867_7, 0.180_380_786_524_069_3),
-    (0.380_690_406_958_401_5, 0.233_956_967_286_345_63),
-    (0.619_309_593_041_598_5, 0.233_956_967_286_345_63),
-    (0.830_604_693_233_132_4, 0.180_380_786_524_069_3),
-    (0.966_234_757_101_576, 0.085_662_246_189_585_25),
-];
 
 fn cofactor(f: &Tensor) -> Tensor {
     std::array::from_fn(|i| {
@@ -161,13 +152,11 @@ impl Deformation {
 
     /// Stress in rubber that hardly changes its volume, per initial area.
     ///
-    /// `energy` gives the energy per initial volume as a sum of its coefficients times
-    /// powers of `I1 - 3` and `I2 - 3`, where `I1` and `I2` are the invariants of the
-    /// stretch without the change of volume. `tension` is the mean stress that keeps the
+    /// `tension` is the mean stress that keeps the
     /// volume, see [`add_volume_constraint`](Self::add_volume_constraint).
     pub fn rubber_stress(
         &self,
-        energy: &[(Expr, [i32; 2])],
+        energy: &RubberEnergy,
         tension: &Expr,
         free_stretch: &Expr,
     ) -> Tensor {
@@ -184,22 +173,7 @@ impl Deformation {
         let scale = volume.pow(-2.0 / 3.0);
         let (own_first, own_second) = (&scale * &first, scale.pow(2.0) * &second);
         let invariants = [&own_first - 3.0, &own_second - 3.0];
-        // Derivatives of the energy by both invariants.
-        let slopes: [Expr; 2] = std::array::from_fn(|k| {
-            sum(energy
-                .iter()
-                .filter(|(_, powers)| powers[k] > 0)
-                .map(|(coefficient, powers)| {
-                    let mut term = coefficient * f64::from(powers[k]);
-                    for (i, invariant) in invariants.iter().enumerate() {
-                        let power = powers[i] - i32::from(i == k);
-                        if power > 0 {
-                            term = term * invariant.pow(f64::from(power));
-                        }
-                    }
-                    term
-                }))
-        });
+        let slopes = slopes(energy, &invariants);
         // The mean part is left to the tension.
         let mean = (&slopes[0] * &own_first * (-2.0 / 3.0)
             + &slopes[1] * &own_second * (-4.0 / 3.0))
@@ -219,21 +193,33 @@ impl Deformation {
         })
     }
 
-    /// Adds the equation for the tension that keeps the volume of rubber.
+    /// Adds the equation for the tension that keeps the volume of rubber and returns the
+    /// mean stress for [`rubber_stress`](Self::rubber_stress).
     ///
     /// `tension` is a scalar field of a lower degree than the displacement, and
     /// `compliance` the inverse of the bulk modulus, which may be zero.
+    ///
+    /// The equation holds on average around each node. Between them, only the resistance
+    /// against a change of shape keeps points from collapsing, which fades if the material
+    /// yields, creeps or relaxes. `resistance`, about as large as the shear modulus,
+    /// replaces it. It vanishes in the exact solution, but coarse meshes are a little less
+    /// accurate with it.
     pub fn add_volume_constraint(
         &self,
         problem: &mut Problem,
         region: Region,
         tension: Field,
-        compliance: &Expr,
+        (compliance, resistance): (&Expr, Option<&Expr>),
         free_stretch: &Expr,
-    ) {
-        let change = &self.volume / free_stretch.pow(3.0) - 1.0;
-        let term = free_stretch.pow(3.0) * (change - compliance * tension.value(0));
+    ) -> Expr {
+        let volume = &self.volume / free_stretch.pow(3.0);
+        let excess = &volume - 1.0 - compliance * tension.value(0);
+        let term = free_stretch.pow(3.0) * &excess;
         problem.add_term(region, tension.value_slot(0), term);
+        match resistance {
+            Some(resistance) => tension.value(0) + resistance * excess / volume,
+            None => tension.value(0),
+        }
     }
 
     /// Converts stress per initial area to the actual one.
@@ -304,11 +290,14 @@ impl Deformation {
     ///
     /// Successive strains add up, and its trace is the logarithm of the change of volume.
     /// Laws for small strains hold up to large ones with it. The logarithm is an integral
-    /// that is replaced by a sum. Stresses change by 0.003 % because of this if
-    /// lengths double, and by 0.3 % if they triple.
-    pub fn logarithmic_strain(&self) -> Tensor {
+    /// that is replaced by a sum of so many `terms`. With 6 of them, stresses change by
+    /// 0.003 % because of this if lengths double, and by 0.3 % if they triple.
+    pub fn logarithmic_strain(&self, terms: usize) -> Tensor {
         let strain = self.strain();
-        let parts = POINTS.map(|(point, weight)| (weight, softened(&strain, point)));
+        let points = gauss_points(terms).into_iter();
+        let parts: Vec<_> = points
+            .map(|(point, weight)| (weight, softened(&strain, point)))
+            .collect();
         symmetric(|i, j| {
             sum(parts.iter().map(|(weight, softened)| {
                 *weight * sum((0..3).map(|k| &strain[i][k] * &softened[k][j]))
@@ -317,16 +306,18 @@ impl Deformation {
     }
 
     /// The stress per initial area that does the same work as `stress` does with
-    /// the [`logarithmic_strain`](Self::logarithmic_strain).
-    pub fn logarithmic_stress(&self, stress: &Tensor) -> Tensor {
+    /// the [`logarithmic_strain`](Self::logarithmic_strain) with as many `terms`.
+    pub fn logarithmic_stress(&self, stress: &Tensor, terms: usize) -> Tensor {
         let strain = self.strain();
-        let parts = POINTS.map(|(point, weight)| {
+        let points = gauss_points(terms).into_iter();
+        let parts = points.map(|(point, weight)| {
             let softened = softened(&strain, point);
             let half: Tensor = std::array::from_fn(|i| {
                 std::array::from_fn(|j| sum((0..3).map(|k| &softened[i][k] * &stress[k][j])))
             });
             symmetric(|i, j| weight * sum((0..3).map(|k| &half[i][k] * &softened[k][j])))
         });
+        let parts: Vec<Tensor> = parts.collect();
         let along = symmetric(|i, j| sum(parts.iter().map(|part| part[i][j].clone())));
         self.nominal_stress(&along)
     }

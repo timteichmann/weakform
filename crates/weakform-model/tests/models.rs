@@ -6328,6 +6328,98 @@ fn stretched_plastic_relaxes() {
 }
 
 #[test]
+fn stretched_rubber_yields_and_relaxes() {
+    // The stress of rubber for a logarithmic strain that is elastic.
+    let elastic = |e: f64| {
+        let stretch = e.exp();
+        2.0 * (0.3 + 0.1 / stretch) * (stretch.powi(2) - 1.0 / stretch)
+    };
+    let run = |bar: usize, material: &str, law: &str| {
+        let (geometry, switch, free) = BARS[bar];
+        let text = pulled_bar(
+            geometry,
+            &format!("{switch}\nlarge_deformation\n{law}"),
+            &format!("mooney_rivlin = 0.3, 0.1\n{material}"),
+            &format!("displacement = 3^t - 1{free}"),
+        );
+        solve(&format!(
+            "{text}
+            [study]
+            end = 1
+            tolerance = 1e-4
+            [results]
+            stress = average: sxx
+            "
+        ))
+    };
+    let strain = 3.0_f64.ln();
+    // The strain grows evenly, and what each part has not adapted to yet follows.
+    let part = |time: f64| elastic(strain * time * (1.0 - (-1.0 / time).exp()));
+    let expected = 0.4 * elastic(strain) + 0.4 * part(0.5) + 0.2 * part(2.0);
+    let law = "relaxation_fractions = 0.4, 0.2\nrelaxation_times = 0.5, 2";
+    check(&run(2, law, "relaxation"), "stress", expected, 1e-3);
+
+    let mut range = [0.0, strain];
+    for _ in 0..60 {
+        let plastic = 0.5 * (range[0] + range[1]);
+        let yields = elastic(strain - plastic) > 1.0 + 0.5 * plastic;
+        range[usize::from(!yields)] = plastic;
+    }
+    let results = run(1, "yield_stress = 1 + 0.5*ep", "plasticity");
+    check(&results, "stress", 1.0 + 0.5 * range[0], 1e-3);
+}
+
+#[test]
+fn creeping_rubber_keeps_its_volume() {
+    // No stiffness lasts that would keep the cells at the corners from collapsing.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 4, 1
+        [mesh]
+        divisions = 10, 3
+        [material.rubber]
+        mooney_rivlin = 0.3, 0.1
+        creep_rate = 0.1*von_mises
+        [solid]
+        large_deformation
+        creep
+        [solid.y_min]
+        fixed
+        [solid.y_max]
+        displacement = 0.5*min(t, 1), -0.2*min(t, 1)
+        [study]
+        end = 4
+        [results]
+        volume = integral: 1
+        ",
+    );
+    check(&results, "volume", 4.0, 1e-6);
+}
+
+#[test]
+fn plastic_strain_remains_as_the_rest_relaxes() {
+    // Pulled until the material yields, released, and left alone for a long time.
+    let results = solve(&format!(
+        "{}
+        [study]
+        end = 60
+        step = 0.5
+        [results]
+        length = average(x_max): ux
+        ",
+        pulled_bar(
+            BARS[0].0,
+            "out_of_plane = stress\nplasticity\nrelaxation",
+            "youngs_modulus = 100\npoisson_ratio = 0.3\nyield_stress = 1 + 100*ep
+             relaxation_fractions = 0.5\nrelaxation_times = 5",
+            "force = 3*max(1 - abs(t - 1), 0)",
+        )
+    ));
+    check(&results, "length", 0.02, 1e-3);
+}
+
+#[test]
 fn directional_solids_yield_and_relax() {
     let elastic = "youngs_modulus = 1000, 500, 250\npoisson_ratio = 0.3, 0.2, 0.1
                    shear_modulus = 300, 300, 300";

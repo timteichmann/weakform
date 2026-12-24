@@ -52,6 +52,12 @@ fn gauss_jacobi(n: usize, a: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
+/// Points and weights that integrate from 0 to 1, exactly for polynomials of a degree
+/// below twice their number.
+pub fn gauss_points(count: usize) -> Vec<(f64, f64)> {
+    gauss_jacobi(count, 0.0)
+}
+
 /// Points and weights that integrate polynomials up to `degree` exactly.
 ///
 /// The domain is the reference simplex of the given dimension, whose corners

@@ -3,15 +3,32 @@
 use weakform_fem::{Field, Region};
 use weakform_mesh::DomainId;
 use weakform_physics::{
-    Deformation, LinearLaw, Plasticity, Relaxation, Tensor, add_heat_source, small_strain,
-    stress_without,
+    Deformation, LinearLaw, Plasticity, Relaxation, RubberEnergy, Tensor, add_heat_source,
+    rubber_deviator, small_strain, stress_without,
 };
-use weakform_symbolic::Expr;
+use weakform_symbolic::{Expr, sum};
 
 use crate::ModelError;
 use crate::document::Entry;
 use crate::physics::{Active, StudyKind};
 use crate::setup::Setup;
+
+/// How a material resists the part of its deformation that is elastic.
+#[derive(Clone, Copy)]
+pub(crate) enum Law<'a> {
+    Linear(&'a dyn LinearLaw),
+    /// The mean stress, which keeps the volume, is not part of it.
+    Rubber {
+        energy: &'a RubberEnergy,
+        shear_modulus: &'a Expr,
+        free_stretch: &'a Expr,
+    },
+}
+
+/// The first tensor plus the second one times a factor.
+fn combine(first: &Tensor, second: &Tensor, factor: f64) -> Tensor {
+    std::array::from_fn(|i| std::array::from_fn(|j| &first[i][j] + factor * &second[i][j]))
+}
 
 /// The deformation of solids that is not elastic.
 pub(crate) struct Inelastic {
@@ -163,7 +180,7 @@ impl Inelastic {
         &self,
         setup: &mut Setup<'_>,
         (domain, displacement, deformation): (DomainId, Field, Option<&Deformation>),
-        material: &dyn LinearLaw,
+        material: Law<'_>,
         heat: Option<&Active<'_>>,
     ) -> Result<Tensor, ModelError> {
         let region = Region::Domain(domain);
@@ -180,18 +197,74 @@ impl Inelastic {
         for (part, (fraction, _)) in self.parts.iter().zip(&parts) {
             strains.push(part.strain_tensor(&setup.problem, fraction));
         }
-        let strain = match deformation {
-            Some(deformation) => deformation.logarithmic_strain(),
-            None => small_strain(&setup.problem, displacement),
+        // Rubber stretches further than metals.
+        let terms = match material {
+            Law::Linear(_) => 6,
+            Law::Rubber { .. } => 10,
         };
-        let stress = stress_without(&setup.problem, material, &strain, &strains);
-        for (part, (_, time)) in self.parts.iter().zip(&parts) {
-            let problem = &mut setup.problem;
-            part.add_equation(problem, region, material, &strains, &stress, time);
-        }
-        let result = match deformation {
-            Some(deformation) => deformation.logarithmic_stress(&stress),
-            None => stress.clone(),
+        let (shear_modulus, stress, result) = match material {
+            Law::Linear(material) => {
+                let strain = match deformation {
+                    Some(deformation) => deformation.logarithmic_strain(terms),
+                    None => small_strain(&setup.problem, displacement),
+                };
+                let stress = stress_without(&setup.problem, material, &strain, &strains);
+                let shear = material.shear_modulus();
+                // What remains of plastic strain never causes stress, so parts of the
+                // stiffness do not adapt to it.
+                let mut target = material.strain_for(&stress);
+                for relaxed in &strains[usize::from(plasticity.is_some())..] {
+                    target = combine(&target, relaxed, 1.0);
+                }
+                for (part, (_, time)) in self.parts.iter().zip(&parts) {
+                    part.add_equation(&mut setup.problem, region, &shear, &target, time);
+                }
+                let result = match deformation {
+                    Some(deformation) => deformation.logarithmic_stress(&stress, terms),
+                    None => stress.clone(),
+                };
+                (shear, stress, result)
+            }
+            Law::Rubber {
+                energy,
+                shear_modulus,
+                free_stretch,
+            } => {
+                let deformation = deformation.expect("rubber has large deformations");
+                let mut elastic = deformation.logarithmic_strain(terms);
+                if let Some(plasticity) = plasticity {
+                    let plastic = plasticity.strain_tensor(&setup.problem);
+                    elastic = combine(&elastic, &plastic, -1.0);
+                }
+                // Energies count per initial volume.
+                let growth = free_stretch.pow(3.0);
+                let share = |fraction: &Expr| -> Vec<(Expr, [i32; 2])> {
+                    let terms = energy.iter();
+                    terms.map(|(c, powers)| (c * fraction, *powers)).collect()
+                };
+                let lasting = 1.0 - sum(parts.iter().map(|(fraction, _)| fraction.clone()));
+                let zero = |_| Expr::constant(0.0);
+                let mut stress: Tensor = [[(); 3]; 3].map(|row| row.map(zero));
+                for (part, (fraction, time)) in self.parts.iter().zip(&parts) {
+                    let relaxed = part.whole_strain(&setup.problem);
+                    let own = combine(&elastic, &relaxed, -1.0);
+                    let own = rubber_deviator(&share(&(fraction * &growth)), &own);
+                    stress = combine(&stress, &own, 1.0);
+                    let problem = &mut setup.problem;
+                    part.add_equation(problem, region, shear_modulus, &elastic, time);
+                }
+                let result = if plasticity.is_some() {
+                    let own = rubber_deviator(&share(&(lasting * &growth)), &elastic);
+                    stress = combine(&stress, &own, 1.0);
+                    deformation.logarithmic_stress(&stress, terms)
+                } else {
+                    // This is exact for any stretch, unlike the logarithm.
+                    let own = share(&lasting);
+                    let own = deformation.rubber_stress(&own, &0.0.into(), free_stretch);
+                    combine(&deformation.logarithmic_stress(&stress, terms), &own, 1.0)
+                };
+                (shear_modulus.clone(), stress, result)
+            }
         };
         let Some(plasticity) = plasticity else {
             return Ok(result);
@@ -202,7 +275,7 @@ impl Inelastic {
             Some(growth) => stress.map(|row| row.map(|value| value / growth)),
             None => stress,
         };
-        let equivalent = Plasticity::equivalent_stress(material, &stress);
+        let equivalent = Plasticity::equivalent_stress(&shear_modulus, &stress);
         let limit = if yields {
             Some(setup.property(domain, "yield_stress")?)
         } else {
@@ -226,7 +299,7 @@ impl Inelastic {
         plasticity.add_flow_rule(
             problem,
             region,
-            material,
+            &shear_modulus,
             &stress,
             limit.as_ref(),
             rate.as_ref(),
