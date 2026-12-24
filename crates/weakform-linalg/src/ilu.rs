@@ -31,8 +31,18 @@ pub struct Ilu0 {
 
 impl Ilu0 {
     pub fn new(matrix: &CsrMatrix) -> Result<Self, ZeroPivot> {
+        Self::with_last(matrix, |row| matrix.get(row, row) <= 0.0)
+    }
+
+    /// Eliminates some of the unknowns after all others, such as a pressure that keeps a
+    /// volume. It gets its pivot from what reacts to it.
+    pub(crate) fn with_last(
+        matrix: &CsrMatrix,
+        is_last: impl Fn(usize) -> bool,
+    ) -> Result<Self, ZeroPivot> {
         let size = matrix.size();
-        let order = reverse_cuthill_mckee(matrix);
+        let mut order = reverse_cuthill_mckee(matrix);
+        order.sort_by_key(|&row| is_last(row));
         let mut factors = permute(matrix, &order);
         let mut diagonal = Vec::with_capacity(size);
         // Position of each column in the current row, or usize::MAX.

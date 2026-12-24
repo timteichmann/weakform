@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use weakform_linalg::{
-    Analysis, BlockIlu0, CsrMatrix, GmresOptions, Multigrid, MultigridOptions, Operator, Phase,
-    Preconditioner, Schwarz, SparseLu, TwoLevel, gmres, norm, timed,
+    Analysis, BlockIlu0, CsrMatrix, GmresOptions, Inner, Multigrid, MultigridOptions, Nested,
+    Operator, Phase, Preconditioner, Schwarz, SparseLu, TwoLevel, gmres, norm, timed,
 };
 use weakform_symbolic::Symbol;
 
@@ -26,6 +26,13 @@ const ROUNDED_ASYMMETRY: f64 = 1e-9;
 /// Iterations are slow for problems with a pressure, so that factors with up to this many
 /// values, which take about 3 GB, are used for them.
 const DIRECT_VALUES: usize = 400_000_000;
+/// The same where the corners of elements help the iterations.
+const DIRECT_NESTED_VALUES: usize = 100_000_000;
+/// How accurately the corners of quadratic elements are solved for.
+const CORNER_TOLERANCE: f64 = 0.1;
+const CORNER_ITERATIONS: usize = 30;
+/// Up to this number of unknowns there, factors are faster and need little memory.
+const DIRECT_CORNERS: usize = 20_000;
 /// Number of unknowns of the parts that are solved exactly by the iterative solver.
 const PART_SIZE: usize = 5000;
 /// The same for parts with incomplete factorizations, which are cheaper.
@@ -34,6 +41,9 @@ const INCOMPLETE_SIZE: usize = 20_000;
 const LOCAL_LIMIT: usize = 2000;
 /// Largest number of iterations for them, after which a direct solution is faster.
 const LOCAL_ITERATIONS: usize = 120;
+/// Iterations with the corners of elements before other solvers take over. Thin parts that
+/// bend without a change of their volume need many.
+const MOST_CORNER_STEPS: usize = 100;
 /// Number of cells of the parts for discontinuous fields.
 const CELLS_PER_PART: usize = 200;
 /// Smaller diagonal entries of gradients, relative to those of other functions on
@@ -138,6 +148,8 @@ pub(crate) struct System {
     analysis: Option<Analysis>,
     /// Whether iterations for discontinuous fields took too long before.
     needs_direct: bool,
+    /// Whether solving for the corners of elements has not helped the iterations.
+    has_slow_corners: bool,
     /// Resistance on the way to a solution.
     hold: Option<Hold>,
 }
@@ -305,6 +317,7 @@ impl System {
             factors: None,
             analysis: None,
             needs_direct: false,
+            has_slow_corners: false,
             hold: None,
         })
     }
@@ -678,15 +691,22 @@ impl Problem {
             let rhs = right_hand_side(&residual, 1.0);
             let mut step = vec![0.0; rhs.len()];
             let matrix = &system.matrix;
+            let has_corners = !system.has_slow_corners && self.has_corner_space(matrix);
             if std::mem::take(&mut is_open)
-                && (0..matrix.size()).any(|row| matrix.get(row, row) == 0.0)
+                && (0..matrix.size()).any(|row| matrix.get(row, row) <= 0.0)
             {
                 let analysis = timed(Phase::Analysis, || {
                     Analysis::new(matrix, system.analysis.as_ref())
                 });
-                is_direct = analysis.value_count() <= DIRECT_VALUES;
+                let largest = if has_corners {
+                    DIRECT_NESTED_VALUES
+                } else {
+                    DIRECT_VALUES
+                };
+                is_direct = analysis.value_count() <= largest;
                 system.analysis = Some(analysis);
             }
+            let uses_corners = has_corners && !is_direct;
             let old = state.values.clone();
             // Size of the solution in the same scaling as the step.
             let position = old.iter().zip(&scale).map(|(x, s)| (x / s).powi(2));
@@ -702,7 +722,8 @@ impl Problem {
                 }))
             } else {
                 Solver::Iterative(timed(Phase::Factorization, || {
-                    self.divided_solver(system.guide.as_ref().unwrap_or(matrix), &fixed, &scale)
+                    let matrix = system.guide.as_ref().unwrap_or(matrix);
+                    self.divided_solver(matrix, &fixed, &scale, uses_corners)
                 }))
             };
             let preconditioner = solver.preconditioner();
@@ -724,11 +745,18 @@ impl Problem {
                 // Further steps with the same Jacobian take care of the rest.
                 GmresOptions {
                     tolerance: options.linear.tolerance.max(ITERATIVE_TOLERANCE),
-                    max_iterations: if changes_locally && is_automatic {
+                    max_iterations: if uses_corners {
+                        MOST_CORNER_STEPS
+                    } else if changes_locally && is_automatic {
                         LOCAL_ITERATIONS
                     } else {
                         options.linear.max_iterations
                     },
+                    ..options.linear
+                }
+            } else if uses_corners {
+                GmresOptions {
+                    max_iterations: MOST_CORNER_STEPS,
                     ..options.linear
                 }
             } else {
@@ -738,6 +766,12 @@ impl Problem {
                 gmres(&jacobian, preconditioner, &rhs, &mut step, &linear)
             });
             linear_iterations += outcome.iterations;
+            if uses_corners && !outcome.converged {
+                // Repeats this iteration with another solver.
+                system.has_slow_corners = true;
+                is_open = is_automatic;
+                continue;
+            }
             let is_slow = changes_locally && is_automatic && !is_direct && !outcome.converged;
             system.needs_direct |= is_slow;
             let largest = (3.0 * options.linear.tolerance).max(1e-2);
@@ -965,6 +999,7 @@ impl Problem {
         matrix: &Arc<CsrMatrix>,
         fixed: &[bool],
         scale: &[f64],
+        uses_corners: bool,
     ) -> Box<dyn Preconditioner> {
         if self.is_discontinuous() {
             let parts = self.compact_cells(CELLS_PER_PART);
@@ -980,6 +1015,9 @@ impl Problem {
             if let Ok(grids) = Multigrid::new(matrix, &nodes, &MultigridOptions::default()) {
                 return Box::new(grids);
             }
+        }
+        if uses_corners && let Some(solver) = self.nested_solver(matrix, fixed, scale) {
+            return solver;
         }
         // Often sufficient, and it needs the least memory.
         let is_simple = self
@@ -998,8 +1036,56 @@ impl Problem {
         Box::new(TwoLevel::new(
             matrix.clone(),
             smoother,
-            self.aggregates(fixed, scale),
+            self.aggregates(fixed, scale, None),
         ))
+    }
+
+    /// Whether [`Self::nested_solver`] applies: for quadratic fields of which some unknowns
+    /// have no positive diagonal entry, such as a pressure that keeps a volume.
+    fn has_corner_space(&self, matrix: &CsrMatrix) -> bool {
+        self.fields.iter().all(|f| f.element.is_nodal())
+            && self.fields.iter().any(|f| f.element == Element::Quadratic)
+            && (0..matrix.size()).any(|row| matrix.get(row, row) <= 0.0)
+    }
+
+    /// Combines incomplete factors with a solution for elements that are linear on the
+    /// same mesh.
+    fn nested_solver(
+        &self,
+        matrix: &Arc<CsrMatrix>,
+        fixed: &[bool],
+        scale: &[f64],
+    ) -> Option<Box<dyn Preconditioner>> {
+        let parts = self.compact_parts(INCOMPLETE_SIZE);
+        let smoother = Schwarz::incomplete(matrix, &parts, 0).ok()?;
+        let (interpolation, corners) = self.corner_space(fixed, scale);
+        let coarse = |matrix: CsrMatrix| -> Box<dyn Preconditioner> {
+            if matrix.size() <= DIRECT_CORNERS {
+                return Box::new(SparseLu::new(&matrix));
+            }
+            let of_corners = |part: Vec<usize>| -> Vec<usize> {
+                let numbers = part.iter().filter_map(|&dof| corners[dof]);
+                numbers.map(|corner| corner as usize).collect()
+            };
+            let count = matrix.size().div_ceil(PART_SIZE);
+            let parts = self.compact_parts(self.dof_count().div_ceil(count));
+            let parts: Vec<_> = parts.into_iter().map(of_corners).collect();
+            let matrix = Arc::new(matrix);
+            let solver = TwoLevel::new(
+                matrix.clone(),
+                Box::new(Schwarz::new(&matrix, &parts, 1)),
+                self.aggregates(fixed, scale, Some(&corners)),
+            );
+            let accuracy = GmresOptions {
+                tolerance: CORNER_TOLERANCE,
+                max_iterations: CORNER_ITERATIONS,
+                restart: CORNER_ITERATIONS,
+            };
+            Box::new(Inner::new(matrix, Box::new(solver), accuracy))
+        };
+        let smoother = Box::new(smoother);
+        let nested = Nested::new(matrix.clone(), smoother, interpolation, coarse);
+        Some(Box::new(nested))
     }
 
     /// Factors that bring the diagonal of a matrix to one.
@@ -1053,6 +1139,13 @@ impl Problem {
                 .map(|(column, value)| value.abs() * scale[column])
                 .fold(0.0, f64::max)
         };
+        // The small diagonal entries of a pressure in a material that is hard to compress
+        // say little, so that its size follows from the other entries as well.
+        let is_positive = |row: usize| matrix.get(row, row) > 0.0 && !is_rounded[row];
+        for row in (0..size).filter(|&row| matrix.get(row, row) < 0.0) {
+            let largest = largest(row, &scale, &is_positive);
+            scale[row] = scale[row].min(largest.recip());
+        }
         let is_empty = |row: usize| diagonal[row] == 0.0 && !is_rounded[row];
         for row in (0..size).filter(|&row| is_empty(row)) {
             let largest = largest(row, &scale, &|j| diagonal[j] > 0.0 && !is_rounded[j]);

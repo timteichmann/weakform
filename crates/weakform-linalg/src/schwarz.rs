@@ -26,9 +26,10 @@ impl Schwarz {
     /// Every unknown must be in exactly one of the parts, which are then extended
     /// by `overlap` layers of unknowns that are coupled to them.
     pub fn new(matrix: &CsrMatrix, parts: &[Vec<usize>], overlap: usize) -> Self {
-        let factorize = |part: &CsrMatrix| -> Result<Box<dyn Preconditioner>, _> {
-            Ok::<_, ZeroPivot>(Box::new(SparseLu::new(part)))
-        };
+        let factorize =
+            |part: &CsrMatrix, _: &[u32], _: &[u32]| -> Result<Box<dyn Preconditioner>, _> {
+                Ok::<_, ZeroPivot>(Box::new(SparseLu::new(part)))
+            };
         Self::with_factors(matrix, parts, overlap, factorize)
             .unwrap_or_else(|_| unreachable!("direct factorizations do not fail"))
     }
@@ -39,8 +40,14 @@ impl Schwarz {
         parts: &[Vec<usize>],
         overlap: usize,
     ) -> Result<Self, ZeroPivot> {
-        Self::with_factors(matrix, parts, overlap, |part| {
-            Ok(Box::new(Ilu0::new(part)?))
+        let diagonal: Vec<f64> = map(matrix.size(), |row| matrix.get(row, row));
+        Self::with_factors(matrix, parts, overlap, |part, unknowns, local| {
+            let is_last = |row: usize| diagonal[unknowns[row] as usize] <= 0.0;
+            if !(0..unknowns.len()).any(is_last) {
+                return Ok(Box::new(Ilu0::new(part)?));
+            }
+            let part = connect(matrix, &diagonal, part, unknowns, local);
+            Ok(Box::new(Ilu0::with_last(&part, is_last)?))
         })
     }
 
@@ -48,7 +55,8 @@ impl Schwarz {
         matrix: &CsrMatrix,
         parts: &[Vec<usize>],
         overlap: usize,
-        factorize: impl Fn(&CsrMatrix) -> Result<Box<dyn Preconditioner>, ZeroPivot> + Sync,
+        factorize: impl Fn(&CsrMatrix, &[u32], &[u32]) -> Result<Box<dyn Preconditioner>, ZeroPivot>
+        + Sync,
     ) -> Result<Self, ZeroPivot> {
         let count: usize = parts.iter().map(Vec::len).sum();
         assert_eq!(count, matrix.size(), "the parts must cover all unknowns");
@@ -81,7 +89,7 @@ impl Schwarz {
                 }
                 start = end;
             }
-            let factors = factorize(&extract(matrix, &unknowns, &local));
+            let factors = factorize(&extract(matrix, &unknowns, &local), &unknowns, &local);
             for &unknown in &unknowns {
                 local[unknown as usize] = 0;
             }
@@ -98,6 +106,73 @@ impl Schwarz {
         let parts = parts.into_iter().collect::<Result<_, _>>()?;
         Ok(Schwarz { parts })
     }
+}
+
+/// Connects the unknowns of a part that have no positive diagonal entry, such as a
+/// pressure that keeps a volume, if others react to both of them.
+///
+/// The new entries are zero for those inside the part, which are eliminated later. The
+/// reactions of the others are only known here. Without them, a pressure at the border
+/// of the part would have a pivot that is too small.
+fn connect(
+    matrix: &CsrMatrix,
+    diagonal: &[f64],
+    part: &CsrMatrix,
+    unknowns: &[u32],
+    local: &[u32],
+) -> CsrMatrix {
+    let mut starts = Vec::with_capacity(unknowns.len() + 1);
+    starts.push(0);
+    let (mut columns, mut values) = (Vec::new(), Vec::new());
+    let mut sums = vec![0.0; unknowns.len()];
+    let mut is_used = vec![false; unknowns.len()];
+    let mut used: Vec<u32> = Vec::new();
+    for (row, &unknown) in unknowns.iter().enumerate() {
+        let (own_columns, own_values) = part.row(row);
+        if diagonal[unknown as usize] > 0.0 {
+            columns.extend_from_slice(own_columns);
+            values.extend_from_slice(own_values);
+            starts.push(columns.len());
+            continue;
+        }
+        let mut add = |column: u32, value: f64| {
+            let column = column as usize;
+            if !std::mem::replace(&mut is_used[column], true) {
+                used.push(column as u32);
+            }
+            sums[column] += value;
+        };
+        for (&column, &value) in own_columns.iter().zip(own_values) {
+            add(column, value);
+        }
+        let (others, factors) = matrix.row(unknown as usize);
+        for (&other, &factor) in others.iter().zip(factors) {
+            let pivot = diagonal[other as usize];
+            if pivot <= 0.0 || factor == 0.0 {
+                continue;
+            }
+            let is_outside = local[other as usize] == 0;
+            let (targets, reactions) = matrix.row(other as usize);
+            for (&target, reaction) in targets.iter().zip(reactions) {
+                if diagonal[target as usize] <= 0.0 && local[target as usize] > 0 {
+                    let value = -factor * reaction / pivot;
+                    let value = if is_outside { value } else { 0.0 };
+                    add(local[target as usize] - 1, value);
+                }
+            }
+        }
+        used.sort_unstable();
+        for &column in &used {
+            columns.push(column);
+            values.push(std::mem::take(&mut sums[column as usize]));
+            is_used[column as usize] = false;
+        }
+        used.clear();
+        starts.push(columns.len());
+    }
+    let mut result = CsrMatrix::from_pattern(starts, columns);
+    result.values_mut().copy_from_slice(&values);
+    result
 }
 
 /// The rows and columns of some unknowns. `local` contains their numbers plus 1.

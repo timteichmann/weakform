@@ -2,9 +2,11 @@
 
 use std::f64::consts::PI;
 
-use weakform_fem::{Element, Field, Problem, Region, SolveOptions, State, TransientOptions, time};
+use weakform_fem::{
+    Element, Field, LinearSolver, Problem, Region, SolveOptions, State, TransientOptions, time,
+};
 use weakform_geometry::Sketch;
-use weakform_mesh::{BoundaryId, Mesh, MeshOptions, mesh_sketch, rectangle_mesh};
+use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_sketch, rectangle_mesh};
 use weakform_physics::*;
 use weakform_symbolic::{Expr, Symbol, sum};
 
@@ -70,6 +72,44 @@ fn flow_behind_grid_converges() {
     let rates = [0, 1].map(|i| (coarse[i] / fine[i]).log2());
     println!("rates {rates:?}, errors {fine:?}");
     assert!(rates[0] > 2.7 && rates[1] > 1.8, "{rates:?}");
+}
+
+/// Error of the velocity in a flow without vortices through a cube, and the number of
+/// iterations for each linear system.
+fn saddle_flow(n: usize) -> (f64, f64) {
+    let mut problem = Problem::new(box_mesh([1.0; 3], [n; 3]));
+    let (u, p) = add_fields(&mut problem);
+    add_incompressible_flow(
+        &mut problem,
+        Region::Volume,
+        u,
+        p,
+        &1.0.into(),
+        &0.05.into(),
+    );
+    let [x, y, z] = [0, 1, 2].map(Expr::coordinate);
+    let exact = [&y * &z, &x * &z, &x * &y];
+    for name in ["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"] {
+        prescribe(&mut problem, u, name, &exact);
+    }
+    problem.constrain_point(p, 0, [0.0; 3], Expr::constant(0.0));
+    let mut state = problem.zero_state();
+    let options = SolveOptions {
+        linear_solver: LinearSolver::Iterative,
+        ..SolveOptions::default()
+    };
+    let report = problem.solve(&mut state, &options).unwrap();
+    let iterations = report.linear_iterations as f64 / report.newton_iterations as f64;
+    (difference(&problem, &state, u, &exact), iterations)
+}
+
+#[test]
+fn iterations_for_a_pressure_do_not_grow() {
+    let results = [4, 8].map(saddle_flow);
+    println!("errors and iterations {results:?}");
+    let [(coarse, _), (fine, _)] = results;
+    assert!((coarse / fine).log2() > 2.7, "{results:?}");
+    assert!(results.iter().all(|result| result.1 < 25.0), "{results:?}");
 }
 
 #[test]

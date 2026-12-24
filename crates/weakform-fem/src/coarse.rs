@@ -1,7 +1,7 @@
 //! Coarse space for the linear solver.
 
-use weakform_linalg::{Aggregate, Nodes};
-use weakform_mesh::Point;
+use weakform_linalg::{Aggregate, Interpolation, Nodes};
+use weakform_mesh::{EDGE_VERTICES, Point};
 
 use crate::Problem;
 use crate::basis::Element;
@@ -13,8 +13,19 @@ impl Problem {
     /// Groups nearby unknowns and describes the shapes of smooth errors on each group.
     ///
     /// These are constants and, for vector fields, also rigid rotations, which
-    /// cost no elastic energy. `scale` is the scaling applied to the unknowns.
-    pub(crate) fn aggregates(&self, fixed: &[bool], scale: &[f64]) -> Vec<Aggregate> {
+    /// cost no elastic energy. `scale` is the scaling applied to the unknowns. With
+    /// `corners`, only the unknowns at the corners of cells take part, by the numbers
+    /// given there.
+    pub(crate) fn aggregates(
+        &self,
+        fixed: &[bool],
+        scale: &[f64],
+        corners: Option<&[Option<u32>]>,
+    ) -> Vec<Aggregate> {
+        let number = |dof: usize| match corners {
+            Some(corners) => corners[dof].map(|corner| corner as usize),
+            None => Some(dof),
+        };
         // Vectors with one component per dimension also get rotations.
         let axes: &[usize] = match self.dimension() {
             1 => &[],
@@ -25,7 +36,11 @@ impl Problem {
             let is_vector = field.components == self.dimension() && field.element.is_nodal();
             field.components + if is_vector { axes.len() } else { 0 }
         };
-        let positions: Vec<Point> = (0..Element::Quadratic.node_count(&self.mesh))
+        let point_count = match corners {
+            Some(_) => self.mesh.vertices().len(),
+            None => Element::Quadratic.node_count(&self.mesh),
+        };
+        let positions: Vec<Point> = (0..point_count)
             .map(|node| Element::Quadratic.node_position(&self.mesh, node))
             .collect();
         let count = (positions.len() / NODES_PER_PART).max(1);
@@ -79,10 +94,10 @@ impl Problem {
                     let arm: Point = std::array::from_fn(|a| positions[place][a] - center[a]);
                     for component in 0..field.components {
                         let dof = field.offset + node * field.components + component;
-                        if fixed[dof] {
+                        let Some(number) = number(dof).filter(|_| !fixed[dof]) else {
                             continue;
-                        }
-                        aggregate.dofs.push(dof);
+                        };
+                        aggregate.dofs.push(number);
                         for (index, mode) in aggregate.modes.iter_mut().enumerate() {
                             let value = if index < field.components {
                                 if index == component { 1.0 } else { 0.0 }
@@ -174,6 +189,68 @@ impl Problem {
             mode_count,
             modes,
         }
+    }
+
+    /// How unknowns between the corners of cells follow from those at the corners for a
+    /// field that is linear in each cell, with the numbers of the latter.
+    ///
+    /// Fields without values at corners have no part in it.
+    pub(crate) fn corner_space(
+        &self,
+        fixed: &[bool],
+        scale: &[f64],
+    ) -> (Interpolation, Vec<Option<u32>>) {
+        let vertices = self.mesh.vertices().len();
+        let mut corners = vec![None; self.dof_count()];
+        let mut width = 0;
+        let fields = || self.fields.iter().filter(|field| field.element.is_nodal());
+        for field in fields() {
+            let own = field.element.node_count(&self.mesh);
+            for node in 0..self.node_count(field) {
+                let original = node
+                    .checked_sub(own)
+                    .map_or(node, |copy| field.copies[copy]);
+                if original < vertices {
+                    for component in 0..field.stride {
+                        let dof = field.offset + node * field.stride + component;
+                        corners[dof] = Some(width);
+                        width += 1;
+                    }
+                }
+            }
+        }
+        // The corners at the ends of each edge.
+        let mut ends = vec![[u32::MAX; 2]; self.dof_count()];
+        let dimension = self.dimension();
+        for field in fields().filter(|field| field.element == Element::Quadratic) {
+            for cell in 0..self.mesh.cell_count() {
+                for local in dimension + 1..field.element.local_count(dimension) {
+                    let edge = EDGE_VERTICES[local - dimension - 1];
+                    let node = self.node(field, cell, local);
+                    let neighbors = edge.map(|corner| self.node(field, cell, corner));
+                    for component in 0..field.stride {
+                        let dof = |node| field.offset + node * field.stride + component;
+                        ends[dof(node)] = neighbors.map(|node| dof(node) as u32);
+                    }
+                }
+            }
+        }
+        let rows = (0..self.dof_count()).map(|dof| {
+            let entry = |corner: usize, value: f64| {
+                let column = corners[corner].expect("ends are corners") as usize;
+                (column, value * scale[corner] / scale[dof])
+            };
+            match ends[dof] {
+                _ if fixed[dof] => Vec::new(),
+                _ if corners[dof].is_some() => vec![entry(dof, 1.0)],
+                [u32::MAX, _] => Vec::new(),
+                ends => {
+                    let free = ends.iter().filter(|&&end| !fixed[end as usize]);
+                    free.map(|&end| entry(end as usize, 0.5)).collect()
+                }
+            }
+        });
+        (Interpolation::new(width as usize, rows), corners)
     }
 
     /// Divides all unknowns into compact parts with roughly `size` ones each.
