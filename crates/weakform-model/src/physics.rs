@@ -1592,6 +1592,7 @@ fn add_solid(
         let row = row.iter().enumerate();
         row.map(move |(j, s)| -Expr::normal(i) * s * Expr::normal(j))
     }));
+    setup.contact_pressure = Some(pressure.clone());
     setup.define_on_boundaries("contact_pressure", pressure);
     setup.output("stress", stress);
     setup.output("von_mises_stress", vec![equivalent]);

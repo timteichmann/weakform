@@ -62,7 +62,7 @@ use refinement::{Convergence, Errors, Refinement, read_refinement};
 pub use results::OscillatingResult;
 use results::{Quantity, read_results};
 pub use setup::parameter_values;
-use setup::{Check, Setup, axis_names, check_name};
+use setup::{Check, ContactCheck, Setup, axis_names, check_name};
 use weakform_mesh::Mesh;
 use weakform_render::{Curves, Picture};
 
@@ -73,6 +73,7 @@ pub struct Simulation {
     solver: SolveOptions,
     kind: Kind,
     checks: Vec<Check>,
+    contacts: Vec<ContactCheck>,
     turbulence: Option<TurbulenceStart>,
     /// How the mesh moves if a section says so.
     mesh_displacement: Option<Field>,
@@ -280,6 +281,7 @@ impl Simulation {
             solver,
             kind,
             checks: std::mem::take(&mut setup.checks),
+            contacts: std::mem::take(&mut setup.contacts),
             turbulence: setup.turbulence.take(),
             mesh_displacement: setup.mesh_displacement,
             can_approach: setup.can_approach,
@@ -416,7 +418,38 @@ impl Simulation {
                 warnings.push(check.message.clone());
             }
         }
+        for contact in &self.contacts {
+            if self.is_contact_coarse(state, contact)? {
+                warnings.push(format!(
+                    "Contact zone of [{}] covers few cells, pressure inaccurate; finer mesh there or \"goal\" in [refinement] required",
+                    contact.name
+                ));
+            }
+        }
         Ok(warnings)
+    }
+
+    /// Whether the pressure acts on a small part of a contact with few cells.
+    fn is_contact_coarse(&self, state: &State, contact: &ContactCheck) -> Result<bool, ModelError> {
+        /// The pressure where bodies touch, relative to the largest one.
+        const LOADED: f64 = 0.05;
+        /// Four cells next to each other have this many vertices and midpoints.
+        const LEAST: usize = 9;
+        let mut pressures = Vec::new();
+        for &region in &contact.regions {
+            let values = self.problem.nodal_average(state, region, &contact.pressure);
+            let values = values.map_err(|error| ModelError::general(error.to_string()))?;
+            pressures.extend(values.into_iter().filter(|value| value.is_finite()));
+        }
+        let largest = pressures.iter().copied().fold(0.0, f64::max);
+        let loaded = pressures.iter().filter(|p| **p > LOADED * largest).count();
+        let least = match self.problem.dimension() {
+            1 => return Ok(false),
+            2 => LEAST,
+            _ => LEAST * LEAST / 2,
+        };
+        // Where bodies touch everywhere, the zone does not depend on the mesh.
+        Ok(largest > 0.0 && loaded < least && 2 * loaded < pressures.len())
     }
 
     fn is_transient(&self) -> bool {

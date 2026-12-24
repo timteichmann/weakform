@@ -98,6 +98,14 @@ pub(crate) fn check_property(entry: &Entry, value: &Expr) -> Result<(), ModelErr
     Ok(())
 }
 
+/// A contact whose pressure has to be resolved by the mesh.
+pub(crate) struct ContactCheck {
+    /// The name of the section.
+    pub name: String,
+    pub regions: Vec<Region>,
+    pub pressure: Expr,
+}
+
 /// A value that must not become too large anywhere in a domain.
 pub(crate) struct Check {
     /// What is wrong otherwise.
@@ -146,6 +154,9 @@ pub(crate) struct Setup<'a> {
     pub axis: Vec<BoundaryId>,
     /// Conditions for accurate solutions.
     pub checks: Vec<Check>,
+    pub contacts: Vec<ContactCheck>,
+    /// The pressure on boundaries of a solid.
+    pub contact_pressure: Option<Expr>,
     /// Boundaries of volumes that a shell covers.
     pub shell: Vec<BoundaryId>,
     /// Fields that oscillate in a study of natural frequencies.
@@ -326,6 +337,8 @@ impl<'a> Setup<'a> {
             outputs: Vec::new(),
             axis,
             checks: Vec::new(),
+            contacts: Vec::new(),
+            contact_pressure: None,
             shell: Vec::new(),
             vibrating: Vec::new(),
             linear_flows: Vec::new(),

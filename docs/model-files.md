@@ -498,6 +498,11 @@ Unknowns: displacement `ux`, ... Derived: stress `sxx`, `sxy`, ... (`srr`,
 | `friction = 0.2` | with `contact` | Largest ratio of friction and pressure |
 | `gap = 1e-5` | with `contact` | Distance without load |
 
+Where curved bodies touch, the zone of contact is often much smaller than the parts, and
+automatic sizes do not know it in advance. A warning tells if it covers only a few cells. A
+`goal` in `[refinement]`, such as the pressure in the middle, resolves it, as does a small
+size along the curve of a sketch in `[mesh.curves]`.
+
 Entries of `[solid]`: `out_of_plane = strain` (default) or `stress` for one and
 two dimensions; `reference_temperature`, where there is no thermal strain
 (default 293.15); `inertia` for vibrations and waves, otherwise

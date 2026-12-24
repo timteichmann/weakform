@@ -10,7 +10,7 @@ use weakform_symbolic::{Expr, Symbol};
 use crate::ModelError;
 use crate::document::{Entry, Section};
 use crate::physics::{Active, Body, StudyKind, boundaries, conditions};
-use crate::setup::{Setup, Target};
+use crate::setup::{ContactCheck, Setup, Target};
 
 /// A contact of solids that slide on each other by any distance.
 pub(crate) struct SlidingContact {
@@ -255,7 +255,23 @@ pub(crate) fn read_contact(
         .problem
         .separate(solid.field, boundaries(entry, target)?);
     let deformation = body.deformation.as_ref();
-    for interface in find_interfaces(setup, entry, target, &solid.domains, Some(section.line))? {
+    let interfaces = find_interfaces(setup, entry, target, &solid.domains, Some(section.line))?;
+    if let Some(pressure) = setup.contact_pressure.clone() {
+        let mesh = setup.problem.mesh();
+        let mut regions = Vec::new();
+        for &id in boundaries(entry, target)? {
+            // Both sides of an interface have the same pressure.
+            let facet = mesh.boundary_facets().iter().find(|f| f.boundary == id);
+            let side = facet.and_then(|facet| mesh.facet_sides(facet).next());
+            regions.extend(side.map(|(cell, _)| Region::Side(id, mesh.cell_domain(cell))));
+        }
+        setup.contacts.push(ContactCheck {
+            name: section.name(),
+            regions,
+            pressure,
+        });
+    }
+    for interface in interfaces {
         let materials = interface.sides.map(|(_, domain)| {
             let mut found = body.materials.iter().filter(|(other, ..)| *other == domain);
             let (_, stress, stiffness) = found.next().expect("the solid is active on both sides");

@@ -6988,6 +6988,28 @@ fn imported_shapes_are_placed() {
 }
 
 #[test]
+fn coarse_contact_zones_are_reported() {
+    let warnings = |size: f64| {
+        let text = format!(
+            "[geometry]\nrectangle = 0, -1, 1, 1\n[domains]\nlower = 0, -1, 1, 0\nupper = 0, 0, 1, 1\n\
+             [mesh]\ndivisions = {}, 8\n[material.any]\nyoungs_modulus = 1e9\n\
+             poisson_ratio = 0.3\n[solid]\n[solid.y_min]\nfixed\n[solid.y_max]\n\
+             displacement = 0, -0.004\n[solid.lower/upper]\ncontact\ngap = x^2/10\n",
+            (1.0 / size).round()
+        );
+        let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+        simulation.warnings(&solutions[0].state).unwrap()
+    };
+    let coarse = warnings(0.125);
+    assert!(
+        coarse.len() == 1 && coarse[0].contains("Contact zone"),
+        "{coarse:?}"
+    );
+    assert!(warnings(0.02).is_empty());
+}
+
+#[test]
 fn surfaces_with_defects_are_wrapped() {
     // A bar of 40 mm by 10 mm by 10 mm in which one of twelve triangles is missing.
     let corner = |i: usize| [40 * (i & 1), 10 * (i >> 1 & 1), 10 * (i >> 2)];
