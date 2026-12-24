@@ -612,9 +612,10 @@ clamped
   are possible there, but no `force` or `moment`.
 - With `[solid]`, both share their displacement, and `inertia` belongs to `[solid]`. The shell
   can continue where there is no solid.
-- `[sound]`, `[flow]` and `[gas]` push at the shell and move with it. Sound and flow can be on
-  both sides, with different pressures. For `[heat]` the shell only has a temperature; a
-  [film](#thin-films) lets it conduct heat as well.
+- `[sound]`, `[flow]` and `[gas]` push at the shell and move with it. They can be on both
+  sides, with different pressures; two gases must be different domains.
+- For `[heat]` the shell only has a temperature; a [film](#thin-films) lets it conduct heat
+  as well.
 
 All names of derived quantities start with `shell_`, such as `shell_von_mises` and `shell_Nxx`.
 They, and the unknowns if there is no `[solid]`, only exist on these boundaries, as in

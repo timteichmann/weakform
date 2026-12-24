@@ -163,17 +163,20 @@ pub(crate) fn add_gas(
     let dimension = setup.problem.dimension();
     let (gas, field) = (&flow.gas, flow.active.field);
     let (section, domains) = (flow.active.section, &flow.active.domains);
-    let edges = find_edges(setup, section, domains)?;
-    let is_inside = |edge: &&Edge| matches!(edge.beyond, Beyond::Gas | Beyond::Same);
-    if let Some(solid) = others.solid
-        && let Some(edge) = edges
-            .iter()
-            .filter(is_inside)
-            .find(|edge| solid.boundaries.contains(&edge.boundary))
-    {
-        let name = &setup.problem.mesh().boundary_names()[edge.boundary.0];
-        let message = format!("[shell] on \"{name}\" cannot have [gas] on both sides so far");
-        return Err(ModelError::new(section.line, message));
+    let mut edges = find_edges(setup, section, domains)?;
+    let shell = others.solid.map_or(&[][..], |solid| &solid.boundaries);
+    for edge in edges.iter_mut().filter(|e| shell.contains(&e.boundary)) {
+        match edge.beyond {
+            // A thin wall, which the gas touches from both sides.
+            Beyond::Gas => edge.beyond = Beyond::Nothing,
+            Beyond::Same => {
+                let name = &setup.problem.mesh().boundary_names()[edge.boundary.0];
+                let message =
+                    format!("[shell] on \"{name}\" needs different domains of [gas] on both sides");
+                return Err(ModelError::new(section.line, message));
+            }
+            _ => {}
+        }
     }
     let motions = domains
         .iter()

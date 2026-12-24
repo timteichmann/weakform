@@ -7771,6 +7771,45 @@ fn a_wall_between_two_fluids_bends() {
 }
 
 #[test]
+fn a_wall_between_two_gases_bends() {
+    let results = solve(
+        "
+        [geometry]
+        shapes = below, above
+        [shape.below]
+        box = 0, 0, 0, 1, 0.2, 0.2
+        [shape.above]
+        box = 0, 0, 0.2, 1, 0.2, 0.3
+        [mesh]
+        size = 0.1
+        [material.gas]
+        [gas]
+        initial = 1.2, 0, 0, 0, 1e5 + 100*step(0.2 - z, 1e-3)
+        heat_capacity_ratio = 1.4
+        gas_constant = 287
+        [shell]
+        boundaries = below/above
+        thickness = 0.02
+        youngs_modulus = 200e9
+        poisson_ratio = 0
+        [shell.ends]
+        boundaries = below_x_min, below_x_max
+        clamped
+        [shell.sides]
+        boundaries = below_y_min, below_y_max
+        symmetry = y
+        [study]
+        end = 1
+        [results]
+        rise = max(below/above): uz
+        ",
+    );
+    let bending = 100.0 / (384.0 * 200e9 * f64::powi(0.02, 3) / 12.0);
+    let shear = 100.0 / (8.0 * 200e9 * 0.02 / 2.0 * 5.0 / 6.0);
+    check(&results, "rise", bending + shear, 0.01);
+}
+
+#[test]
 fn stiff_skins_carry_the_bending_of_a_soft_core() {
     let results = solve(
         "
