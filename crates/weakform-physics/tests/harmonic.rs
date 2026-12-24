@@ -1,7 +1,7 @@
 //! Oscillating solutions compared with exact ones.
 
 use weakform_fem::{Element, Error, Problem, Region, TransientOptions, imaginary_unit};
-use weakform_mesh::interval_mesh;
+use weakform_mesh::{box_mesh, interval_mesh};
 use weakform_physics::*;
 use weakform_symbolic::{Expr, Symbol};
 
@@ -186,4 +186,28 @@ fn sound_leaves_through_an_open_end() {
         .unwrap();
     let rest = problem.integrate(&state, Region::Volume, &p.value(0).pow(2.0), 6);
     assert!(rest.unwrap().sqrt() < 2e-3);
+}
+
+/// A plane wave runs through a duct that is wide enough for iterations.
+#[test]
+fn sound_travels_through_a_long_duct() {
+    let (speed, omega) = (2.0, 12.0);
+    let mut problem = Problem::new(box_mesh([2.0, 0.6, 0.6], [30, 9, 9]));
+    let p = problem.add_field("pressure", 1, Element::Quadratic);
+    let one = Expr::constant(1.0);
+    let motion = Motion::Harmonic(omega);
+    add_sound(&mut problem, Region::Volume, p, motion, &one, &speed.into());
+    let [start, end] = ["x_min", "x_max"].map(|name| problem.mesh().boundary(name).unwrap());
+    problem.constrain(p, 0, start, 1.0);
+    add_sound_absorption(&mut problem, Region::Boundary(end), p, &speed.into());
+    let solution = problem.solve_harmonic(omega).unwrap();
+    for x in [0.4, 1.1, 2.0] {
+        for phase in [0.0, 1.0] {
+            let state = solution.at_phase(phase);
+            let found = problem.evaluate(&state, &p.value(0), [x, 0.2, 0.3]);
+            let found = found.unwrap().unwrap();
+            let exact = f64::cos(phase - omega / speed * x);
+            assert!((found - exact).abs() < 1e-3, "{x}: {found} {exact}");
+        }
+    }
 }

@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use weakform_linalg::{CsrMatrix, GmresOptions, SparseLu, gmres, norm};
+use weakform_linalg::{
+    CsrMatrix, GmresOptions, Multigrid, MultigridOptions, Nodes, SparseLu, gmres, norm,
+};
 use weakform_symbolic::{Expr, Symbol};
 
 use crate::solve::System;
@@ -101,7 +103,38 @@ fn interleave(real: &CsrMatrix, imaginary: &CsrMatrix) -> CsrMatrix {
     matrix
 }
 
+/// Larger problems in three dimensions are solved iteratively if possible.
+const DIRECT_LIMIT: usize = 20_000;
+/// Iterations after which factors are used instead.
+const MOST_ITERATIONS: usize = 300;
+/// Damping that is added for the coarse grids, relative to the inertia. Without it, waves that
+/// they do not resolve would be amplified.
+const DAMPING: f64 = 1.0;
+
 impl Problem {
+    /// The unknowns at each point with their real and imaginary parts.
+    fn complex_nodes(&self, fixed: &[bool], scale: &[f64]) -> Nodes {
+        let nodes = self.nodes(fixed, scale, true);
+        let count = nodes.mode_count;
+        let unknowns = nodes.unknowns.iter().flat_map(|&unknown| match unknown {
+            u32::MAX => [u32::MAX; 2],
+            unknown => [2 * unknown, 2 * unknown + 1],
+        });
+        let mut modes = Vec::with_capacity(4 * nodes.modes.len());
+        for modes_of_one in nodes.modes.chunks_exact(count.max(1)) {
+            for part in 0..2 {
+                let entries = modes_of_one.iter();
+                modes.extend(entries.flat_map(|&m| if part == 0 { [m, 0.0] } else { [0.0, m] }));
+            }
+        }
+        Nodes {
+            size: 2 * nodes.size,
+            unknowns: unknowns.collect(),
+            mode_count: 2 * count,
+            modes,
+        }
+    }
+
     /// Solves linear equations whose sources oscillate with the same frequency.
     ///
     /// Sources, prescribed values and material properties are complex numbers,
@@ -155,6 +188,15 @@ impl Problem {
             let entries = real.row(row).1.iter().chain(imaginary.row(row).1);
             *fixed |= entries.into_iter().all(|&value| value == 0.0);
         }
+        let uses_grids = self.mesh.dimension() == 3
+            && size > DIRECT_LIMIT
+            && self.solved_fields().all(|field| field.element.is_nodal());
+        let mut damped = uses_grids.then(|| {
+            let mut damping = imaginary.clone();
+            let values = damping.values_mut().iter_mut().enumerate();
+            values.for_each(|(i, value)| *value += DAMPING * (total[1][i] - stiffness[1][i]));
+            interleave(&real, &damping)
+        });
         let mut matrix = interleave(&real, &imaginary);
         let mut target = vec![0.0; 2 * size];
         for i in (0..size).filter(|&i| fixed[i]) {
@@ -191,26 +233,41 @@ impl Problem {
                 };
             }
         }
-        let scale: Vec<f64> = self
-            .scaling(&magnitude)
-            .iter()
-            .flat_map(|&s| [s; 2])
-            .collect();
+        let single = self.scaling(&magnitude);
+        let scale: Vec<f64> = single.iter().flat_map(|&s| [s; 2]).collect();
         matrix.scale_symmetrically(&scale);
         for ((value, scale), fixed) in right.iter_mut().zip(&scale).zip(&fixed) {
             *value *= if *fixed { 1.0 / scale } else { *scale };
         }
         let mut solution = vec![0.0; 2 * size];
         if norm(&right) > 0.0 {
-            let factors = SparseLu::new(&matrix);
-            let options = GmresOptions {
-                tolerance: 1e-12,
-                max_iterations: 30,
-                restart: 30,
-            };
-            let outcome = gmres(&matrix, &factors, &right, &mut solution, &options);
-            if outcome.relative_residual.is_nan() || outcome.relative_residual > 1e-6 {
-                return Err(Error::Singular);
+            let grids = damped.take().and_then(|mut damped| {
+                crate::solve::eliminate(&mut damped, &fixed);
+                damped.scale_symmetrically(&scale);
+                let of_one: Vec<bool> = fixed.iter().copied().step_by(2).collect();
+                let nodes = self.complex_nodes(&of_one, &single);
+                Multigrid::new(&damped, &nodes, &MultigridOptions::default()).ok()
+            });
+            let is_solved = grids.is_some_and(|grids| {
+                let options = GmresOptions {
+                    tolerance: 1e-9,
+                    max_iterations: MOST_ITERATIONS,
+                    ..GmresOptions::default()
+                };
+                let outcome = gmres(&matrix, &grids, &right, &mut solution, &options);
+                outcome.converged
+            });
+            if !is_solved {
+                let factors = SparseLu::new(&matrix);
+                let options = GmresOptions {
+                    tolerance: 1e-12,
+                    max_iterations: 30,
+                    restart: 30,
+                };
+                let outcome = gmres(&matrix, &factors, &right, &mut solution, &options);
+                if outcome.relative_residual.is_nan() || outcome.relative_residual > 1e-6 {
+                    return Err(Error::Singular);
+                }
             }
         }
         for (value, scale) in solution.iter_mut().zip(&scale) {
