@@ -3972,6 +3972,61 @@ fn liquid_turns_with_the_outer_of_two_cylinders() {
     }
 }
 
+/// Sharp changes of a concentration in flows that are not parallel to the cells.
+#[test]
+fn volumes_carry_no_more_than_there_is() {
+    let transport = |velocity: &str, initial: &str, inlet: &str, study: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 1
+            [mesh]
+            divisions = 24, 24
+            [material.water]
+            density = 1
+            viscosity = 0.01
+            diffusivity = 1e-6
+            [flow]
+            method = volumes
+            initial = {velocity}
+            [flow.sides]
+            boundaries = x_min, y_min, y_max
+            velocity = {velocity}
+            [flow.x_max]
+            pressure = 0
+            [species]
+            names = c
+            initial = {initial}
+            [species.sides]
+            boundaries = x_min, y_min
+            concentration = {inlet}
+            {study}
+            [results]
+            highest = max: c
+            lowest = min: c
+            amount = integral: c
+            passing = integral(x_max): c*vx"
+        ))
+    };
+    let check_limits = |results: &[(String, f64)]| {
+        assert!(results[0].1 < 1.02, "{results:?}");
+        assert!(results[1].1 > -0.02, "{results:?}");
+    };
+    // Halfway between two vertices
+    let front = "step(y - 0.1875, 0.001)";
+    check_limits(&transport("0.8, 0.6", "0", front, ""));
+    // The change reaches the outlet at this height.
+    let results = transport("0.96, 0.28", "0", front, "");
+    check_limits(&results);
+    let height = 0.1875 + 0.28 / 0.96;
+    check(&results, "passing", 0.96 * (1.0 - height), 0.02);
+    let block =
+        "(step(x - 0.1, 0.01) - step(x - 0.4, 0.01))*(step(y - 0.1, 0.01) - step(y - 0.4, 0.01))";
+    let results = transport("0.8, 0.6", &block, "0", "[study]\nend = 0.4");
+    check_limits(&results);
+    check(&results, "amount", (7.0_f64 / 24.0).powi(2), 0.01);
+}
+
 #[test]
 fn volumes_and_elements_agree_about_a_wing() {
     let forces = |method: &str| {

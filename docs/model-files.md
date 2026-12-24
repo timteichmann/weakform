@@ -905,9 +905,11 @@ of the time and memory, but about half the size of the cells for the same accura
 flows through a gap that is a single linear cell wide, which `weakform run` warns of.
 
 `method = volumes` describes the flow by balances of small volumes around the points of
-the mesh instead. No mass or momentum is lost between them. It has the same number of
-unknowns as `order = 1`, and everything else can be coupled to it in the same way: heat,
-substances, turbulence, solids and meshes that move.
+the mesh instead. No mass, momentum, heat or substance is lost between them. It has the same
+number of unknowns as `order = 1`, and everything else can be coupled to it in the same way:
+heat, substances, turbulence, solids and meshes that move. Compared to `order = 1`, fast
+flows are more accurate, and temperatures and concentrations hardly exceed their real limits
+at sharp changes, which are a little wider instead.
 
 Without these entries, turbulent flow in three dimensions uses linear elements. All other
 flows use quadratic elements, which `order = 2` also selects.

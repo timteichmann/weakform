@@ -27,6 +27,8 @@ pub struct VolumeFlow {
     /// Volume that passes a face per area and time, from the current side. On the way to a
     /// stationary solution, it is that at the beginning of the step.
     flux: Expr,
+    /// The same for faces that do not move along with the mesh.
+    resting_flux: Expr,
 }
 
 impl VolumeFlow {
@@ -68,15 +70,18 @@ impl VolumeFlow {
         let leak = &factor * (&difference - &slope);
         problem.add_term(faces, pressure.value_slot(0), leak);
         let last_leak = factor * (delayed(&difference) - slope);
-        let along = along.iter().enumerate();
-        let along = along.map(|(axis, value)| value * Expr::normal(axis));
+        let through = |velocity: &[Expr]| {
+            let velocity = velocity.iter().enumerate();
+            sum(velocity.map(|(axis, value)| value * Expr::normal(axis))) - &last_leak
+        };
 
         let flow = VolumeFlow {
             domain,
             velocity,
             motion: motion.to_vec(),
             is_transient,
-            flux: sum(along) - last_leak,
+            flux: through(&along),
+            resting_flux: through(&mean.iter().map(delayed).collect::<Vec<_>>()),
         };
         // Differences compared to the speed that need no limit.
         const NEGLIGIBLE: f64 = 0.1;
@@ -142,6 +147,37 @@ impl VolumeFlow {
             Region::VolumeFaces(self.domain),
             field.value_slot(component),
             between(capacity) * (leaving + entering),
+        );
+    }
+
+    /// Adds the transport of a scalar with little smearing of its changes.
+    ///
+    /// The values at the faces are the means of both sides, which has to be stabilized along
+    /// the flow as with elements. Diffusion between two volumes only sets in where one of
+    /// them holds more or less than all others around it, so that hardly any new extremes
+    /// arise. It vanishes along walls, which nothing passes. Differences far below
+    /// `negligible`, which must not be zero, do not count.
+    pub fn carry(&self, problem: &mut Problem, field: Field, capacity: &Expr, negligible: &Expr) {
+        /// Found for fronts in several directions, on regular and irregular meshes.
+        const STRENGTH: f64 = 3.0;
+        /// Smooth changes are affected less with a larger one, and sharp ones as well.
+        const POWER: f64 = 2.5;
+        let difference = field.neighbor(0) - field.value(0);
+        let small = between(&negligible.pow(2.0));
+        // Zero where the gradient continues, 0.5 where a change begins or ends, and one at
+        // an extreme.
+        let bend = |ahead: Expr| {
+            let behind = 2.0 * &ahead - &difference;
+            let squares = behind.pow(2.0) + difference.pow(2.0);
+            2.0 * (&difference - ahead).pow(2.0) / (squares + &small)
+        };
+        let bend = bend(field.ahead(0)).max(&bend(field.neighbor_ahead(0)));
+        let extreme = delayed(&bend.min(&Expr::constant(1.0)).pow(POWER));
+        let spreading = STRENGTH * self.resting_flux.abs() * extreme;
+        problem.add_term(
+            Region::VolumeFaces(self.domain),
+            field.value_slot(0),
+            between(capacity) * (&self.resting_flux - spreading) * difference / 2.0,
         );
     }
 }

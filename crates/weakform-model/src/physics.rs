@@ -473,6 +473,10 @@ pub(crate) fn add_physics(
             &mut initial,
         )?);
     }
+    // How heat and substances are carried along depends on the method of the flow.
+    if let Some(flow) = &flow {
+        add_flow(setup, flow, structure, &mut initial)?;
+    }
     if let Some(heat) = &heat {
         add_heat(
             setup,
@@ -505,9 +509,6 @@ pub(crate) fn add_physics(
             None => body.as_ref().and_then(|body| body.motion),
         };
         add_sound_waves(setup, sound, structure.zip(motion), study, &mut initial)?;
-    }
-    if let Some(flow) = &flow {
-        add_flow(setup, flow, structure, &mut initial)?;
     }
     if let Some(gas) = &gas {
         let others = GasNeighbors {
@@ -985,18 +986,13 @@ pub(crate) fn add_transport(
         && problem.element(active.field) == Element::Linear
         && let Some((_, flow)) = flows.find(|(other, _)| *other == domain)
     {
-        // Has no further effect.
-        if let Some(entry) = active.section.get("stabilized") {
-            entry.switch()?;
-        }
-        let quantity = (active.field, 0);
-        // Tiny differences need no limit.
+        // Tiny differences do not matter.
         let negligible = 1e-4 * active.field.value(0).abs() + 1e-30;
-        flow.add_transport(problem, quantity, capacity, diffusivity, &negligible);
-        return Ok(());
+        flow.carry(problem, active.field, capacity, &negligible);
+    } else {
+        let region = Region::Domain(domain);
+        add_advection(problem, region, velocity, active.field, capacity);
     }
-    let region = Region::Domain(domain);
-    add_advection(problem, region, velocity, active.field, capacity);
     stabilize(setup, active, domain, velocity, capacity, diffusivity)
 }
 
@@ -1169,8 +1165,7 @@ fn add_heat(
             let capacity =
                 setup.property(domain, "density")? * setup.property(domain, "heat_capacity")?;
             // Without a study in time, this helps to find the stationary flow.
-            let stores = setup.stores(domain, temperature);
-            add_heat_storage(&mut setup.problem, stores, temperature, &capacity);
+            add_heat_storage(&mut setup.problem, region, temperature, &capacity);
         }
         if let Some(stream) = stream {
             // In a porous material, only the fluid moves.

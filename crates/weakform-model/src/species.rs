@@ -192,8 +192,7 @@ pub(crate) fn add_species(
             fluxes[index].push((domain, flux));
             if has_rates || stream.is_some() {
                 // Without a study in time, this helps to find the stationary flow.
-                let stores = setup.stores(domain, concentration);
-                add_storage(&mut setup.problem, stores, concentration, &porosity);
+                add_storage(&mut setup.problem, region, concentration, &porosity);
             }
             if let Some(stream) = stream {
                 add_transport(setup, part, stream, &1.0.into(), &diffusivity)?;
