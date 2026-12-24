@@ -7771,7 +7771,8 @@ fn a_wall_between_two_fluids_bends() {
 }
 
 #[test]
-fn a_wall_between_two_gases_bends() {
+fn a_wall_between_two_gases_compresses_one() {
+    // The gases resist like springs, as their mass and entropy remain.
     let results = solve(
         "
         [geometry]
@@ -7781,16 +7782,23 @@ fn a_wall_between_two_gases_bends() {
         [shape.above]
         box = 0, 0, 0.2, 1, 0.2, 0.3
         [mesh]
-        size = 0.1
+        size = 0.15
         [material.gas]
         [gas]
         initial = 1.2, 0, 0, 0, 1e5 + 100*step(0.2 - z, 1e-3)
         heat_capacity_ratio = 1.4
         gas_constant = 287
+        [moving_mesh]
+        [moving_mesh.ends]
+        boundaries = below_x_min, below_x_max, above_x_min, above_x_max
+        displacement = 0, free, free
+        [moving_mesh.sides]
+        boundaries = below_y_min, below_y_max, above_y_min, above_y_max
+        displacement = free, 0, free
         [shell]
         boundaries = below/above
         thickness = 0.02
-        youngs_modulus = 200e9
+        youngs_modulus = 1e8
         poisson_ratio = 0
         [shell.ends]
         boundaries = below_x_min, below_x_max
@@ -7801,12 +7809,18 @@ fn a_wall_between_two_gases_bends() {
         [study]
         end = 1
         [results]
-        rise = max(below/above): uz
+        below = average(below): p - 1e5
+        above = average(above): p - 1e5
         ",
     );
-    let bending = 100.0 / (384.0 * 200e9 * f64::powi(0.02, 3) / 12.0);
-    let shear = 100.0 / (8.0 * 200e9 * 0.02 / 2.0 * 5.0 / 6.0);
-    check(&results, "rise", bending + shear, 0.01);
+    // The volume below the bent wall for a unit of the pressure.
+    let bending = 1.0 / (720.0 * 1e8 * f64::powi(0.02, 3) / 12.0);
+    let shear = 1.0 / (12.0 * 1e8 * 0.02 / 2.0 * 5.0 / 6.0);
+    let compliance = bending + shear;
+    let [below, above] = [1.4 * 1.001e5 / 0.2, 1.4 * 1e5 / 0.1];
+    let volume = compliance * 100.0 / (1.0 + compliance * (below + above));
+    check(&results, "below", 100.0 - below * volume, 0.01);
+    check(&results, "above", above * volume, 0.01);
 }
 
 #[test]

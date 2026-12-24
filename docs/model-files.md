@@ -620,9 +620,12 @@ clamped
 All names of derived quantities start with `shell_`, such as `shell_von_mises` and `shell_Nxx`.
 They, and the unknowns if there is no `[solid]`, only exist on these boundaries, as in
 `max(wall): shell_von_mises`. The normal points out of the volume. If there are volumes on
-both sides, `nx`, `ny` and `nz` show which way it points. Changing shapes, such as those of
-`large_deformation`, are not possible.
-`[refinement]` only considers the errors of what is computed in the volumes.
+both sides, `nx`, `ny` and `nz` show which way it points.
+
+The displacements must be small, so `large_deformation` is not possible. Regions of
+`[moving_mesh]`, and flows with `deforms`, follow the shell nevertheless, for instance a gas
+that is compressed. `[refinement]` only considers
+the errors of what is computed in the volumes.
 
 ### Thin films
 

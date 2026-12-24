@@ -31,7 +31,7 @@ use crate::porous::{add_porous, balanced_density, biot_coefficient, create_porou
 use crate::pulses::{add_pulses, create_pulses};
 use crate::radiation::add_surface_radiation;
 use crate::setup::{Check, MainField, Setup, Target, components, magnitude};
-use crate::shell::{add_shell, check_surface, create_shell, define_surface_normal};
+use crate::shell::{ActiveShell, add_shell, check_surface, create_shell, define_surface_normal};
 use crate::species::{Drift, add_species, create_species};
 use crate::waves::{add_waves, create_waves};
 
@@ -336,7 +336,7 @@ pub(crate) fn add_physics(
     }
 
     if let Some(moving) = &moving {
-        add_moving_mesh(setup, moving, solid.as_ref())?;
+        add_moving_mesh(setup, moving, structure_of(shell.as_ref(), solid.as_ref()))?;
     }
     let mut initial = Vec::new();
     let known_names: HashSet<String> = setup.names.keys().cloned().collect();
@@ -389,10 +389,7 @@ pub(crate) fn add_physics(
         shell.prepare(setup, body.as_ref(), study)?;
     }
     // Whatever fluids move or push at.
-    let structure = match &shell {
-        Some(shell) if !shell.displacement.boundaries.is_empty() => Some(&shell.displacement),
-        _ => solid.as_ref(),
-    };
+    let structure = structure_of(shell.as_ref(), solid.as_ref());
     if let Some(sound) = &sound {
         separate_sides(setup, sound, &[sound.field], structure);
     }
@@ -573,6 +570,17 @@ pub(crate) fn add_physics(
     }
     add_periodic_boundaries(setup)?;
     Ok(initial)
+}
+
+/// Whatever fluids push at: solids, including shells on boundaries of volumes.
+fn structure_of<'s, 'a>(
+    shell: Option<&'s ActiveShell<'a>>,
+    solid: Option<&'s Active<'a>>,
+) -> Option<&'s Active<'a>> {
+    match shell {
+        Some(shell) if !shell.displacement.boundaries.is_empty() => Some(&shell.displacement),
+        _ => solid,
+    }
 }
 
 /// The name of a domain in which a physics is active that is also in a list.

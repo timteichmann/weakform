@@ -261,10 +261,8 @@ impl ActiveShell<'_> {
     ) -> Result<(), ModelError> {
         let section = self.displacement.section;
         let boundaries = &self.displacement.boundaries;
-        if !boundaries.is_empty() && !setup.shapes.is_empty()
-            || solid.is_some_and(|solid| solid.deformation.is_some())
-        {
-            let message = "[shell] cannot be combined with changing shapes so far";
+        if solid.is_some_and(|solid| solid.deformation.is_some()) {
+            let message = "[shell] cannot be combined with \"large_deformation\" so far";
             return Err(ModelError::new(section.line, message));
         }
         if !self.is_skin {
