@@ -6,6 +6,7 @@ mod font;
 mod plot;
 mod png;
 
+pub use canvas::{Align, Canvas, Corner};
 pub use color::Color;
 pub use plot::{Arrow, Curves, Scene, Series, Side, Triangle, View};
 pub use png::write_png;

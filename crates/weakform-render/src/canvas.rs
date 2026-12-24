@@ -1,7 +1,7 @@
 //! Drawing with smooth edges.
 
 use crate::color::Color;
-use crate::font::{text_strokes, text_width};
+use crate::font::{STROKE_WIDTH, text_strokes, text_width};
 use crate::{Image, color};
 
 /// Samples per pixel in each direction.
@@ -161,7 +161,7 @@ impl Canvas {
             Align::Right => position[0] - width,
         };
         for stroke in text_strokes(text, [left, position[1]], height) {
-            self.line(stroke, height / 6.0, color);
+            self.line(stroke, height * STROKE_WIDTH, color);
         }
     }
 
@@ -178,7 +178,10 @@ impl Canvas {
         }
         let left = at.position[0] - text_width(text, height) / 2.0;
         let strokes = text_strokes(text, [left, at.position[1]], height);
-        for (width, color) in [(0.6 * height, color::SURFACE), (height / 6.0, color::INK)] {
+        for (width, color) in [
+            (0.6 * height, color::SURFACE),
+            (height * STROKE_WIDTH, color::INK),
+        ] {
             for &stroke in &strokes {
                 self.line(stroke, width, color);
             }
