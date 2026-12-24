@@ -505,6 +505,9 @@ fn fast_transport_is_stabilized_or_warned_of() {
         let warnings = simulation.warnings(&solutions[0].state).unwrap();
         // The flow itself has a small ratio of inertia to friction.
         assert_eq!(warnings.len(), usize::from(!is_stabilized));
+        let suggestions = simulation.suggestions(Some(&solutions[0].state));
+        let methods: Vec<_> = suggestions.unwrap().iter().map(|s| s.value).collect();
+        assert_eq!(methods == ["volumes"], !is_stabilized, "{methods:?}");
         assert_eq!(largest < 0.05, is_stabilized, "{largest}");
     }
 }

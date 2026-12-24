@@ -911,6 +911,11 @@ heat, substances, turbulence, solids and meshes that move. Compared to `order = 
 flows are more accurate, and temperatures and concentrations hardly exceed their real limits
 at sharp changes, which are a little wider instead.
 
+Volumes suit fast flow on meshes that are coarse for it, concentrations and temperatures that
+change suddenly, and heat that turbulent flow carries through a volume. Quadratic elements are
+better for slow flow and for thin wings.
+`weakform run` suggests volumes where they are likely to be better.
+
 Without these entries, turbulent flow in three dimensions uses linear elements. All other
 flows use quadratic elements, which `order = 2` also selects.
 

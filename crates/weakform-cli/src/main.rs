@@ -497,6 +497,16 @@ impl RunCommand {
             for warning in warnings.map_err(|e| in_file(&e))? {
                 println!("Warning: {warning}");
             }
+            let suggestions = simulation.suggestions(Some(&solution.state));
+            for suggestion in suggestions.map_err(|e| in_file(&e))? {
+                let weakform_model::Suggestion {
+                    section,
+                    key,
+                    value,
+                    reason,
+                } = suggestion;
+                println!("Suggestion: \"{key} = {value}\" in [{section}], {reason}");
+            }
             if let Some(oscillation) = &solution.oscillation {
                 let results = simulation.oscillating_results(oscillation);
                 for (name, value) in results.map_err(|e| in_file(&e))? {

@@ -196,6 +196,9 @@ pub(crate) fn add_species(
             }
             if let Some(stream) = stream {
                 add_transport(setup, part, stream, &1.0.into(), &diffusivity)?;
+                if !stream.is_seeping {
+                    setup.substances.push((concentration, domain));
+                }
             }
         }
     }

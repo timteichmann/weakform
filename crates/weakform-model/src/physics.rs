@@ -1041,6 +1041,7 @@ pub(crate) fn stabilize(
             domain,
             value: ratio,
             limit: LARGEST_TRANSPORT_RATIO,
+            is_for_flow: true,
         });
     }
     Ok(())

@@ -113,6 +113,8 @@ pub(crate) struct Check {
     pub domain: DomainId,
     pub value: Expr,
     pub limit: f64,
+    /// Whether control volumes would help.
+    pub is_for_flow: bool,
 }
 
 /// The solution of an equation, or both parts of a complex one.
@@ -154,6 +156,8 @@ pub(crate) struct Setup<'a> {
     pub axis: Vec<BoundaryId>,
     /// Conditions for accurate solutions.
     pub checks: Vec<Check>,
+    /// Substances that a flow carries through a domain.
+    pub substances: Vec<(Field, DomainId)>,
     pub contacts: Vec<ContactCheck>,
     /// The pressure on boundaries of a solid.
     pub contact_pressure: Option<Expr>,
@@ -337,6 +341,7 @@ impl<'a> Setup<'a> {
             outputs: Vec::new(),
             axis,
             checks: Vec::new(),
+            substances: Vec::new(),
             contacts: Vec::new(),
             contact_pressure: None,
             shell: Vec::new(),

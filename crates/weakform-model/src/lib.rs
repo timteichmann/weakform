@@ -34,6 +34,7 @@ mod shapes;
 mod shell;
 mod sizing;
 mod species;
+mod suggestions;
 mod waves;
 
 use std::f64::consts::{FRAC_PI_2, TAU};
@@ -63,6 +64,8 @@ pub use results::OscillatingResult;
 use results::{Quantity, read_results};
 pub use setup::parameter_values;
 use setup::{Check, ContactCheck, Setup, axis_names, check_name};
+use suggestions::FlowChoice;
+pub use suggestions::Suggestion;
 use weakform_mesh::Mesh;
 use weakform_render::{Curves, Picture};
 
@@ -73,6 +76,7 @@ pub struct Simulation {
     solver: SolveOptions,
     kind: Kind,
     checks: Vec<Check>,
+    flow_choice: Option<FlowChoice>,
     contacts: Vec<ContactCheck>,
     turbulence: Option<TurbulenceStart>,
     /// How the mesh moves if a section says so.
@@ -283,6 +287,7 @@ impl Simulation {
             solver,
             kind,
             checks: std::mem::take(&mut setup.checks),
+            flow_choice: FlowChoice::read(&document, std::mem::take(&mut setup.substances)),
             contacts: std::mem::take(&mut setup.contacts),
             turbulence: setup.turbulence.take(),
             mesh_displacement: setup.mesh_displacement,
@@ -435,12 +440,7 @@ impl Simulation {
             }
         }
         for check in &self.checks {
-            let region = Region::Domain(check.domain);
-            let values = self
-                .problem
-                .nodal_average(state, region, &check.value)
-                .map_err(|error| ModelError::general(error.to_string()))?;
-            if values.into_iter().fold(0.0, f64::max) > check.limit {
+            if self.exceeds(check, state)? {
                 warnings.push(check.message.clone());
             }
         }
@@ -453,6 +453,13 @@ impl Simulation {
             }
         }
         Ok(warnings)
+    }
+
+    fn exceeds(&self, check: &Check, state: &State) -> Result<bool, ModelError> {
+        let region = Region::Domain(check.domain);
+        let values = self.problem.nodal_average(state, region, &check.value);
+        let values = values.map_err(failed)?;
+        Ok(values.into_iter().fold(0.0, f64::max) > check.limit)
     }
 
     /// Whether the pressure acts on a small part of a contact with few cells.
