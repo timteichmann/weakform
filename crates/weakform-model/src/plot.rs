@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use weakform_fem::{Problem, Region, State};
 use weakform_mesh::{BoundaryId, DomainId, EDGE_VERTICES, Mesh, Point, facet_vertices};
 use weakform_render::{
-    Arrow, Curves, Image, Picture, Placement, SAMPLING, Scene, Series, Side, Triangle, View,
+    Arrow, Curves, Image, Picture, Placement, SAMPLING, Scene, Series, Side, Style, Triangle, View,
 };
 use weakform_symbolic::{Expr, Symbol, sum};
 
@@ -527,6 +527,7 @@ impl Plot {
                 range: self.range,
                 size: self.size,
                 scale: 1.0,
+                style: Style::default(),
             }));
         }
         Ok(self.scene(triangles, arrows, 0.9 * spacing))
@@ -549,6 +550,8 @@ impl Plot {
             size: self.size,
             scale: 1.0,
             sampling: SAMPLING,
+            style: Style::default(),
+            has_mesh: true,
         })
     }
 
@@ -849,6 +852,8 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
         size: plot.size,
         scale: 1.0,
         sampling: SAMPLING,
+        style: Style::default(),
+        has_mesh: true,
     }
 }
 

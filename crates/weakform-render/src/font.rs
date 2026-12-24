@@ -377,26 +377,18 @@ impl Glyph {
     }
 }
 
-/// The width of a text whose capital letters have the given height.
-pub fn text_width(text: &str, height: f64) -> f64 {
-    let widths = text
-        .chars()
-        .map(|character| Glyph::of(character).width + GAP);
-    widths.sum::<f64>() * height / CAPITAL
+/// The width of a character whose capital letters have the height 1.
+pub fn stroke_width_of(character: char) -> f64 {
+    (Glyph::of(character).width + GAP) / CAPITAL
 }
 
-/// Strokes of a text to the right of a point at half of the height of capital letters.
-pub fn text_strokes(text: &str, [x, y]: [f64; 2], height: f64) -> Vec<Stroke> {
+/// Strokes of a character to the right of a point at half of the height of capital letters.
+pub fn strokes_of(character: char, [x, y]: [f64; 2], height: f64) -> Vec<Stroke> {
     let size = height / CAPITAL;
-    let mut strokes = Vec::new();
-    let mut left = x + GAP / 2.0 * size;
-    for character in text.chars() {
-        let glyph = Glyph::of(character);
-        let place = |[right, up]: [f64; 2]| [left + right * size, y + (CAPITAL / 2.0 - up) * size];
-        strokes.extend(glyph.strokes.iter().map(|stroke| stroke.map(place)));
-        left += (glyph.width + GAP) * size;
-    }
-    strokes
+    let left = x + GAP / 2.0 * size;
+    let place = |[right, up]: [f64; 2]| [left + right * size, y + (CAPITAL / 2.0 - up) * size];
+    let strokes = Glyph::of(character).strokes.iter();
+    strokes.map(|stroke| stroke.map(place)).collect()
 }
 
 #[cfg(test)]

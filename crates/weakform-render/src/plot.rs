@@ -3,13 +3,12 @@
 use crate::Image;
 use crate::canvas::{Align, Canvas, Corner};
 use crate::color::{Color, GRID, INK, SECONDARY_INK, SURFACE, Scale, labels, mix, ticks};
-use crate::font::text_width;
+use crate::text::{Face, text_width};
 
 /// Samples per pixel in each direction for pictures that are kept.
 pub const SAMPLING: usize = 3;
-/// Height of capital letters in pixels.
-const TEXT: f64 = 11.0;
-const TITLE: f64 = 14.0;
+/// Height of titles compared to other text.
+const TITLE: f64 = 1.27;
 const MARGIN: f64 = 24.0;
 /// Colors of parts, in an order in which neighbors differ clearly.
 const PARTS: [Color; 8] = [
@@ -22,12 +21,38 @@ const PARTS: [Color; 8] = [
     [0x6a, 0x4c, 0xe2],
     [0xec, 0x46, 0x47],
 ];
+/// Colors of the directions in space.
+const AXES: [Color; 3] = [[0xe0, 0x3e, 0x3e], [0x2f, 0x9e, 0x44], [0x2b, 0x6c, 0xe6]];
 /// Number of colors between the smallest and the largest value.
 const PALETTE: usize = 512;
 /// The color of what stands out.
 const MARK: Color = [0xf4, 0x72, 0x30];
 /// Pixels to the right of the drawing for the scale.
 const SCALE_WIDTH: f64 = 130.0;
+
+/// Colors of everything that does not stand for a value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub surface: Color,
+    pub ink: Color,
+    pub soft: Color,
+    pub grid: Color,
+    /// Height of capital letters.
+    pub text: f64,
+}
+
+impl Default for Style {
+    /// Dark on white, as for documents.
+    fn default() -> Self {
+        Style {
+            surface: SURFACE,
+            ink: INK,
+            soft: SECONDARY_INK,
+            grid: GRID,
+            text: 11.0,
+        }
+    }
+}
 
 /// A side of a triangle that is drawn as a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +145,9 @@ pub struct Scene {
     pub scale: f64,
     /// Samples per pixel in each direction, for smooth edges.
     pub sampling: usize,
+    pub style: Style,
+    /// Whether the cells of the mesh are drawn.
+    pub has_mesh: bool,
 }
 
 /// Something that can be drawn.
@@ -212,6 +240,8 @@ impl Default for Scene {
             size: [1200, 900],
             scale: 1.0,
             sampling: SAMPLING,
+            style: Style::default(),
+            has_mesh: true,
         }
     }
 }
@@ -310,6 +340,7 @@ impl Scene {
     }
 
     pub fn draw(&self) -> Image {
+        let Style { surface, ink, .. } = self.style;
         let [width, height] = self.size.map(|size| size as f64 / self.scale);
         let values = self.triangles.iter().flat_map(|t| t.values);
         let range = limits(values);
@@ -328,11 +359,13 @@ impl Scene {
                 .map(|i| scale.color(scale.low + i as f64 * step))
                 .collect()
         } else {
-            (0..=PARTS.len()).map(part_color).collect()
+            (0..=PARTS.len())
+                .map(|part| part_color(part, &self.style))
+                .collect()
         };
         let marked = palette.len();
         palette.push(MARK);
-        let mut canvas = Canvas::new(self.size, self.scale, self.sampling, palette);
+        let mut canvas = Canvas::new(self.size, self.scale, self.sampling, palette, surface);
         let projection = self.projection();
         let Projection {
             right,
@@ -343,6 +376,8 @@ impl Scene {
             ..
         } = projection;
         let is_plane = self.view == View::Plane;
+        // From above and a little from the left of the viewer
+        let light = [0, 1, 2].map(|i| -0.3 * right[i] + 0.45 * up[i] + 0.84 * front[i]);
         let [frame_low, frame_high] = self.frame();
         let project = |p: [f64; 3]| projection.pixel(p);
 
@@ -360,7 +395,7 @@ impl Scene {
             let shade = if is_plane {
                 1.0
             } else {
-                self.brightness(triangle, front)
+                self.brightness(triangle, light, front)
             };
             let mut corners = [0, 1, 2].map(|i| corner(triangle, i));
             if self.marked.contains(&triangle.tag) {
@@ -369,10 +404,13 @@ impl Scene {
             canvas.triangle(corners, shade);
         }
         let styles = [
-            (Side::Mesh, 0.7, mix(INK, SURFACE, 0.35)),
-            (Side::Outline, 1.6, INK),
+            (Side::Mesh, 0.7, mix(ink, surface, 0.45)),
+            (Side::Outline, 1.4, ink),
         ];
-        for (kind, width, color) in styles {
+        let styles = styles
+            .iter()
+            .filter(|(kind, ..)| self.has_mesh || *kind != Side::Mesh);
+        for &(kind, width, color) in styles {
             for triangle in &self.triangles {
                 for (i, _) in triangle
                     .sides
@@ -392,12 +430,12 @@ impl Scene {
         if self.placement != Placement::Fitting {
             // The drawing may be larger than its frame, but not cover the rest.
             if self.parts.len() != 1 {
-                canvas.rectangle([frame_high[0], 0.0], [width, height], SURFACE);
+                canvas.rectangle([frame_high[0], 0.0], [width, height], surface);
             }
             if is_plane {
-                canvas.rectangle([0.0, 0.0], [frame_low[0], height], SURFACE);
-                canvas.rectangle([0.0, 0.0], [width, frame_low[1]], SURFACE);
-                canvas.rectangle([0.0, frame_high[1]], [width, height], SURFACE);
+                canvas.rectangle([0.0, 0.0], [frame_low[0], height], surface);
+                canvas.rectangle([0.0, 0.0], [width, frame_low[1]], surface);
+                canvas.rectangle([0.0, frame_high[1]], [width, height], surface);
             }
         }
         if is_plane {
@@ -410,7 +448,8 @@ impl Scene {
             });
             let [low, high] = [0, 1].map(|i| limits.map(|limits| limits[i]));
             if low[0] < high[0] && low[1] < high[1] {
-                draw_axes(&mut canvas, [horizontal, vertical], low, high, &self.axes);
+                let names = (&self.axes, &self.style);
+                draw_axes(&mut canvas, [horizontal, vertical], low, high, names);
             }
         } else {
             self.draw_directions(
@@ -422,9 +461,9 @@ impl Scene {
         }
         let from = [width - MARGIN - SCALE_WIDTH + 30.0, frame_low[1]];
         if self.parts.is_empty() {
-            draw_scale(&mut canvas, &scale, from, frame_high[1], range);
+            draw_scale(&mut canvas, &scale, from, frame_high[1], range, &self.style);
         } else {
-            draw_parts(&mut canvas, &self.parts, from);
+            draw_parts(&mut canvas, &self.parts, from, &self.style);
         }
         for (position, text) in &self.labels {
             let at = Corner {
@@ -433,16 +472,17 @@ impl Scene {
                 value: 0.0,
             };
             if (0..2).all(|i| (frame_low[i]..frame_high[i]).contains(&at.position[i])) {
-                canvas.label(text, at, 9.0, 4.0);
+                canvas.label(text, at, 9.0, 4.0, [ink, surface]);
             }
         }
-        let title = [MARGIN, MARGIN + TITLE / 2.0];
-        canvas.text(&self.title, title, TITLE, Align::Left, INK);
+        let title = [MARGIN, MARGIN + TITLE * self.style.text / 2.0];
+        let (kind, height) = ((ink, Face::Strong), TITLE * self.style.text);
+        canvas.write(&self.title, title, height, Align::Left, kind);
         canvas.finish()
     }
 
-    /// Surfaces that face the viewer are the brightest.
-    fn brightness(&self, triangle: &Triangle, front: [f64; 3]) -> f64 {
+    /// Surfaces that face the light are the brightest.
+    fn brightness(&self, triangle: &Triangle, light: [f64; 3], front: [f64; 3]) -> f64 {
         let [a, b, c] = triangle.corners;
         let edge = |p: [f64; 3]| [0, 1, 2].map(|i| p[i] - a[i]);
         let (u, v) = (edge(b), edge(c));
@@ -455,7 +495,10 @@ impl Scene {
         if length == 0.0 {
             return 1.0;
         }
-        0.72 + 0.28 * (dot(normal, front) / length).abs()
+        // Which side is outside is not known, but only sides that face the viewer are seen.
+        let side = dot(normal, front).signum() / length;
+        // What faces the viewer has exactly the color of the scale.
+        0.7 + 0.3 * (side * dot(normal, light) / dot(front, light)).clamp(0.0, 1.0)
     }
 
     fn draw_arrows(
@@ -479,10 +522,10 @@ impl Scene {
             let (start, tip) = ([x - dx / 2.0, y - dy / 2.0], [x + dx / 2.0, y + dy / 2.0]);
             let head = (0.35 * length).min(7.0);
             let (cos, sin) = (dx / length * head, dy / length * head);
-            canvas.line([start, tip], 1.4, INK);
+            canvas.line([start, tip], 1.4, self.style.ink);
             for side in [-0.5, 0.5] {
                 let end = [tip[0] - cos + side * sin, tip[1] - sin - side * cos];
-                canvas.line([tip, end], 1.4, INK);
+                canvas.line([tip, end], 1.4, self.style.ink);
             }
         }
     }
@@ -498,8 +541,10 @@ impl Scene {
         for (axis, name) in self.axes.iter().enumerate() {
             let [dx, dy] = [right[axis], -up[axis]];
             let at = |length: f64| [origin[0] + length * dx, origin[1] + length * dy];
-            canvas.line([origin, at(32.0)], 1.5, SECONDARY_INK);
-            canvas.text(name, at(43.0), TEXT, Align::Center, SECONDARY_INK);
+            let color = mix(AXES[axis], self.style.surface, 0.15);
+            canvas.line([origin, at(30.0)], 2.2, color);
+            let kind = (self.style.soft, Face::Strong);
+            canvas.write(name, at(41.0), 9.5, Align::Center, kind);
         }
     }
 }
@@ -510,8 +555,9 @@ fn draw_axes(
     [horizontal, vertical]: [Axis; 2],
     low: [f64; 2],
     high: [f64; 2],
-    names: &[String; 3],
+    (names, style): (&[String; 3], &Style),
 ) {
+    let soft = style.soft;
     const GAP: f64 = 8.0;
     let (bottom, left) = (vertical.pixel(low[1]) + GAP, horizontal.pixel(low[0]) - GAP);
     let (right, top) = (horizontal.pixel(high[0]), vertical.pixel(high[1]));
@@ -520,40 +566,41 @@ fn draw_axes(
     let marks = ticks(low[0], high[0], count(right - left, 90.0));
     for (tick, label) in marks.iter().zip(labels(&marks)) {
         let x = horizontal.pixel(*tick);
-        canvas.line([[x, bottom], [x, bottom + 5.0]], 1.0, SECONDARY_INK);
-        canvas.text(
-            &label,
-            [x, bottom + 15.0],
-            TEXT,
-            Align::Center,
-            SECONDARY_INK,
-        );
+        canvas.line([[x, bottom], [x, bottom + 5.0]], 1.0, soft);
+        canvas.text(&label, [x, bottom + 15.0], style.text, Align::Center, soft);
     }
     let marks = ticks(low[1], high[1], count(bottom - top, 45.0));
     for (tick, label) in marks.iter().zip(labels(&marks)) {
         let y = vertical.pixel(*tick);
-        canvas.line([[left - 5.0, y], [left, y]], 1.0, SECONDARY_INK);
-        canvas.text(&label, [left - 10.0, y], TEXT, Align::Right, SECONDARY_INK);
+        canvas.line([[left - 5.0, y], [left, y]], 1.0, soft);
+        canvas.text(&label, [left - 10.0, y], style.text, Align::Right, soft);
     }
     let middle = (left + right) / 2.0;
     canvas.text(
         &names[0],
         [middle, bottom + 34.0],
-        TEXT,
+        style.text,
         Align::Center,
-        SECONDARY_INK,
+        soft,
     );
     canvas.text(
         &names[1],
         [left - 5.0, top - 16.0],
-        TEXT,
+        style.text,
         Align::Center,
-        SECONDARY_INK,
+        soft,
     );
 }
 
 /// Draws the colors with their values and the limits that occur.
-fn draw_scale(canvas: &mut Canvas, scale: &Scale, from: [f64; 2], bottom: f64, range: [f64; 2]) {
+fn draw_scale(
+    canvas: &mut Canvas,
+    scale: &Scale,
+    from: [f64; 2],
+    bottom: f64,
+    range: [f64; 2],
+    style: &Style,
+) {
     const WIDTH: f64 = 16.0;
     let [left, top] = from;
     let (top, bottom) = (top + 24.0, bottom - 24.0);
@@ -575,14 +622,14 @@ fn draw_scale(canvas: &mut Canvas, scale: &Scale, from: [f64; 2], bottom: f64, r
         canvas.line(
             [[left + WIDTH, y], [left + WIDTH + 5.0, y]],
             1.0,
-            SECONDARY_INK,
+            style.soft,
         );
         canvas.text(
             &label,
             [left + WIDTH + 10.0, y],
-            TEXT,
+            style.text,
             Align::Left,
-            SECONDARY_INK,
+            style.soft,
         );
     }
     // Values that are zero except for rounding errors.
@@ -599,12 +646,12 @@ fn draw_scale(canvas: &mut Canvas, scale: &Scale, from: [f64; 2], bottom: f64, r
         ("min", range[0], bottom + 14.0),
     ] {
         let text = format!("{name} {}", short(value));
-        canvas.text(&text, [left, y], TEXT, Align::Left, INK);
+        canvas.text(&text, [left, y], style.text, Align::Left, style.ink);
     }
 }
 
 /// Names the parts next to their colors.
-fn draw_parts(canvas: &mut Canvas, parts: &[String], [left, top]: [f64; 2]) {
+fn draw_parts(canvas: &mut Canvas, parts: &[String], [left, top]: [f64; 2], style: &Style) {
     // A single part needs no name, and more parts than colors cannot be told apart.
     if parts.len() == 1 {
         return;
@@ -616,17 +663,23 @@ fn draw_parts(canvas: &mut Canvas, parts: &[String], [left, top]: [f64; 2]) {
     }
     for (index, name) in names.iter().enumerate() {
         let y = top + 24.0 * index as f64;
-        canvas.rectangle([left, y - 7.0], [left + 14.0, y + 7.0], part_color(index));
+        canvas.rectangle(
+            [left, y - 7.0],
+            [left + 14.0, y + 7.0],
+            part_color(index, style),
+        );
         let shown: String = name.chars().take(14).collect();
-        canvas.text(&shown, [left + 22.0, y], TEXT, Align::Left, INK);
+        canvas.text(&shown, [left + 22.0, y], style.text, Align::Left, style.ink);
     }
 }
 
 /// A light color for each of the first parts, and gray for all others.
-fn part_color(index: usize) -> Color {
+fn part_color(index: usize, style: &Style) -> Color {
     PARTS
         .get(index)
-        .map_or([0xd8; 3], |&color| mix(color, SURFACE, 0.45))
+        .map_or(mix(style.ink, style.surface, 0.8), |&color| {
+            mix(color, style.surface, 0.45)
+        })
 }
 
 /// A number with four digits.
@@ -662,6 +715,7 @@ pub struct Curves {
     pub size: [usize; 2],
     /// Pixels per unit of the sizes of text and margins, for screens with small pixels.
     pub scale: f64,
+    pub style: Style,
 }
 
 impl Curves {
@@ -671,8 +725,15 @@ impl Curves {
     pub fn draw(&self) -> Image {
         /// More names at the ends of curves would be in each other's way.
         const LARGEST_NAMED: usize = 4;
+        let Style {
+            surface,
+            ink,
+            soft,
+            grid,
+            text,
+        } = self.style;
         let [width, height] = self.size.map(|size| size as f64 / self.scale);
-        let mut canvas = Canvas::new(self.size, self.scale, SAMPLING, vec![SURFACE]);
+        let mut canvas = Canvas::new(self.size, self.scale, SAMPLING, vec![surface], surface);
         // Values are logarithms from here on if the axis is logarithmic.
         let map = |value: f64| match self.is_logarithmic {
             true if value > 0.0 => value.log10(),
@@ -708,7 +769,9 @@ impl Curves {
             (marks, names)
         };
         let widest = |names: &mut dyn Iterator<Item = &String>| {
-            names.map(|name| text_width(name, TEXT)).fold(0.0, f64::max)
+            names
+                .map(|name| text_width(name, text, Face::Normal))
+                .fold(0.0, f64::max)
         };
         let from = MARGIN + widest(&mut names.iter()) + 12.0;
         let has_legend = self.series.len() > 1;
@@ -733,20 +796,14 @@ impl Curves {
         };
         for (tick, name) in marks.iter().zip(names) {
             let y = vertical.pixel(*tick);
-            canvas.line([[from, y], [to, y]], 1.0, GRID);
-            canvas.text(&name, [from - 10.0, y], TEXT, Align::Right, SECONDARY_INK);
+            canvas.line([[from, y], [to, y]], 1.0, grid);
+            canvas.text(&name, [from - 10.0, y], text, Align::Right, soft);
         }
         let marks = ticks(left, right, 8);
         for (tick, name) in marks.iter().zip(labels(&marks)) {
             let x = horizontal.pixel(*tick);
-            canvas.line([[x, bottom], [x, bottom + 5.0]], 1.0, SECONDARY_INK);
-            canvas.text(
-                &name,
-                [x, bottom + 15.0],
-                TEXT,
-                Align::Center,
-                SECONDARY_INK,
-            );
+            canvas.line([[x, bottom], [x, bottom + 5.0]], 1.0, soft);
+            canvas.text(&name, [x, bottom + 15.0], text, Align::Center, soft);
         }
         let mut ends = Vec::new();
         for (series, color) in self.series.iter().zip(PARTS) {
@@ -767,25 +824,26 @@ impl Curves {
             ends.push((last, &series.name));
         }
         if is_named {
-            draw_names(&mut canvas, &ends, to + 10.0, [top, bottom]);
+            draw_names(&mut canvas, &ends, to + 10.0, [top, bottom], (soft, text));
         }
         let middle = (from + to) / 2.0;
         canvas.text(
             &self.axis,
             [middle, bottom + 34.0],
-            TEXT,
+            text,
             Align::Center,
-            SECONDARY_INK,
+            soft,
         );
-        let title = [MARGIN, MARGIN + TITLE / 2.0];
-        canvas.text(&self.title, title, TITLE, Align::Left, INK);
+        let title = [MARGIN, MARGIN + TITLE * self.style.text / 2.0];
+        let (kind, height) = ((ink, Face::Strong), TITLE * self.style.text);
+        canvas.write(&self.title, title, height, Align::Left, kind);
         if has_legend {
             let y = MARGIN + 38.0;
             let mut x = MARGIN;
             for (series, color) in self.series.iter().zip(PARTS) {
                 canvas.line([[x, y], [x + 18.0, y]], 3.0, color);
-                canvas.text(&series.name, [x + 26.0, y], TEXT, Align::Left, INK);
-                x += 26.0 + text_width(&series.name, TEXT) + 24.0;
+                canvas.text(&series.name, [x + 26.0, y], text, Align::Left, ink);
+                x += 26.0 + text_width(&series.name, text, Face::Normal) + 24.0;
             }
         }
         canvas.finish()
@@ -815,6 +873,7 @@ fn draw_names(
     ends: &[(Option<f64>, &String)],
     left: f64,
     [top, bottom]: [f64; 2],
+    (color, height): (Color, f64),
 ) {
     const DISTANCE: f64 = 16.0;
     let mut names: Vec<(f64, &String)> = ends
@@ -834,7 +893,7 @@ fn draw_names(
         highest = *y - DISTANCE;
     }
     for (y, name) in names {
-        canvas.text(name, [left, y], TEXT, Align::Left, SECONDARY_INK);
+        canvas.text(name, [left, y], height, Align::Left, color);
     }
 }
 
@@ -872,6 +931,7 @@ mod tests {
             size: [400, 300],
             scale: 1.0,
             sampling: SAMPLING,
+            ..Scene::default()
         };
         let scale = Scale::covering(0.0, 1.0);
         for (above, value) in [(90.0, 1.0), (-90.0, 0.0)] {

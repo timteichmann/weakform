@@ -2,7 +2,7 @@
 
 use weakform_fem::{Problem, State};
 use weakform_mesh::Point;
-use weakform_render::{Curves, Series};
+use weakform_render::{Curves, Series, Style};
 use weakform_symbolic::Expr;
 
 use crate::ModelError;
@@ -296,6 +296,7 @@ impl Graph {
             is_logarithmic: self.is_logarithmic,
             size: self.size,
             scale: 1.0,
+            style: Style::default(),
         }
     }
 }

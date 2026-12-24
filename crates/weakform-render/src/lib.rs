@@ -5,12 +5,17 @@ mod color;
 mod font;
 mod plot;
 mod png;
+mod text;
+mod truetype;
 
 pub use canvas::{Align, Canvas, Corner};
 pub use color::Color;
-pub use font::{STROKE_WIDTH, text_strokes, text_width};
-pub use plot::{Arrow, Curves, Picture, Placement, SAMPLING, Scene, Series, Side, Triangle, View};
+pub use plot::{
+    Arrow, Curves, Picture, Placement, SAMPLING, Scene, Series, Side, Style, Triangle, View,
+};
 pub use png::write_png;
+pub use text::{Face, Fonts, Stencil, set_fonts, stencil, text_width};
+pub use truetype::{TrueType, count as count_fonts};
 
 /// A picture with rows from top to bottom.
 #[derive(Clone, Debug, PartialEq, Eq)]

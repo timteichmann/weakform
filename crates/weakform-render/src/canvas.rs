@@ -6,7 +6,7 @@ use weakform_kernels::{map, thread_count};
 
 use crate::Image;
 use crate::color::{self, Color};
-use crate::font::{STROKE_WIDTH, text_strokes, text_width};
+use crate::text::{Face, stencil, text_width};
 
 /// A corner of a triangle on the canvas.
 #[derive(Clone, Copy, Debug, Default)]
@@ -76,9 +76,22 @@ pub struct Canvas {
     palette: Vec<Color>,
     /// Shapes that have not been drawn yet.
     shapes: Vec<Shape>,
+    /// Texts, which are above everything else and need no samples.
+    texts: Vec<Text>,
     /// Number of rows of samples in each band but the last.
     rows: usize,
     bands: Vec<Mutex<Band>>,
+}
+
+/// A text that begins at a position in units.
+struct Text {
+    content: String,
+    position: [f64; 2],
+    height: f64,
+    color: Color,
+    face: Face,
+    /// The color of a plate behind it, which hides a part of what is below.
+    plate: Option<Color>,
 }
 
 /// Where text is relative to its position.
@@ -87,6 +100,70 @@ pub enum Align {
     Left,
     Center,
     Right,
+}
+
+impl Text {
+    fn draw(&self, image: &mut Image, scale: f64) {
+        let height = self.height * scale;
+        let [mut left, middle] = self.position.map(|x| x * scale);
+        if let Some(plate) = self.plate {
+            const OPACITY: f64 = 0.86;
+            let width = text_width(&self.content, height, self.face);
+            // As a rectangle with round ends
+            let [margin, radius] = [0.55 * height, 0.95 * height];
+            let half = [(width / 2.0 + margin - radius).max(0.0), 0.0];
+            let center = [left + width / 2.0, middle.round()];
+            let reach = [half[0] + radius + 1.0, radius + 1.0];
+            image.blend(center, reach, plate, |x, y| {
+                let away = [(x - center[0]).abs() - half[0], (y - center[1]).abs()];
+                let distance = away[0].max(0.0).hypot(away[1]) - radius;
+                OPACITY * (0.5 - distance).clamp(0.0, 1.0)
+            });
+        }
+        for character in self.content.chars() {
+            let fraction = ((left - left.floor()) * 4.0).floor() / 4.0;
+            let stencil = stencil(character, height, fraction, self.face);
+            let first = [
+                left.floor() as i64 + stencil.left,
+                middle.round() as i64 + stencil.top,
+            ];
+            for (row, line) in stencil.cover.chunks_exact(stencil.width).enumerate() {
+                for (column, &cover) in line.iter().enumerate().filter(|(_, cover)| **cover > 0) {
+                    let (x, y) = (first[0] + column as i64, first[1] + row as i64);
+                    if (0..image.width as i64).contains(&x) && (0..image.height as i64).contains(&y)
+                    {
+                        let pixel = &mut image.pixels[y as usize * image.width + x as usize];
+                        *pixel = color::mix(*pixel, self.color, f64::from(cover) / 255.0);
+                    }
+                }
+            }
+            left += text_width(character.encode_utf8(&mut [0; 4]), height, self.face);
+        }
+    }
+}
+
+impl Image {
+    /// Mixes a color into the pixels around a center, as much as a function of the
+    /// position says.
+    fn blend(
+        &mut self,
+        center: [f64; 2],
+        reach: [f64; 2],
+        color: Color,
+        cover: impl Fn(f64, f64) -> f64,
+    ) {
+        let range = |i: usize, size: usize| {
+            let low = (center[i] - reach[i]).floor().max(0.0) as usize;
+            low..((center[i] + reach[i]).ceil().max(0.0) as usize).min(size)
+        };
+        for row in range(1, self.height) {
+            for column in range(0, self.width) {
+                let part = cover(column as f64 + 0.5, row as f64 + 0.5);
+                let pixel = &mut self.pixels[row * self.width + column];
+                *pixel = color::mix(*pixel, color, part);
+            }
+        }
+    }
 }
 
 /// The samples whose centers lie between two positions.
@@ -211,13 +288,14 @@ impl Band {
 }
 
 impl Canvas {
-    /// A white picture with a size in pixels, of which `scale` are as long as one unit of
+    /// An empty picture with a size in pixels, of which `scale` are as long as one unit of
     /// the positions of shapes. More `sampling` makes edges smoother.
     pub fn new(
         [width, height]: [usize; 2],
         scale: f64,
         sampling: usize,
         palette: Vec<Color>,
+        surface: Color,
     ) -> Self {
         assert!(!palette.is_empty() && sampling > 0);
         let (columns, all_rows) = (width * sampling, height * sampling);
@@ -229,7 +307,7 @@ impl Canvas {
             Mutex::new(Band {
                 first,
                 width: columns,
-                samples: vec![color::SURFACE; count],
+                samples: vec![surface; count],
                 depths: vec![f32::NEG_INFINITY; count],
             })
         });
@@ -240,6 +318,7 @@ impl Canvas {
             factor: scale * sampling as f64,
             palette,
             shapes: Vec::new(),
+            texts: Vec::new(),
             rows,
             bands: bands.collect(),
         }
@@ -304,19 +383,43 @@ impl Canvas {
         align: Align,
         color: Color,
     ) {
-        let width = text_width(text, height);
+        self.write(text, position, height, align, (color, Face::Normal));
+    }
+
+    /// Writes text of some kind.
+    pub fn write(
+        &mut self,
+        text: &str,
+        position: [f64; 2],
+        height: f64,
+        align: Align,
+        (color, face): (Color, Face),
+    ) {
+        let width = text_width(text, height, face);
         let left = match align {
             Align::Left => position[0],
             Align::Center => position[0] - width / 2.0,
             Align::Right => position[0] - width,
         };
-        for stroke in text_strokes(text, [left, position[1]], height) {
-            self.line(stroke, height * STROKE_WIDTH, color);
-        }
+        self.texts.push(Text {
+            content: text.to_owned(),
+            position: [left, position[1]],
+            height,
+            color,
+            face,
+            plate: None,
+        });
     }
 
-    /// Writes text with a light edge, centered at a point, unless something hides it.
-    pub fn label(&mut self, text: &str, at: Corner, height: f64, tolerance: f64) {
+    /// Writes text on a plate, centered at a point, unless something hides it.
+    pub fn label(
+        &mut self,
+        text: &str,
+        at: Corner,
+        height: f64,
+        tolerance: f64,
+        [color, plate]: [Color; 2],
+    ) {
         self.flush();
         let [column, row] = at.position;
         let is_outside =
@@ -325,22 +428,23 @@ impl Canvas {
             return;
         }
         let [column, row] = [column, row].map(|x| (x * self.factor) as usize);
-        let band = self.bands[row / self.rows].get_mut();
-        let band = band.unwrap_or_else(PoisonError::into_inner);
-        let depth = band.depths[(row - band.first) * band.width + column];
-        if f64::from(depth) > at.depth + tolerance {
+        let Some(band) = self.bands.get_mut(row / self.rows) else {
+            return;
+        };
+        let band = band.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let depth = band.depths.get((row - band.first) * band.width + column);
+        if depth.is_none_or(|depth| f64::from(*depth) > at.depth + tolerance) {
             return;
         }
-        let left = at.position[0] - text_width(text, height) / 2.0;
-        let strokes = text_strokes(text, [left, at.position[1]], height);
-        for (width, color) in [
-            (0.6 * height, color::SURFACE),
-            (height * STROKE_WIDTH, color::INK),
-        ] {
-            for &stroke in &strokes {
-                self.line(stroke, width, color);
-            }
-        }
+        let left = at.position[0] - text_width(text, height, Face::Normal) / 2.0;
+        self.texts.push(Text {
+            content: text.to_owned(),
+            position: [left, at.position[1]],
+            height,
+            color,
+            face: Face::Normal,
+            plate: Some(plate),
+        });
     }
 
     /// Draws all shapes that are waiting, on several threads.
@@ -374,11 +478,11 @@ impl Canvas {
         let (sampling, width) = (self.sampling, self.width);
         let count = sampling * sampling;
         let parts = map(self.bands.len(), |index| {
-            let band = self.bands[index]
+            let mut band = self.bands[index]
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if sampling == 1 {
-                return band.samples.clone();
+                return std::mem::take(&mut band.samples);
             }
             let mut pixels = Vec::with_capacity(band.samples.len() / count);
             for rows in band.samples.chunks_exact(sampling * band.width) {
@@ -396,10 +500,15 @@ impl Canvas {
             }
             pixels
         });
-        Image {
+        let mut image = Image {
             width,
             height: self.height,
             pixels: parts.concat(),
+        };
+        let scale = self.factor / sampling as f64;
+        for text in &self.texts {
+            text.draw(&mut image, scale);
         }
+        image
     }
 }
