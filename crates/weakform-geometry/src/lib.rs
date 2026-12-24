@@ -3,12 +3,14 @@
 mod chart;
 mod patch;
 mod placement;
+mod repair;
 mod sketch;
 mod spline;
 pub mod vector;
 
 pub use chart::{Chart, Cone};
 pub use patch::{Patch, Shape};
+pub use repair::Repairs;
 pub use sketch::Sketch;
 pub use spline::{SplineCurve, SplineSurface, SurfacePoint};
 

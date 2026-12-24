@@ -125,7 +125,12 @@ them. Each solid of an assembly becomes a domain with its name, and the contact
 of two solids is a boundary like `plate/pin`, across which temperature,
 displacement and other fields are continuous unless a condition below says
 otherwise. The names of faces then refer to
-what remains uncovered. Solids must not overlap, and small gaps are not closed.
+what remains uncovered. Solids must not overlap, and gaps between them are not closed.
+
+Faces that miss each other are joined, by up to a thousandth of the size of the solid. Tiny
+edges and faces narrower than the gaps vanish, and plane faces called `closed_1`, ... close
+openings that remain. All of this is listed with the notes on the mesh. Files that only contain
+surfaces are read as well if these enclose a volume.
 
 **STL files** describe the surface by triangles. Those in a common plane become one
 face, and faces at an angle of less than 30 degrees one boundary, such as all around a

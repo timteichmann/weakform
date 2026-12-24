@@ -39,7 +39,7 @@ state = 1.4, 2, 0, 1
 state = rho, vx, vy, p
 
 [refinement]
-steps = 5
+steps = 3
 
 [results]
 pressure = at(1, 0.3): p

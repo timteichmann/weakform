@@ -212,11 +212,11 @@ fn mesh_geometry(
             mesh_drawing(&sketch, entry.line, geometry, document, names, notes)
         }
         (Some(entry), None) if entry.key == "shapes" => {
-            let solid = build_shapes(entry, document, names, directory)?;
+            let solid = build_shapes(entry, document, names, directory, notes)?;
             mesh_part(&solid, document, names, notes)?.map_err(|error| entry.error(error))
         }
         (Some(entry), None) if ["step", "stl"].contains(&entry.key.as_str()) => {
-            let solid = import(entry, geometry, names, directory)?;
+            let solid = import(entry, geometry, names, directory, notes)?;
             mesh_part(&solid, document, names, notes)?.map_err(|error| entry.error(error))
         }
         (Some(entry), None) => structured_mesh(entry, options, document, names, notes),

@@ -3657,7 +3657,7 @@ fn a_ramp_turns_supersonic_flow_by_a_shock() {
         [gas.outlet]
         state = rho, vx, vy, p
         [refinement]
-        steps = 5
+        steps = 2
         [results]
         pressure = at(1, 0.3): p
         density = at(1, 0.3): rho

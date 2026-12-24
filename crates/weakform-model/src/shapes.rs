@@ -9,7 +9,7 @@ use weakform_geometry::{Body, Frame, Solid};
 use weakform_solids::{
     block, cone, cylinder, difference, intersection, sphere, together, torus, union,
 };
-use weakform_step::read_step;
+use weakform_step::read_step_with_repairs;
 use weakform_stl::read_stl;
 
 use crate::ModelError;
@@ -31,18 +31,21 @@ const KINDS: [&str; 11] = [
     "intersection",
 ];
 
-/// Reads the solids of an imported file.
+/// Reads the solids of an imported file. `notes` tell what was changed to close gaps.
 pub(crate) fn import(
     entry: &Entry,
     section: &Section,
     names: &Names,
     directory: &Path,
+    notes: &mut Vec<String>,
 ) -> Result<Solid, ModelError> {
     let path = directory.join(&entry.value);
     let data = std::fs::read(&path)
         .map_err(|error| entry.error(format!("{}: {error}", path.display())))?;
     if entry.key == "step" {
-        return read_step(&data).map_err(|error| entry.error(error));
+        let (solid, repairs) = read_step_with_repairs(&data).map_err(|error| entry.error(error))?;
+        notes.extend(repairs.notes());
+        return Ok(solid);
     }
     // The files do not tell their unit.
     let unit = section.require("unit")?.positive(names)?;
@@ -55,6 +58,7 @@ pub(crate) fn build_shapes(
     document: &Document,
     names: &Names,
     directory: &Path,
+    notes: &mut Vec<String>,
 ) -> Result<Rc<Solid>, ModelError> {
     let mut builder = Builder {
         sections: document.subsections("shape").collect(),
@@ -62,6 +66,7 @@ pub(crate) fn build_shapes(
         directory,
         known: HashMap::new(),
         started: Vec::new(),
+        notes,
     };
     let solids = builder.operands(entry, 1)?;
     let mut bodies: Vec<&str> = Vec::new();
@@ -86,6 +91,7 @@ struct Builder<'a> {
     known: HashMap<String, Rc<Solid>>,
     /// Shapes that wait for others.
     started: Vec<String>,
+    notes: &'a mut Vec<String>,
 }
 
 impl Builder<'_> {
@@ -169,7 +175,7 @@ impl Builder<'_> {
                 torus(name, point(&n), point(&n[3..]), n[6], n[7])
             }
             "step" | "stl" => {
-                let mut solid = import(entry, section, self.names, self.directory)?;
+                let mut solid = import(entry, section, self.names, self.directory, self.notes)?;
                 rename(&mut solid, name, None);
                 return Ok(solid);
             }

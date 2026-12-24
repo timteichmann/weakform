@@ -14,8 +14,8 @@ use std::sync::Arc;
 use parser::{Instances, Record, Value};
 use weakform_geometry::vector::{Point, add, distance, scale, sub, unit};
 use weakform_geometry::{
-    Body, Cone, Curve, Edge, EdgeUse, Face, Frame, Patch, Shape, Solid, SplineCurve, SplineSurface,
-    Surface,
+    Body, Cone, Curve, Edge, EdgeUse, Face, Frame, Patch, Repairs, Shape, Solid, SplineCurve,
+    SplineSurface, Surface,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +52,11 @@ fn unsupported<T>(message: impl Into<String>) -> Result<T> {
 
 /// Reads the solids in a STEP file, each with its place in the assembly. Lengths are converted to meters.
 pub fn read_step(text: &[u8]) -> Result<Solid> {
+    Ok(read_step_with_repairs(text)?.0)
+}
+
+/// Like [`read_step`], with what was changed to close gaps between faces.
+pub fn read_step_with_repairs(text: &[u8]) -> Result<(Solid, Repairs)> {
     let instances = parser::parse(text)?;
     let mut reader = Reader {
         instances: &instances,
@@ -70,8 +75,7 @@ pub fn read_step(text: &[u8]) -> Result<Solid> {
     reader.angle_unit = reader.assigned_unit("PLANE_ANGLE_UNIT")?.unwrap_or(1.0);
     reader.extent = reader.largest_distance()?;
     reader.read_solids()?;
-    reader.solid.validate().map_err(StepError::Invalid)?;
-    Ok(reader.solid)
+    reader.solid.repaired().map_err(StepError::Invalid)
 }
 
 struct Reader<'a> {
@@ -351,6 +355,10 @@ impl<'a> Reader<'a> {
     fn read_solids(&mut self) -> Result<()> {
         let mut solids = self.find_all("MANIFOLD_SOLID_BREP");
         solids.extend(self.find_all("BREP_WITH_VOIDS"));
+        if solids.is_empty() {
+            // Faces without a solid may form a closed surface nevertheless.
+            solids = self.find_all("SHELL_BASED_SURFACE_MODEL");
+        }
         let instances = assembly::instances(self, &solids)?;
         match instances.len() {
             0 => return invalid("no solid"),
@@ -413,7 +421,11 @@ impl<'a> Reader<'a> {
 
     fn read_solid(&mut self, id: u64) -> Result<()> {
         let entity = self.entity(id)?;
-        let mut shells = vec![entity.reference(1)?];
+        let mut shells = if entity.record.name == "SHELL_BASED_SURFACE_MODEL" {
+            entity.references(1)?
+        } else {
+            vec![entity.reference(1)?]
+        };
         if entity.record.name == "BREP_WITH_VOIDS" {
             for void in entity.references(2)? {
                 // Loop orientations are not used, so neither is that of the shell.
@@ -424,7 +436,11 @@ impl<'a> Reader<'a> {
             }
         }
         for shell in shells {
-            for face in self.typed_entity(shell, "CLOSED_SHELL")?.references(1)? {
+            let shell = self.entity(shell)?;
+            if !matches!(shell.record.name.as_str(), "CLOSED_SHELL" | "OPEN_SHELL") {
+                return invalid(format!("#{} not a shell", shell.id));
+            }
+            for face in shell.references(1)? {
                 let default_name = format!("face_{}", self.solid.faces.len() + 1);
                 let face = self.read_face(face, &default_name)?;
                 self.solid.faces.push(face);
@@ -784,7 +800,10 @@ impl<'a> Reader<'a> {
         let points = [start, end].map(|v| self.solid.vertices[v]);
         let curve = self.read_curve(entity.reference(3)?, points, start == end, same_direction)?;
         // Vertices that miss their curve would leave gaps between faces.
-        let size = distance(points[0], points[1]).max(curve.length());
+        // Gaps between short edges are as wide as elsewhere.
+        let size = distance(points[0], points[1])
+            .max(curve.length())
+            .max(self.extent);
         for (t, point) in [(0.0, points[0]), (1.0, points[1])] {
             if distance(curve.point(t), point) > 1e-4 * size {
                 return invalid(format!("edge #{id} not connected to its vertices"));

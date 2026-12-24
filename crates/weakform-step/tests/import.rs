@@ -156,3 +156,15 @@ fn solids_of_assemblies_are_named_and_placed() {
         let _ = read_step(text.join("\n").as_bytes());
     }
 }
+
+#[test]
+fn surfaces_without_a_solid_form_one() {
+    let (before, solid) = PLATE.split_once("MANIFOLD_SOLID_BREP('").unwrap();
+    let (name, rest) = solid.split_once("',").unwrap();
+    let (shell, after) = rest.split_once(");").unwrap();
+    let text = format!("{before}SHELL_BASED_SURFACE_MODEL('{name}',({shell}));{after}");
+    let text = text.replace("CLOSED_SHELL", "OPEN_SHELL");
+    let [open, closed] = [&text, PLATE].map(|text| read_step(text.as_bytes()).unwrap());
+    assert_eq!(open.faces.len(), closed.faces.len());
+    assert_eq!(open.edges.len(), closed.edges.len());
+}

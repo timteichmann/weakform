@@ -24,7 +24,7 @@ use weakform_physics::{
     Elasticity, add_elasticity, add_heat_conduction, thermal_strain, von_mises,
 };
 use weakform_render::write_png;
-use weakform_step::read_step;
+use weakform_step::read_step_with_repairs;
 use weakform_stl::read_stl;
 use weakform_symbolic::Expr;
 
@@ -112,7 +112,9 @@ fn mesh_file(
     let solid = if lowercase.ends_with(".stl") {
         read_stl(&text, unit.unwrap_or(1e-3)).map_err(|e| in_file(&e))?
     } else {
-        read_step(&text).map_err(|e| in_file(&e))?
+        let (solid, repairs) = read_step_with_repairs(&text).map_err(|e| in_file(&e))?;
+        print_notes(&repairs.notes());
+        solid
     };
     let size = size.unwrap_or_else(|| solid.diagonal() / 20.0);
     let mesh = mesh_solid(&solid, &MeshOptions::with_size(size)).map_err(|e| in_file(&e))?;
