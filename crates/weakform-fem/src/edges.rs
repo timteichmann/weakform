@@ -21,8 +21,9 @@ use crate::problem::FieldData;
 
 /// Potentials with up to this number of unknowns are solved for with exact factors.
 const DIRECT_POTENTIALS: usize = 15_000;
-/// The same for all fields that are linear in each cell.
-const DIRECT_VECTORS: usize = 100_000;
+/// The same for all fields that are linear in each cell. Above that, other solvers need even
+/// more memory.
+const DIRECT_VECTORS: usize = 400_000;
 /// How accurately larger ones are solved for.
 const ACCURACY: GmresOptions = GmresOptions {
     tolerance: 1e-2,

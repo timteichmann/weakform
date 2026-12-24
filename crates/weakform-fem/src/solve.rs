@@ -730,6 +730,8 @@ impl Problem {
                 is_direct = is_automatic && edges.is_none();
             }
             let uses_corners = has_corners && !is_direct && (edges.is_some() || !self.has_edges());
+            // There, factors of the whole matrix would need too much memory.
+            let is_unlimited = is_large && uses_corners;
             let old = state.values.clone();
             // Size of the solution in the same scaling as the step.
             let position = old.iter().zip(&scale).map(|(x, s)| (x / s).powi(2));
@@ -770,7 +772,7 @@ impl Problem {
                 // Further steps with the same Jacobian take care of the rest.
                 GmresOptions {
                     tolerance: options.linear.tolerance.max(ITERATIVE_TOLERANCE),
-                    max_iterations: if uses_corners {
+                    max_iterations: if uses_corners && !is_unlimited {
                         MOST_CORNER_STEPS
                     } else if changes_locally && is_automatic {
                         LOCAL_ITERATIONS
@@ -779,7 +781,7 @@ impl Problem {
                     },
                     ..options.linear
                 }
-            } else if uses_corners {
+            } else if uses_corners && !is_unlimited {
                 GmresOptions {
                     max_iterations: MOST_CORNER_STEPS,
                     ..options.linear
@@ -791,7 +793,7 @@ impl Problem {
                 gmres(&jacobian, preconditioner, &rhs, &mut step, &linear)
             });
             linear_iterations += outcome.iterations;
-            if uses_corners && !outcome.converged {
+            if uses_corners && !is_unlimited && !outcome.converged {
                 // Repeats this iteration with another solver.
                 system.has_slow_corners = true;
                 is_open = is_automatic;
@@ -803,7 +805,7 @@ impl Problem {
             if is_slow || outcome.relative_residual.is_nan() || outcome.relative_residual > largest
             {
                 let is_large = self.mesh.dimension() == 3 && matrix.size() > DIRECT_LIMIT;
-                let gives_up = options.patience.is_some() && is_large;
+                let gives_up = is_unlimited || options.patience.is_some() && is_large;
                 if is_direct || gives_up || options.linear_solver == LinearSolver::Iterative {
                     return Err(Error::Singular);
                 }
