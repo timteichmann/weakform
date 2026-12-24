@@ -1779,6 +1779,263 @@ fn friction_holds_a_block_until_the_pull_is_too_strong() {
     assert!((back[0] / back[1] - 0.3).abs() < 1e-6, "{back:?}");
 }
 
+/// Two rings, of which the inner one is widened by a tenth and turned at its hole.
+fn rings(rest: &str) -> String {
+    format!(
+        "
+        [geometry]
+        [sketch]
+        hole = circle 0, 0, 1
+        middle = circle 0, 0, 2
+        edge = circle 0, 0, 3
+        inner = domain middle; hole
+        outer = domain edge; middle
+        [solid.hole]
+        displacement = grown*(x*cos(angle) - y*sin(angle)) - x, grown*(x*sin(angle) + y*cos(angle)) - y
+        {rest}
+        "
+    )
+}
+
+#[test]
+fn a_rubber_ring_turns_in_another_one_as_if_it_rested() {
+    let results = solve(&rings(
+        "
+        [parameters]
+        grown = 1 + 0.1*min(1, 5*t)
+        angle = t
+        [mesh]
+        size = 0.4
+        [material.soft]
+        domains = inner
+        mooney_rivlin = 0.5e6, 0
+        conductivity = 1
+        density = 1
+        heat_capacity = 1e-6
+        [material.hard]
+        domains = outer
+        mooney_rivlin = 1e6, 0
+        conductivity = 2
+        density = 1
+        heat_capacity = 1e-6
+        [solid]
+        large_deformation
+        [solid.edge]
+        spring = 1e5
+        [solid.middle]
+        contact
+        [heat]
+        [heat.hole]
+        temperature = 100
+        [heat.edge]
+        temperature = 0
+        [heat.middle]
+        contact_conductance = 4
+        [study]
+        end = 1
+        step = 0.2
+        [results]
+        force = integral(middle): contact_pressure
+        heat = reaction(hole): T
+        ",
+    ));
+    // The rubber keeps its volume, so that all radii are known.
+    let change = 1.1_f64.powi(2) - 1.0;
+    let [middle, edge] = [2.0_f64, 3.0].map(|r| (r * r + change).sqrt());
+    // Balance along the radius with the stresses for a stretch of `r/R`.
+    let slope = |r: f64| {
+        let initial = r * r - change;
+        2e6 * (r * r / initial - initial / (r * r)) / r
+    };
+    let count = 1000;
+    let step = (edge - middle) / f64::from(count);
+    let points = (0..count).map(|i| middle + (f64::from(i) + 0.5) * step);
+    let support = 1e5 * (edge - 3.0) * 3.0 / edge;
+    let pressure = support + points.map(slope).sum::<f64>() * step;
+    check(&results, "force", 2.0 * PI * middle * pressure, 0.01);
+    let resistance = (middle / 1.1).ln() + 1.0 / (4.0 * middle) + (edge / middle).ln() / 2.0;
+    check(&results, "heat", 2.0 * PI * 100.0 / resistance, 1e-3);
+}
+
+#[test]
+fn friction_resists_a_turning_ring() {
+    let results = |angle: &str, solid: &str, study: &str| {
+        let results = solve(&rings(&format!(
+            "
+            [parameters]
+            grown = 1 + 0.1*min(1, 4*t)
+            angle = {angle}
+            [mesh]
+            size = 0.3
+            [material.soft]
+            domains = inner
+            youngs_modulus = 1e6
+            poisson_ratio = 0.3
+            [material.hard]
+            domains = outer
+            youngs_modulus = 2e6
+            poisson_ratio = 0.3
+            [solid]
+            {solid}
+            [solid.edge]
+            fixed
+            [solid.middle]
+            contact
+            friction = 0.3
+            [study]
+            {study}
+            [results]
+            force = integral(middle): contact_pressure
+            torque = integral(edge): y*(sxx*nx + sxy*ny) - x*(sxy*nx + syy*ny)
+            radius = average(middle): sqrt((x + ux)^2 + (y + uy)^2)
+            "
+        )));
+        let [force, torque, radius] = [0, 1, 2].map(|i| results[i].1);
+        [force, torque / force, radius]
+    };
+    // Every point slides along the other ring.
+    let [_, ratio, radius] = results("0.5*t", "large_deformation", "end = 1\nstep = 0.25");
+    assert!(
+        (ratio / (0.3 * radius) - 1.0).abs() < 5e-3,
+        "{ratio} {radius}"
+    );
+    // All points stick or slide at once here, which is hard to find.
+    let [_, ratio, _] = results("0.5*t", "", "end = 0.25\nstep = 0.25");
+    assert!(ratio > 0.0 && ratio < 0.3 * 2.0 * 1.005, "{ratio}");
+}
+
+#[test]
+fn separate_blocks_are_pressed_together() {
+    let model = |solid: &str, push: f64| {
+        solve(&format!(
+            "
+            [shape.low]
+            box = 0, 0, 0, 1, 1, 0.5
+            [shape.high]
+            box = 0, 0, 0.55, 1, 1, 1.05
+            [geometry]
+            shapes = low, high
+            [mesh]
+            size = 0.5
+            [material.soft]
+            domains = low
+            youngs_modulus = 1e6
+            poisson_ratio = 0.3
+            conductivity = 1
+            [material.hard]
+            domains = high
+            youngs_modulus = 2e6
+            poisson_ratio = 0.3
+            conductivity = 2
+            [solid]
+            {solid}
+            [solid.low_z_min]
+            fixed
+            [solid.high_z_max]
+            displacement = 0, 0, {push}
+            [solid.sides_x]
+            boundaries = low_x_min, low_x_max, high_x_min, high_x_max
+            displacement = 0, free, free
+            [solid.sides_y]
+            boundaries = low_y_min, low_y_max, high_y_min, high_y_max
+            displacement = free, 0, free
+            [solid.low_z_max]
+            contact_with = high_z_min
+            [heat]
+            [heat.low_z_min]
+            temperature = 100
+            [heat.high_z_max]
+            temperature = 0
+            [heat.low_z_max]
+            contact_conductance = 4
+            [results]
+            force = reaction(low_z_min): uz
+            heat = reaction(low_z_min): T
+            "
+        ))
+    };
+    // Both are kept from getting wider.
+    let shear = 1e6 / 2.6;
+    let lame = 1e6 * 0.3 / (1.3 * 0.4);
+    let results = model("", -0.06);
+    check(&results, "force", (2.0 * shear + lame) * 0.01 / 0.75, 1e-3);
+    check(&results, "heat", 100.0 / (0.5 + 0.25 + 0.25), 1e-3);
+    let results = model("large_deformation", -0.3);
+    let pressure = |stretch: f64| shear * (1.0 / stretch - stretch) - lame * stretch.ln() / stretch;
+    // The heights of both add up to what is left.
+    let (mut low, mut high) = (0.5, 1.0);
+    for _ in 0..60 {
+        let middle: f64 = (low + high) / 2.0;
+        if pressure(middle) > 2.0 * pressure(1.5 - middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    check(&results, "force", pressure(low), 1e-3);
+    let resistance = 0.5 * low + 0.25 + 0.25 * (1.5 - low);
+    check(&results, "heat", 100.0 / resistance, 1e-3);
+}
+
+#[test]
+fn a_squeezed_ring_rolls_half_as_far_as_the_lid() {
+    let results = solve(
+        "
+        [parameters]
+        squeeze = 0.8e-3
+        [geometry]
+        [sketch]
+        a = point -5e-3, -1.5e-3
+        b = point 5e-3, -1.5e-3
+        c = point 5e-3, 0
+        d = point -5e-3, 0
+        e = point -7e-3, 4.01e-3
+        f = point 5e-3, 4.01e-3
+        g = point 5e-3, 5.5e-3
+        h = point -7e-3, 5.5e-3
+        ground = line a, b
+        wall_right = line b, c
+        groove = line c, d
+        wall_left = line d, a
+        face = line e, f
+        lid_right = line f, g
+        handle = line g, h
+        lid_left = line h, e
+        surface = circle 0, 2.005e-3, 2e-3
+        base = domain ground, wall_right, groove, wall_left
+        lid = domain face, lid_right, handle, lid_left
+        ring = domain surface
+        [mesh]
+        size = 1e-3
+        [mesh.curves]
+        surface = 0.5e-3
+        [material.rubber]
+        domains = ring
+        youngs_modulus = 4e6
+        poisson_ratio = 0.4
+        [material.metal]
+        domains = base, lid
+        youngs_modulus = 7e10
+        poisson_ratio = 0.33
+        [solid]
+        large_deformation
+        [solid.ground]
+        fixed
+        [solid.handle]
+        displacement = 3e-3*max(0, t - 0.4)/0.6, -squeeze*min(1, t/0.4)
+        [solid.surface]
+        contact_with = groove, face
+        friction = 0.4
+        [study]
+        end = 1
+        step = 0.2
+        [results]
+        movement = average(ring): ux
+        ",
+    );
+    check(&results, "movement", 1.5e-3, 0.01);
+}
+
 #[test]
 fn a_current_heats_a_poor_contact() {
     let results = solve(

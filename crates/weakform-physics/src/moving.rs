@@ -153,8 +153,12 @@ impl MovingDomains {
 
     /// The moving domain on the other side of a boundary, if there is just one there.
     fn beyond(&self, problem: &Problem, region: Region) -> Option<&MovingDomain> {
-        let Region::Side(boundary, own) = region else {
-            return None;
+        let (boundary, own) = match region {
+            Region::Side(boundary, own) => (boundary, own),
+            Region::Meeting(index, side) => {
+                return self.find(problem.meeting_domain(index, 1 - side));
+            }
+            _ => return None,
         };
         let mesh = problem.mesh();
         let mut found = None;
@@ -378,6 +382,7 @@ fn domains_of(problem: &Problem, region: Region) -> Vec<DomainId> {
             }
             domains
         }
+        Region::Meeting(index, side) => vec![problem.meeting_domain(index, side)],
         Region::InnerFacets | Region::InnerFacetsOf(_) => Vec::new(),
     }
 }
@@ -517,6 +522,9 @@ impl MovingDomain {
         if is_between(region) {
             // Has to be the same from both sides.
             (&vector + other_side(&vector)) / 2.0
+        } else if matches!(region, Region::Meeting(_, 1)) {
+            // Belongs to the surface of the other body, whose normal is seen reversed.
+            other_side(&vector)
         } else {
             vector
         }

@@ -8,6 +8,7 @@ use weakform_physics::{LinearFlow, MovingDomains, Tensor, VolumeFlow, diagonal, 
 use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
+use crate::contact::SlidingContact;
 use crate::document::{Document, Entry, Section};
 use crate::formula::{Names, split_list};
 use crate::functions::define_functions;
@@ -166,6 +167,8 @@ pub(crate) struct Setup<'a> {
     pub conductors: Vec<(Field, Vec<BoundaryId>)>,
     /// Terms for the initial shape that are added last.
     pub final_terms: Vec<(Region, Field, Expr)>,
+    /// Solids that slide on each other by any distance.
+    pub sliding: Vec<SlidingContact>,
     /// Domains whose shape changes.
     pub shapes: MovingDomains,
     /// The fraction of the first one of two fluids.
@@ -298,6 +301,7 @@ impl<'a> Setup<'a> {
             mesh_displacement: None,
             turbulence: None,
             supplies: Vec::new(),
+            sliding: Vec::new(),
             field_stresses: Vec::new(),
             conductors: Vec::new(),
             final_terms: Vec::new(),

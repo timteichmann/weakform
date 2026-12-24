@@ -12,7 +12,7 @@ use weakform_physics::*;
 use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
-use crate::contact::{Interface, Stiff, add_barrier, read_contact};
+use crate::contact::{Stiff, add_barrier, find_sliding, read_contact};
 use crate::document::{Entry, Section};
 use crate::equation::{add_equations, create_equations};
 use crate::film::{Fields, add_films};
@@ -347,6 +347,9 @@ pub(crate) fn add_physics(
             None
         }
     };
+    if let Some(solid) = &solid {
+        find_sliding(setup, solid)?;
+    }
     // The equations of the solid are written for its changing shape. All others are
     // converted.
     let mut finished: HashSet<String> = setup.names.keys().cloned().collect();
@@ -1120,17 +1123,11 @@ fn add_heat(
         }
     }
     if let Some((electric, contacts)) = electric {
-        for ((boundary, sides), conductance) in contacts {
-            if sides.iter().all(|side| heat.domains.contains(side)) {
+        for (interface, conductance) in contacts {
+            let mut sides = interface.sides.iter();
+            if sides.all(|(_, domain)| heat.domains.contains(domain)) {
                 let (problem, potential) = (&mut setup.problem, electric.potential.field);
-                add_contact_heating(
-                    problem,
-                    *boundary,
-                    *sides,
-                    conductance,
-                    potential,
-                    temperature,
-                );
+                add_contact_heating(problem, interface, conductance, potential, temperature);
             }
         }
     }
@@ -1921,12 +1918,13 @@ fn load_solid(
         }
         any |= read_forces(setup, solid, section, &target, body.deformation.as_ref())?;
         any |= read_springs(setup, solid, section, &target, study)?;
-        if read_contact(setup, solid, section, &target, &body.materials, study)? {
+        if read_contact(setup, solid, section, &target, body, study)? {
             any = true;
             has_contact = true;
         }
         if !any {
-            let known = "fixed, displacement, force, pressure, spring, damper and contact";
+            let known =
+                "fixed, displacement, force, pressure, spring, damper, contact and contact_with";
             return Err(no_condition(section, known));
         }
     }

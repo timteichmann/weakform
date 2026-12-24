@@ -182,6 +182,17 @@ impl Problem {
                 next.values.clone_from(&previous[0].values);
                 outcome = self.newton(&mut system, &mut next, &rates, &options.nonlinear);
             }
+            if options.tolerance.is_none()
+                && matches!(outcome, Err(Error::NotConverged { .. } | Error::Singular))
+            {
+                next.values.clone_from(&previous[0].values);
+                let staged =
+                    self.newton_in_stages(&mut system, &mut next, &rates, &options.nonlinear);
+                // The first error tells more about the equations.
+                if staged.is_ok() {
+                    outcome = staged;
+                }
+            }
             match outcome {
                 Ok(outcome) => report.newton_iterations += outcome.newton_iterations,
                 // A different step may help, but not with equations that have no solution.

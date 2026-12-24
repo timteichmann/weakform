@@ -9,8 +9,9 @@ use weakform_symbolic::Symbol;
 use crate::assembly::{Kernel, Residual};
 use crate::basis::Element;
 use crate::control::Extrapolation;
+use crate::meeting::Meetings;
 use crate::problem::FieldData;
-use crate::{Error, Problem, State};
+use crate::{Error, Problem, Region, State};
 
 /// Residuals below this fraction of the terms that cancel in them are rounding errors.
 const ROUNDING: f64 = 1e-13;
@@ -54,6 +55,10 @@ const LARGEST_REUSE: usize = 12;
 const SIMILAR_RATES: f64 = 0.4;
 /// Smallest fraction of a Newton step that is taken.
 const SMALLEST_DAMPING: f64 = 1.0 / 64.0;
+/// How much longer the next step may be than this one at the end of such a range.
+const FAR_OFF: f64 = 4.0;
+/// How often a step is shortened to find a small range in which the equations hold.
+const MOST_TRIALS: usize = 12;
 /// Fraction below which a step is much shortened.
 const LARGE_DAMPING: f64 = 0.2;
 
@@ -117,6 +122,8 @@ pub(crate) struct System {
     residual_kernels: Vec<Kernel>,
     pub kernels: Vec<Kernel>,
     pub matrix: Arc<CsrMatrix>,
+    /// Cells that meet across gaps, whose couplings the matrix contains.
+    meetings: Meetings,
     /// Whether terms can use values at the beginning of a step.
     has_delay: bool,
     /// The Jacobian of a long step on that way, which guides iterations with `matrix`.
@@ -128,6 +135,16 @@ pub(crate) struct System {
     analysis: Option<Analysis>,
     /// Whether iterations for discontinuous fields took too long before.
     needs_direct: bool,
+    /// Resistance on the way to a solution.
+    hold: Option<Hold>,
+}
+
+/// Springs that hold every unknown where it was.
+struct Hold {
+    /// Compared to the diagonal of the Jacobian.
+    strength: f64,
+    diagonal: Vec<f64>,
+    values: Vec<f64>,
 }
 
 /// Solves linear systems with an earlier Jacobian.
@@ -277,13 +294,29 @@ impl System {
             has_delay,
             guide: None,
             residual_kernels: problem.compile_kernels(false)?,
-            matrix: Arc::new(problem.create_matrix(&kernels)),
+            matrix: Arc::new(problem.create_matrix(&kernels, &Meetings::new())),
+            meetings: Meetings::new(),
             kernels,
             extrapolations: Vec::new(),
             factors: None,
             analysis: None,
             needs_direct: false,
+            hold: None,
         })
+    }
+}
+
+impl System {
+    /// Gives the matrix the couplings of all cells that meet in a state.
+    pub fn fit(&mut self, problem: &Problem, state: &State) {
+        let regions = self.kernels.iter().map(|kernel| kernel.region);
+        let is_meeting = |region: &Region| matches!(region, Region::Meeting(..));
+        let regions: Vec<Region> = regions.filter(is_meeting).collect();
+        if !regions.is_empty() && problem.find_meetings(&regions, state, &mut self.meetings) {
+            self.matrix = Arc::new(problem.create_matrix(&self.kernels, &self.meetings));
+            self.guide = None;
+            self.factors = None;
+        }
     }
 }
 
@@ -316,6 +349,13 @@ impl Problem {
         let mut residual = timed(Phase::Assembly, || {
             self.assemble(&system.residual_kernels, state, factors, None)
         });
+        if let Some(hold) = &system.hold {
+            for (dof, value) in state.values.iter().enumerate() {
+                let force = hold.strength * hold.diagonal[dof] * (value - hold.values[dof]);
+                residual.values[dof] += force;
+                residual.magnitudes[dof] += force.abs();
+            }
+        }
         for (dof, &fixed) in fixed.iter().enumerate() {
             if fixed {
                 residual.values[dof] = 0.0;
@@ -323,6 +363,89 @@ impl Problem {
             }
         }
         residual
+    }
+
+    /// Finds a solution that is too far for [`Problem::newton`] in stages.
+    ///
+    /// All unknowns are held back at first, and less from one stage to the next. Bodies
+    /// without a support do not get lost before they touch something then. The solution
+    /// satisfies the equations without this resistance.
+    pub(crate) fn newton_in_stages(
+        &self,
+        system: &mut System,
+        state: &mut State,
+        rates: &RateFormula,
+        options: &SolveOptions,
+    ) -> Result<SolveReport, Error> {
+        const LARGEST_STAGE_COUNT: usize = 30;
+        /// Strengths between which solutions are looked for.
+        const STRENGTHS: [f64; 2] = [1e-12, 1e4];
+        /// Strength below which the solution without resistance should be close.
+        const SMALL: f64 = 1e-6;
+        system.fit(self, state);
+        rates.update(self, state);
+        let matrix = Arc::make_mut(&mut system.matrix);
+        matrix.set_zero();
+        self.assemble(&system.kernels, state, &rates.factors, Some(matrix));
+        let diagonal: Vec<f64> = (0..matrix.size())
+            .map(|row| matrix.get(row, row).abs())
+            .collect();
+        let coarse = SolveOptions {
+            tolerance: options.tolerance.max(1e-6),
+            max_iterations: options.max_iterations.min(12),
+            patience: Some(3),
+            roughness: 0.1,
+            ..*options
+        };
+        let mut strength = 1.0;
+        let mut iterations = 0;
+        let mut last_error = Error::Singular;
+        for _ in 0..LARGEST_STAGE_COUNT {
+            system.factors = None;
+            system.hold = Some(Hold {
+                strength,
+                diagonal: diagonal.clone(),
+                values: state.values.clone(),
+            });
+            let mut next = state.clone();
+            let outcome = self.newton(system, &mut next, rates, &coarse);
+            system.hold = None;
+            system.factors = None;
+            match outcome {
+                Ok(outcome) => {
+                    iterations += outcome.newton_iterations;
+                    *state = next;
+                    strength /= if outcome.newton_iterations <= 4 {
+                        10.0
+                    } else {
+                        3.0
+                    };
+                }
+                Err(error @ (Error::NotConverged { .. } | Error::Singular)) => {
+                    last_error = error;
+                    strength *= 5.0;
+                }
+                Err(error) => return Err(error),
+            }
+            if strength < SMALL {
+                let mut next = state.clone();
+                match self.newton(system, &mut next, rates, options) {
+                    Ok(mut report) => {
+                        *state = next;
+                        report.newton_iterations += iterations;
+                        return Ok(report);
+                    }
+                    Err(error @ (Error::NotConverged { .. } | Error::Singular)) => {
+                        last_error = error;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if strength < STRENGTHS[0] || strength > STRENGTHS[1] {
+                break;
+            }
+        }
+        Err(last_error)
     }
 
     pub(crate) fn newton(
@@ -425,6 +548,7 @@ impl Problem {
                 });
             }
 
+            system.fit(self, state);
             // Usually no copy is needed, as nothing else refers to the matrix any more.
             let matrix = Arc::make_mut(&mut system.matrix);
             matrix.set_zero();
@@ -439,6 +563,13 @@ impl Problem {
                     field,
                     residual: f64::NAN,
                 });
+            }
+            if let Some(hold) = &system.hold {
+                for (row, diagonal) in hold.diagonal.iter().enumerate() {
+                    if *diagonal > 0.0 {
+                        matrix.add(row, row, hold.strength * diagonal);
+                    }
+                }
             }
             for (row, size) in cancelling.iter_mut().enumerate() {
                 let (columns, values) = matrix.row(row);
@@ -579,28 +710,61 @@ impl Problem {
             let is_reliable = outcome.relative_residual <= 1e-4;
             let is_limited = self.limit_changes(&mut step, &scale);
             last_step = relative_step(&step, position, is_reliable && !is_limited);
-            // Size of the step that the preconditioner alone would take.
+            // Size of the step that the preconditioner alone would take, and whether it
+            // goes on in the direction of this one.
             let approximate_step = |mut rhs: Vec<f64>| {
                 timed(Phase::Solution, || preconditioner.apply(&mut rhs));
-                norm(&rhs)
+                let along: f64 = rhs.iter().zip(&step).map(|(a, b)| a * b).sum();
+                (norm(&rhs), along > 0.0)
             };
-            let current = approximate_step(rhs);
+            let (current, _) = approximate_step(rhs);
+            // Equations that change abruptly, such as those of friction, may only hold in a
+            // small range. It lies between a part of the step after which the next one goes
+            // on and another one after which it turns back.
+            let mut range = [0.0, f64::INFINITY];
+            let mut best: Option<(f64, f64)> = None;
+            let mut is_far_off = false;
+            let mut trials = 0;
             let remaining = loop {
                 advance(state, &old, &step, &scale, damping);
                 rates.update(self, state);
                 residual = self.residual(system, state, &rates.factors, &fixed);
                 // The next step with the same Jacobian shows whether this one
                 // comes closer to the solution, independent of any scaling.
-                let next = approximate_step(right_hand_side(&residual, 1.0 - damping));
+                let (next, goes_on) = approximate_step(right_hand_side(&residual, 1.0 - damping));
                 let is_negligible = current <= 1e-8 * position;
                 // A limited step may come closer by less.
                 let progress = if is_limited { 0.0 } else { damping / 4.0 };
-                if is_negligible || next <= (1.0 - progress) * current {
+                let is_closer = is_negligible || next <= (1.0 - progress) * current;
+                let is_last = trials >= MOST_TRIALS;
+                if is_last || is_closer && (range[1].is_infinite() || next <= current / 2.0) {
                     break next;
                 }
-                damping /= 2.0;
-                if damping < SMALLEST_DAMPING {
-                    break next;
+                if is_closer && best.is_none_or(|(smallest, _)| next < smallest) {
+                    best = Some((next, damping));
+                }
+                trials += 1;
+                if next.is_finite() {
+                    range[usize::from(!goes_on)] = damping;
+                    if goes_on {
+                        is_far_off = next > FAR_OFF * current;
+                    }
+                }
+                damping = if next.is_finite() && range[1].is_finite() {
+                    (range[0] + range[1]) / 2.0
+                } else {
+                    damping / 2.0
+                };
+                let is_lost = range[1].is_infinite() && damping < SMALLEST_DAMPING;
+                if is_lost || trials == MOST_TRIALS {
+                    trials = MOST_TRIALS;
+                    // The end of the range is better than the closest point if equations change
+                    // in many places, where others would keep the steps short.
+                    damping = if range[0] > 0.0 && !is_lost && !is_far_off {
+                        range[0]
+                    } else {
+                        best.map_or(SMALLEST_DAMPING, |(_, damping)| damping)
+                    };
                 }
             };
             if damping == 1.0 {

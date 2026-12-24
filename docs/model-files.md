@@ -422,6 +422,7 @@ Unknowns: displacement `ux`, ... Derived: stress `sxx`, `sxy`, ... (`srr`,
 | `spring = 1e8` | boundary | Force per area and displacement of an elastic support, in all directions or as a list for each |
 | `damper` | boundary | The same per velocity |
 | `contact` | interface | The solids on both sides touch but are not joined |
+| `contact_with = other` | boundary | The solid may touch these boundaries of another one, which does not have to be next to it |
 | `friction = 0.2` | with `contact` | Largest ratio of friction and pressure |
 | `gap = 1e-5` | with `contact` | Distance without load |
 
@@ -454,11 +455,14 @@ creep or relax (see below) resist with the stiffness for sudden loads.
 
 Two solids that share a boundary are joined there unless it has a `contact`. Then
 they may separate and slide on each other by distances that are small compared to
-the elements. A `gap` can depend on the position to describe slightly different
+the elements, or by any distance with `large_deformation`. Solids with a gap between
+them can meet through `contact_with`, also without `large_deformation`. Each surface must
+belong to a single solid. A `gap` can depend on the position to describe slightly different
 shapes, and a negative one is the excess of a press or shrink fit. Friction acts
 against the movement in a study in time, and otherwise as if all loads had grown
-steadily from zero. The name `contact_pressure` can be used on boundaries. Contact
-is not available with `large_deformation`.
+steadily from zero. The name `contact_pressure` can be used on boundaries. Where solids
+slide by any distance or have `contact_with`, the `contact_conductance` of other physics
+applies to the same boundaries and only acts where the solids touch.
 
 With `field_forces`, magnetic fields and those of `[electric]` with `kind = static` pull
 at the solid: at iron and magnets, at conductors with currents, at electrodes and at

@@ -9,7 +9,7 @@ use crate::assembly::{
 };
 use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES};
 use crate::volume::{CellBuffers, CellPlan};
-use crate::{Problem, Region, State};
+use crate::{Problem, State};
 
 /// Number of parts of the mesh that are processed at the same time. It does not depend
 /// on the number of threads, and so neither does the result.
@@ -48,6 +48,8 @@ pub(crate) struct Unknowns {
 pub(crate) enum Input {
     Coordinate(usize),
     Normal(usize),
+    Offset(usize),
+    SecondNormal(usize),
     CellSize,
     CellMetric(usize, usize),
     Domain(usize),
@@ -173,7 +175,8 @@ impl Problem {
         let inputs = symbols.map(|symbol| match *symbol {
             Symbol::Coordinate(axis) => Input::Coordinate(axis),
             Symbol::Normal(axis) => Input::Normal(axis),
-            Symbol::Offset(_) => unreachable!("only between control volumes"),
+            Symbol::Offset(axis) => Input::Offset(axis),
+            Symbol::SecondNormal(axis) => Input::SecondNormal(axis),
             Symbol::Boundary(_) => unreachable!("follows from the region"),
             Symbol::CellSize => Input::CellSize,
             Symbol::CellMetric(row, column) => Input::CellMetric(row, column),
@@ -259,7 +262,7 @@ impl Problem {
             rules: self.rules(kernel.region, degree, degree + bending),
             layout,
             state,
-            is_boundary: matches!(kernel.region, Region::Boundary(_) | Region::Side(..)),
+            is_boundary: kernel.region.is_on_boundary(),
             bases,
             inputs,
             tests,
@@ -294,7 +297,8 @@ impl Problem {
             }
             let plan = self.plan(kernel, state, rate_factors, matrix.is_some());
             let cells = CellPlan::new(&plan);
-            let pieces = self.pieces(kernel.region, uses_neighbors(&kernel.program));
+            let has_neighbors = uses_neighbors(&kernel.program);
+            let pieces = self.pieces(kernel.region, has_neighbors, Some((state, &plan.rules)));
             let is_parallel = pieces.len() >= PARALLEL_PIECES;
             // Threads work on distant parts of the mesh at the same time, so that their
             // results also belong to distant rows and can be added in parallel.
@@ -408,6 +412,8 @@ impl Worker {
                     lanes[point % LANES] = match *input {
                         Input::Coordinate(axis) => location.position[axis],
                         Input::Normal(axis) => location.normal[axis],
+                        Input::Offset(axis) => location.offset[axis],
+                        Input::SecondNormal(axis) => location.second_normal[axis],
                         Input::CellSize => location.cell_size,
                         Input::CellMetric(row, column) => shapes.0.metric()[row][column],
                         Input::Domain(index) => f64::from(u8::from(is_in(index))),
@@ -434,7 +440,7 @@ impl Worker {
                     };
                 }
             };
-            problem.visit_geometry(*piece, plan.is_boundary, &plan.rules, shapes, visit);
+            problem.visit_geometry(piece, plan.is_boundary, &plan.rules, shapes, visit);
             *end = self.weights.len();
             self.sides.push(sides);
         }

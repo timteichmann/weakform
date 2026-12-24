@@ -89,6 +89,9 @@ impl Deformation {
         }
         let cofactor = cofactor(&gradient);
         let volume = sum((0..3).map(|j| &gradient[0][j] * &cofactor[0][j]));
+        // Equations could also hold where something is turned inside out. The root has no
+        // value there, so that this never is a solution.
+        let volume = volume.sqrt().pow(2.0);
         Deformation {
             gradient,
             volume,
@@ -115,6 +118,12 @@ impl Deformation {
                 problem.add_term(region, thickening.value_slot(component), term);
             }
         }
+    }
+
+    /// The current surface vector for an initial area of one.
+    pub fn surface_vector(&self, dimension: usize) -> Vec<Expr> {
+        let along = |row: &[Expr; 3]| sum((0..dimension).map(|k| &row[k] * Expr::normal(k)));
+        self.cofactor.iter().take(dimension).map(along).collect()
     }
 
     /// The change in time of a formula of this deformation.

@@ -141,6 +141,9 @@ impl CellPlan {
         let inputs = plan.inputs.iter().map(|input| match *input {
             Input::Coordinate(axis) => CellInput::Coordinate(axis),
             Input::Normal(_) => unreachable!("cells have no normal"),
+            Input::Offset(_) | Input::SecondNormal(_) => {
+                unreachable!("cells have no other side")
+            }
             Input::CellSize => CellInput::CellSize,
             Input::CellMetric(row, column) => CellInput::CellMetric(row, column),
             Input::Domain(index) => CellInput::Domain(index),

@@ -7,14 +7,76 @@ use weakform_fem::{
 };
 use weakform_symbolic::{Expr, Symbol, sum};
 
+use crate::large_strain::Deformation;
 use crate::operators::{Tensor, add_source};
 
-/// The same quantity on the other side of an interface, where `domain` is.
+/// Where two bodies touch, as seen from each of them.
+#[derive(Clone, Debug)]
+pub struct Interface {
+    pub sides: [(Region, DomainId); 2],
+    /// The part of the surface through which something can pass.
+    share: Expr,
+}
+
+impl Interface {
+    /// A boundary between two domains.
+    pub fn new(boundary: BoundaryId, domains: [DomainId; 2]) -> Self {
+        Interface {
+            sides: domains.map(|domain| (Region::Side(boundary, domain), domain)),
+            share: 1.0.into(),
+        }
+    }
+
+    /// Surfaces that may slide on each other by any distance, see
+    /// [`Problem::add_meeting`].
+    ///
+    /// Something can only pass where the `distance` between both is not positive.
+    pub fn of_meeting(problem: &Problem, index: usize, distance: &Expr) -> Self {
+        /// Distance compared to the size of the cells up to which surfaces still touch,
+        /// since stresses are not exact. Nothing passes any more at twice of it.
+        const SMALL: f64 = 0.05;
+        let share = 2.0 - distance / (SMALL * cell_size());
+        Interface {
+            sides: [0, 1].map(|side| {
+                let domain = problem.meeting_domain(index, side);
+                (Region::Meeting(index, side), domain)
+            }),
+            share: share.max(&0.0.into()).min(&1.0.into()),
+        }
+    }
+
+    /// Each side with the other one.
+    fn views(&self) -> [((Region, DomainId), DomainId); 2] {
+        let [a, b] = self.sides;
+        [(a, b.1), (b, a.1)]
+    }
+}
+
+/// The same quantity as seen from the other side of an interface, where `domain` is.
 fn other_side(expr: &Expr, domain: DomainId) -> Expr {
     expr.substitute(&|symbol| match symbol {
         Symbol::Field(slot) => Some(Expr::symbol(Symbol::Neighbor(slot))),
+        Symbol::Neighbor(slot) => Some(Expr::symbol(Symbol::Field(slot))),
         Symbol::Normal(axis) => Some(-Expr::normal(axis)),
+        Symbol::Offset(axis) => Some(-offset(axis)),
         Symbol::Domain(index) => Some(f64::from(u8::from(index == domain.0)).into()),
+        _ => None,
+    })
+}
+
+/// The way to the initial place of the point on the other side.
+fn offset(axis: usize) -> Expr {
+    Expr::symbol(Symbol::Offset(axis))
+}
+
+/// The same quantity as seen from the other side of a region, where `domain` is.
+fn beyond(region: Region, expr: &Expr, domain: DomainId) -> Expr {
+    let expr = other_side(expr, domain);
+    if !matches!(region, Region::Meeting(..)) {
+        return expr;
+    }
+    expr.substitute(&|symbol| match symbol {
+        Symbol::Coordinate(axis) => Some(Expr::coordinate(axis) + offset(axis)),
         _ => None,
     })
 }
@@ -22,20 +84,18 @@ fn other_side(expr: &Expr, domain: DomainId) -> Expr {
 /// Adds the exchange of a scalar quantity through a thin layer.
 ///
 /// The amount that passes per area is `coefficient` times the difference between
-/// both sides. The interface is given by its boundary and the domains on both
-/// sides.
+/// both sides.
 pub fn add_exchange(
     problem: &mut Problem,
-    boundary: BoundaryId,
-    [a, b]: [DomainId; 2],
+    interface: &Interface,
     coefficient: &Expr,
     field: Field,
 ) {
-    for (domain, other) in [(a, b), (b, a)] {
+    for ((region, _), other) in interface.views() {
         // What leaves one side has to arrive at the other one.
-        let coefficient = 0.5 * (coefficient + other_side(coefficient, other));
+        let coefficient =
+            0.5 * &interface.share * (coefficient + beyond(region, coefficient, other));
         let difference = field.value(0) - field.neighbor(0);
-        let region = Region::Side(boundary, domain);
         problem.add_term(region, field.value_slot(0), coefficient * difference);
     }
 }
@@ -65,30 +125,35 @@ pub fn add_layer_exchange(
 /// Half of it goes to each side.
 pub fn add_contact_heating(
     problem: &mut Problem,
-    boundary: BoundaryId,
-    [a, b]: [DomainId; 2],
+    interface: &Interface,
     conductance: &Expr,
     potential: Field,
     temperature: Field,
 ) {
-    for (domain, other) in [(a, b), (b, a)] {
-        let conductance = 0.5 * (conductance + other_side(conductance, other));
+    for ((region, _), other) in interface.views() {
+        let conductance =
+            0.5 * &interface.share * (conductance + beyond(region, conductance, other));
         let drop = potential.value(0) - potential.neighbor(0);
         let power = 0.5 * conductance * drop.pow(2.0);
-        add_source(problem, Region::Side(boundary, domain), temperature, &power);
+        add_source(problem, region, temperature, &power);
     }
 }
 
-/// Two bodies that touch and may separate and slide on each other a little.
+/// Two bodies that touch and may separate and slide on each other.
+///
+/// They only slide a little at a boundary between two domains, and as far as they want if
+/// their surfaces meet, see [`Problem::add_meeting`].
 ///
 /// The method of Nitsche requires no additional unknowns: the pressure between
 /// the bodies is their stress, corrected by a stiff spring that only acts on what
 /// remains of an overlap.
 pub struct Contact<'a> {
-    pub boundary: BoundaryId,
+    pub interface: &'a Interface,
     pub displacement: Field,
-    /// The domain on each side with its stress and stiffness.
-    pub sides: [(DomainId, &'a Tensor, &'a Expr); 2],
+    /// The stress and stiffness on each side.
+    pub materials: [(&'a Tensor, &'a Expr); 2],
+    /// Given if it may be large. Stresses are those per current area then.
+    pub deformation: Option<&'a Deformation>,
     /// Distance between both sides without load. If negative, one body is too
     /// large, as in a press fit.
     pub gap: &'a Expr,
@@ -119,6 +184,19 @@ pub fn add_support(
 }
 
 impl Contact<'_> {
+    /// The current normal of the second surface where bodies meet, times any factor.
+    fn second_normal(&self, dimension: usize, domain: DomainId) -> Vec<Expr> {
+        let normal = |axis| Expr::symbol(Symbol::SecondNormal(axis));
+        match self.deformation {
+            Some(deformation) => {
+                let rows = deformation.cofactor.iter().take(dimension);
+                let vector = rows.map(|row| sum((0..dimension).map(|k| &row[k] * normal(k))));
+                vector.map(|value| other_side(&value, domain)).collect()
+            }
+            None => (0..dimension).map(normal).collect(),
+        }
+    }
+
     pub fn add(&self, problem: &mut Problem) {
         // Large enough for quadratic elements. Larger values change nothing but
         // the accuracy of the linear solver.
@@ -126,12 +204,25 @@ impl Contact<'_> {
         /// Friction starts smoothly below this fraction of the stiffness.
         const SMALL: f64 = 1e-12;
         let dimension = problem.dimension();
-        let normal: Vec<Expr> = (0..dimension).map(Expr::normal).collect();
+        let mut normal: Vec<Expr> = (0..dimension).map(Expr::normal).collect();
+        let mut growth = Expr::constant(1.0);
+        if let Some(deformation) = self.deformation {
+            let vector = deformation.surface_vector(dimension);
+            growth = sum(vector.iter().map(|v| v.pow(2.0))).sqrt();
+            normal = vector.iter().map(|v| v / &growth).collect();
+        }
         let along_normal = |vector: &[Expr]| sum((0..dimension).map(|i| &vector[i] * &normal[i]));
-        for (own, other) in [(0, 1), (1, 0)] {
-            let (domain, stress, stiffness) = self.sides[own];
-            let (other_domain, other_stress, other_stiffness) = self.sides[other];
-            let other_stiffness = other_side(other_stiffness, other_domain);
+        let is_meeting = |region| matches!(region, Region::Meeting(..));
+        for (own, ((region, domain), other_domain)) in
+            self.interface.views().into_iter().enumerate()
+        {
+            if own == 1 && is_meeting(region) {
+                // The forces on the first body act on this one in the other direction.
+                break;
+            }
+            let (stress, stiffness) = self.materials[own];
+            let (other_stress, other_stiffness) = self.materials[1 - own];
+            let other_stiffness = beyond(region, other_stiffness, other_domain);
             // The softer body determines how much both give way.
             let total = stiffness + &other_stiffness;
             let spring = STIFFNESS * 2.0 * stiffness * &other_stiffness / &total / cell_size();
@@ -140,7 +231,7 @@ impl Contact<'_> {
                 .map(|i| {
                     let part = |j: usize| {
                         let own = &other_stiffness * &stress[i][j];
-                        (own + stiffness * other_side(&other_stress[i][j], other_domain))
+                        (own + stiffness * beyond(region, &other_stress[i][j], other_domain))
                             * &normal[j]
                     };
                     sum((0..dimension).map(part)) / &total
@@ -149,7 +240,16 @@ impl Contact<'_> {
             let jump: Vec<Expr> = (0..dimension)
                 .map(|i| self.displacement.value(i) - self.displacement.neighbor(i))
                 .collect();
-            let overlap = along_normal(&jump) - self.gap;
+            let overlap = if is_meeting(region) {
+                // The point that is met moves along the second surface with each change. The
+                // distance along the normal follows from the plane that touches it there.
+                let second = self.second_normal(dimension, other_domain);
+                let way = (0..dimension).map(|i| (&jump[i] - offset(i)) * &second[i]);
+                sum(way) / along_normal(&second)
+            } else {
+                along_normal(&jump)
+            };
+            let overlap = overlap - self.gap;
             let pressure = (&spring * overlap - along_normal(&force)).max(&0.0.into());
             let mut traction: Vec<Expr> = normal.iter().map(|n| -&pressure * n).collect();
             if let Some(friction) = self.friction {
@@ -176,8 +276,13 @@ impl Contact<'_> {
                 }
             }
             for (i, traction) in traction.iter().enumerate() {
-                let region = Region::Side(self.boundary, domain);
-                problem.add_term(region, self.displacement.value_slot(i), -traction);
+                let force = -traction * &growth;
+                let test = self.displacement.value_slot(i);
+                if is_meeting(region) {
+                    let (opposite, _) = self.interface.sides[1];
+                    problem.add_term(opposite, test, -beyond(region, &force, domain));
+                }
+                problem.add_term(region, test, force);
             }
         }
     }

@@ -340,6 +340,7 @@ impl Problem {
                 Symbol::Coordinate(axis) => Input::Coordinate(axis),
                 Symbol::Normal(axis) => Input::Normal(axis),
                 Symbol::Offset(axis) => Input::Offset(axis),
+                Symbol::SecondNormal(_) => unreachable!("volumes do not meet"),
                 Symbol::Boundary(_) => unreachable!("follows from the region"),
                 Symbol::CellSize => Input::CellSize,
                 Symbol::CellMetric(row, column) => Input::CellMetric(row, column),

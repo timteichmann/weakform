@@ -13,6 +13,7 @@ mod distant;
 mod eigen;
 mod error;
 mod harmonic;
+mod meeting;
 mod output;
 mod problem;
 mod quadrature;

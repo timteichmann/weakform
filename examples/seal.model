@@ -1,0 +1,71 @@
+# A lid is pressed onto a rubber ring, which rolls when the lid moves. The rubber
+# touches the metal wherever its shape takes it.
+
+[parameters]
+squeeze = 0.8e-3
+
+[geometry]
+[sketch]
+a = point -5e-3, -1.5e-3
+b = point 5e-3, -1.5e-3
+c = point 5e-3, 0
+d = point -5e-3, 0
+e = point -7e-3, 4.01e-3
+f = point 5e-3, 4.01e-3
+g = point 5e-3, 5.5e-3
+h = point -7e-3, 5.5e-3
+ground = line a, b
+wall_right = line b, c
+groove = line c, d
+wall_left = line d, a
+face = line e, f
+lid_right = line f, g
+handle = line g, h
+lid_left = line h, e
+surface = circle 0, 2.005e-3, 2e-3
+base = domain ground, wall_right, groove, wall_left
+lid = domain face, lid_right, handle, lid_left
+ring = domain surface
+
+[mesh]
+size = 0.5e-3
+[mesh.curves]
+surface = 0.25e-3
+
+[material.rubber]
+domains = ring
+mooney_rivlin = 0.6e6, 0.1e6
+
+[material.metal]
+domains = base, lid
+youngs_modulus = 7e10
+poisson_ratio = 0.33
+
+[solid]
+large_deformation
+
+[solid.ground]
+fixed
+
+[solid.handle]
+displacement = 3e-3*max(0, t - 0.4)/0.6, -squeeze*min(1, t/0.4)
+
+[solid.surface]
+contact_with = groove, face
+friction = 0.4
+
+[study]
+end = 1
+step = 0.04
+
+[results]
+load = reaction(handle): uy
+drag = reaction(handle): ux
+movement = average(ring): ux
+largest = max(ring): von_mises
+
+[plot.seal]
+title = Von Mises stress in Pa
+color = von_mises
+domains = ring
+deformation = 1

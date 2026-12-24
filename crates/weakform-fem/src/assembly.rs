@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use weakform_geometry::vector::{cross, dot};
+use weakform_geometry::vector::{cross, dot, sub};
 use weakform_kernels::map;
 use weakform_linalg::CsrMatrix;
 use weakform_mesh::{BoundaryId, Mesh, Point, facet_vertices};
@@ -12,6 +12,7 @@ use weakform_symbolic::{Expr, Graph, NodeId, Part, Program, Slot, Symbol};
 
 use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES, Table, Tables, reference_nodes};
 use crate::control::{ControlVolumes, Extrapolation};
+use crate::meeting::Meetings;
 use crate::problem::Coordinates;
 use crate::{Error, Field, Problem, Region, State, quadrature};
 
@@ -250,6 +251,13 @@ pub(crate) struct Side {
     tables: Tables,
 }
 
+impl Side {
+    /// Chooses the point at which fields are evaluated by its basis functions.
+    pub(crate) fn set_tables(&mut self, tables: Tables) {
+        self.tables = tables;
+    }
+}
+
 /// A point of the reference cell with precomputed basis functions.
 pub(crate) struct ReferencePoint {
     pub position: Point,
@@ -258,17 +266,61 @@ pub(crate) struct ReferencePoint {
 }
 
 /// A cell, or one of its facets, that is integrated over.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Piece {
     pub cell: usize,
     pub facet: Option<usize>,
     pub neighbor: Option<usize>,
+    /// Given if the piece is the part of a facet that meets a cell of another body.
+    pub touch: Option<Touch>,
+}
+
+/// A quadrature point of a facet and what it meets.
+#[derive(Clone, Copy)]
+pub(crate) struct TouchingPoint {
+    /// The index of the point among those of the facet.
+    pub index: usize,
+    /// The place in the reference cell of the other body.
+    pub place: Point,
+    /// The facet of that cell.
+    pub facet: usize,
+}
+
+/// Quadrature points on the surface of a body that meets another one.
+#[derive(Clone)]
+pub(crate) struct Touch {
+    pub points: Vec<TouchingPoint>,
+    /// Whether the piece is the cell of the other body. The facet always belongs to the
+    /// surface with the points.
+    pub is_opposite: bool,
+}
+
+/// The normal of a facet, with the slope of the barycentric coordinate that is zero on it.
+fn facet_normal(geometry: &Geometry, tables: &Tables, facet: usize) -> (Point, f64) {
+    // The coordinate grows against the normal.
+    let slopes = [1, 2, 3].map(|row| tables.linear[row][facet]);
+    let gradient = geometry.gradient(slopes);
+    let slope = dot(gradient, gradient).sqrt();
+    (gradient.map(|x| -x / slope), slope)
+}
+
+/// A quadrature point of a cell or facet in the initial shape.
+struct Mapped<'a> {
+    position: Point,
+    geometry: Cow<'a, Geometry>,
+    normal: Point,
+    /// Includes the circumference for axial symmetry.
+    weight: f64,
 }
 
 /// Quantities at the current evaluation point besides the fields.
 pub(crate) struct Location {
     pub position: Point,
     pub normal: Point,
+    /// The way to the point on the other side if it is at another place.
+    pub offset: Point,
+    /// The normal of the second surface where two bodies meet, as seen from its body.
+    pub second_normal: Point,
     pub cell_size: f64,
 }
 
@@ -289,6 +341,9 @@ pub(crate) struct Residual {
 
 /// Number of pieces that a thread processes at a time.
 const PART: usize = 128;
+
+/// How much more exact integrals are where bodies meet.
+const EXTRA: usize = 6;
 
 /// Quadrature points for each facet, or for the whole cell.
 pub(crate) struct Rules {
@@ -314,7 +369,11 @@ fn reference_points(mesh: &Mesh, region: Region, degree: usize) -> Vec<Vec<Refer
         Region::Volumes(_) | Region::VolumeFaces(_) => {
             unreachable!("control volumes need no quadrature")
         }
-        Region::Boundary(_) | Region::Side(..) | Region::InnerFacets | Region::InnerFacetsOf(_) => {
+        Region::Boundary(_)
+        | Region::Side(..)
+        | Region::InnerFacets
+        | Region::InnerFacetsOf(_)
+        | Region::Meeting(..) => {
             let corners = reference_nodes(dimension);
             (0..=dimension)
                 .map(|facet| {
@@ -390,7 +449,13 @@ impl Problem {
         )
     }
 
-    fn evaluate_slot(&self, layout: &Layout, side: &Side, slot: Slot, state: &State) -> f64 {
+    pub(crate) fn evaluate_slot(
+        &self,
+        layout: &Layout,
+        side: &Side,
+        slot: Slot,
+        state: &State,
+    ) -> f64 {
         let (values, first, stride, count) = self.basis(layout, side, slot);
         let source = if slot.part.is_rate() {
             &state.rates
@@ -416,7 +481,8 @@ impl Problem {
         inputs.extend(program.symbols().iter().map(|symbol| match *symbol {
             Symbol::Coordinate(axis) => location.position[axis],
             Symbol::Normal(axis) => location.normal[axis],
-            Symbol::Offset(_) => unreachable!("only between control volumes"),
+            Symbol::Offset(axis) => location.offset[axis],
+            Symbol::SecondNormal(axis) => location.second_normal[axis],
             Symbol::Boundary(_) => unreachable!("follows from the region"),
             Symbol::CellSize => location.cell_size,
             Symbol::CellMetric(row, column) => side.shape.metric()[row][column],
@@ -438,7 +504,10 @@ impl Problem {
     fn has_neighbors(&self, region: Region) -> bool {
         let boundary = match region {
             Region::Volume | Region::Domain(_) | Region::Volumes(_) => return false,
-            Region::InnerFacets | Region::InnerFacetsOf(_) | Region::VolumeFaces(_) => return true,
+            Region::InnerFacets
+            | Region::InnerFacetsOf(_)
+            | Region::VolumeFaces(_)
+            | Region::Meeting(..) => return true,
             Region::Boundary(boundary) | Region::Side(boundary, _) => boundary,
         };
         let mut facets = self.mesh.boundary_facets().iter();
@@ -452,7 +521,10 @@ impl Problem {
         for symbol in program.symbols() {
             let valid = match symbol {
                 Symbol::Normal(_) => on_facet,
-                Symbol::Offset(_) => matches!(region, Region::VolumeFaces(_)),
+                Symbol::Offset(_) => {
+                    matches!(region, Region::VolumeFaces(_) | Region::Meeting(..))
+                }
+                Symbol::SecondNormal(_) => matches!(region, Region::Meeting(..)),
                 Symbol::Field(slot) | Symbol::Neighbor(slot)
                     if slot.part.is_ahead() && !matches!(region, Region::VolumeFaces(_)) =>
                 {
@@ -561,7 +633,9 @@ impl Problem {
     }
 
     /// Creates a zero matrix with an entry for every coupling in the kernels.
-    pub(crate) fn create_matrix(&self, kernels: &[Kernel]) -> CsrMatrix {
+    ///
+    /// `meetings` are the cells that currently meet each cell across a gap.
+    pub(crate) fn create_matrix(&self, kernels: &[Kernel], meetings: &Meetings) -> CsrMatrix {
         // Row and column field, separately for columns that belong to a neighbor.
         let mut couplings: HashSet<(usize, usize)> = HashSet::new();
         let mut outer_couplings: HashSet<(usize, usize)> = HashSet::new();
@@ -583,8 +657,9 @@ impl Problem {
             match kernel.region {
                 _ if !has_neighbors => {}
                 Region::InnerFacets | Region::InnerFacetsOf(_) => inner_regions.push(kernel.region),
+                Region::Meeting(..) => {}
                 region => {
-                    for piece in self.pieces(region, true) {
+                    for piece in self.pieces(region, true, None) {
                         if let (Some(facet), Some(neighbor)) = (piece.facet, piece.neighbor) {
                             crossings.insert((piece.cell, facet), neighbor);
                         }
@@ -639,6 +714,9 @@ impl Problem {
                                     self.cell_dofs(column_data, neighbor, &mut dofs);
                                 }
                             }
+                            for &other in meetings.get(&cell).into_iter().flatten() {
+                                self.cell_dofs(column_data, other, &mut dofs);
+                            }
                         }
                     }
                 }
@@ -672,7 +750,14 @@ impl Problem {
     }
 
     /// Cells or facets of a region, optionally with the cells beyond a boundary.
-    pub(crate) fn pieces(&self, region: Region, with_neighbors: bool) -> Vec<Piece> {
+    ///
+    /// Those of a meeting depend on the state, for the quadrature points of `rules`.
+    pub(crate) fn pieces(
+        &self,
+        region: Region,
+        with_neighbors: bool,
+        state: Option<(&State, &Rules)>,
+    ) -> Vec<Piece> {
         let beyond = |cell: usize, facet: usize| {
             let neighbor = self.mesh.neighbor(cell, facet);
             neighbor.filter(|_| with_neighbors)
@@ -682,8 +767,13 @@ impl Problem {
             cell,
             facet: None,
             neighbor: None,
+            touch: None,
         };
         match region {
+            Region::Meeting(index, side) => {
+                let (state, rules) = state.expect("the state tells where bodies meet");
+                self.meeting_pieces(index, side, state, rules)
+            }
             Region::Volume => cells.map(whole).collect(),
             Region::Domain(domain) => cells
                 .filter(|&cell| self.mesh.cell_domain(cell) == domain)
@@ -698,6 +788,7 @@ impl Problem {
                     cell: facet.cell,
                     facet: Some(facet.facet),
                     neighbor: beyond(facet.cell, facet.facet),
+                    touch: None,
                 })
                 .collect(),
             Region::Side(boundary, domain) => self
@@ -711,6 +802,7 @@ impl Problem {
                     cell,
                     facet: Some(facet),
                     neighbor: beyond(cell, facet),
+                    touch: None,
                 })
                 .collect(),
             Region::Volumes(_) | Region::VolumeFaces(_) => {
@@ -734,6 +826,7 @@ impl Problem {
                 cell,
                 facet: Some(facet),
                 neighbor: Some(self.mesh.neighbor(cell, facet)?),
+                touch: None,
             })
         })
     }
@@ -752,7 +845,12 @@ impl Problem {
     }
 
     pub(crate) fn rules(&self, region: Region, degree: usize, curved_degree: usize) -> Rules {
-        let points = |degree| reference_points(&self.mesh, region, degree);
+        // The facets of the other body have edges anywhere between the points.
+        let extra = match region {
+            Region::Meeting(..) => EXTRA,
+            _ => 0,
+        };
+        let points = |degree| reference_points(&self.mesh, region, degree + extra);
         Rules {
             straight: points(degree),
             curved: if self.mesh.is_curved() {
@@ -766,7 +864,7 @@ impl Problem {
     /// Calls `visit` with the integration weight at each quadrature point of a piece.
     pub(crate) fn visit_points(
         &self,
-        piece: Piece,
+        piece: &Piece,
         is_boundary: bool,
         rules: &Rules,
         side: &mut Side,
@@ -796,12 +894,17 @@ impl Problem {
     /// Like [`Problem::visit_points`], with basis functions of the reference cell.
     pub(crate) fn visit_geometry(
         &self,
-        piece: Piece,
+        piece: &Piece,
         is_boundary: bool,
         rules: &Rules,
         (shape, neighbor): (&Shape, Option<&Shape>),
         mut visit: impl FnMut(f64, &Location, &LocalMap, Option<&LocalMap>),
     ) {
+        if let Some((touch, neighbor)) = piece.touch.as_ref().zip(neighbor) {
+            let facet = piece.facet.expect("surfaces consist of facets");
+            self.visit_touch(facet, touch, rules, (shape, neighbor), visit);
+            return;
+        }
         let dimension = self.dimension();
         let mut cell_size = shape.size();
         if let Some(neighbor) = neighbor.filter(|_| is_boundary) {
@@ -812,31 +915,21 @@ impl Problem {
             None => &rules.straight,
             Some(_) => &rules.curved,
         };
-        for point in &points[piece.facet.unwrap_or(0)] {
-            let (position, geometry) = shape.at(point.position, &point.tables);
-            let (normal, measure) = match piece.facet {
-                None => ([f64::NAN; 3], geometry.determinant),
-                Some(facet) => {
-                    // The barycentric coordinate that is zero on the facet grows
-                    // against the normal. Weights refer to the reference simplex
-                    // of the facet, whose size is that of the cell times the slope.
-                    let slopes = [1, 2, 3].map(|row| point.tables.linear[row][facet]);
-                    let gradient = geometry.gradient(slopes);
-                    let slope = dot(gradient, gradient).sqrt();
-                    let normal = gradient.map(|x| -x / slope);
-                    (normal, geometry.determinant * slope)
-                }
-            };
-            let circumference = match self.coordinates {
-                Coordinates::Cartesian => 1.0,
-                Coordinates::Axisymmetric => std::f64::consts::TAU * position[0],
-            };
+        let points = &points[piece.facet.unwrap_or(0)];
+        for point in points {
+            let Mapped {
+                position,
+                geometry,
+                normal,
+                weight,
+            } = self.map_point(shape, piece.facet, point);
             let location = Location {
                 position,
                 normal,
+                offset: [0.0; 3],
+                second_normal: [f64::NAN; 3],
                 cell_size,
             };
-            let weight = point.weight * measure * circumference;
             let own = LocalMap {
                 geometry: &geometry,
                 tables: &point.tables,
@@ -853,6 +946,88 @@ impl Problem {
                 tables: &tables,
             };
             visit(weight, &location, &own, Some(&other));
+        }
+    }
+
+    fn map_point<'a>(
+        &self,
+        shape: &'a Shape,
+        facet: Option<usize>,
+        point: &ReferencePoint,
+    ) -> Mapped<'a> {
+        let (position, geometry) = shape.at(point.position, &point.tables);
+        let (normal, measure) = match facet {
+            None => ([f64::NAN; 3], geometry.determinant),
+            Some(facet) => {
+                // Weights refer to the reference simplex of the facet, whose size is that of
+                // the cell times the slope.
+                let (normal, slope) = facet_normal(&geometry, &point.tables, facet);
+                (normal, geometry.determinant * slope)
+            }
+        };
+        let circumference = match self.coordinates {
+            Coordinates::Cartesian => 1.0,
+            Coordinates::Axisymmetric => std::f64::consts::TAU * position[0],
+        };
+        Mapped {
+            position,
+            geometry,
+            normal,
+            weight: point.weight * measure * circumference,
+        }
+    }
+
+    /// Like [`Problem::visit_geometry`] for points where two bodies meet.
+    fn visit_touch(
+        &self,
+        facet: usize,
+        touch: &Touch,
+        rules: &Rules,
+        (shape, neighbor): (&Shape, &Shape),
+        mut visit: impl FnMut(f64, &Location, &LocalMap, Option<&LocalMap>),
+    ) {
+        let (surface, beyond) = if touch.is_opposite {
+            (neighbor, shape)
+        } else {
+            (shape, neighbor)
+        };
+        let points = match surface.bends {
+            None => &rules.straight,
+            Some(_) => &rules.curved,
+        };
+        for &TouchingPoint {
+            index,
+            place,
+            facet: second,
+        } in &touch.points
+        {
+            let point = &points[facet][index];
+            let mapped = self.map_point(surface, Some(facet), point);
+            let tables = Tables::reference(self.dimension(), place);
+            let (position, geometry) = beyond.at(place, &tables);
+            let mut location = Location {
+                position: mapped.position,
+                normal: mapped.normal,
+                offset: sub(position, mapped.position),
+                second_normal: facet_normal(&geometry, &tables, second).0,
+                cell_size: shape.size().min(neighbor.size()),
+            };
+            let first = LocalMap {
+                geometry: &mapped.geometry,
+                tables: &point.tables,
+            };
+            let second = LocalMap {
+                geometry: &geometry,
+                tables: &tables,
+            };
+            if touch.is_opposite {
+                location.position = position;
+                location.normal = location.normal.map(|x| -x);
+                location.offset = location.offset.map(|x| -x);
+                visit(mapped.weight, &location, &second, Some(&first));
+            } else {
+                visit(mapped.weight, &location, &first, Some(&second));
+            }
         }
     }
 
@@ -913,8 +1088,8 @@ impl Problem {
         let program = self.compile_single(integrand, region)?;
         let layout = self.layout();
         let points = self.rules(region, degree, 2 * degree + self.dimension());
-        let is_boundary = matches!(region, Region::Boundary(_) | Region::Side(..));
-        let pieces = self.pieces(region, uses_neighbors(&program));
+        let is_boundary = region.is_on_boundary();
+        let pieces = self.pieces(region, uses_neighbors(&program), Some((state, &points)));
         let parts = map(pieces.len().div_ceil(PART), |index| {
             let (mut inputs, mut registers) = (Vec::new(), Vec::new());
             let integrate = |piece: &Piece| {
@@ -922,7 +1097,7 @@ impl Problem {
                 let mut side = self.side(piece.cell);
                 let mut neighbor = piece.neighbor.map(|cell| self.side(cell));
                 self.visit_points(
-                    *piece,
+                    piece,
                     is_boundary,
                     &points,
                     &mut side,
@@ -974,14 +1149,14 @@ impl Problem {
         let (mut inputs, mut registers) = (Vec::new(), Vec::new());
         let mut values = vec![0.0; flux.len()];
         let mut total = 0.0;
-        for piece in self.pieces(region, false) {
+        for piece in self.pieces(region, false, None) {
             let vertices = self.mesh.cell_vertices(piece.cell);
             if is_inside(piece.cell) || vertices.iter().all(|&vertex| !is_touched[vertex]) {
                 continue;
             }
             let mut side = self.side(piece.cell);
             self.visit_points(
-                piece,
+                &piece,
                 false,
                 &points,
                 &mut side,
@@ -1069,6 +1244,8 @@ impl Problem {
                     let location = Location {
                         position,
                         normal: [f64::NAN; 3],
+                        offset: [0.0; 3],
+                        second_normal: [f64::NAN; 3],
                         cell_size: side.shape.size(),
                     };
                     side.tables = geometry.physical_tables(tables);
@@ -1083,7 +1260,7 @@ impl Problem {
         let count = Element::Quadratic.node_count(&self.mesh);
         let mut sums = vec![vec![0.0; count]; exprs.len()];
         let mut weights = vec![0.0; count];
-        let pieces = self.pieces(region, false);
+        let pieces = self.pieces(region, false, None);
         let results = map(pieces.len().div_ceil(PART), |index| {
             compute(&pieces[index * PART..((index + 1) * PART).min(pieces.len())])
         });
@@ -1150,6 +1327,8 @@ impl Problem {
             let location = Location {
                 position,
                 normal: [f64::NAN; 3],
+                offset: [0.0; 3],
+                second_normal: [f64::NAN; 3],
                 cell_size: side.shape.size(),
             };
             let mut values = Vec::new();

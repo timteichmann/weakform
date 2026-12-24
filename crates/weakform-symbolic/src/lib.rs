@@ -74,8 +74,12 @@ pub enum Symbol {
     Field(Slot),
     /// A field on the other side of a facet between two cells.
     Neighbor(Slot),
-    /// The way along an axis from the center of a control volume to that of its neighbor.
+    /// The way along an axis from the center of a control volume to that of its neighbor,
+    /// or between the initial places of points where two bodies meet.
     Offset(usize),
+    /// Where two bodies meet, the initial normal of the second surface as seen from the
+    /// second body. It is the same on both sides.
+    SecondNormal(usize),
     /// A length that characterizes the size of the current cell.
     CellSize,
     /// An entry of the metric of the current cell, which is large along its short sides.

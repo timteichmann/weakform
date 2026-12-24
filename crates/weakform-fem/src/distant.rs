@@ -72,11 +72,12 @@ impl Problem {
                 cell,
                 facet: Some(facet),
                 neighbor: None,
+                touch: None,
             };
             let mut points = Vec::new();
             let mut side = self.side(cell);
             self.visit_points(
-                piece,
+                &piece,
                 false,
                 &rules,
                 &mut side,

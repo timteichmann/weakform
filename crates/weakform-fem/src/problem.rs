@@ -6,6 +6,7 @@ use weakform_symbolic::{Expr, FieldId, Graph, Part, Program, Slot, Symbol};
 use crate::Error;
 use crate::basis::Element;
 use crate::distant::PreparedSource;
+use crate::meeting::Meeting;
 
 /// Part of the mesh over which a term is integrated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +46,14 @@ pub enum Region {
     /// [`Field::ahead`] is the best way to use gradients here, because the Jacobian neglects
     /// how other derivatives depend on the values.
     VolumeFaces(DomainId),
+    /// Where two bodies meet in their current shape, as seen from one of them, see
+    /// [`Problem::add_meeting`].
+    ///
+    /// The integral is always taken over the initial shape of the first surface, whose
+    /// normal the second one sees reversed. Points that are not close to the other surface
+    /// do not belong to the region. [`Symbol::Offset`] is the way to the other side
+    /// before any displacement.
+    Meeting(usize, usize),
 }
 
 impl Region {
@@ -62,6 +71,14 @@ impl Region {
     /// Whether the region consists of facets inside of domains.
     pub fn is_inner(self) -> bool {
         matches!(self, Region::InnerFacets | Region::InnerFacetsOf(_))
+    }
+
+    /// Whether the region belongs to a boundary or interface.
+    pub(crate) fn is_on_boundary(self) -> bool {
+        matches!(
+            self,
+            Region::Boundary(_) | Region::Side(..) | Region::Meeting(..)
+        )
     }
 
     pub(crate) fn is_cells(self) -> bool {
@@ -274,6 +291,7 @@ pub struct Problem {
     pub(crate) terms: Vec<Term>,
     constraints: Vec<Constraint>,
     pub(crate) distant: Vec<PreparedSource>,
+    pub(crate) meetings: Vec<Meeting>,
     pub(crate) extra_degree: Option<usize>,
 }
 
@@ -307,6 +325,7 @@ impl Problem {
             terms: Vec::new(),
             constraints: Vec::new(),
             distant: Vec::new(),
+            meetings: Vec::new(),
             extra_degree: None,
         }
     }
@@ -953,6 +972,7 @@ impl Problem {
             terms: terms.cloned().collect(),
             constraints: constraints.cloned().collect(),
             distant: Vec::new(),
+            meetings: self.meetings.clone(),
             extra_degree: self.extra_degree,
         }
     }

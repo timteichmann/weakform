@@ -39,7 +39,9 @@ pub use compressible::{
     add_compressible_storage, add_gas_weight, add_no_slip_wall, add_shock_capturing,
     add_slip_friction, add_viscous_flow,
 };
-pub use contact::{Contact, add_contact_heating, add_exchange, add_layer_exchange, add_support};
+pub use contact::{
+    Contact, Interface, add_contact_heating, add_exchange, add_layer_exchange, add_support,
+};
 pub use elasticity::{
     Elasticity, LinearLaw, OutOfPlane, add_damping, add_elasticity, add_force, add_inertia,
     add_mass, add_springs, add_viscous_stress, thermal_strain, von_mises,

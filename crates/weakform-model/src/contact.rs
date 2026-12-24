@@ -1,17 +1,25 @@
 //! Conditions that let two sides of an interface differ.
 
-use weakform_fem::Field;
+use std::collections::BTreeSet;
+
+use weakform_fem::{Field, Region};
 use weakform_mesh::{BoundaryId, DomainId};
 use weakform_physics::*;
-use weakform_symbolic::Expr;
+use weakform_symbolic::{Expr, Symbol};
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
-use crate::physics::{Active, StudyKind, boundaries};
+use crate::physics::{Active, Body, StudyKind, boundaries, conditions};
 use crate::setup::{Setup, Target};
 
-/// An interface with the domains on both sides.
-pub(crate) type Interface = (BoundaryId, [DomainId; 2]);
+/// A contact of solids that slide on each other by any distance.
+pub(crate) struct SlidingContact {
+    /// The line of the section that describes it.
+    line: usize,
+    /// The boundaries of that section.
+    boundaries: Vec<BoundaryId>,
+    interface: Interface,
+}
 
 /// The interfaces that an entry applies to, with a physics on both sides.
 pub(crate) fn interfaces(
@@ -19,7 +27,7 @@ pub(crate) fn interfaces(
     entry: &Entry,
     target: &Target,
     domains: &[DomainId],
-) -> Result<Vec<Interface>, ModelError> {
+) -> Result<Vec<(BoundaryId, [DomainId; 2])>, ModelError> {
     let mut interfaces = Vec::new();
     let mesh = setup.problem.mesh();
     for &id in boundaries(entry, target)? {
@@ -62,12 +70,157 @@ pub(crate) fn add_barrier(
     (field, domains): (Field, &[DomainId]),
     coefficient: &Expr,
 ) -> Result<Vec<Interface>, ModelError> {
-    let interfaces = interfaces(setup, entry, target, domains)?;
-    for &(id, sides) in &interfaces {
-        setup.problem.separate(field, &[id]);
-        add_exchange(&mut setup.problem, id, sides, coefficient, field);
+    let interfaces = find_interfaces(setup, entry, target, domains, None)?;
+    setup.problem.separate(field, boundaries(entry, target)?);
+    for interface in &interfaces {
+        add_exchange(&mut setup.problem, interface, coefficient, field);
     }
     Ok(interfaces)
+}
+
+/// Like [`interfaces`], including those between solids that slide on each other.
+///
+/// The latter are only those of the section at `line`, if it is given.
+fn find_interfaces(
+    setup: &Setup<'_>,
+    entry: &Entry,
+    target: &Target,
+    domains: &[DomainId],
+    line: Option<usize>,
+) -> Result<Vec<Interface>, ModelError> {
+    let ids = boundaries(entry, target)?;
+    let sliding = setup.sliding.iter();
+    let sliding = sliding.filter(|contact| line.is_none_or(|line| line == contact.line));
+    let sliding = sliding.filter(|contact| contact.boundaries.iter().any(|id| ids.contains(id)));
+    let mut found = Vec::new();
+    let mut rest = ids.to_vec();
+    for contact in sliding {
+        if !contact.boundaries.iter().all(|id| ids.contains(id)) {
+            let message = "has to apply to all boundaries of the contact of the solids, or to none";
+            return Err(entry.error(message));
+        }
+        if contact
+            .interface
+            .sides
+            .iter()
+            .any(|(_, side)| !domains.contains(side))
+        {
+            return Err(entry.error("needs this physics in both solids"));
+        }
+        rest.retain(|id| !contact.boundaries.contains(id));
+        found.push(contact.interface.clone());
+    }
+    let rest = interfaces(setup, entry, &Target::Boundaries(rest), domains)?;
+    let rest = rest
+        .into_iter()
+        .map(|(id, sides)| Interface::new(id, sides));
+    found.extend(rest);
+    Ok(found)
+}
+
+/// The boundaries sorted by the domain with the solid that they belong to.
+fn by_domain(
+    setup: &Setup<'_>,
+    entry: &Entry,
+    ids: &[BoundaryId],
+    solid: &Active<'_>,
+) -> Result<Vec<(DomainId, Vec<Region>)>, ModelError> {
+    let mut found: Vec<(DomainId, Vec<Region>)> = Vec::new();
+    for &id in ids {
+        let mesh = setup.problem.mesh();
+        let facets = mesh.boundary_facets().iter().filter(|f| f.boundary == id);
+        let sides = facets.flat_map(|facet| mesh.facet_sides(facet));
+        let sides = sides.map(|(cell, _)| mesh.cell_domain(cell));
+        let sides: BTreeSet<usize> = sides
+            .filter(|side| solid.domains.contains(side))
+            .map(|side| side.0)
+            .collect();
+        let mut sides = sides.into_iter().map(DomainId);
+        let (Some(domain), None) = (sides.next(), sides.next()) else {
+            let name = &mesh.boundary_names()[id.0];
+            let message = format!("\"{name}\" has to be the surface of a single solid");
+            return Err(entry.error(message));
+        };
+        let region = Region::Side(id, domain);
+        match found.iter_mut().find(|(other, _)| *other == domain) {
+            Some((_, regions)) => regions.push(region),
+            None => found.push((domain, vec![region])),
+        }
+    }
+    Ok(found)
+}
+
+/// Finds the solids that may slide on each other by any distance.
+///
+/// Has to happen before conditions of other physics refer to these contacts.
+pub(crate) fn find_sliding(setup: &mut Setup<'_>, solid: &Active<'_>) -> Result<(), ModelError> {
+    let dimension = setup.problem.dimension();
+    let is_large = solid.section.get("large_deformation").is_some();
+    for (section, target) in conditions(setup, "solid")? {
+        let mut pairs = Vec::new();
+        let own;
+        if let Some(entry) = section.get("contact_with") {
+            if section.get("contact").is_some() {
+                return Err(entry.error("cannot be combined with \"contact\""));
+            }
+            if dimension == 1 {
+                return Err(entry.error("needs a model in two or three dimensions"));
+            }
+            let others = setup.boundary_list(entry)?;
+            let ids = boundaries(entry, &target)?;
+            for a in by_domain(setup, entry, ids, solid)? {
+                for b in by_domain(setup, entry, &others, solid)? {
+                    if a.0 == b.0 {
+                        return Err(entry.error("needs surfaces of different solids"));
+                    }
+                    pairs.push([a.1.clone(), b.1]);
+                }
+            }
+            own = ids.to_vec();
+        } else if let Some(entry) = section.get("contact").filter(|_| is_large && dimension > 1) {
+            for (id, domains) in interfaces(setup, entry, &target, &solid.domains)? {
+                pairs.push(domains.map(|domain| vec![Region::Side(id, domain)]));
+            }
+            own = boundaries(entry, &target)?.to_vec();
+        } else {
+            continue;
+        }
+        let gap = read_gap(setup, section)?;
+        // Written as if nothing moved, since it is converted if deformations are large.
+        let (mut distance, displacement) = (gap.clone(), solid.field);
+        for axis in 0..dimension {
+            let mut way = Expr::symbol(Symbol::Offset(axis));
+            if !is_large {
+                way = way + displacement.neighbor(axis) - displacement.value(axis);
+            }
+            distance = distance + way * Expr::normal(axis);
+        }
+        if is_large {
+            distance = distance.substitute(&|symbol| match symbol {
+                Symbol::Coordinate(axis) if axis < dimension => {
+                    Some(Expr::coordinate(axis) - displacement.value(axis))
+                }
+                _ => None,
+            });
+        }
+        for [a, b] in pairs {
+            let index = setup.problem.add_meeting(displacement, [&a, &b]);
+            let interface = Interface::of_meeting(&setup.problem, index, &distance);
+            setup.sliding.push(SlidingContact {
+                line: section.line,
+                boundaries: own.clone(),
+                interface,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn read_gap(setup: &Setup<'_>, section: &Section) -> Result<Expr, ModelError> {
+    match section.get("gap") {
+        Some(entry) => entry.formula(&setup.given),
+        None => Ok(0.0.into()),
+    }
 }
 
 /// The stress and Young's modulus of a solid in a domain.
@@ -79,38 +232,46 @@ pub(crate) fn read_contact(
     solid: &Active<'_>,
     section: &Section,
     target: &Target,
-    materials: &[Stiff],
+    body: &Body,
     study: StudyKind,
 ) -> Result<bool, ModelError> {
-    let Some(entry) = section.get("contact") else {
+    let entry = if let Some(entry) = section.get("contact") {
+        entry.switch()?;
+        entry
+    } else if let Some(entry) = section.get("contact_with") {
+        entry
+    } else {
         return Ok(false);
     };
-    entry.switch()?;
     if matches!(study, StudyKind::Harmonic(_)) {
         return Err(entry.error("is not possible with a single frequency"));
     }
-    if let Some(entry) = solid.section.get("large_deformation") {
-        return Err(entry.error("cannot be combined with \"contact\" so far"));
-    }
-    let gap = match section.get("gap") {
-        Some(entry) => entry.formula(&setup.given)?,
-        None => 0.0.into(),
-    };
+    let gap = read_gap(setup, section)?;
     let friction = match section.get("friction") {
         Some(entry) => Some(entry.formula(&setup.given)?),
         None => None,
     };
-    for (id, domains) in interfaces(setup, entry, target, &solid.domains)? {
-        setup.problem.separate(solid.field, &[id]);
-        let sides = domains.map(|domain| {
-            let mut found = materials.iter().filter(|(other, ..)| *other == domain);
+    setup
+        .problem
+        .separate(solid.field, boundaries(entry, target)?);
+    let deformation = body.deformation.as_ref();
+    for interface in find_interfaces(setup, entry, target, &solid.domains, Some(section.line))? {
+        let materials = interface.sides.map(|(_, domain)| {
+            let mut found = body.materials.iter().filter(|(other, ..)| *other == domain);
             let (_, stress, stiffness) = found.next().expect("the solid is active on both sides");
-            (domain, stress, stiffness)
+            let stress = match deformation {
+                Some(deformation) => deformation.true_stress(stress),
+                None => stress.clone(),
+            };
+            (stress, stiffness)
         });
         let contact = Contact {
-            boundary: id,
+            interface: &interface,
             displacement: solid.field,
-            sides,
+            materials: materials
+                .each_ref()
+                .map(|(stress, stiffness)| (stress, *stiffness)),
+            deformation,
             gap: &gap,
             friction: friction.as_ref(),
             is_incremental: matches!(study, StudyKind::Transient),
