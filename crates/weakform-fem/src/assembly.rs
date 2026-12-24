@@ -211,6 +211,24 @@ impl Shape {
         self.straight.determinant.powf(1.0 / self.dimension as f64)
     }
 
+    /// The slopes along each axis of the coordinates if they are interpolated between the
+    /// corners, as [`crate::corner_slope`] explains.
+    pub(crate) fn corner_slopes(&self, geometry: &Geometry) -> [Point; 3] {
+        if self.bends.is_none() {
+            return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        }
+        let mut slopes = [[0.0; 3]; 3];
+        let columns = self.straight.columns[..self.dimension].iter();
+        for (column, inverse) in columns.zip(&geometry.inverse) {
+            for (row, along) in slopes.iter_mut().zip(inverse) {
+                for (slope, x) in row.iter_mut().zip(column) {
+                    *slope += along * x;
+                }
+            }
+        }
+        slopes
+    }
+
     /// Describes the size along all axes, as [`crate::cell_metric`] explains.
     pub(crate) fn metric(&self) -> [Point; 3] {
         let slopes = &self.straight.inverse[..self.dimension];
@@ -377,6 +395,8 @@ pub(crate) struct Location {
     pub surface_size: f64,
     pub cell_bend: f64,
     pub cell_axes: [Point; 2],
+    /// The slopes along each axis of coordinates between the corners of the cell.
+    pub corner_slopes: [Point; 3],
 }
 
 /// Position of the degrees of freedom of each field within those of a cell.
@@ -546,6 +566,7 @@ impl Problem {
             Symbol::SurfaceSize => location.surface_size,
             Symbol::CellBend => location.cell_bend,
             Symbol::CellAxis(index, axis) => location.cell_axes[index][axis],
+            Symbol::CornerSlope(axis, other) => location.corner_slopes[axis][other],
             Symbol::CellMetric(row, column) => side.shape.metric()[row][column],
             Symbol::Time => state.time,
             Symbol::TimeStep => state.time_step,
@@ -1052,6 +1073,7 @@ impl Problem {
                 Some(surface) => shape.carried(geometry, surface.axes),
                 None => shape.axes(geometry),
             },
+            corner_slopes: shape.corner_slopes(geometry),
         }
     }
 
@@ -1120,6 +1142,7 @@ impl Problem {
                 surface_size: f64::NAN,
                 cell_bend: 0.0,
                 cell_axes: [[f64::NAN; 3]; 2],
+                corner_slopes: [[f64::NAN; 3]; 3],
             };
             let first = LocalMap {
                 geometry: &mapped.geometry,

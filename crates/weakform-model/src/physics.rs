@@ -5,7 +5,7 @@ use std::f64::consts::{PI, TAU};
 
 use weakform_fem::{
     Coordinates, Element, Error, Field, Measure, Problem, Region, State, approaching, cell_size,
-    imaginary_unit,
+    corner_slope, imaginary_unit,
 };
 use weakform_mesh::{BoundaryId, DomainId};
 use weakform_physics::*;
@@ -3065,8 +3065,10 @@ fn add_flow(
     }
     if let Some(entry) = active.section.get("force") {
         let force = entry.formulas(&setup.names, dimension)?;
-        let regions: Vec<Region> = active.domains.iter().map(|&d| Region::Domain(d)).collect();
-        add_force_everywhere(setup, active, &regions, &force);
+        for &domain in &active.domains {
+            let force = balanced(setup, active, domain, &force);
+            add_force_everywhere(setup, active, &[Region::Domain(domain)], &force);
+        }
     }
     if let Some(entry) = active.section.get("gravity") {
         let gravity = entry.formulas(&setup.given, dimension)?;
@@ -3074,6 +3076,7 @@ fn add_flow(
         for &domain in &active.domains {
             let density = setup.property(domain, "density")?;
             let force: Vec<Expr> = gravity.iter().map(|g| g * &density).collect();
+            let force = balanced(setup, active, domain, &force);
             densities.push(constant(&density));
             let region = Region::Domain(domain);
             add_force_everywhere(setup, active, &[region], &force);
@@ -3146,6 +3149,25 @@ fn add_flow(
     }
     let walls = solid.map_or(&[][..], |solid| &solid.boundaries);
     add_openings(setup, flow, walls)
+}
+
+/// A force on a fluid that its pressure can balance exactly in curved cells, if the force is
+/// the same everywhere.
+///
+/// Forces that vary are described this way only if the velocity is not more accurate.
+fn balanced(setup: &Setup<'_>, active: &Active<'_>, domain: DomainId, force: &[Expr]) -> Vec<Expr> {
+    let is_linear = setup.problem.element(active.field) == Element::Linear;
+    let is_simple = is_linear || force.iter().all(|f| constant(f).is_some());
+    let is_curved = setup.problem.mesh().is_curved();
+    if !is_curved || !is_simple || !setup.mesh_motion(domain).is_empty() {
+        return force.to_vec();
+    }
+    let axes = 0..force.len();
+    axes.map(|axis| {
+        let slopes = force.iter().enumerate();
+        sum(slopes.map(|(other, f)| corner_slope(axis, other) * f))
+    })
+    .collect()
 }
 
 /// Lets fluid enter from still surroundings where no other pressure is given.

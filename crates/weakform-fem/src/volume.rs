@@ -35,6 +35,7 @@ enum CellInput {
     SurfaceSize,
     CellBend,
     CellAxis(usize, usize),
+    CornerSlope(usize, usize),
     /// That of a surface in space.
     Normal(usize),
     CellMetric(usize, usize),
@@ -154,6 +155,7 @@ impl CellPlan {
             Input::SurfaceSize => CellInput::SurfaceSize,
             Input::CellBend => CellInput::CellBend,
             Input::CellAxis(index, axis) => CellInput::CellAxis(index, axis),
+            Input::CornerSlope(axis, other) => CellInput::CornerSlope(axis, other),
             Input::CellMetric(row, column) => CellInput::CellMetric(row, column),
             Input::Domain(index) => CellInput::Domain(index),
             Input::Constant(value) => CellInput::Constant(value),
@@ -334,6 +336,7 @@ impl Worker {
                     Coordinates::Axisymmetric => std::f64::consts::TAU * position[0],
                 };
                 let axes = shape.axes(&geometry);
+                let slopes = shape.corner_slopes(&geometry);
                 let point = buffers.weights.len();
                 buffers
                     .weights
@@ -351,6 +354,7 @@ impl Worker {
                             CellInput::SurfaceSize => size,
                             CellInput::CellBend => shape.bend(),
                             CellInput::CellAxis(index, axis) => axes[index][axis],
+                            CellInput::CornerSlope(axis, other) => slopes[axis][other],
                             CellInput::CellMetric(row, column) => metric[row][column],
                             CellInput::Domain(index) => f64::from(u8::from(domain == index)),
                             CellInput::Constant(value) => value,

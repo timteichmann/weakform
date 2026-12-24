@@ -1299,6 +1299,17 @@ pub fn offset(axis: usize) -> Expr {
     Expr::symbol(Symbol::Offset(axis))
 }
 
+/// The slope along `axis` of the coordinate along `other` if it is interpolated between the
+/// corners of the current cell.
+///
+/// Without bends, this is one if both are the same and zero otherwise. In curved cells,
+/// linear elements can only balance the weight of a fluid at rest if it is described like the
+/// gradient of their pressure.
+pub fn corner_slope(axis: usize, other: usize) -> Expr {
+    assert!(axis < 3 && other < 3, "axis out of range");
+    Expr::symbol(Symbol::CornerSlope(axis, other))
+}
+
 /// A symmetric matrix that describes the size of the current cell in every direction.
 ///
 /// For a direction `n` of length one, `n · M n` is about `(2 / h)²`, where `h` is the size

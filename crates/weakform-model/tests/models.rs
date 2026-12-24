@@ -7814,28 +7814,30 @@ fn stiff_skins_carry_the_bending_of_a_soft_core() {
 
 #[test]
 fn water_at_rest_carries_its_weight() {
-    // Hardly any friction would slow it down, wherever the solution starts.
+    // Bent cells must not disturb the balance, as there is hardly any friction.
     for method in ["elements", "volumes"] {
         let results = solve(&format!(
             "
             [geometry]
-            rectangle = 0, 0, 1, 2
+            shapes = tank
+            [shape.tank]
+            cylinder = 0, 0, 0, 0, 0, 2, 1
             [mesh]
-            divisions = 4, 8
+            size = 0.5
             [material.water]
             density = 1000
             viscosity = 1e-3
             [flow]
             order = 1
             method = {method}
-            gravity = 0, -9.81
+            gravity = 0, 0, -9.81
             [flow.walls]
-            boundaries = x_min, x_max, y_min
+            boundaries = tank_side, tank_bottom
             wall
-            [flow.y_max]
+            [flow.tank_top]
             pressure = 0
             [results]
-            pressure = max(y_min): p
+            pressure = max(tank_bottom): p
             "
         ));
         check(&results, "pressure", 1000.0 * 9.81 * 2.0, 1e-6);

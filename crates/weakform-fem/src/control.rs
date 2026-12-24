@@ -343,7 +343,8 @@ impl Problem {
                 Symbol::SecondNormal(_)
                 | Symbol::SurfaceSize
                 | Symbol::CellBend
-                | Symbol::CellAxis(..) => {
+                | Symbol::CellAxis(..)
+                | Symbol::CornerSlope(..) => {
                     unreachable!("volumes do not meet or bend")
                 }
                 Symbol::Boundary(_) => unreachable!("follows from the region"),

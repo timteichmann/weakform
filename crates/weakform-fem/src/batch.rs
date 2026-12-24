@@ -54,6 +54,7 @@ pub(crate) enum Input {
     SurfaceSize,
     CellBend,
     CellAxis(usize, usize),
+    CornerSlope(usize, usize),
     CellMetric(usize, usize),
     Domain(usize),
     /// The same everywhere.
@@ -187,6 +188,7 @@ impl Problem {
             Symbol::SurfaceSize => Input::SurfaceSize,
             Symbol::CellBend => Input::CellBend,
             Symbol::CellAxis(index, axis) => Input::CellAxis(index, axis),
+            Symbol::CornerSlope(axis, other) => Input::CornerSlope(axis, other),
             Symbol::CellMetric(row, column) => Input::CellMetric(row, column),
             Symbol::Time => Input::Constant(state.time),
             Symbol::TimeStep => Input::Constant(state.time_step),
@@ -262,9 +264,9 @@ impl Problem {
             });
         }
         let degree = self.quadrature_degree();
-        // Bent edges matter less than what linear functions neglect anyway.
+        // With linear functions, this is enough for a pressure to balance its gradient exactly.
         let is_linear = self.fields.iter().all(|f| f.element.degree() <= 1);
-        let bending = if is_linear { 0 } else { 2 };
+        let bending = if is_linear { 1 } else { 2 };
         Plan {
             kernel,
             rules: self.rules(kernel.region, degree, degree + bending),
@@ -427,6 +429,7 @@ impl Worker {
                         Input::SurfaceSize => location.surface_size,
                         Input::CellBend => location.cell_bend,
                         Input::CellAxis(index, axis) => location.cell_axes[index][axis],
+                        Input::CornerSlope(axis, other) => location.corner_slopes[axis][other],
                         Input::CellMetric(row, column) => shapes.0.metric()[row][column],
                         Input::Domain(index) => f64::from(u8::from(is_in(index))),
                         Input::Constant(value) => value,

@@ -90,6 +90,9 @@ pub enum Symbol {
     /// A component of one of the two axes of a cell of a surface in space. The first index is
     /// that of the axis.
     CellAxis(usize, usize),
+    /// The slope along the first axis of the coordinate along the second one, if it is
+    /// interpolated between the corners of the current cell.
+    CornerSlope(usize, usize),
     /// An entry of the metric of the current cell, which is large along its short sides.
     CellMetric(usize, usize),
     Time,
