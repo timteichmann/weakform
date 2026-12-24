@@ -70,6 +70,10 @@ const ENOUGH_ITERATIONS: usize = 300;
 const LARGEST_REUSE: usize = 12;
 /// Largest relative change of the time step for which old factors may still be useful.
 const SIMILAR_RATES: f64 = 0.4;
+/// Steps below this fraction of the solution are accepted if they do not become shorter in
+/// several iterations. Errors of the discretization are much larger.
+const TINY_STEP: f64 = 1e-5;
+const MOST_WITHOUT_PROGRESS: usize = 4;
 /// Smallest fraction of a Newton step that is taken.
 const SMALLEST_DAMPING: f64 = 1.0 / 64.0;
 /// How much longer the next step may be than this one at the end of such a range.
@@ -594,6 +598,9 @@ impl Problem {
         // Number of short steps in a row.
         let mut shortened = 0;
         let mut first_step = None;
+        // Size of the shortest step so far relative to the solution, and the iterations since.
+        let mut closest = f64::INFINITY;
+        let mut without_progress = 0;
         for iteration in 0.. {
             if options
                 .signal
@@ -741,7 +748,9 @@ impl Problem {
             let is_unlimited = is_large && uses_corners;
             let old = state.values.clone();
             // Size of the solution in the same scaling as the step.
-            let position = old.iter().zip(&scale).map(|(x, s)| (x / s).powi(2));
+            // Fields that are known already say nothing about it.
+            let position = self.solved_fields().flat_map(|field| self.dof_range(field));
+            let position = position.map(|i| (old[i] / scale[i]).powi(2));
             let position = position.sum::<f64>().sqrt();
             let mut damping = 1.0;
             let solver = if is_direct {
@@ -922,6 +931,22 @@ impl Problem {
                     newton_iterations: iteration + 1,
                     linear_iterations,
                     residual: size,
+                    fluctuation: None,
+                });
+            }
+            // Where equations switch between cases, steps may stay tiny without an end.
+            let relative = remaining / position;
+            if relative < 0.5 * closest {
+                closest = relative;
+                without_progress = 0;
+            } else {
+                without_progress += 1;
+            }
+            if is_constrained && without_progress >= MOST_WITHOUT_PROGRESS && relative < TINY_STEP {
+                return Ok(SolveReport {
+                    newton_iterations: iteration + 1,
+                    linear_iterations,
+                    residual: relative,
                     fluctuation: None,
                 });
             }
