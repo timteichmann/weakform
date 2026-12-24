@@ -600,6 +600,86 @@ pub fn add_slip_friction(
     leaving
 }
 
+/// The pores of a material that a gas can enter and leave.
+pub struct Pores<'a> {
+    pub pressure: &'a Expr,
+    /// That of the material. Otherwise, the gas has the same temperature on both sides.
+    pub temperature: Option<&'a Expr>,
+    /// Viscosity and conductivity of the gas, and the friction per velocity along the
+    /// surface.
+    pub friction: Option<(&'a Expr, &'a Expr, &'a Expr)>,
+}
+
+/// What passes the surface of a material with pores, per area and time.
+pub struct Seepage {
+    /// The mass and the volume that enter the material.
+    pub mass: Expr,
+    pub volume: Expr,
+    /// The heat that the material receives beyond that of a gas with its own temperature.
+    pub heat: Expr,
+}
+
+/// Lets a gas enter a material with pores and leave it.
+pub fn add_gas_seepage(
+    problem: &mut Problem,
+    side: Region,
+    (flow, gas): (Field, &Gas),
+    pores: &Pores<'_>,
+) -> Seepage {
+    check(problem, flow);
+    let dimension = problem.dimension();
+    let inside = gas.inside(flow, None);
+    let own_temperature = gas.temperature(flow);
+    let temperature = pores.temperature.unwrap_or(&own_temperature);
+    let zero = Expr::constant(0.0);
+    let (own_density, normal) = (&inside.conserved[0], through(&inside.velocity));
+    let sound = (gas.heat_capacity_ratio * &inside.pressure / own_density).sqrt();
+    // Sound waves take care that the pressure is the same on both sides. Everything else
+    // comes from where the gas comes from.
+    let volume = &normal + (&inside.pressure - pores.pressure) / (own_density * sound);
+    let entering = own_density * volume.max(&zero);
+    let leaving = pores.pressure / (gas.gas_constant * temperature) * volume.min(&zero);
+    let mass = &entering + &leaving;
+    let mut flux = vec![mass.clone()];
+    for (axis, velocity) in inside.velocity.iter().enumerate() {
+        let transported = &entering * velocity + &leaving * &volume * Expr::normal(axis);
+        flux.push(transported + pores.pressure * Expr::normal(axis));
+    }
+    let ratio = gas.heat_capacity_ratio;
+    let heat_capacity = gas.gas_constant * ratio / (ratio - 1.0);
+    let kinetic = 0.5 * sum(inside.velocity.iter().map(|v| v.pow(2.0)));
+    let own_energy = heat_capacity * &own_temperature + kinetic;
+    let energy = heat_capacity * temperature + 0.5 * volume.pow(2.0);
+    flux.push(&entering * own_energy + &leaving * energy);
+    add_through_facets(problem, &[side], (flow, gas), 0, &flux);
+    let mut heat = &flux[dimension + 1] - &mass * heat_capacity * temperature;
+    if let Some((viscosity, conductivity, resistance)) = pores.friction {
+        let state = ViscousState::new(problem, gas, &inside, &|i, j| {
+            gas.unit(flow, i) * flow.derivative(i, j)
+        });
+        let along = inside.velocity.iter().enumerate();
+        let mut resisted: Vec<Expr> = along
+            .map(|(axis, v)| resistance * (v - &normal * Expr::normal(axis)))
+            .collect();
+        let viscous = Viscous {
+            viscosity: viscosity.clone(),
+            conductivity: conductivity.clone(),
+        };
+        let conducted = match pores.temperature {
+            Some(temperature) => {
+                let difference = &own_temperature - temperature;
+                2.0 * PENALTY / cell_size() * &viscous.conductivity * difference
+                    - conductivity * through(&state.temperature_gradient)
+            }
+            None => zero,
+        };
+        heat = heat + &conducted;
+        resisted.push(conducted);
+        add_through_facets(problem, &[side], (flow, gas), 1, &resisted);
+    }
+    Seepage { mass, volume, heat }
+}
+
 /// Adds a wall to which the gas sticks, with a given velocity and temperature.
 ///
 /// Without a temperature, no heat passes the wall.

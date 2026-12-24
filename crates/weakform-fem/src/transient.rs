@@ -437,7 +437,7 @@ impl Problem {
                         max_iterations: options
                             .linear
                             .max_iterations
-                            .min(patience * LARGEST_ITERATION_COUNT),
+                            .min(patience.saturating_mul(LARGEST_ITERATION_COUNT)),
                         ..options.linear
                     },
                     ..*options
@@ -452,7 +452,7 @@ impl Problem {
                     }
                     Err(error) => last_error = Some(error),
                 }
-                patience *= 4;
+                patience = patience.saturating_mul(4);
             }
         }
         Err(last_error.unwrap_or(Error::NotConverged {

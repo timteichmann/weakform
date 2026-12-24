@@ -2037,6 +2037,133 @@ fn a_squeezed_ring_rolls_half_as_far_as_the_lid() {
 }
 
 #[test]
+fn a_gas_seeps_through_a_hot_plug() {
+    // The pressure is 1 in front of the plug with this permeability. The temperature of
+    // the gas rises by the energy of its movement as it slows down.
+    let start = 1.0 + 0.5 * 0.1_f64.powi(2) / 3.5;
+    let mean = start + (2.0 - start) * (1.0 - (-1.0_f64).exp());
+    let permeability = 2.0 * 0.1 * mean / (1.0 - 0.5_f64.powi(2));
+    let results = solve(&format!(
+        "
+        [geometry]
+        interval = 0, 2
+        [domains]
+        duct = 0, 1
+        plug = 1, 2
+        [mesh]
+        divisions = 20
+        [material.plug]
+        domains = plug
+        permeability = {permeability}
+        viscosity = 1
+        fluid_density = pp/T
+        fluid_heat_capacity = 3.5
+        conductivity = 0.35
+        [gas]
+        domains = duct
+        order = 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1, 0.1, 1
+        [gas.x_min]
+        state = 1, 0.1, 1
+        [porous]
+        domains = plug
+        compressible
+        initial = 1
+        [porous.x_max]
+        pressure = 0.5
+        [heat]
+        domains = plug
+        initial = 1
+        [heat.x_max]
+        temperature = 2
+        [results]
+        speed = at(0.9): vx
+        mass = reaction(x_max): pp
+        temperature = at(1.5): T
+        pressure = at(1.5): pp
+        "
+    ));
+    check(&results, "speed", 0.1, 1e-4);
+    check(&results, "mass", -0.1, 1e-4);
+    let half = (-0.5_f64).exp();
+    let temperature = start + (2.0 - start) * half;
+    check(&results, "temperature", temperature, 1e-4);
+    // The square of the pressure falls with the temperature up to there.
+    let behind = 0.5 * start + (2.0 - start) * (1.0 - half);
+    let pressure = (0.25 + 0.2 * behind / permeability).sqrt();
+    check(&results, "pressure", pressure, 1e-4);
+}
+
+#[test]
+fn a_turning_gas_drags_a_liquid_along() {
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        shaft = circle 0, 0, 1
+        middle = circle 0, 0, 2
+        shell = circle 0, 0, 3
+        air = domain middle; shaft
+        water = domain shell; middle
+        [mesh]
+        size = 0.3
+        [material.air]
+        domains = air
+        viscosity = 0.1
+        conductivity = 0.1
+        [material.water]
+        domains = water
+        density = 1
+        viscosity = 1
+        conductivity = 1
+        heat_capacity = 1
+        diffusivity = 1
+        [gas]
+        domains = air
+        order = 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1, 0, 0, 1
+        [gas.shaft]
+        wall = 1
+        velocity = -0.01*y, 0.01*x
+        [flow]
+        domains = water
+        zero_pressure_at = 3, 0
+        [flow.shell]
+        wall
+        [heat]
+        domains = water
+        initial = 1
+        [heat.shell]
+        temperature = 1.1
+        [species]
+        domains = water
+        names = salt
+        [species.shell]
+        concentration = 1
+        [species.middle]
+        concentration = 0
+        [study]
+        end = 1000
+        step = 100
+        [results]
+        turning = average(middle): (x*vy - y*vx)/4
+        heat = reaction(shell): T
+        salt = reaction(shell): salt
+        ",
+    );
+    // The torque is the same at each radius, and so is the flow of heat.
+    let (gas, liquid) = ((1.0 - 1.0 / 4.0) / 0.1, 1.0 / 4.0 - 1.0 / 9.0);
+    check(&results, "turning", 0.01 * liquid / (gas + liquid), 0.01);
+    let resistance = 2.0_f64.ln() / 0.1 + 1.5_f64.ln();
+    check(&results, "heat", 2.0 * PI * 0.1 / resistance, 0.01);
+    check(&results, "salt", 2.0 * PI / 1.5_f64.ln(), 1e-3);
+}
+
+#[test]
 fn a_current_heats_a_poor_contact() {
     let results = solve(
         "

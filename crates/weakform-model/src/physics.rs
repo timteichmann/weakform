@@ -17,7 +17,7 @@ use crate::document::{Entry, Section};
 use crate::equation::{add_equations, create_equations};
 use crate::film::{Fields, add_films};
 use crate::formula::{constant, split_list};
-use crate::gas::{GasFlow, add_gas, create_gas};
+use crate::gas::{GasFlow, GasNeighbors, add_gas, create_gas};
 use crate::global::{add_globals, create_globals};
 use crate::inelastic::{Inelastic, create_inelastic};
 use crate::mixture::add_mixture;
@@ -214,14 +214,6 @@ pub(crate) fn add_physics(
             }
         }
     }
-    if setup.document.section("gas").is_some() {
-        for name in ["flow", "porous", "phases"] {
-            if let Some(other) = setup.document.section(name) {
-                let message = format!("[{name}] cannot be combined with [gas] so far");
-                return Err(ModelError::new(other.line, message));
-            }
-        }
-    }
     // All unknowns come first, because any formula may refer to any of them.
     // What a flow with linear elements carries along would not be more accurate.
     let flow_element = match setup.document.section("flow") {
@@ -268,7 +260,17 @@ pub(crate) fn add_physics(
         setup.define_unknown(name, sound.field, 0)?;
     }
     let porous = create_porous(setup, solid.is_some())?;
-    let species = create_species(setup, gas.as_ref().map(|gas| gas.active.field))?;
+    // A gas carries the substances if nothing else does.
+    let is_mixture = match (&gas, setup.document.section("species")) {
+        (Some(gas), Some(section)) => {
+            let domains = setup.active_domains(section)?;
+            let is_alone = flow.is_none() && porous.is_none();
+            is_alone || domains.iter().any(|id| gas.active.domains.contains(id))
+        }
+        _ => false,
+    };
+    let carrier = gas.as_ref().filter(|_| is_mixture);
+    let species = create_species(setup, carrier.map(|gas| gas.active.field))?;
     let equations = create_equations(setup)?;
     let globals = create_globals(setup)?;
     if matches!(study, StudyKind::Modes) {
@@ -296,10 +298,17 @@ pub(crate) fn add_physics(
     }
 
     if let Some(gas) = &gas {
-        let others = [("heat", &heat), ("solid", &solid), ("sound", &sound)];
+        let others = [
+            ("heat", &heat),
+            ("solid", &solid),
+            ("sound", &sound),
+            ("porous", &porous),
+        ];
+        let velocity = flow.as_ref().map(|flow| ("flow", &flow.velocity));
         let others = others
             .into_iter()
-            .filter_map(|(name, other)| Some((name, other.as_ref()?)));
+            .filter_map(|(name, other)| Some((name, other.as_ref()?)))
+            .chain(velocity);
         check_gas(setup, gas, others, study)?;
     }
     if let Some(flow) = &flow {
@@ -435,7 +444,7 @@ pub(crate) fn add_physics(
         fluids.streams.extend(add_porous(
             setup,
             porous,
-            solid,
+            (solid, heat.as_ref()),
             flow,
             has_rates,
             &mut initial,
@@ -452,7 +461,7 @@ pub(crate) fn add_physics(
             &mut initial,
         )?;
     }
-    if let Some(species) = species.as_ref().filter(|_| gas.is_none()) {
+    if let Some(species) = species.as_ref().filter(|_| !is_mixture) {
         let drift = electric.as_ref().map(|electric| Drift {
             domains: electric.potential.domains.clone(),
             field: electric_field(&setup.problem, electric.potential.field),
@@ -477,8 +486,14 @@ pub(crate) fn add_physics(
         add_flow(setup, flow, solid.as_ref(), &mut initial)?;
     }
     if let Some(gas) = &gas {
-        let place = add_gas(setup, gas, heat.as_ref(), solid.as_ref(), &mut initial)?;
-        if let Some(species) = &species {
+        let others = GasNeighbors {
+            heat: heat.as_ref(),
+            solid: solid.as_ref(),
+            flow: flow.as_ref().map(|flow| (&flow.velocity, flow.pressure)),
+            porous: porous.as_ref(),
+        };
+        let place = add_gas(setup, gas, &others, &mut initial)?;
+        if let Some(species) = species.as_ref().filter(|_| is_mixture) {
             add_mixture(setup, species, gas, &place, &mut initial)?;
         }
     }
@@ -526,7 +541,11 @@ pub(crate) fn add_physics(
 }
 
 /// The name of a domain in which a physics is active that is also in a list.
-fn shared(setup: &Setup<'_>, active: &Active<'_>, others: &[DomainId]) -> Option<String> {
+pub(crate) fn shared(
+    setup: &Setup<'_>,
+    active: &Active<'_>,
+    others: &[DomainId],
+) -> Option<String> {
     let shared = active.domains.iter().find(|domain| others.contains(domain));
     Some(setup.problem.mesh().domain_names()[shared?.0].clone())
 }

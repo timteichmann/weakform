@@ -332,6 +332,34 @@ impl<'a> Setup<'a> {
         Ok(())
     }
 
+    /// Defines a name that may have another meaning in other domains already.
+    pub fn define_in(&mut self, domains: &[DomainId], name: &str, value: Expr) {
+        let value = match self.names.get(name) {
+            Some(other) => self.either(domains, &value, other),
+            None => value,
+        };
+        self.names.insert(name.to_owned(), value);
+    }
+
+    /// Adds results that other domains may have with the same name already.
+    pub fn output_in(&mut self, domains: &[DomainId], name: &str, components: Vec<Expr>) {
+        let index = self.outputs.iter().position(|output| output.name == name);
+        let Some(index) = index else {
+            self.output(name, components);
+            return;
+        };
+        let others = std::mem::take(&mut self.outputs[index].components);
+        let pairs = components.iter().zip(&others);
+        let components = pairs.map(|(own, other)| self.either(domains, own, other));
+        self.outputs[index].components = components.collect();
+    }
+
+    /// One value in some domains and another one everywhere else.
+    fn either(&self, domains: &[DomainId], value: &Expr, other: &Expr) -> Expr {
+        let share = sum(domains.iter().map(|id| Expr::symbol(Symbol::Domain(id.0))));
+        &share * value + (1.0 - &share) * other
+    }
+
     /// Defines one name per axis, such as `vx` and `vy`.
     pub fn define_vector(&mut self, prefix: &str, values: &[Expr]) -> Result<(), ModelError> {
         for (axis, value) in self.axes().iter().zip(values) {

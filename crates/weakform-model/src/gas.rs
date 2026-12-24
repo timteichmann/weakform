@@ -1,6 +1,6 @@
 //! The section `[gas]`: compressible flow.
 
-use weakform_fem::{Element, Region, approaching};
+use weakform_fem::{Element, Field, Region, approaching};
 use weakform_mesh::{BoundaryId, DomainId};
 use weakform_physics::*;
 use weakform_symbolic::{Expr, Symbol, sum};
@@ -9,6 +9,7 @@ use crate::ModelError;
 use crate::document::{Entry, Section};
 use crate::formula::{Names, constant};
 use crate::physics::{Active, Initial, boundaries, conditions, create_field, no_condition};
+use crate::porous::is_compressible;
 use crate::setup::{Setup, magnitude};
 
 pub(crate) struct GasFlow<'a> {
@@ -101,13 +102,32 @@ pub(crate) fn create_gas<'a>(
     };
     let active = create_field(setup, section, "conserved", count, element)?;
     let field = active.field;
+    let domains = &active.domains;
     let (density, velocity, pressure) = gas.primitive(field);
     let temperature = gas.temperature(field);
     let sound = (gas.heat_capacity_ratio * &pressure / &density).sqrt();
     let speed = magnitude(&velocity);
+    // The fields have no values outside of the gas, by which nothing can be divided.
+    let is_everywhere = domains.len() == setup.all_domains().len();
+    let share = sum(domains.iter().map(|id| Expr::symbol(Symbol::Domain(id.0))));
+    let defined = |value: Expr| {
+        if is_everywhere {
+            return value;
+        }
+        let mass = field.value_slot(0);
+        value.substitute(&|symbol| match symbol {
+            Symbol::Field(slot) if slot == mass => Some(field.value(0) * &share + (1.0 - &share)),
+            _ => None,
+        })
+    };
+    let velocity: Vec<Expr> = velocity.into_iter().map(defined).collect();
+    let [density, pressure, temperature, sound, speed] =
+        [density, pressure, temperature, sound, speed].map(defined);
     setup.define("rho", density.clone())?;
-    setup.define_vector("v", &velocity)?;
-    setup.define("p", pressure.clone())?;
+    for (axis, value) in setup.axes().to_vec().iter().zip(&velocity) {
+        setup.define_in(domains, &format!("v{axis}"), value.clone());
+    }
+    setup.define_in(domains, "p", pressure.clone());
     // The temperature of solids has the usual name.
     let (name, label) = if has_heat {
         ("T_gas", "gas_temperature")
@@ -115,21 +135,29 @@ pub(crate) fn create_gas<'a>(
         ("T", "temperature")
     };
     setup.define(name, temperature.clone())?;
-    setup.define("speed", speed.clone())?;
+    setup.define_in(domains, "speed", speed.clone());
     setup.define("mach", &speed / &sound)?;
     setup.output("density", vec![density]);
-    setup.output("velocity", velocity);
-    setup.output("pressure", vec![pressure]);
+    setup.output_in(domains, "velocity", velocity);
+    setup.output_in(domains, "pressure", vec![pressure]);
     setup.output(label, vec![temperature]);
     setup.output("mach_number", vec![speed / sound]);
     Ok(Some(GasFlow { active, gas }))
 }
 
+/// Other physics that the gas may touch.
+pub(crate) struct GasNeighbors<'a> {
+    pub heat: Option<&'a Active<'a>>,
+    pub solid: Option<&'a Active<'a>>,
+    /// The velocity and pressure of an incompressible flow.
+    pub flow: Option<(&'a Active<'a>, Field)>,
+    pub porous: Option<&'a Active<'a>>,
+}
+
 pub(crate) fn add_gas(
     setup: &mut Setup<'_>,
     flow: &GasFlow<'_>,
-    heat: Option<&Active<'_>>,
-    solid: Option<&Active<'_>>,
+    others: &GasNeighbors<'_>,
     initial: &mut Vec<Initial>,
 ) -> Result<GasPlace, ModelError> {
     let dimension = setup.problem.dimension();
@@ -262,31 +290,43 @@ pub(crate) fn add_gas(
                         };
                         let velocity = match section.get("velocity") {
                             Some(entry) => entry.formulas(&names, dimension)?,
-                            None => wall_velocity(setup, motion, solid, edge),
+                            None => wall_velocity(setup, motion, others, edge),
                         };
                         let leaving =
                             add_wall(setup, flow, friction, region, (temperature, velocity));
                         leaving[..dimension].to_vec()
                     }
                 };
-                push(setup, solid, edge, &force);
+                push(setup, others, (edge, motion), &force)?;
             }
         }
     }
     // Everything else is a wall along which the gas slides, unless it exchanges heat.
     for edge in open {
         let region = Region::Side(edge.boundary, edge.domain);
-        let warm = heat.filter(|heat| is_beyond(edge, heat));
+        if let Beyond::Other(material) = edge.beyond
+            && let Some(porous) = others.porous.filter(|porous| is_beyond(edge, porous))
+        {
+            let place = (edge, material);
+            let opening = seep(setup, flow, friction.as_ref(), others, place, porous)?;
+            openings.push(opening);
+            continue;
+        }
+        let warm = others.heat.filter(|heat| is_beyond(edge, heat));
+        let fluid = others.flow.filter(|(flow, _)| is_beyond(edge, flow));
         let force = if let (Some(heat), Some(friction)) = (warm, &friction) {
             let temperature = Some(heat.field.value(0));
-            let velocity = wall_velocity(setup, motion, solid, edge);
+            let velocity = wall_velocity(setup, motion, others, edge);
             let leaving = add_wall(setup, flow, friction, region, (temperature, velocity));
             add_heat_source(&mut setup.problem, region, heat.field, &leaving[dimension]);
             leaving[..dimension].to_vec()
+        } else if let (Some(_), Some(friction)) = (fluid, &friction) {
+            let velocity = wall_velocity(setup, motion, others, edge);
+            add_wall(setup, flow, friction, region, (None, velocity))[..dimension].to_vec()
         } else {
             add_slip_wall(setup, flow, friction.as_ref(), motion, region)
         };
-        push(setup, solid, edge, &force);
+        push(setup, others, (edge, motion), &force)?;
     }
     setup.can_approach = true;
     let is_open = |edge: &Edge| {
@@ -330,14 +370,17 @@ fn add_slip_wall(
 fn wall_velocity(
     setup: &Setup<'_>,
     motion: Option<&MeshMotion>,
-    solid: Option<&Active<'_>>,
+    others: &GasNeighbors<'_>,
     edge: Edge,
 ) -> Vec<Expr> {
     let axes = 0..setup.problem.dimension();
+    if let Some((flow, _)) = others.flow.filter(|(flow, _)| is_beyond(edge, flow)) {
+        return axes.map(|axis| flow.field.value(axis)).collect();
+    }
     let Some(motion) = motion else {
         return axes.map(|_| Expr::constant(0.0)).collect();
     };
-    if let Some(solid) = solid.filter(|solid| is_beyond(edge, solid)) {
+    if let Some(solid) = others.solid.filter(|solid| is_beyond(edge, solid)) {
         // Steps towards a stationary solution do not describe a movement.
         return axes
             .map(|axis| (1.0 - approaching()) * solid.field.rate(axis))
@@ -371,12 +414,80 @@ fn is_beyond(edge: Edge, other: &Active<'_>) -> bool {
     matches!(edge.beyond, Beyond::Other(domain) if other.domains.contains(&domain))
 }
 
-/// Lets the gas push at a solid beyond a boundary.
-fn push(setup: &mut Setup<'_>, solid: Option<&Active<'_>>, edge: Edge, force: &[Expr]) {
-    if let Some(solid) = solid.filter(|solid| is_beyond(edge, solid)) {
-        let region = Region::Side(edge.boundary, edge.domain);
+/// Lets the gas push at a solid or liquid beyond a boundary.
+///
+/// The surface of a liquid keeps its place.
+fn push(
+    setup: &mut Setup<'_>,
+    others: &GasNeighbors<'_>,
+    (edge, motion): (Edge, Option<&MeshMotion>),
+    force: &[Expr],
+) -> Result<(), ModelError> {
+    let region = Region::Side(edge.boundary, edge.domain);
+    if let Some(solid) = others.solid.filter(|solid| is_beyond(edge, solid)) {
         add_force(&mut setup.problem, region, solid.field, force);
     }
+    let Beyond::Other(domain) = edge.beyond else {
+        return Ok(());
+    };
+    if let Some((flow, pressure)) = others.flow.filter(|(flow, _)| is_beyond(edge, flow)) {
+        if motion.is_some() {
+            let message = "the surface between [gas] and [flow] cannot move so far";
+            return Err(ModelError::new(flow.section.line, message));
+        }
+        // Whatever keeps the surface in place also carries the force through it.
+        let normal: Vec<Expr> = (0..force.len()).map(Expr::normal).collect();
+        let through = sum(force.iter().zip(&normal).map(|(f, n)| f * n));
+        let along = force.iter().zip(&normal).map(|(f, n)| f - &through * n);
+        let along: Vec<Expr> = along.collect();
+        add_force(&mut setup.problem, region, flow.field, &along);
+        let viscosity = setup.property(domain, "viscosity")?;
+        let side = Region::Side(edge.boundary, domain);
+        add_flat_surface(&mut setup.problem, side, (flow.field, pressure, &viscosity));
+    }
+    Ok(())
+}
+
+/// Lets the gas flow through the surface of a material with pores beyond a boundary.
+fn seep(
+    setup: &mut Setup<'_>,
+    flow: &GasFlow<'_>,
+    friction: Option<&Friction>,
+    others: &GasNeighbors<'_>,
+    (edge, material): (Edge, DomainId),
+    porous: &Active<'_>,
+) -> Result<Opening, ModelError> {
+    let region = Region::Side(edge.boundary, edge.domain);
+    let pressure = porous.field.value(0);
+    let heat = others.heat.filter(|heat| is_beyond(edge, heat));
+    let temperature = heat.map(|heat| heat.field.value(0));
+    let resistance = match friction {
+        Some((viscosity, _)) => viscosity / setup.property(material, "permeability")?.sqrt(),
+        None => 0.0.into(),
+    };
+    let pores = Pores {
+        pressure: &pressure,
+        temperature: temperature.as_ref(),
+        friction: friction.map(|(viscosity, conductivity)| (viscosity, conductivity, &resistance)),
+    };
+    let problem = &mut setup.problem;
+    let seepage = add_gas_seepage(problem, region, (flow.active.field, &flow.gas), &pores);
+    let supply = if is_compressible(porous)? {
+        &seepage.mass
+    } else {
+        &seepage.volume
+    };
+    add_source(problem, region, porous.field, supply);
+    if let Some(heat) = heat {
+        add_heat_source(problem, region, heat.field, &seepage.heat);
+    }
+    let temperature = temperature.unwrap_or_else(|| flow.gas.temperature(flow.active.field));
+    Ok(Opening {
+        boundary: edge.boundary,
+        domain: edge.domain,
+        mass: seepage.mass,
+        density: pressure / (flow.gas.gas_constant * temperature),
+    })
 }
 
 /// All boundaries of the gas, seen from each of its domains.

@@ -546,6 +546,28 @@ impl MovingDomain {
     }
 }
 
+/// Resistance against differences of the velocity at the surface of a fluid, compared to its
+/// viscosity and the size of the cells.
+const RESISTANCE: f64 = 1e4;
+
+/// Keeps a fluid from flowing through a surface along which it can move freely.
+pub fn add_flat_surface(
+    problem: &mut Problem,
+    side: Region,
+    (velocity, pressure, viscosity): (Field, Field, &Expr),
+) {
+    let stress = crate::flow_stress(problem, velocity, pressure, viscosity);
+    let dimension = problem.dimension();
+    let along_normal =
+        |part: &dyn Fn(usize) -> Expr| sum((0..dimension).map(|i| part(i) * Expr::normal(i)));
+    let through = along_normal(&|i| velocity.value(i));
+    let traction = along_normal(&|i| along_normal(&|j| stress[i][j].clone()));
+    let force = RESISTANCE * viscosity / cell_size() * through - traction;
+    for i in 0..dimension {
+        problem.add_term(side, velocity.value_slot(i), &force * Expr::normal(i));
+    }
+}
+
 /// Lets a fluid and a solid stick together and act on each other.
 ///
 /// `side` is their interface as seen from the fluid.
@@ -557,7 +579,6 @@ pub fn add_flow_contact(
 ) {
     // The stress of the fluid is the exact force. The additional resistance only
     // acts on what remains of a difference of the velocities.
-    const RESISTANCE: f64 = 1e4;
     let stress = crate::flow_stress(problem, velocity, pressure, viscosity);
     let dimension = problem.dimension();
     for (i, row) in stress.iter().enumerate().take(dimension) {

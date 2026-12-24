@@ -23,7 +23,8 @@ pub fn seepage_velocity(
         .collect()
 }
 
-/// Adds the balance of the fluid volume in the pores.
+/// Adds the balance of the fluid volume in the pores, or that of its mass if `velocity` is
+/// multiplied by the density.
 pub fn add_porous_flow(problem: &mut Problem, region: Region, pressure: Field, velocity: &[Expr]) {
     let flux: Vec<Expr> = velocity.iter().map(|v| -v).collect();
     add_flux(problem, region, pressure, 0, &flux);
@@ -51,13 +52,15 @@ pub fn add_consolidation(
 ///
 /// `side` is the boundary seen from the free flow. `resistance` is the viscosity
 /// divided by the square root of the permeability, the friction that Beavers and
-/// Joseph found for flow along the surface of a porous material.
+/// Joseph found for flow along the surface of a porous material. `density` is 1 unless the
+/// balance in the pores is that of the mass.
 pub fn add_seepage_contact(
     problem: &mut Problem,
     side: Region,
     velocity: Field,
     pore_pressure: Field,
     resistance: &Expr,
+    density: &Expr,
 ) {
     let dimension = problem.dimension();
     let through = sum((0..dimension).map(|i| velocity.value(i) * Expr::normal(i)));
@@ -66,5 +69,5 @@ pub fn add_seepage_contact(
         let force = pore_pressure.value(0) * Expr::normal(i) + resistance * along;
         problem.add_term(side, velocity.value_slot(i), force);
     }
-    problem.add_term(side, pore_pressure.value_slot(0), -through);
+    problem.add_term(side, pore_pressure.value_slot(0), -through * density);
 }

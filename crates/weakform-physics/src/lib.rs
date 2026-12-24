@@ -35,9 +35,9 @@ mod waves;
 
 pub use anisotropic::{Orthotropic, Piezoelectric, diagonal, turned};
 pub use compressible::{
-    Gas, GasRegions, MeshMotion, add_compressible_boundary, add_compressible_flow,
-    add_compressible_storage, add_gas_weight, add_no_slip_wall, add_shock_capturing,
-    add_slip_friction, add_viscous_flow,
+    Gas, GasRegions, MeshMotion, Pores, Seepage, add_compressible_boundary, add_compressible_flow,
+    add_compressible_storage, add_gas_seepage, add_gas_weight, add_no_slip_wall,
+    add_shock_capturing, add_slip_friction, add_viscous_flow,
 };
 pub use contact::{
     Contact, Interface, add_contact_heating, add_exchange, add_layer_exchange, add_support,
@@ -66,8 +66,8 @@ pub use magnetic::{
     add_harmonic_magnetic_field, add_magnetic_field, curl, flux_density, gauge_element,
 };
 pub use mixture::{Substance, add_gas_heating};
-pub use motion::Motion;
-pub use moving::{MovingDomains, MovingMesh, add_flow_contact};
+pub use motion::{Motion, rate_of};
+pub use moving::{MovingDomains, MovingMesh, add_flat_surface, add_flow_contact};
 pub use operators::{
     Tensor, add_flux, add_source, add_storage, add_tensor_flux, divergence, gradient, small_strain,
     trace,

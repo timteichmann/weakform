@@ -842,7 +842,12 @@ fluid; `storage` is the volume of fluid that a unit volume takes up per pressure
 | `pressure` | boundary | Prescribed value |
 | `inflow` | boundary | Volume flowing in per area and time |
 | `source` | domain | Volume supplied per volume and time |
+| `compressible` | `[porous]` | Balance of the mass instead of the volume, for gases |
 | `gravity = 0, -9.81` | `[porous]` | Weight of the fluid, which needs a `fluid_density` |
+
+With `compressible`, the `fluid_density` is a formula such as `pp/(287*T)`. `inflow` and
+`source` are masses then, and a study in time needs the `porosity`. The section needs an
+`initial` pressure.
 
 With `[solid]` in the same domain, the pressure acts on the solid, and the solid
 takes up fluid when it expands, as when wet ground settles. The stresses are those
@@ -960,7 +965,11 @@ friction, the gas has the velocity of the solid. Without a solid, only the movem
 perpendicular to the wall is known, and `velocity = 1, 0` in the same section gives
 the whole velocity, also for a wall that slides without any movement of the mesh. Boundaries
 with a `state` are free of friction, so place them where the flow hardly changes.
-`[gas]` cannot be combined with `[flow]`, `[phases]` and `[porous]` yet.
+Other `domains` of the same model can contain a liquid with `[flow]`, also with `[phases]`,
+or a porous material. The names `p`, `vx` and `speed` stand for those of the gas or of the
+liquid, depending on the place. A liquid that touches the gas has a surface that keeps its
+place: friction pulls at the liquid along it, and heat passes if the gas has a
+`conductivity`. Gas enters and leaves the pores of `[porous]` with its heat.
 
 The gas carries the substances of `[species]` in the same domains. They move with the
 mass: `a/rho` never leaves the range of the values that start or enter. `concentration` at
