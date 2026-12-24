@@ -1026,6 +1026,13 @@ impl Problem {
         self.solved_fields().all(|f| f.element == Element::Linear)
     }
 
+    /// Whether a multigrid finds suitable coarse grids from the matrix alone: for linear
+    /// elements, and for quadratic ones without unknowns such as a pressure that keeps a volume.
+    fn has_smooth_errors(&self, matrix: &CsrMatrix) -> bool {
+        let is_positive = || (0..matrix.size()).all(|row| matrix.get(row, row) > 0.0);
+        self.is_linear() || self.solved_fields().all(|f| f.element.is_nodal()) && is_positive()
+    }
+
     /// Combines solutions on small parts, exact or not, with those for smooth changes.
     pub(crate) fn divided_solver(
         &self,
@@ -1053,7 +1060,7 @@ impl Problem {
                 return Box::new(factors);
             }
         }
-        if self.is_linear() {
+        if self.has_smooth_errors(matrix) {
             let is_symmetric =
                 |field: &FieldData| matrix.is_symmetric(self.dof_range(field), ROUNDED_ASYMMETRY);
             let turns = self.fields.iter().all(is_symmetric);

@@ -1,10 +1,11 @@
 //! Triangulation of the boundary of a solid.
 
 use std::collections::{HashMap, HashSet};
+use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use weakform_geometry::vector::{Point, add, cross, distance, scale, sub, unit};
-use weakform_geometry::{Chart, Curve, Frame, Solid, Surface};
+use weakform_geometry::{Chart, Cone, Curve, Frame, Solid, Surface};
 use weakform_solids::{Part, PartCopy, find_copies, prepare};
 
 use crate::delaunay2::{Delaunay2, Metric, Point2, sorted2};
@@ -15,12 +16,16 @@ use crate::volume::{MeshError, MeshOptions, Wishes};
 
 /// Smallest elements due to the curvature of splines, relative to the largest ones.
 const SMALLEST: f64 = 0.02;
+/// Largest angle between the ends of an element where small details are not resolved.
+const WIDEST: f64 = 1.0;
 
 /// A subdivided edge of the solid, shared by the adjacent faces.
 struct EdgeMesh {
     curve: Curve,
     limits: Vec<CurvatureLimit>,
     /// Lowest limit for the curvature of the edge itself.
+    least: f64,
+    /// The size of details that are not resolved.
     floor: f64,
     parameters: Vec<f64>,
     vertices: Vec<usize>,
@@ -35,6 +40,10 @@ struct CurvatureLimit {
     max_angle: f64,
     /// Lowest limit, which keeps elements at the tip of a cone from vanishing.
     floor: f64,
+    /// The size of details that are not resolved.
+    detail: f64,
+    /// Whether the surface turns so far that it would collapse without vertices inside.
+    is_round: bool,
     /// Highest limit, which is chosen for the face.
     ceiling: f64,
 }
@@ -46,17 +55,53 @@ impl CurvatureLimit {
     }
 
     fn with_radius(&self, radius: f64) -> f64 {
-        (radius * self.max_angle).max(self.floor).min(self.ceiling)
+        let detail = match self.is_round {
+            true => self.detail.min(WIDEST * radius),
+            false => self.detail,
+        };
+        let size = (radius * self.max_angle).max(self.floor).max(detail);
+        size.min(self.ceiling)
     }
+}
+
+/// Whether a face with the given points on its boundary turns by clearly more than a right angle
+/// in the direction of its smaller radius of curvature.
+fn is_round(surface: &Surface, boundary: impl Iterator<Item = Point>) -> bool {
+    let angle = |point: Point| match surface {
+        Surface::Cylinder { frame, .. } | Surface::Cone(Cone { frame, .. }) => {
+            let [x, y, _] = frame.local(point);
+            y.atan2(x)
+        }
+        Surface::Torus { frame, major, .. } => {
+            let [x, y, z] = frame.local(point);
+            z.atan2(x.hypot(y) - major)
+        }
+        _ => 0.0,
+    };
+    match surface {
+        Surface::Plane(_) | Surface::Patch(_) => return false,
+        Surface::Sphere { .. } => return true,
+        _ => {}
+    }
+    let mut angles: Vec<f64> = boundary.map(angle).collect();
+    angles.sort_unstable_by(f64::total_cmp);
+    let (Some(first), Some(last)) = (angles.first(), angles.last()) else {
+        return true;
+    };
+    // The face does not reach into the widest gap between them.
+    let around = first + TAU - last;
+    let gaps = angles.windows(2).map(|pair| pair[1] - pair[0]);
+    TAU - gaps.fold(around, f64::max) > 0.6 * PI
 }
 
 impl EdgeMesh {
     /// The largest size that the curvature allows between two parameters.
     fn limit(&self, t: f64, max_angle: f64) -> f64 {
         let point = self.curve.point(t);
-        let own = self.curve.curvature_radius(t) * max_angle;
+        let radius = self.curve.curvature_radius(t);
+        let own = (radius * max_angle).max(self.floor.min(WIDEST * radius));
         let limits = self.limits.iter().map(|limit| limit.at(point));
-        limits.fold(own.max(self.floor), f64::min)
+        limits.fold(own.max(self.least), f64::min)
     }
 
     /// The point between two vertices with the same distance from both.
@@ -279,6 +324,8 @@ impl SurfaceMesh {
                     surface: part.surface.clone(),
                     max_angle: options.max_angle,
                     floor: 0.0,
+                    detail: wishes.floor,
+                    is_round: is_round(&part.surface, boundary.clone()),
                     ceiling: sizes.fold(f64::INFINITY, f64::min),
                 };
                 let floor = match part.surface {
@@ -287,7 +334,6 @@ impl SurfaceMesh {
                     Surface::Cone(_) => boundary.map(|p| 0.15 * limit.at(p)).fold(0.0, f64::max),
                     _ => 0.0,
                 };
-                let floor = floor.max(wishes.floor);
                 CurvatureLimit { floor, ..limit }
             })
             .collect();
@@ -402,10 +448,11 @@ impl SurfaceMesh {
         let mut edge = EdgeMesh {
             curve: curve.clone(),
             limits,
-            floor: match curve {
-                Curve::Spline { .. } => (SMALLEST * options.size).max(self.wishes.floor),
-                _ => self.wishes.floor,
+            least: match curve {
+                Curve::Spline { .. } => SMALLEST * options.size,
+                _ => 0.0,
             },
+            floor: self.wishes.floor,
             parameters: Vec::new(),
             vertices: Vec::new(),
             twins: Vec::new(),
@@ -554,7 +601,8 @@ impl SurfaceMesh {
                     let middle = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
                     SizeSource {
                         point: middle,
-                        size: distance(a, b),
+                        // Edges below the smallest size do not need short ones around them.
+                        size: distance(a, b).max(self.wishes.floor),
                         reach: 0.0,
                     }
                 })

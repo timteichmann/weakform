@@ -77,6 +77,11 @@ const DETAIL: f64 = 0.002;
 const COARSER: f64 = 1.6;
 /// The shape itself may take that many times the wanted number of cells.
 const MOST_FOR_SHAPE: usize = 5;
+/// The general size grows at most by that factor. Beyond it the details of the shape determine
+/// the number of cells, and larger sizes save none.
+const COARSEST: f64 = 2.5;
+/// The details of a shape may take that many times more cells than usual.
+const MOST_FOR_DETAILS: usize = 64;
 /// Walls are opposite each other if the cosine between their normals is larger.
 const OPPOSITE: f64 = 0.8;
 
@@ -159,17 +164,27 @@ pub fn mesh_automatically(
         }
     };
     // The shape alone.
-    let mut curve_floor = DETAIL * options.size;
     let none = vec![f64::INFINITY; sizing.domains.len()];
+    let mut most = MOST_FOR_SHAPE * sizing.cells;
+    let last = MOST_FOR_DETAILS * most;
+    let mut curve_floor = DETAIL * options.size;
     let first = loop {
-        let most = MOST_FOR_SHAPE * sizing.cells;
+        let is_coarser = curve_floor > DETAIL * sizing.options.size;
         match generate(&none, Vec::new(), &options, curve_floor, most) {
-            Err(MeshError::TooLarge) => {
-                if curve_floor < options.size / 3.0 {
-                    curve_floor *= 2.0 * COARSER;
-                } else {
-                    options.size *= COARSER;
+            Err(MeshError::TooLarge) if curve_floor < options.size / 3.0 => {
+                curve_floor *= 2.0 * COARSER;
+            }
+            Err(MeshError::TooLarge) if options.size < COARSEST * sizing.options.size => {
+                options.size *= COARSER;
+            }
+            // Sizes that suit the shape need more cells.
+            Err(error) if is_coarser || matches!(error, MeshError::TooLarge) => {
+                if most >= last {
+                    return Err(error);
                 }
+                most *= 2;
+                options.size = sizing.options.size;
+                curve_floor = DETAIL * options.size;
             }
             result => break result?,
         }
@@ -546,6 +561,8 @@ fn follow(
 
 #[cfg(test)]
 mod tests {
+    use weakform_solids::{block, cylinder, together};
+
     use super::*;
 
     fn sizing(size: f64, domains: usize, across: f64) -> Sizing {
@@ -608,5 +625,27 @@ mod tests {
         let (mesh, notes) = mesh_automatically(Shape::Sketch(&sketch), &sizing).unwrap();
         assert!(mesh.cell_count() < 3500, "{}", mesh.cell_count());
         assert_eq!(notes.last().unwrap().reason, Reason::Budget);
+    }
+
+    #[test]
+    fn many_details_get_the_cells_they_need() {
+        // Thin round pins below a plate, for which so few cells can never be enough.
+        let radius = 0.04;
+        let mut bodies = vec![block("plate", [0.0; 3], [1.0, 1.0, 0.1]).unwrap()];
+        for i in 0..9 {
+            let [x, y] = [i % 3, i / 3].map(|i| 0.2 + 0.3 * f64::from(i));
+            let pin = cylinder(&format!("pin_{i}"), [x, y, -0.1], [0.0, 0.0, 0.1], radius);
+            bodies.push(pin.unwrap());
+        }
+        let solid = together(&bodies.iter().collect::<Vec<_>>()).unwrap();
+        let mut sizing = sizing(0.5, 10, 1.0);
+        sizing.cells = 40;
+        let (mesh, _) = mesh_automatically(Shape::Solid(&solid, &[]), &sizing).unwrap();
+        let pins = (0..mesh.cell_count()).filter(|&cell| mesh.cell_domain(cell).0 > 0);
+        let volume: f64 = pins.map(|cell| mesh.cell_measure(cell)).sum();
+        // They remain at least hexagons.
+        let exact = 9.0 * 0.1 * std::f64::consts::PI * radius * radius;
+        assert!(volume > 0.82 * exact, "{}", volume / exact);
+        assert!(mesh.cell_count() < 3000, "{}", mesh.cell_count());
     }
 }

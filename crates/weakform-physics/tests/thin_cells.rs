@@ -1,4 +1,4 @@
-//! Fast flow that starts suddenly around bodies with layers of very flat cells.
+//! Fast flow that starts suddenly around bodies with layers of very flat cells, and heat in foils.
 
 use weakform_fem::{
     DomainId, Element, Field, LinearSolver, Problem, Region, SolveOptions, SolveReport,
@@ -6,10 +6,10 @@ use weakform_fem::{
 use weakform_geometry::Solid;
 use weakform_mesh::{BoundaryId, BoundaryLayers, MeshOptions, mesh_solid};
 use weakform_physics::{
-    LinearFlow, Turbulence, TurbulenceModel, TurbulentWall, VolumeFlow, add_momentum_storage,
-    add_streamline_stabilization,
+    LinearFlow, Turbulence, TurbulenceModel, TurbulentWall, VolumeFlow, add_heat_conduction,
+    add_momentum_storage, add_streamline_stabilization,
 };
-use weakform_solids::{block, difference, sphere};
+use weakform_solids::{block, difference, sphere, together};
 use weakform_symbolic::Expr;
 
 const WIND: [f64; 3] = [0.95, 0.2, 0.24];
@@ -167,4 +167,41 @@ fn elements_describe_fast_flow_around_a_block() {
 fn volumes_describe_fast_flow_around_a_block() {
     let cube = block("cube", [-0.5; 3], [0.5; 3]).unwrap();
     check("cube", solve(&cube, 1.5, 1e-6, true));
+}
+
+#[test]
+fn heat_spreads_in_a_foil_between_insulators() {
+    let parts = [
+        ("board", -0.2, 0.0),
+        ("foil", 0.0, 0.01),
+        ("cover", 0.01, 0.3),
+    ];
+    let parts =
+        parts.map(|(name, low, high)| block(name, [0.0, 0.0, low], [1.0, 1.0, high]).unwrap());
+    let stack = together(&parts.each_ref()).unwrap();
+    let mesh = mesh_solid(&stack, &MeshOptions::with_size(0.15)).unwrap();
+    let mut problem = Problem::new(mesh);
+    let temperature = problem.add_field("temperature", 1, Element::Quadratic);
+    for (name, conductivity) in [("board", 0.4), ("foil", 400.0), ("cover", 0.4)] {
+        let region = Region::Domain(problem.mesh().domain(name).unwrap());
+        add_heat_conduction(&mut problem, region, temperature, &conductivity.into());
+    }
+    let sides = ["board_z_min", "cover_x_max"].map(|name| problem.mesh().boundary(name).unwrap());
+    for (side, value) in sides.into_iter().zip([1.0, 0.0]) {
+        problem.constrain(temperature, 0, side, value);
+    }
+    let mut state = problem.zero_state();
+    let options = SolveOptions {
+        linear_solver: LinearSolver::Iterative,
+        ..SolveOptions::default()
+    };
+    let report = problem.solve(&mut state, &options).unwrap();
+    println!("{} unknowns, {report:?}", problem.dof_count());
+    let iterations = report.linear_iterations as f64 / report.newton_iterations as f64;
+    assert!(iterations < 50.0, "{iterations} iterations");
+    let [first, second] = sides.map(|side| problem.reaction(&state, temperature, 0, side).unwrap());
+    assert!(
+        (first + second).abs() < 1e-6 * first.abs(),
+        "{first} and {second}"
+    );
 }
