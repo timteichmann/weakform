@@ -7,7 +7,7 @@ use weakform_fem::{
     Coordinates, Element, Error, Field, Measure, Problem, Region, State, approaching, cell_size,
     corner_slope, imaginary_unit,
 };
-use weakform_mesh::{BoundaryId, DomainId};
+use weakform_mesh::{BoundaryId, DomainId, Point, facet_vertices};
 use weakform_physics::*;
 use weakform_symbolic::{Expr, Symbol, sum};
 
@@ -3087,9 +3087,12 @@ fn add_flow(
         {
             // Without this pressure, all of the fluid would begin to fall, which has little to
             // do with the solution.
+            let (level, pressure) = known_pressure(setup, active)?;
             let axes = 0..dimension;
-            let weight = sum(axes.map(|axis| &gravity[axis] * Expr::coordinate(axis)));
-            initial.push((flow.pressure, 0, density * weight));
+            let weight = sum(axes.map(|axis| {
+                &gravity[axis] * (Expr::coordinate(axis) - Expr::constant(level[axis]))
+            }));
+            initial.push((flow.pressure, 0, pressure + density * weight));
         }
     }
     if let Some(entry) = active.section.get("zero_pressure_at") {
@@ -3149,6 +3152,32 @@ fn add_flow(
     }
     let walls = solid.map_or(&[][..], |solid| &solid.boundaries);
     add_openings(setup, flow, walls)
+}
+
+/// A place where the pressure of a flow is given, and its value there.
+fn known_pressure(setup: &Setup<'_>, active: &Active<'_>) -> Result<(Point, Expr), ModelError> {
+    if let Some(entry) = active.section.get("zero_pressure_at") {
+        let values = entry.numbers(&setup.given, setup.problem.dimension())?;
+        let position = std::array::from_fn(|i| values.get(i).copied().unwrap_or(0.0));
+        return Ok((position, 0.0.into()));
+    }
+    let mesh = setup.problem.mesh();
+    for (section, target) in conditions(setup, "flow")? {
+        let (Target::Boundaries(ids), Some(entry)) = (target, section.get("pressure")) else {
+            continue;
+        };
+        let mut facets = mesh.boundary_facets().iter();
+        // Others may depend on things that are not known yet.
+        if let Ok(value) = entry.formula(&setup.given)
+            && constant(&value).is_some()
+            && let Some(facet) = facets.find(|facet| ids.contains(&facet.boundary))
+        {
+            let corner = facet_vertices(mesh.dimension(), facet.facet)[0];
+            let vertex = mesh.cell_vertices(facet.cell)[corner];
+            return Ok((mesh.vertices()[vertex], value));
+        }
+    }
+    Ok(([0.0; 3], 0.0.into()))
 }
 
 /// A force on a fluid that its pressure can balance exactly in curved cells, if the force is

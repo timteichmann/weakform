@@ -621,6 +621,7 @@ They, and the unknowns if there is no `[solid]`, only exist on these boundaries,
 `max(wall): shell_von_mises`. The normal points out of the volume. If there are volumes on
 both sides, `nx`, `ny` and `nz` show which way it points. Changing shapes, such as those of
 `large_deformation`, are not possible.
+`[refinement]` only considers the errors of what is computed in the volumes.
 
 ### Thin films
 
