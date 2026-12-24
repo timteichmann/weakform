@@ -641,6 +641,9 @@ In three dimensions, `order = 1` selects elements with a constant flux density p
 cell. They need fewer unknowns for the same mesh but many more for the same
 accuracy.
 
+Large models in three dimensions are solved iteratively, also with conductors, iron and
+a `frequency`, and need several times less memory than with `linear_solver = direct`.
+
 ### Electromagnetic waves
 
 `[waves]` describes microwaves, radio waves and light, usually of a single `frequency`. This

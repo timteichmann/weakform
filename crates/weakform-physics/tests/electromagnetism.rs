@@ -2,7 +2,9 @@
 
 use std::f64::consts::PI;
 
-use weakform_fem::{Element, Field, Problem, Region, SolveOptions, State, TransientOptions, time};
+use weakform_fem::{
+    Element, Field, LinearSolver, Problem, Region, SolveOptions, State, TransientOptions, time,
+};
 use weakform_geometry::Sketch;
 use weakform_mesh::{Mesh, MeshOptions, box_mesh, interval_mesh, mesh_sketch, rectangle_mesh};
 use weakform_physics::*;
@@ -194,7 +196,8 @@ fn magnetic_field_of_solenoid() {
     assert!((error / (PI * height)).sqrt() < 1e-4 * exact);
 }
 
-/// Errors of the potential and its curl for a manufactured field in a cube.
+/// Errors of the potential and its curl for a manufactured field in a cube. Few iterations
+/// suffice whatever the size of the elements.
 fn edge_element_errors(element: Element, n: usize) -> [f64; 2] {
     let mut mesh: Mesh = box_mesh([1.0; 3], [n; 3]);
     mesh.move_interior_vertices(|index, point| {
@@ -231,7 +234,14 @@ fn edge_element_errors(element: Element, n: usize) -> [f64; 2] {
         problem.constrain_tangential(a, side, &exact);
         problem.constrain(gauge, 0, side, 0.0);
     }
-    let state = solve(&problem);
+    let mut state = problem.zero_state();
+    let options = SolveOptions {
+        linear_solver: LinearSolver::Iterative,
+        ..SolveOptions::default()
+    };
+    let report = problem.solve(&mut state, &options).unwrap();
+    println!("{} iterations", report.linear_iterations);
+    assert!((1..=30).contains(&report.linear_iterations));
     let difference = |field: &[Expr], exact: &[Expr]| {
         let parts: Vec<Expr> = field.iter().zip(exact).map(|(a, b)| a - b).collect();
         norm(&problem, &state, &parts)

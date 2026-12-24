@@ -10,6 +10,7 @@ mod batch;
 mod coarse;
 mod control;
 mod distant;
+mod edges;
 mod eigen;
 mod error;
 mod harmonic;

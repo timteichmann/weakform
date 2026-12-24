@@ -623,7 +623,7 @@ impl Problem {
 
     /// Whether each node of a field carries values of its own and belongs to a domain
     /// in which the field exists.
-    fn active_nodes(&self, field: &FieldData) -> Vec<bool> {
+    pub(crate) fn active_nodes(&self, field: &FieldData) -> Vec<bool> {
         let count = self.node_count(field);
         if field.domains.is_none() && field.united.is_empty() {
             return vec![true; count];

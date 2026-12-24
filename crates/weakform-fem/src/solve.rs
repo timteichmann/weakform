@@ -29,6 +29,9 @@ const ROUNDED_ASYMMETRY: f64 = 1e-9;
 const DIRECT_VALUES: usize = 400_000_000;
 /// The same where the corners of elements help the iterations.
 const DIRECT_NESTED_VALUES: usize = 100_000_000;
+/// Above this number of unknowns, factors for fields on edges are expected to have more
+/// values than that. Counting them would take a large part of the time.
+const DIRECT_EDGES: usize = 150_000;
 /// How accurately the corners of quadratic elements are solved for.
 const CORNER_TOLERANCE: f64 = 0.1;
 const CORNER_ITERATIONS: usize = 30;
@@ -47,9 +50,9 @@ const LOCAL_ITERATIONS: usize = 120;
 const MOST_CORNER_STEPS: usize = 100;
 /// Number of cells of the parts for discontinuous fields.
 const CELLS_PER_PART: usize = 200;
-/// Smaller diagonal entries of gradients, relative to those of other functions on
-/// the same edge, are rounding errors.
-const ROUNDED_DIAGONAL: f64 = 1e-12;
+/// Smaller diagonal entries of gradients, relative to those of other functions on the same
+/// edge, are rounding errors or terms that only make a potential unique.
+const ROUNDED_DIAGONAL: f64 = 1e-6;
 /// Diagonal entries of discontinuous fields that are smaller than this, relative to other
 /// entries of the row, are what remains of fluxes that cancel.
 const CANCELLED_DIAGONAL: f64 = 1e-6;
@@ -574,12 +577,10 @@ impl Problem {
                 } else {
                     DIRECT_LIMIT
                 };
-                // Fields on edges lead to sparse factors but slow iterations. Distant
-                // sources couple too much for incomplete factors.
+                // Distant sources couple too much for incomplete factors.
                 self.dimension() < 3
                     || !self.distant.is_empty()
                     || system.matrix.size() < direct_limit
-                    || self.fields.iter().any(|f| f.element.is_edge())
             }
         };
         let mut is_open = is_automatic && !is_direct && !self.is_discontinuous();
@@ -702,7 +703,9 @@ impl Problem {
             let mut step = vec![0.0; rhs.len()];
             let matrix = &system.matrix;
             let has_corners = !system.has_slow_corners && self.has_corner_space(matrix);
+            let is_large = self.has_edges() && has_corners && matrix.size() > DIRECT_EDGES;
             if std::mem::take(&mut is_open)
+                && !is_large
                 && (0..matrix.size()).any(|row| matrix.get(row, row) <= 0.0)
             {
                 let analysis = timed(Phase::Analysis, || {
@@ -716,7 +719,17 @@ impl Problem {
                 is_direct = analysis.value_count() <= largest;
                 system.analysis = Some(analysis);
             }
-            let uses_corners = has_corners && !is_direct;
+            // Without a special solver, fields on edges need far too many iterations.
+            let mut edges = None;
+            if !is_direct && self.has_edges() {
+                if has_corners {
+                    edges = timed(Phase::Factorization, || {
+                        self.edge_solver(matrix, &fixed, &scale)
+                    });
+                }
+                is_direct = is_automatic && edges.is_none();
+            }
+            let uses_corners = has_corners && !is_direct && (edges.is_some() || !self.has_edges());
             let old = state.values.clone();
             // Size of the solution in the same scaling as the step.
             let position = old.iter().zip(&scale).map(|(x, s)| (x / s).powi(2));
@@ -733,7 +746,9 @@ impl Problem {
             } else {
                 Solver::Iterative(timed(Phase::Factorization, || {
                     let matrix = system.guide.as_ref().unwrap_or(matrix);
-                    self.divided_solver(matrix, &fixed, &scale, uses_corners)
+                    edges.unwrap_or_else(|| {
+                        self.divided_solver(matrix, &fixed, &scale, uses_corners)
+                    })
                 }))
             };
             let preconditioner = solver.preconditioner();
@@ -1050,9 +1065,17 @@ impl Problem {
         ))
     }
 
+    fn has_edges(&self) -> bool {
+        self.fields.iter().any(|f| f.element.is_edge())
+    }
+
     /// Whether [`Self::nested_solver`] applies: for quadratic fields of which some unknowns
     /// have no positive diagonal entry, such as a pressure that keeps a volume.
+    /// Fields on edges have a solver of their own.
     fn has_corner_space(&self, matrix: &CsrMatrix) -> bool {
+        if self.has_edges() {
+            return self.dimension() == 3;
+        }
         self.fields.iter().all(|f| f.element.is_nodal())
             && self.fields.iter().any(|f| f.element == Element::Quadratic)
             && (0..matrix.size()).any(|row| matrix.get(row, row) <= 0.0)
@@ -1068,7 +1091,7 @@ impl Problem {
     ) -> Option<Box<dyn Preconditioner>> {
         let parts = self.compact_parts(INCOMPLETE_SIZE);
         let smoother = Schwarz::incomplete(matrix, &parts, 0).ok()?;
-        let (interpolation, corners) = self.corner_space(fixed, scale);
+        let (interpolation, corners) = self.corner_space(fixed, scale, |_| false);
         let coarse = |matrix: CsrMatrix| -> Box<dyn Preconditioner> {
             if matrix.size() <= DIRECT_CORNERS {
                 return Box::new(SparseLu::new(&matrix));
@@ -1167,8 +1190,16 @@ impl Problem {
             let largest = largest(row, &scale, &is_empty);
             if largest > 0.0 {
                 scale[row] = largest.recip();
-            } else if diagonal[row] > 0.0 {
-                scale[row] = diagonal[row].sqrt().recip();
+                continue;
+            }
+            // In conductors, such functions are connected with each other, or with those of
+            // the other part of an oscillation.
+            let (columns, values) = matrix.row(row);
+            let entries = columns.iter().zip(values);
+            let others = entries.filter(|(column, _)| is_rounded[**column as usize]);
+            let largest = others.map(|(_, value)| value.abs()).fold(0.0, f64::max);
+            if largest > 0.0 {
+                scale[row] = largest.sqrt().recip();
             }
         }
         scale

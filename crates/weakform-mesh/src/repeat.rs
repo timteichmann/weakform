@@ -208,7 +208,7 @@ impl Mesh {
 
     /// For each edge, the first of those that are the same one where the mesh repeats
     /// itself.
-    pub(crate) fn edge_classes(&self) -> Vec<usize> {
+    pub fn edge_classes(&self) -> Vec<usize> {
         let mut classes: Vec<usize> = (0..self.edges.len()).collect();
         for (&(cell, facet), link) in &self.repetition.links {
             let corners = facet_vertices(self.dimension, facet);
@@ -223,6 +223,20 @@ impl Mesh {
                 let place = EDGE_VERTICES.iter().position(is_other)?;
                 Some([edge, self.cell_edges(link.cell)[place]])
             });
+            unite_first(&mut classes, pairs);
+        }
+        flatten(&mut classes);
+        classes
+    }
+
+    /// The same as [`Mesh::edge_classes`] for vertices.
+    pub fn vertex_classes(&self) -> Vec<usize> {
+        let mut classes: Vec<usize> = (0..self.vertices.len()).collect();
+        for (&(cell, facet), link) in &self.repetition.links {
+            let corners = facet_vertices(self.dimension, facet).iter();
+            let pairs = corners.zip(link.corners);
+            let pairs =
+                pairs.map(|(&own, other)| [self.cells[cell][own], self.cells[link.cell][other]]);
             unite_first(&mut classes, pairs);
         }
         flatten(&mut classes);

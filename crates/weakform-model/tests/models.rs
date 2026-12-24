@@ -5456,11 +5456,76 @@ fn currents_repeat_in_all_directions() {
         [magnetic.all]
         domains = outer, inner
         current_density = wave, -wave, 0
+        [study]
+        linear_solver = iterative
         [results]
         square = integral: B^2
         "
     ));
     check(&results, "square", 1.0 / (12.0 * PI * PI), 0.02);
+}
+
+#[test]
+fn currents_in_a_core_shield_its_inside() {
+    // A long coil around a conductor, with air between them.
+    let solve = |frequency: f64| {
+        solve(&format!(
+            "
+        [geometry]
+        extrude = 0.15
+        [sketch]
+        a = point -1, -1
+        b = point 1, -1
+        c = point 1, 1
+        d = point -1, 1
+        side = line a, b, c, d, a
+        outside = circle 0, 0, 0.6
+        inside = circle 0, 0, 0.4
+        surface = circle 0, 0, 0.25
+        air = domain side; outside
+        coil = domain outside; inside
+        gap = domain inside; surface
+        core = domain surface
+        [mesh]
+        size = 0.3
+        [material.air]
+        domains = air, coil, gap
+        [material.metal]
+        domains = core
+        electrical_conductivity = 1e6
+        [magnetic]
+        frequency = {frequency}
+        [magnetic.coil]
+        current_density = -1e6*y/sqrt(x^2 + y^2), 1e6*x/sqrt(x^2 + y^2), 0
+        [results]
+        heat = integral: induction_heating
+        field = average(gap): B
+        "
+        ))
+    };
+    // The field in the core is H I0(k r)/I0(k R) with k^2 = i w. In powers of w R^2/4, with
+    // the terms of I0 and those of its derivative by k r:
+    let (radius, field): (f64, f64) = (0.25, 2e5);
+    let rate = 2.0 * PI * 20.0 * 4e-7 * PI * 1e6;
+    let ratio = rate * radius * radius / 4.0;
+    let (mut center, mut slope) = ([0.0; 2], [0.0; 2]);
+    let mut term = 1.0;
+    for n in 0..20 {
+        // Powers of i.
+        let sign = if n % 4 < 2 { 1.0 } else { -1.0 };
+        center[n % 2] += sign * term;
+        slope[n % 2] += sign * term / (n + 1) as f64;
+        term *= ratio / ((n + 1) * (n + 1)) as f64;
+    }
+    // Real part of i * slope / center.
+    let share = (slope[0] * center[1] - slope[1] * center[0])
+        / (center[0] * center[0] + center[1] * center[1]);
+    let heat = PI * radius * field * field / 1e6 * rate * radius / 2.0 * share * 0.15;
+    let results = solve(20.0);
+    check(&results, "heat", heat, 0.01);
+    // The field around the core does not depend on it, also if hardly any enters.
+    check(&results, "field", 4e-7 * PI * field, 0.01);
+    check(&solve(1e5), "field", 4e-7 * PI * field, 0.01);
 }
 
 #[test]

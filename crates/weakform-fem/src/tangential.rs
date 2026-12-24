@@ -82,7 +82,7 @@ impl Problem {
             let function = |local: usize| -> Point { std::array::from_fn(|i| values[i][local]) };
             let mut rest = value(position);
             for &local in edges {
-                let factor = known[&(field.offset + element.node(&self.mesh, cell, local))];
+                let factor = known[&(field.offset + self.node(field, cell, local))];
                 let part = function(local);
                 for i in 0..3 {
                     rest[i] -= factor * part[i];
@@ -106,7 +106,7 @@ impl Problem {
             (a * right[1] - c * right[0]) / determinant,
         ];
         [0, 1].map(|k| {
-            let node = element.node(&self.mesh, cell, faces[k]);
+            let node = self.node(field, cell, faces[k]);
             (field.offset + node, solution[k])
         })
     }

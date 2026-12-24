@@ -1,5 +1,7 @@
 //! Coarse space for the linear solver.
 
+use std::collections::HashMap;
+
 use weakform_linalg::{Aggregate, Interpolation, Nodes};
 use weakform_mesh::{EDGE_VERTICES, Point};
 
@@ -194,17 +196,25 @@ impl Problem {
     /// How unknowns between the corners of cells follow from those at the corners for a
     /// field that is linear in each cell, with the numbers of the latter.
     ///
-    /// Fields without values at corners have no part in it.
+    /// Fields without values at corners have no part in it, except for those on edges. These
+    /// follow from vectors at the corners, which have no numbers. Fields for which
+    /// `is_left_out` holds have no part either.
     pub(crate) fn corner_space(
         &self,
         fixed: &[bool],
         scale: &[f64],
+        is_left_out: impl Fn(usize) -> bool,
     ) -> (Interpolation, Vec<Option<u32>>) {
         let vertices = self.mesh.vertices().len();
         let mut corners = vec![None; self.dof_count()];
         let mut width = 0;
-        let fields = || self.fields.iter().filter(|field| field.element.is_nodal());
-        for field in fields() {
+        let fields = || {
+            let fields = self.fields.iter().enumerate();
+            let fields = fields.filter(|(index, _)| !is_left_out(*index));
+            fields.map(|(_, field)| field)
+        };
+        let nodal = || fields().filter(|field| field.element.is_nodal());
+        for field in nodal() {
             let own = field.element.node_count(&self.mesh);
             for node in 0..self.node_count(field) {
                 let original = node
@@ -222,7 +232,7 @@ impl Problem {
         // The corners at the ends of each edge.
         let mut ends = vec![[u32::MAX; 2]; self.dof_count()];
         let dimension = self.dimension();
-        for field in fields().filter(|field| field.element == Element::Quadratic) {
+        for field in nodal().filter(|field| field.element == Element::Quadratic) {
             for cell in 0..self.mesh.cell_count() {
                 for local in dimension + 1..field.element.local_count(dimension) {
                     let edge = EDGE_VERTICES[local - dimension - 1];
@@ -235,7 +245,22 @@ impl Problem {
                 }
             }
         }
+        let mut on_edges = HashMap::new();
+        for field in fields().filter(|field| field.element.is_edge()) {
+            for (dof, vector) in self.linear_vectors(field) {
+                let entries = vector.into_iter().filter(|(_, value)| *value != 0.0);
+                let entries = entries.map(|(place, value)| (width as usize + place, value));
+                on_edges.insert(dof, entries.collect::<Vec<_>>());
+            }
+            width += 3 * vertices as u32;
+        }
         let rows = (0..self.dof_count()).map(|dof| {
+            if let Some(entries) = on_edges.get(&dof) {
+                let entries = entries.iter().filter(|_| !fixed[dof]);
+                return entries
+                    .map(|&(place, value)| (place, value / scale[dof]))
+                    .collect();
+            }
             let entry = |corner: usize, value: f64| {
                 let column = corners[corner].expect("ends are corners") as usize;
                 (column, value * scale[corner] / scale[dof])
@@ -308,7 +333,7 @@ impl Problem {
 }
 
 /// Splits nodes into `count` compact parts of similar size.
-fn bisect<'a>(
+pub(crate) fn bisect<'a>(
     nodes: &'a mut [usize],
     positions: &[Point],
     count: usize,

@@ -39,6 +39,11 @@ impl Interpolation {
         self.width
     }
 
+    /// The matrix between the functions of the coarse space.
+    pub fn reduce(&self, matrix: &CsrMatrix) -> CsrMatrix {
+        coarse_matrix(matrix, self, &self.transposed(), false)
+    }
+
     fn height(&self) -> usize {
         self.starts.len() - 1
     }
@@ -112,7 +117,19 @@ impl Nested {
         coarse: impl FnOnce(CsrMatrix) -> Box<dyn Preconditioner>,
     ) -> Self {
         let restriction = interpolation.transposed();
-        let coarse = coarse(coarse_matrix(&matrix, &interpolation, &restriction));
+        let coarse = coarse(coarse_matrix(&matrix, &interpolation, &restriction, true));
+        Self::with_coarse(matrix, smoother, interpolation, coarse)
+    }
+
+    /// Like [`Nested::new`] with a known preconditioner for the coarse space, such as one for
+    /// the matrix given by [`Interpolation::reduce`].
+    pub fn with_coarse(
+        matrix: Arc<CsrMatrix>,
+        smoother: Box<dyn Preconditioner>,
+        interpolation: Interpolation,
+        coarse: Box<dyn Preconditioner>,
+    ) -> Self {
+        let restriction = interpolation.transposed();
         Nested {
             matrix,
             smoother,
@@ -189,11 +206,13 @@ impl Preconditioner for Inner {
     }
 }
 
-/// The matrix between the functions of the coarse space.
+/// The matrix between the functions of the coarse space, optionally with what is missing
+/// there for unknowns without a positive diagonal entry.
 fn coarse_matrix(
     matrix: &CsrMatrix,
     interpolation: &Interpolation,
     restriction: &Interpolation,
+    adds_reactions: bool,
 ) -> CsrMatrix {
     let width = interpolation.width;
     let diagonal: Vec<f64> = map(matrix.size(), |row| matrix.get(row, row));
@@ -205,7 +224,7 @@ fn coarse_matrix(
     // The coarse unknown for each fine one without a positive diagonal entry.
     let constraint = |row: usize| {
         let place = interpolation.row(row).next().map(|(column, _)| column);
-        place.filter(|_| diagonal[row] <= 0.0 && is_kept(row))
+        place.filter(|_| adds_reactions && diagonal[row] <= 0.0 && is_kept(row))
     };
     let tasks = 4 * thread_count();
     let size = width.div_ceil(tasks).max(1);
