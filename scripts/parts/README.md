@@ -19,5 +19,7 @@ This writes `vessel.step` and `vessel.json` with the volume, area and size of ea
 | `filter` | Waveguide with irises and tuning screws | Waves |
 | `vessel` | Dished heads, radial and tilted nozzle, flanges | Solids |
 | `mixer` | Channel of 0.2 mm with grooves, bend and posts | Flow, substances |
+| `airplane` | Air around one half, sharp rear edges, body with poles at both ends | Flow at high speed |
 
-`examples/parts` contains the parts with a model for each, except for the large manifold.
+`examples/parts` contains the parts with a model for each, except for the large
+manifold and airplane.

@@ -9,7 +9,7 @@ use weakform_geometry::{
     Surface,
 };
 use weakform_mesh::{Mesh, MeshOptions, mesh_solid};
-use weakform_solids::{block, difference, union};
+use weakform_solids::{block, difference, intersection, union};
 
 /// Knots of a spline that starts at its first and ends at its last point.
 fn knots(count: usize, degree: usize) -> Vec<f64> {
@@ -211,4 +211,32 @@ fn airplane_in_air() {
             assert!(length > 0.86 * whole && length < 0.92 * whole, "{length}");
         }
     }
+}
+
+/// The faces of a half reach both ends of the body, where its surface shrinks to a point.
+#[test]
+fn half_of_a_round_body() {
+    let body = fuselage(10.0, 0.6);
+    let Surface::Patch(patch) = &body.faces[0].surface else {
+        panic!("the body has a surface of revolution");
+    };
+    // Slices between points along the outline.
+    let [_, [low, high]] = patch.limits();
+    let outline = (0..=2000).map(|i| {
+        let point = patch
+            .at([0.0, low + (high - low) * f64::from(i) / 2000.0])
+            .point;
+        [point[0], point[1].hypot(point[2])]
+    });
+    let outline: Vec<[f64; 2]> = outline.collect();
+    let slices = outline.windows(2).map(|pair| {
+        let [[a, r], [b, s]] = [pair[0], pair[1]];
+        PI / 3.0 * (b - a) * (r * r + r * s + s * s)
+    });
+    let whole: f64 = slices.sum();
+    let half = block("half", [-1.0, 0.0, -1.0], [11.0, 1.0, 1.0]).unwrap();
+    let part = intersection("part", &[&body, &half]).unwrap();
+    let mesh = mesh_solid(&part, &MeshOptions::with_size(0.6)).unwrap();
+    let volume = volume(&mesh);
+    assert!((volume / whole - 0.5).abs() < 1e-4, "{volume}");
 }

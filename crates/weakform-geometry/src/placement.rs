@@ -67,7 +67,9 @@ impl Chart {
             Chart::Cone(cone) | Chart::ConeTip { cone, .. } => {
                 cone.frame = place.place(&cone.frame);
             }
-            Chart::Patch { patch, .. } | Chart::PatchPole { patch, .. } => {
+            Chart::Patch { patch, .. }
+            | Chart::PatchPole { patch, .. }
+            | Chart::PatchBall { patch, .. } => {
                 *patch = Arc::new(patch.placed(place));
             }
         }

@@ -320,16 +320,22 @@ impl Patch {
         }
         // The closest samples, in order.
         const STARTS: usize = 4;
-        let mut starts = [(f64::INFINITY, [0.0; 2]); STARTS];
+        let mut starts = [(f64::INFINITY, [0.0; 2], [0.0; 3]); STARTS];
         for &(parameters, p) in &self.samples {
             let gap = distance(p, point);
-            if gap < starts[STARTS - 1].0 {
+            // Where the surface shrinks to a point, many samples are the same and would
+            // displace those that show the way.
+            let is_known = |start: &(f64, [f64; 2], Point)| {
+                start.0.is_finite() && distance(start.2, p) < 1e-9 * size
+            };
+            if gap < starts[STARTS - 1].0 && !starts.iter().any(is_known) {
                 let place = starts.partition_point(|start| start.0 <= gap);
                 starts[place..].rotate_right(1);
-                starts[place] = (gap, parameters);
+                starts[place] = (gap, parameters, p);
             }
         }
         let starts = starts.into_iter().filter(|start| start.0.is_finite());
+        let starts = starts.map(|(gap, parameters, _)| (gap, parameters));
         let given = near.map(|near| (distance(self.evaluate(near).point, point), near));
         let found: Vec<(f64, [f64; 2])> = starts
             .chain(given)

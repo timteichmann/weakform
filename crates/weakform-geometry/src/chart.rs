@@ -4,7 +4,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use crate::patch::{Patch, metric};
-use crate::vector::{Point, add, scale};
+use crate::vector::{Point, add, scale, sub};
 use crate::{Frame, Surface};
 
 /// Plane coordinates on a surface.
@@ -53,6 +53,16 @@ pub enum Chart {
         pole: f64,
         /// Whether that coordinate grows towards the pole.
         is_upper: bool,
+    },
+    /// A patch that shrinks to a point at both ends, projected like a sphere.
+    PatchBall {
+        patch: Arc<Patch>,
+        turned: bool,
+        /// The second coordinate in [`Chart::Patch`] at both poles.
+        poles: [f64; 2],
+        /// The chart of a sphere with radius 1 around the origin that stands for the patch.
+        /// The z axis of space leads to its poles.
+        ball: Frame,
     },
 }
 
@@ -128,7 +138,9 @@ impl Chart {
     pub fn point(&self, [u, v]: [f64; 2]) -> Point {
         match self {
             Chart::Patch { patch, turned } => patch.at(turn_back([u, v], *turned)).point,
-            Chart::PatchPole { patch, .. } => patch.at(self.patch_position([u, v])).point,
+            Chart::PatchPole { patch, .. } | Chart::PatchBall { patch, .. } => {
+                patch.at(self.patch_position([u, v])).point
+            }
             Chart::Plane(frame) => frame.global([u, v, 0.0]),
             Chart::Cylinder { frame, radius } => {
                 let (sin, cos) = (u / radius).sin_cos();
@@ -177,6 +189,7 @@ impl Chart {
                 let distance = (along - pole).abs();
                 [distance * angle.cos(), distance * angle.sin()]
             }
+            Chart::PatchBall { ball, .. } => unit_sphere(*ball).coordinates(self.on_ball(point)),
             Chart::Plane(frame) => {
                 let [x, y, _] = frame.local(point);
                 [x, y]
@@ -250,7 +263,8 @@ impl Chart {
             Chart::Plane(_)
             | Chart::ConeTip { .. }
             | Chart::Sphere { .. }
-            | Chart::PatchPole { .. } => [None, None],
+            | Chart::PatchPole { .. }
+            | Chart::PatchBall { .. } => [None, None],
             Chart::Cylinder { radius, .. } => [Some(TAU * radius), None],
             Chart::Cone(_) => [Some(TAU), None],
             Chart::Torus {
@@ -307,6 +321,45 @@ impl Chart {
                     add(scale(along, sin), scale(around, cos)),
                 ]);
             }
+            Chart::PatchBall {
+                patch,
+                turned,
+                poles,
+                ball,
+            } => {
+                let sphere = unit_sphere(*ball);
+                // At a pole, all directions around it are the same point.
+                let mut position = position;
+                let mut place = sphere.point(position);
+                if place[0].hypot(place[1]) < 1e-9 {
+                    position[0] += 1e-8;
+                    place = sphere.point(position);
+                }
+                let [x, y, z] = place;
+                let radius = x.hypot(y);
+                let [first, second] = patch.at(self.patch_position(position)).first;
+                let (around, along) = if *turned {
+                    (second, scale(first, -1.0))
+                } else {
+                    (first, second)
+                };
+                // How the position on the ball changes with the coordinates.
+                let square = position[0].powi(2) + position[1].powi(2);
+                let factor = 2.0 / (1.0 + square);
+                let slopes = [0, 1].map(|i| {
+                    let part = |j: usize| {
+                        let own = if i == j { factor } else { 0.0 };
+                        own - factor * factor * position[i] * position[j]
+                    };
+                    let local = [part(0), part(1), factor * factor * position[i]];
+                    let [dx, dy, dz] = sub(ball.global(local), ball.origin);
+                    let turn = (x * dy - y * dx) / (radius * radius);
+                    let rise = radius * dz - z * (x * dx + y * dy) / radius;
+                    let around = scale(around, turn * self.circumference() / TAU);
+                    add(around, scale(along, rise * (poles[1] - poles[0]) / PI))
+                });
+                return metric(slopes);
+            }
             Chart::Plane(_) | Chart::Cylinder { .. } => 1.0,
             Chart::Cone(cone) => (position[1] * cone.half_angle.sin()).exp(),
             Chart::ConeTip { cone, reference } => {
@@ -353,6 +406,17 @@ impl Chart {
                 };
                 turn_back([around, along], *turned)
             }
+            Chart::PatchBall {
+                turned,
+                poles: [low, high],
+                ball,
+                ..
+            } => {
+                let [x, y, z] = unit_sphere(*ball).point(position);
+                let around = y.atan2(x) * self.circumference() / TAU;
+                let share = x.hypot(y).atan2(-z) / PI;
+                turn_back([around, low + share * (high - low)], *turned)
+            }
             _ => panic!("only patches have parameters"),
         }
     }
@@ -360,11 +424,61 @@ impl Chart {
     /// The period of the coordinate around the pole of a patch.
     fn circumference(&self) -> f64 {
         match self {
-            Chart::PatchPole { patch, turned, .. } => {
+            Chart::PatchPole { patch, turned, .. } | Chart::PatchBall { patch, turned, .. } => {
                 patch.periods()[usize::from(*turned)].expect("the patch closes around its pole")
             }
             _ => TAU,
         }
+    }
+
+    /// The place on the unit sphere that stands for a point.
+    ///
+    /// # Panics
+    /// If the chart is not a [`Chart::PatchBall`].
+    pub fn on_ball(&self, point: Point) -> Point {
+        let Chart::PatchBall {
+            patch,
+            turned,
+            poles: [low, high],
+            ..
+        } = self
+        else {
+            panic!("only some patches are like a ball");
+        };
+        let [around, along] = turn(patch.project(point, None), *turned);
+        let (sin, cos) = (around * TAU / self.circumference()).sin_cos();
+        let (radius, height) = ((along - low) / (high - low) * PI).sin_cos();
+        [radius * cos, radius * sin, -height]
+    }
+
+    /// The same chart if its patch shrinks to a point at both ends, projected like the
+    /// unit sphere from the point where the z axis of `ball` leaves it.
+    pub fn as_ball(&self, ball: Frame) -> Option<Self> {
+        let Chart::Patch { patch, turned } = self else {
+            return None;
+        };
+        patch.periods()[usize::from(*turned)]?;
+        let [low, high] = self.poles()?;
+        Some(Chart::PatchBall {
+            patch: Arc::clone(patch),
+            turned: *turned,
+            poles: [low?, high?],
+            ball,
+        })
+    }
+
+    /// The second coordinates in a [`Chart::Patch`] where the patch shrinks to a point.
+    pub fn poles(&self) -> Option<[Option<f64>; 2]> {
+        let Chart::Patch { patch, turned } = self else {
+            return None;
+        };
+        Some(if *turned {
+            // The second coordinate is the negative first parameter.
+            let [low, high] = patch.poles(0);
+            [high.map(|x| -x), low.map(|x| -x)]
+        } else {
+            patch.poles(1)
+        })
     }
 
     /// The same chart in polar coordinates around a pole of its patch.
@@ -376,13 +490,7 @@ impl Chart {
             return None;
         };
         patch.periods()[usize::from(*turned)]?;
-        let [low, high] = if *turned {
-            // The second coordinate is the negative first parameter.
-            let [low, high] = patch.poles(0);
-            [high.map(|x| -x), low.map(|x| -x)]
-        } else {
-            patch.poles(1)
-        };
+        let [low, high] = self.poles()?;
         let (pole, is_upper) = match (low, high) {
             (Some(low), Some(high)) if upwards => (high.max(low), true),
             (Some(low), _) => (low, false),
@@ -398,6 +506,10 @@ impl Chart {
     }
 }
 
+fn unit_sphere(frame: Frame) -> Chart {
+    Chart::Sphere { frame, radius: 1.0 }
+}
+
 /// Rotates coordinates by a quarter turn, so that they change their roles.
 fn turn([u, v]: [f64; 2], turned: bool) -> [f64; 2] {
     if turned { [v, -u] } else { [u, v] }
@@ -410,7 +522,9 @@ fn turn_back([u, v]: [f64; 2], turned: bool) -> [f64; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vector::{distance, dot, norm, sub};
+    use crate::patch::Shape;
+    use crate::vector::{distance, dot, norm};
+    use crate::{Curve, SplineCurve};
 
     #[test]
     fn charts_are_inverted_and_preserve_angles() {
@@ -458,6 +572,53 @@ mod tests {
                 assert!((norm(b) / scale - 1.0).abs() < 1e-7, "{chart:?}");
                 assert!(dot(a, b).abs() < 1e-7 * scale * scale, "{chart:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_surface_between_two_poles_is_like_a_ball() {
+        let frame = Frame::new([1.0, 2.0, 3.0], [1.0, 1.0, 0.2], None).unwrap();
+        // An arc whose ends are on the axis.
+        let ends = [[0.0; 3], [0.0, 0.0, 3.0]].map(|p| frame.global(p));
+        let between = [[1.0, 0.0, 0.0], [1.5, 0.0, 3.0]].map(|p| frame.global(p));
+        let points = [ends[0], between[0], between[1], ends[1]];
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0].to_vec();
+        let curve = Curve::Spline {
+            curve: Arc::new(SplineCurve::new(3, &points, knots, None).unwrap()),
+            start: 0.0,
+            end: 1.0,
+        };
+        let patch = Arc::new(Patch::new(Shape::Revolution { curve, frame }, 0.0).unwrap());
+        let chart = Chart::Patch {
+            patch: Arc::clone(&patch),
+            turned: false,
+        };
+        let ball = Frame::new([0.0; 3], [0.3, -0.5, 0.4], None).unwrap();
+        let chart = chart.as_ball(ball).unwrap();
+        for end in ends {
+            let position = chart.coordinates(end);
+            assert!(distance(chart.point(position), end) < 1e-9);
+            assert!(chart.metric(position).iter().all(|x| x.is_finite()));
+        }
+        // Close to both ends, on all sides.
+        for [around, along] in [[0.1, 0.02], [2.0, 0.02], [3.0, 0.98], [5.0, 0.98]] {
+            let [first, second] = patch.limits();
+            let point = patch.at([first[1] * around / TAU, second[1] * along]).point;
+            assert!(distance(chart.point(chart.coordinates(point)), point) < 1e-9);
+        }
+        for position in [[1.3, -0.4], [0.2, 0.9], [-1.1, 0.3]] {
+            let back = chart.coordinates(chart.point(position));
+            assert!((0..2).all(|i| (back[i] - position[i]).abs() < 1e-9));
+            let step = 1e-5;
+            let moved = |a: f64, b: f64| chart.point([position[0] + a, position[1] + b]);
+            let slope = |a: f64, b: f64| {
+                let change = sub(moved(a * step, b * step), moved(-a * step, -b * step));
+                norm(change) / (2.0 * step)
+            };
+            let [a, b, c] = chart.metric(position);
+            assert!((slope(1.0, 0.0) / a - 1.0).abs() < 1e-6);
+            assert!((slope(0.0, 1.0) / b.hypot(c) - 1.0).abs() < 1e-6);
+            assert!((slope(1.0, 1.0) / (a + b).hypot(c) - 1.0).abs() < 1e-6);
         }
     }
 

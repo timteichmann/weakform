@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use weakform_geometry::vector::{Point, add, cross, distance, scale, sub, unit};
+use weakform_geometry::vector::{Point, add, cross, distance, dot, scale, sub, unit};
 use weakform_geometry::{Chart, Cone, Curve, Frame, Solid, Surface};
 use weakform_solids::{Part, PartCopy, find_copies, prepare};
 
@@ -231,6 +231,20 @@ fn polygon_area(polygon: &[Point2]) -> f64 {
             (a[0] * b[1] - a[1] * b[0]) / 2.0
         })
         .sum()
+}
+
+/// Whether a slightly curved line from `a` to `b` can run through a point.
+fn is_between(point: Point, a: Point, b: Point) -> bool {
+    /// Largest height of the curve compared to its length.
+    const HEIGHT: f64 = 0.1;
+    let (along, offset) = (sub(b, a), sub(point, a));
+    let square = dot(along, along);
+    let share = if square > 0.0 {
+        (dot(offset, along) / square).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    distance(point, add(a, scale(along, share))) <= HEIGHT * square.sqrt()
 }
 
 /// A projection of a sphere from a point far away from the face within the loops.
@@ -774,6 +788,52 @@ impl SurfaceMesh {
                 if result.1.rings.iter().any(|(_, turns)| turns[1] != 0.0) {
                     result = (chart(true), self.trace(part, &chart(true))?);
                 }
+                let poles = result.0.poles().unwrap_or_default();
+                // Edges can run through a pole between two of their vertices.
+                let is_passed = |pole: f64| {
+                    let pole = result.0.point([0.0, pole]);
+                    loops.iter().any(|path| {
+                        let next = path.iter().cycle().skip(1);
+                        let mut pairs = path.iter().zip(next);
+                        pairs.any(|(&a, &b)| is_between(pole, a, b))
+                    })
+                };
+                let reached = poles.map(|pole| pole.is_some_and(is_passed));
+                let is_closed = result.0.periods()[0].is_some();
+                if is_closed && poles.iter().all(Option::is_some) {
+                    // The face can be all that is outside of its boundaries.
+                    let area = |path: &Vec<usize>| {
+                        let path: Vec<Point2> = path.iter().map(|&v| result.1.charts[v]).collect();
+                        polygon_area(&path)
+                    };
+                    let areas = result.1.loops.iter().map(area);
+                    let largest = areas.max_by(|a, b| a.abs().total_cmp(&b.abs()));
+                    let is_outside =
+                        result.1.rings.is_empty() && largest.is_some_and(|area| area < 0.0);
+                    if is_outside || reached.contains(&true) {
+                        let ball = |frame| result.0.as_ball(frame);
+                        let any = Frame::new([0.0; 3], [0.0, 0.0, 1.0], None).and_then(ball);
+                        let any = any.expect("both poles are known");
+                        let paths = loops.iter();
+                        let paths =
+                            paths.map(|path| path.iter().map(|&p| any.on_ball(p)).collect());
+                        let paths: Vec<Vec<Point>> = paths.collect();
+                        let chart = match sphere_chart([0.0; 3], 1.0, &paths) {
+                            Some(Chart::Sphere { frame, .. }) => ball(frame),
+                            _ => None,
+                        };
+                        let chart = chart.ok_or("boundary without enclosed area")?;
+                        let outline = self.trace(part, &chart)?;
+                        return Ok((chart, outline));
+                    }
+                }
+                if is_closed
+                    && reached.contains(&true)
+                    && let Some(chart) = result.0.around_pole(reached[1])
+                {
+                    let outline = self.trace(part, &chart)?;
+                    return Ok((chart, outline));
+                }
                 if let [(_, turns)] = &result.1.rings[..]
                     && let Some(chart) = result.0.around_pole(turns[0] > 0.0)
                 {
@@ -1306,7 +1366,9 @@ type Triangle = (usize, usize, [usize; 3]);
 /// The metric for insertions, without a common factor that does not matter there.
 fn shape(chart: &Chart, position: Point2) -> Metric {
     match chart {
-        Chart::Patch { .. } | Chart::PatchPole { .. } => chart.metric(position),
+        Chart::Patch { .. } | Chart::PatchPole { .. } | Chart::PatchBall { .. } => {
+            chart.metric(position)
+        }
         _ => [1.0, 0.0, 1.0],
     }
 }
@@ -1375,7 +1437,9 @@ impl FaceMesh {
 
     fn curvature_limit(&self, position: Point2, point: Point) -> f64 {
         match &self.chart {
-            Chart::Patch { patch, .. } | Chart::PatchPole { patch, .. } => {
+            Chart::Patch { patch, .. }
+            | Chart::PatchPole { patch, .. }
+            | Chart::PatchBall { patch, .. } => {
                 let position = self.chart.patch_position(position);
                 self.limit
                     .with_radius(patch.at(position).curvature_radius())
