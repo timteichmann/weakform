@@ -162,7 +162,7 @@ pub(crate) fn check_moving_mesh(
     setup: &Setup<'_>,
     region: &MovingRegion<'_>,
 ) -> Result<(), ModelError> {
-    let mut unsuitable = vec!["sound", "waves", "porous"];
+    let mut unsuitable = vec!["waves", "porous"];
     if setup.problem.dimension() == 3 {
         // Edge elements would need their own conversion.
         unsuitable.push("magnetic");

@@ -701,6 +701,9 @@ time, of modes or with a frequency.
 Other boundaries are hard walls. A solid with `inertia` and the sound at its
 surface act on each other.
 
+The region may be part of `[moving_mesh]`. Its shape may change a lot, but slowly compared
+to the speed of sound. Only solids emit sound as they move; other walls need a `velocity`.
+
 ### Incompressible flow
 
 Unknowns: velocity `vx`, ... and pressure `p`. Derived: `speed` and `shear_rate`.

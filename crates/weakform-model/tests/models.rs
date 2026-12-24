@@ -652,6 +652,116 @@ fn sound_in_a_box_and_in_a_tube() {
     assert!((results[3].1[0] / pressure - 1.0).abs() < 5e-3);
 }
 
+#[test]
+fn sound_in_a_region_that_changes() {
+    // A box that is stretched and compressed before it sounds.
+    let text = "
+        [geometry]
+        rectangle = 0, 0, 1, 0.5
+        [mesh]
+        divisions = 8, 4
+        [material.air]
+        density = 1.2
+        sound_speed = 340
+        [moving_mesh]
+        [moving_mesh.x_max]
+        displacement = 0.25, 0.2*y
+        [moving_mesh.y_min]
+        displacement = 0.25*x, 0
+        [moving_mesh.y_max]
+        displacement = 0.25*x, 0.1
+        [moving_mesh.x_min]
+        displacement = 0, 0.2*y
+        [sound]
+        [study]
+        modes = 4
+        ";
+    let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+    let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+    let found: Vec<f64> = solutions.iter().filter_map(|s| s.frequency).collect();
+    let expected = [0.0, 170.0 / 1.25, 340.0 / 1.25, 170.0 / 0.6];
+    for (found, expected) in found.iter().zip(expected) {
+        assert!((found - expected).abs() < 0.1, "{found} {expected}");
+    }
+
+    // A piston at x(t) moves far, but slowly compared to the sound it emits.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1
+        [domains]
+        piston = 0, 0.2
+        air = 0.2, 1
+        [mesh]
+        divisions = 40
+        [material.steel]
+        domains = piston
+        youngs_modulus = 1e9
+        poisson_ratio = 0.3
+        density = 1
+        [material.air]
+        domains = air
+        density = 1.2
+        sound_speed = 200
+        [solid]
+        domains = piston
+        large_deformation
+        inertia
+        [solid.x_min]
+        displacement = 0.2*(1-cos(t))
+        [moving_mesh]
+        domains = air
+        [sound]
+        domains = air
+        [sound.x_max]
+        open
+        [study]
+        end = 2
+        step = 0.01
+        [results]
+        p = at(1): p
+        q = at(0.2001): p
+        ",
+    );
+    let place = |t: f64| 0.2 * (1.0 - t.cos());
+    let start = bisect([1.9, 2.0], |t| t + (0.8 - place(t)) / 200.0 - 2.0);
+    check(&results, "p", 1.2 * 200.0 * 0.2 * start.sin(), 2e-3);
+    check(&results, "q", 1.2 * 200.0 * 0.2 * 2_f64.sin(), 2e-3);
+}
+
+#[test]
+fn a_solid_starts_from_rest_with_small_errors() {
+    // At first it moves by less than rounding errors of its length.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1
+        [domains]
+        piston = 0, 0.2
+        air = 0.2, 1
+        [mesh]
+        divisions = 40
+        [material.steel]
+        domains = piston
+        youngs_modulus = 1e5
+        poisson_ratio = 0.3
+        density = 1
+        [solid]
+        domains = piston
+        large_deformation
+        inertia
+        [solid.x_min]
+        displacement = 0.2*(1-cos(t))
+        [study]
+        end = 2
+        tolerance = 1e-4
+        [results]
+        u=at(0.2): ux
+        ",
+    );
+    check(&results, "u", 0.2 * (1.0 - 2_f64.cos()), 1e-3);
+}
+
 /// Checks that a mistake is reported in the right line.
 #[test]
 fn mistakes_are_located() {

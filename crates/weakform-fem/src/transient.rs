@@ -220,14 +220,24 @@ impl Problem {
                     .map(|(a, b)| factor * (a - b))
                     .collect();
                 let errors = self.field_sizes(&difference);
-                let error = dynamic
-                    .iter()
-                    .filter(|&&field| errors[field] > 0.0)
-                    .map(|&field| {
-                        let least = self.typical_value(&self.fields[field]);
-                        errors[field] / (tolerance * sizes[field].max(largest[field]).max(least))
-                    })
-                    .fold(0.0, f64::max);
+                let largest_error = |rounding: &[f64]| {
+                    let errors =
+                        dynamic
+                            .iter()
+                            .filter(|&&field| errors[field] > 0.0)
+                            .map(|&field| {
+                                let least = self.typical_value(&self.fields[field]);
+                                let size = sizes[field].max(largest[field]).max(least);
+                                errors[field] / (tolerance * size + rounding[field])
+                            });
+                    errors.fold(0.0, f64::max)
+                };
+                let mut error = largest_error(&vec![0.0; self.fields.len()]);
+                if error > 1.0 {
+                    // Shorter steps do not reduce rounding errors. Those of a displacement
+                    // even become larger in a velocity.
+                    error = largest_error(&self.field_sizes(&system.rounding));
+                }
                 let growth = 0.85 * error.max(1e-10).powf(-1.0 / (order + 1.0));
                 if error > 1.5 {
                     report.rejected_steps += 1;

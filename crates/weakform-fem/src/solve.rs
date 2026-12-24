@@ -122,6 +122,9 @@ pub(crate) struct System {
     residual_kernels: Vec<Kernel>,
     pub kernels: Vec<Kernel>,
     pub matrix: Arc<CsrMatrix>,
+    /// Errors of each unknown because its equation adds something of a certain size to
+    /// values, see [`Problem::set_reference`].
+    pub rounding: Vec<f64>,
     /// Cells that meet across gaps, whose couplings the matrix contains.
     meetings: Meetings,
     /// Whether terms can use values at the beginning of a step.
@@ -170,7 +173,7 @@ struct Factors {
     /// Unknowns that are prescribed or have no equation.
     fixed: Vec<bool>,
     /// Size of the terms that cancel in each equation.
-    cancelling: Vec<f64>,
+    cancelling: Vec<[f64; 2]>,
     /// Factors of the rates, which depend on the time step.
     rates: Vec<f64>,
     /// Accuracy of further solutions that are found by iteration.
@@ -295,6 +298,7 @@ impl System {
             guide: None,
             residual_kernels: problem.compile_kernels(false)?,
             matrix: Arc::new(problem.create_matrix(&kernels, &Meetings::new())),
+            rounding: vec![0.0; problem.dof_count()],
             meetings: Meetings::new(),
             kernels,
             extrapolations: Vec::new(),
@@ -527,7 +531,8 @@ impl Problem {
         // Size of the terms `J x` before they cancel, from the previous iteration.
         // Contributions can cancel almost completely, for example in stress-free
         // thermal expansion, which leaves only rounding errors to compare with.
-        let mut cancelling = vec![0.0; self.dof_count()];
+        // The second number counts only the sizes that equations add to values.
+        let mut cancelling = vec![[0.0; 2]; self.dof_count()];
         // Largest contributions to each field in any iteration so far.
         let mut peaks = vec![0.0; self.fields.len()];
         let mut residual = self.residual(system, state, &rates.factors, &fixed);
@@ -617,16 +622,19 @@ impl Problem {
                     fixed[row] = true;
                     inactive.push(row);
                 }
-                *size = columns
-                    .iter()
-                    .zip(values)
-                    .map(|(&column, value)| {
-                        let column = column as usize;
-                        let size = state.values[column].abs().max(reference[column]);
-                        let size = size + gap[column].abs();
-                        value.abs() * size
-                    })
-                    .sum();
+                *size = [0.0; 2];
+                for (&column, value) in columns.iter().zip(values) {
+                    let column = column as usize;
+                    let own = state.values[column].abs().max(reference[column]);
+                    size[0] += value.abs() * (own + gap[column].abs());
+                    size[1] += value.abs() * reference[column];
+                }
+                let diagonal = matrix.get(row, row).abs();
+                system.rounding[row] = if diagonal > 0.0 {
+                    ROUNDING * size[1] / diagonal
+                } else {
+                    0.0
+                };
             }
             for row in inactive {
                 gap[row] = 0.0;
@@ -1077,7 +1085,7 @@ impl Problem {
     fn worst_field(
         &self,
         residual: &Residual,
-        cancelling: &[f64],
+        cancelling: &[[f64; 2]],
         peaks: &mut [f64],
     ) -> (String, f64) {
         let mut worst = (String::new(), 0.0);
@@ -1088,11 +1096,17 @@ impl Problem {
             *peak = magnitude.max(*peak);
             // Rounding errors are compared with the peak rather than ignored: in a
             // problem without solution the state grows until everything is rounding.
-            let cancelling = norm(&cancelling[range]);
+            let cancelling = &cancelling[range];
+            let sum = |part: usize| cancelling.iter().map(|sizes| sizes[part].powi(2)).sum();
+            let [cancelling, added] = [0, 1].map(|part| f64::sqrt(sum(part)));
             let reference = if value <= ROUNDING * cancelling {
                 // While a field is almost zero, all of it may be rounding errors.
                 if field.typical_size.max(field.reference) > 0.0 {
                     peak.max(cancelling)
+                } else if value <= ROUNDING * added {
+                    // The same for fields that depend on others, like a velocity on a
+                    // displacement that is hardly there.
+                    peak.max(added)
                 } else {
                     *peak
                 }
