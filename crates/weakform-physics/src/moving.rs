@@ -216,12 +216,36 @@ impl MovingDomains {
                 };
                 let coefficient =
                     share * moving.current_across(problem, region, coefficient, beyond);
+                let dimension = problem.dimension();
+                let slot = |component, part| Slot {
+                    component,
+                    part,
+                    ..test
+                };
                 match test.part {
+                    Part::Derivative(axis) if problem.is_on_edges(test.field) => {
+                        let coefficient = 0.5 * coefficient * moving.growth(problem, region);
+                        for [k, l] in planes(dimension) {
+                            let factor = moving.turned_plane([axis, test.component], [k, l]);
+                            let factor = &coefficient * factor;
+                            parts.push((slot(k, Part::Derivative(l)), -&factor));
+                            parts.push((slot(l, Part::Derivative(k)), factor));
+                        }
+                    }
+                    part if problem.is_on_edges(test.field) => {
+                        let coefficient = coefficient * moving.growth(problem, region);
+                        for k in 0..dimension {
+                            let factor = moving.turned(test.component, k);
+                            parts.push((slot(k, part), &coefficient * factor));
+                        }
+                    }
                     Part::Derivative(axis) => {
                         let cofactor = &moving.mesh.deformation.cofactor[axis];
-                        for (k, cofactor) in cofactor.iter().enumerate().take(problem.dimension()) {
-                            let part = Part::Derivative(k);
-                            parts.push((Slot { part, ..test }, &coefficient * cofactor));
+                        for (k, cofactor) in cofactor.iter().enumerate().take(dimension) {
+                            parts.push((
+                                slot(test.component, Part::Derivative(k)),
+                                &coefficient * cofactor,
+                            ));
                         }
                     }
                     _ => parts.push((test, coefficient * moving.growth(problem, region))),
@@ -247,7 +271,9 @@ impl MovingDomains {
             let is_affected = match symbol {
                 Symbol::Coordinate(_) => true,
                 Symbol::Field(slot) => {
-                    slot.part != Part::Value || self.distances.iter().any(|d| d.id() == slot.field)
+                    slot.part != Part::Value
+                        || problem.is_on_edges(slot.field)
+                        || self.distances.iter().any(|d| d.id() == slot.field)
                 }
                 _ => false,
             };
@@ -392,6 +418,11 @@ fn domains_of(problem: &Problem, region: Region) -> Vec<DomainId> {
     }
 }
 
+/// Pairs of different axes, each only once.
+fn planes(dimension: usize) -> impl Iterator<Item = [usize; 2]> {
+    (0..dimension).flat_map(|l| (0..l).map(move |k| [k, l]))
+}
+
 /// Whether terms belong to faces between control volumes.
 fn is_between(region: Region) -> bool {
     matches!(region, Region::VolumeFaces(_))
@@ -460,6 +491,11 @@ impl MovingDomain {
                     Symbol::Neighbor(_) => other,
                     _ => self,
                 };
+                if problem.is_on_edges(slot.field) {
+                    let is_beyond = matches!(symbol, Symbol::Neighbor(_));
+                    let value = part.current_on_edges(dimension, slot);
+                    return Some(if is_beyond { other_side(&value) } else { value });
+                }
                 let slope_of = |axis, derivative: fn(usize) -> Part| {
                     let slope = part.derivative(dimension, axis, |k| {
                         let by = derivative(k);
@@ -506,6 +542,56 @@ impl MovingDomain {
             }
             _ => None,
         })
+    }
+
+    /// A quantity of a field on edges, whose integrals along edges stay the same as they
+    /// move. So its components turn and stretch with the shape.
+    ///
+    /// Of its derivatives, only those are meant that form the curl.
+    fn current_on_edges(&self, dimension: usize, slot: Slot) -> Expr {
+        let symbol = |component, part| {
+            Expr::symbol(Symbol::Field(Slot {
+                component,
+                part,
+                ..slot
+            }))
+        };
+        let vector = |i: usize, part: Part| {
+            let components = (0..dimension).map(|k| self.turned(i, k) * symbol(k, part));
+            sum(components)
+        };
+        // Half of the difference between two derivatives that belong to a rotation.
+        let half_curl = |axis: usize, component: usize, by: fn(usize) -> Part| {
+            sum(planes(dimension).map(|[k, l]| {
+                let difference = symbol(l, by(k)) - symbol(k, by(l));
+                0.5 * self.turned_plane([axis, component], [k, l]) * difference
+            }))
+        };
+        match slot.part {
+            Part::Derivative(axis) => half_curl(axis, slot.component, Part::Derivative),
+            Part::DerivativeRate(axis) => half_curl(axis, slot.component, Part::DerivativeRate),
+            Part::Rate if !self.is_solid => {
+                // At a fixed place, apart from a gradient, which has no meaning in a potential
+                // and is tiny for waves, as they are so much faster than the mesh.
+                let drift = (0..dimension).map(|axis| {
+                    let curl = half_curl(slot.component, axis, Part::Derivative)
+                        - half_curl(axis, slot.component, Part::Derivative);
+                    self.mesh.displacement.rate(axis) * curl
+                });
+                vector(slot.component, Part::Rate) + (1.0 - approaching()) * sum(drift)
+            }
+            part => vector(slot.component, part),
+        }
+    }
+
+    /// Entry of the matrix that turns a gradient by initial coordinates into the current one.
+    fn turned(&self, axis: usize, initial: usize) -> Expr {
+        &self.mesh.deformation.cofactor[axis][initial] / &self.mesh.deformation.volume
+    }
+
+    /// The same for the difference of derivatives in a plane.
+    fn turned_plane(&self, [i, j]: [usize; 2], [k, l]: [usize; 2]) -> Expr {
+        self.turned(i, k) * self.turned(j, l) - self.turned(i, l) * self.turned(j, k)
     }
 
     /// How much longer the way from a wall has become. Its direction is that in which the

@@ -810,6 +810,11 @@ impl Problem {
         )
     }
 
+    /// Whether the unknowns of a field belong to edges, along which it is continuous.
+    pub fn is_on_edges(&self, field: FieldId) -> bool {
+        self.fields[field.0].element.is_edge()
+    }
+
     /// Sets a size of values to which errors are relative as long as the field is smaller.
     ///
     /// Without it, a field that only begins to develop needs a high accuracy.

@@ -795,8 +795,8 @@ a wall next to a piston.
 
 Fluids and gaps next to solids can follow their movement. `[moving_mesh]` lists such
 `domains`, which do not contain solids; for a flow, the switch `deforms` does the same.
-All other equations in these regions hold in their current shape: `[flow]`, `[gas]`, `[phases]`,
-`[heat]`, `[species]`, `[electric]`, `[equation.NAME]`, and `[magnetic]` in two dimensions.
+All other equations in these regions hold in their current shape. Only `[porous]` is not
+possible there; porous solids can deform themselves, see above.
 This describes valves and pumps, and actuators whose electrodes come closer.
 
 The mesh follows solids at the edge of the region and keeps its place at other

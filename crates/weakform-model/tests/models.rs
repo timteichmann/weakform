@@ -762,6 +762,127 @@ fn a_solid_starts_from_rest_with_small_errors() {
     check(&results, "u", 0.2 * (1.0 - 2_f64.cos()), 1e-3);
 }
 
+#[test]
+fn magnetic_fields_ignore_what_solids_do_inside() {
+    // Forces deform the inside of a box, while its surface and the currents keep their place.
+    let results = solve(
+        "
+        [parameters]
+        f = 1e9
+        [geometry]
+        box = 0, 0, 0, 1, 1, 1
+        [mesh]
+        divisions = 4, 3, 3
+        [material.m]
+        youngs_modulus = 1e9
+        poisson_ratio = 0
+        [solid]
+        large_deformation
+        [solid.domain_1]
+        force = f, 0.5*f, f*sin(pi*z)
+        [solid.faces]
+        boundaries = x_min, x_max, y_min, y_max, z_min, z_max
+        fixed
+        [magnetic]
+        [magnetic.domain_1]
+        current_density = 0, 0, 1e6*sin(pi*x)
+        [magnetic.sides]
+        boundaries = x_min, x_max, z_min, z_max
+        insulated
+        [results]
+        energy = integral: (Bx^2+By^2+Bz^2)
+        ",
+    );
+    check(&results, "energy", 0.4_f64.powi(2) / 2.0, 2e-3);
+
+    // A conductor at rest, in which the mesh moves as the field grows.
+    let results = solve(
+        "
+        [parameters]
+        s = 0.1
+        [geometry]
+        box = 0, 0, 0, 1, 1, 1
+        [mesh]
+        divisions = 4, 3, 2
+        [material.m]
+        electrical_conductivity = 1e6
+        [moving_mesh]
+        [moving_mesh.ends]
+        boundaries = z_min, z_max
+        displacement = s*sin(pi*x)*sin(pi*y)*sin(3*t), s*sin(pi*x)*sin(pi*y)*t, 0
+        [magnetic]
+        [magnetic.domain_1]
+        current_density = 0, 0, 1e6*sin(pi*x)
+        [magnetic.sides]
+        boundaries = x_min, x_max, z_min, z_max
+        insulated
+        [study]
+        end = 0.2
+        step = 0.02
+        [results]
+        energy = integral: (Bx^2+By^2+Bz^2)
+        heat = integral: induction_heating
+        ",
+    );
+    let growth = 1.0 - (-0.2 * PI.powi(2) / (4e-7 * PI * 1e6)).exp();
+    check(&results, "energy", 0.08 * growth.powi(2), 0.01);
+}
+
+#[test]
+fn waves_resonate_in_deformed_cavities() {
+    let run = |text: &str| {
+        let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+        let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+        let found = solutions.iter().filter_map(|s| s.frequency);
+        found.collect::<Vec<f64>>()
+    };
+    let mode = |m: f64, n: f64| 0.5 * 299_792_458.0 * (m / 1.25).hypot(n / 1.1);
+    let flat = run("
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 5, 5
+        [moving_mesh]
+        [moving_mesh.all]
+        boundaries = x_min, x_max, y_min, y_max
+        displacement = 0.25*x, 0.1*y
+        [waves]
+        polarization = in_plane
+        [waves.walls]
+        boundaries = x_min, x_max, y_min, y_max
+        conductor
+        [study]
+        modes = 3
+        near_frequency = 1.5e8
+        ");
+    for (found, expected) in flat
+        .iter()
+        .zip([mode(1.0, 0.0), mode(0.0, 1.0), mode(1.0, 1.0)])
+    {
+        assert!((found / expected - 1.0).abs() < 1e-3, "{found} {expected}");
+    }
+    let solid = run("
+        [geometry]
+        box = 0, 0, 0, 1, 1, 1
+        [mesh]
+        divisions = 3, 3, 3
+        [moving_mesh]
+        [moving_mesh.all]
+        boundaries = x_min, x_max, y_min, y_max, z_min, z_max
+        displacement = 0.25*x, 0.1*y, -0.2*z
+        [waves]
+        [waves.walls]
+        boundaries = x_min, x_max, y_min, y_max, z_min, z_max
+        conductor
+        [study]
+        modes = 3
+        near_frequency = 1.5e8
+        ");
+    // Fields without a curl do not oscillate and are just as close.
+    let found = solid.iter().copied().fold(0.0, f64::max);
+    assert!((found / mode(1.0, 1.0) - 1.0).abs() < 5e-3, "{found}");
+}
+
 /// Checks that a mistake is reported in the right line.
 #[test]
 fn mistakes_are_located() {
