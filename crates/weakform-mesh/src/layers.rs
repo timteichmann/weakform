@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use weakform_geometry::vector::{add, dot, norm, scale, sub, unit};
 
+use crate::repeat::unite;
 use crate::{BoundaryId, DomainId, Mesh, MeshError, NONE, Point, facet_vertices, signed_volume};
 
 /// Describes layers of flat cells that resolve steep changes next to walls.
@@ -59,7 +60,8 @@ impl Mesh {
     /// Inserts layers of cells at walls, for which the other cells make room.
     ///
     /// The layers become thinner where there is too little room for them, and end where
-    /// a boundary without layers continues the wall.
+    /// a boundary without layers continues the wall. If the mesh repeats itself, the new one
+    /// does as well.
     pub fn with_layers(&self, layers: &BoundaryLayers) -> Result<Mesh, MeshError> {
         Builder::new(self, layers).build(&layers.heights)
     }
@@ -79,6 +81,9 @@ struct Builder<'a> {
     /// The side that ends at a vertex.
     side_of: Vec<usize>,
     columns: Vec<Column>,
+    /// For each vertex, the first one of those that are the same where the mesh repeats
+    /// itself.
+    classes: Vec<usize>,
 }
 
 impl<'a> Builder<'a> {
@@ -108,8 +113,14 @@ impl<'a> Builder<'a> {
             sides: Vec::new(),
             side_of: vec![NONE; mesh.vertices().len()],
             columns: Vec::new(),
+            classes: Vec::new(),
         };
         builder.find_sides();
+        builder.classes = (0..builder.vertices.len()).collect();
+        let cells = &builder.cells;
+        let pairs = mesh.linked_corners();
+        let pairs = pairs.map(|pair| pair.map(|(cell, corner)| cells[cell][corner]));
+        unite(&mut builder.classes, pairs);
         builder
     }
 
@@ -174,12 +185,37 @@ impl<'a> Builder<'a> {
             }
         }
         self.columns = columns;
-        let mut tops = HashMap::new();
+        // Walls may continue where the mesh repeats itself.
+        let mut classes = groups.clone();
+        for pair in self.mesh.linked_corners() {
+            if pair.iter().all(|(cell, _)| self.is_layered[*cell]) {
+                let [a, b] = pair.map(|(cell, corner)| root(&mut classes, 4 * cell + corner));
+                classes[a.max(b)] = a.min(b);
+            }
+        }
+        // The order of the new vertices follows that of the others, which is the same at
+        // both ends.
         let mut keys: Vec<usize> = fans.keys().copied().collect();
-        keys.sort_unstable();
+        keys.sort_unstable_by_key(|key| (fans[key].vertex, *key));
+        let mut united: HashMap<usize, Fan> = HashMap::new();
+        for key in &keys {
+            let (own, all) = (&fans[key], united.entry(root(&mut classes, *key)));
+            let all = all.or_default();
+            all.walls.extend(&own.walls);
+            all.is_blocked |= own.is_blocked;
+            for &normal in &own.fixed {
+                add_direction(&mut all.fixed, normal, SAME_PLANE);
+            }
+        }
+        let movements = united.into_iter().map(|(class, fan)| {
+            let movement = fan.movement().filter(|_| !fan.is_blocked);
+            (class, movement)
+        });
+        let movements: HashMap<usize, Option<Point>> = movements.collect();
+        let mut tops = HashMap::new();
         for key in keys {
             let fan = &fans[&key];
-            let Some(movement) = fan.movement().filter(|_| !fan.is_blocked) else {
+            let Some(movement) = movements[&root(&mut classes, key)] else {
                 continue;
             };
             let top = self.vertices.len();
@@ -315,6 +351,7 @@ impl<'a> Builder<'a> {
             let middles = middles.collect();
             mesh.bend_edges(&middles);
         }
+        mesh.connect_like(self.mesh);
         Ok(mesh)
     }
 
@@ -379,6 +416,14 @@ impl<'a> Builder<'a> {
         let mut has_changed = true;
         while has_changed {
             has_changed = false;
+            let mut least: HashMap<usize, f64> = HashMap::new();
+            for side in &self.sides {
+                let factor = least.entry(self.classes[side.top]).or_insert(side.factor);
+                *factor = factor.min(side.factor);
+            }
+            for side in &mut self.sides {
+                side.factor = least[&self.classes[side.top]];
+            }
             for column in &self.columns {
                 let corners = facet_vertices(dimension, column.facet).iter();
                 let sides: Vec<usize> = corners
@@ -511,6 +556,8 @@ struct Room {
     connections: Vec<(usize, f64)>,
     /// Directions in which vertices cannot move, or `None` if they are given.
     fixed: Vec<Option<Vec<Point>>>,
+    /// See [`Builder::classes`].
+    classes: Vec<usize>,
 }
 
 impl Room {
@@ -578,11 +625,27 @@ impl Room {
         for side in &builder.sides {
             fixed[side.top] = None;
         }
+        for vertex in 0..count {
+            // Vertices that are the same have the same limits.
+            let class = builder.classes[vertex];
+            if class != vertex {
+                fixed[class] = match (fixed[class].take(), &fixed[vertex]) {
+                    (Some(mut all), Some(own)) => {
+                        own.iter().for_each(|&n| add_direction(&mut all, n, FLAT));
+                        Some(all)
+                    }
+                    _ => None,
+                };
+            }
+        }
+        let fixed = builder.classes.iter().map(|&class| fixed[class].clone());
+        let fixed = fixed.collect();
         Room {
             cells,
             starts,
             connections,
             fixed,
+            classes: builder.classes.clone(),
         }
     }
 
@@ -592,29 +655,32 @@ impl Room {
 
     /// The force of the springs along all edges on each vertex that can move.
     fn forces(&self, movement: &[Point]) -> Vec<Point> {
-        let vertices = self.fixed.iter().enumerate();
-        vertices
-            .map(|(vertex, fixed)| match fixed {
-                None => [0.0; 3],
-                Some(fixed) => {
-                    let mut sum = [0.0; 3];
-                    for &(other, stiffness) in self.neighbors(vertex) {
-                        let difference = sub(movement[other], movement[vertex]);
-                        sum = add(sum, scale(difference, stiffness));
-                    }
-                    without(sum, fixed)
+        let mut forces = vec![[0.0; 3]; self.fixed.len()];
+        for (vertex, &class) in self.classes.iter().enumerate() {
+            if self.fixed[class].is_some() {
+                for &(other, stiffness) in self.neighbors(vertex) {
+                    let difference = sub(movement[other], movement[vertex]);
+                    forces[class] = add(forces[class], scale(difference, stiffness));
                 }
-            })
-            .collect()
+            }
+        }
+        for (force, fixed) in forces.iter_mut().zip(&self.fixed) {
+            if let Some(fixed) = fixed {
+                *force = without(*force, fixed);
+            }
+        }
+        self.classes.iter().map(|&class| forces[class]).collect()
     }
 
     /// Lets the vertices inside follow those at the walls, by conjugate gradients.
     fn spread(&self, movement: &mut [Point]) {
         const TOLERANCE: f64 = 1e-3;
         const LIMIT: usize = 2000;
-        let stiffness: Vec<f64> = (0..self.fixed.len())
-            .map(|vertex| self.neighbors(vertex).iter().map(|(_, s)| s).sum::<f64>())
-            .collect();
+        let mut stiffness = vec![0.0; self.fixed.len()];
+        for (vertex, &class) in self.classes.iter().enumerate() {
+            stiffness[class] += self.neighbors(vertex).iter().map(|(_, s)| s).sum::<f64>();
+        }
+        let stiffness: Vec<f64> = self.classes.iter().map(|&class| stiffness[class]).collect();
         let scaled = |forces: &[Point]| -> Vec<Point> {
             let pairs = forces.iter().zip(&stiffness);
             pairs
@@ -627,8 +693,15 @@ impl Room {
                 })
                 .collect()
         };
-        let product =
-            |a: &[Point], b: &[Point]| a.iter().zip(b).map(|(&a, &b)| dot(a, b)).sum::<f64>();
+        // Vertices that are the same count once.
+        let product = |a: &[Point], b: &[Point]| -> f64 {
+            let own = self
+                .classes
+                .iter()
+                .enumerate()
+                .filter(|(v, class)| v == *class);
+            own.map(|(vertex, _)| dot(a[vertex], b[vertex])).sum()
+        };
         let mut forces = self.forces(movement);
         let mut direction = scaled(&forces);
         let mut energy = product(&forces, &direction);

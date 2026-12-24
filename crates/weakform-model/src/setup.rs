@@ -13,7 +13,6 @@ use crate::document::{Document, Entry, Section};
 use crate::formula::{Names, split_list};
 use crate::functions::define_functions;
 use crate::geometry::build_mesh;
-use crate::periodic::periodic_pairs;
 use crate::physics::TurbulenceStart;
 
 /// Properties that materials may have.
@@ -247,11 +246,7 @@ impl<'a> Setup<'a> {
         let mut given = read_parameters(document, overrides, axisymmetric.is_some())?;
         let mesh = match refined {
             Some(mesh) => mesh,
-            None => {
-                let mut mesh = build_mesh(document, &given, directory)?;
-                mesh.connect(&periodic_pairs(document, &mesh));
-                mesh
-            }
+            None => build_mesh(document, &given, directory)?,
         };
         let mut axis = Vec::new();
         if let Some(entry) = axisymmetric {

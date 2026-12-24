@@ -100,11 +100,22 @@ impl std::error::Error for MeshError {}
 ///
 /// Where faces meet at very sharp angles, elements can become smaller than desired.
 pub fn mesh_solid(solid: &Solid, options: &MeshOptions) -> Result<Mesh, MeshError> {
+    mesh_periodic_solid(solid, &[], options)
+}
+
+/// Like [`mesh_solid`], with the same triangles on pairs of boundaries with given names.
+///
+/// This has no effect on pairs that are no moved copies of each other.
+pub fn mesh_periodic_solid(
+    solid: &Solid,
+    pairs: &[[String; 2]],
+    options: &MeshOptions,
+) -> Result<Mesh, MeshError> {
     const ATTEMPTS: usize = 3;
     options.validate()?;
     solid.validate().map_err(MeshError::InvalidSolid)?;
     let mut options = *options;
-    let mut result = mesh_with(solid, &options);
+    let mut result = mesh_with(solid, pairs, &options);
     for _ in 1..ATTEMPTS {
         if !matches!(result, Err(MeshError::NoTermination)) {
             break;
@@ -112,13 +123,17 @@ pub fn mesh_solid(solid: &Solid, options: &MeshOptions) -> Result<Mesh, MeshErro
         // Faces that almost touch are only told apart by small elements.
         options.size /= 2.0;
         options.max_angle /= 1.5;
-        result = mesh_with(solid, &options);
+        result = mesh_with(solid, pairs, &options);
     }
     result
 }
 
-fn mesh_with(solid: &Solid, options: &MeshOptions) -> Result<Mesh, MeshError> {
-    let mut surface = SurfaceMesh::new(solid, &[], options)?;
+fn mesh_with(
+    solid: &Solid,
+    pairs: &[[String; 2]],
+    options: &MeshOptions,
+) -> Result<Mesh, MeshError> {
+    let mut surface = SurfaceMesh::new(solid, &[], pairs, options)?;
     let mut body_of = vec![0; solid.faces.len()];
     for (index, body) in solid.bodies.iter().enumerate() {
         body.faces.iter().for_each(|&face| body_of[face] = index);

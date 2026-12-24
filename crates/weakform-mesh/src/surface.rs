@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use weakform_geometry::vector::{Point, add, cross, distance, scale, sub, unit};
 use weakform_geometry::{Chart, Curve, Frame, Solid, Surface};
-use weakform_solids::{Part, prepare};
+use weakform_solids::{Part, PartCopy, find_copies, prepare};
 
 use crate::delaunay2::{Delaunay2, Metric, Point2, sorted2};
 use crate::delaunay3::sorted3;
@@ -24,8 +24,8 @@ struct EdgeMesh {
     floor: f64,
     parameters: Vec<f64>,
     vertices: Vec<usize>,
-    /// An edge with the same division, and whether its direction is opposite.
-    twin: Option<(usize, bool)>,
+    /// Edges with the same division, and whether their direction is opposite.
+    twins: Vec<(usize, bool)>,
 }
 
 /// Limits the size of elements on a curved surface.
@@ -102,6 +102,17 @@ struct FaceMesh {
     vertices: Vec<usize>,
     edges: Vec<ChartEdge>,
     limit: CurvatureLimit,
+    copies: Vec<FaceCopy>,
+}
+
+/// A moved copy of a face, which has the same triangles.
+struct FaceCopy {
+    faces: Vec<usize>,
+    /// Parallel to those of the original.
+    vertices: Vec<usize>,
+    shift: Point,
+    /// The edges for those of the original.
+    edges: HashMap<usize, usize>,
 }
 
 /// Triangulations of all faces that agree along their common edges.
@@ -228,14 +239,17 @@ fn sphere_chart(center: Point, radius: f64, loops: &[Vec<Point>]) -> Option<Char
 
 impl SurfaceMesh {
     /// Pairs of edges in `repeated` get the same division, with the second one
-    /// in the opposite direction if the flag is set.
+    /// in the opposite direction if the flag is set. Faces with the names in `copied` get the
+    /// same triangles if one is a moved copy of the other.
     pub fn new(
         solid: &Solid,
         repeated: &[([usize; 2], bool)],
+        copied: &[[String; 2]],
         options: &MeshOptions,
     ) -> Result<Self, MeshError> {
         let solid_faces = &solid.faces;
-        let solid = prepare(solid).map_err(MeshError::InvalidSolid)?;
+        let prepared = prepare(solid).map_err(MeshError::InvalidSolid)?;
+        let (solid, copies, twins) = find_copies(prepared, solid, copied);
         let mut mesh = SurfaceMesh {
             points: solid.vertices.clone(),
             sizes: SizeField::new(options.size, options.growth),
@@ -285,6 +299,9 @@ impl SurfaceMesh {
                 mesh.repeat(first.min(second), first.max(second), opposite);
             }
         }
+        for [first, second] in twins {
+            mesh.repeat(first, second, false);
+        }
         mesh.separate_edges();
         mesh.grade_edges(options.max_angle);
         mesh.minimum_length = 1e-3
@@ -292,9 +309,18 @@ impl SurfaceMesh {
                 .segments()
                 .map(|(a, b)| distance(mesh.points[a], mesh.points[b]))
                 .fold(options.size, f64::min);
-        for (part, limit) in solid.parts.iter().zip(limits) {
+        for (index, part) in solid.parts.iter().enumerate() {
+            if copies.iter().any(|copy| copy.copy == index) {
+                continue;
+            }
+            let mut limit = limits[index].clone();
+            let mut own = Vec::new();
+            for copy in copies.iter().filter(|copy| copy.original == index) {
+                limit.ceiling = limit.ceiling.min(limits[copy.copy].ceiling);
+                own.push((copy, solid.parts[copy.copy].faces.clone()));
+            }
             let name = &solid_faces[part.faces[0]].name;
-            mesh.add_face(part, limit, options)
+            mesh.add_face(part, limit, own, options)
                 .map_err(|reason| MeshError::Face {
                     face: name.clone(),
                     reason: reason.to_owned(),
@@ -374,7 +400,7 @@ impl SurfaceMesh {
             },
             parameters: Vec::new(),
             vertices: Vec::new(),
-            twin: None,
+            twins: Vec::new(),
         };
         // Places with lower limits than the average are divided later.
         let average = match curve {
@@ -406,52 +432,71 @@ impl SurfaceMesh {
         self.edges.push(edge);
     }
 
-    /// Gives an edge the division of a previous one, now and later.
+    /// Gives two edges and all that have their divisions the same one, now and later.
     fn repeat(&mut self, first: usize, second: usize, opposite: bool) {
-        if first == second
-            || [first, second]
-                .iter()
-                .any(|&e| self.edges[e].twin.is_some())
-        {
+        if first == second || self.edges[first].twins.iter().any(|t| t.0 == second) {
             return;
         }
-        // The finer division is right for both.
-        let [a, b] = [first, second].map(|edge| self.edges[edge].vertices.len());
-        let (from, to) = if a >= b {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        let mut parameters = self.edges[from].parameters.clone();
-        if opposite {
-            parameters.reverse();
-            parameters.iter_mut().for_each(|t| *t = 1.0 - *t);
+        // All edges with their direction relative to the first one.
+        let mut group = vec![(first, false)];
+        group.extend(&self.edges[first].twins);
+        group.push((second, opposite));
+        let others = self.edges[second].twins.iter();
+        group.extend(others.map(|&(edge, turned)| (edge, turned != opposite)));
+        // The finest division is right for all.
+        let count = |&(edge, _): &(usize, bool)| self.edges[edge].vertices.len();
+        let mut from = group[0];
+        for &member in &group[1..] {
+            if count(&member) > count(&from) {
+                from = member;
+            }
         }
-        let old = &self.edges[to].vertices;
-        let ends = [old[0], old[old.len() - 1]];
-        let mut vertices = vec![ends[0]];
-        // Points that are no longer used belong to no triangle.
-        for &t in &parameters[1..parameters.len() - 1] {
-            vertices.push(self.points.len());
-            self.points.push(self.edges[to].curve.point(t));
+        let original = self.edges[from.0].parameters.clone();
+        let is_same = |a: usize| a == from.0 || self.edges[from.0].twins.iter().any(|t| t.0 == a);
+        let changed: Vec<_> = group.iter().filter(|member| !is_same(member.0)).collect();
+        for &&(to, turned) in &changed {
+            let mut parameters = original.clone();
+            if turned != from.1 {
+                parameters.reverse();
+                parameters.iter_mut().for_each(|t| *t = 1.0 - *t);
+            }
+            // Those it has already are moved, so that none remains unused.
+            let mut vertices = self.edges[to].vertices.clone();
+            let last = vertices.pop().expect("edges have ends");
+            for (index, &t) in parameters[..parameters.len() - 1]
+                .iter()
+                .enumerate()
+                .skip(1)
+            {
+                if index == vertices.len() {
+                    vertices.push(self.points.len());
+                    self.points.push([0.0; 3]);
+                }
+                self.points[vertices[index]] = self.edges[to].curve.point(t);
+            }
+            vertices.push(last);
+            self.edges[to].parameters = parameters;
+            self.edges[to].vertices = vertices;
         }
-        vertices.push(ends[1]);
-        self.edges[to].parameters = parameters;
-        self.edges[to].vertices = vertices;
-        self.edges[first].twin = Some((second, opposite));
-        self.edges[second].twin = Some((first, opposite));
+        for &(edge, turned) in &group {
+            let others = group.iter().filter(|member| member.0 != edge);
+            let twins = others.map(|&(other, direction)| (other, direction != turned));
+            self.edges[edge].twins = twins.collect();
+        }
     }
 
-    /// The segment that is divided together with another one.
-    fn twin(&self, edge: usize, segment: usize) -> Option<(usize, usize)> {
-        let (twin, opposite) = self.edges[edge].twin?;
-        let count = self.edges[edge].vertices.len() - 1;
-        let segment = if opposite {
-            count - 1 - segment
-        } else {
-            segment
-        };
-        Some((twin, segment))
+    /// The segments that are divided together with another one, and whether their
+    /// direction is opposite.
+    fn twins(&self, edge: usize, segment: usize) -> Vec<(usize, usize, bool)> {
+        let EdgeMesh {
+            vertices, twins, ..
+        } = &self.edges[edge];
+        let last = vertices.len() - 2;
+        let twins = twins.iter().map(|&(twin, opposite)| {
+            let segment = if opposite { last - segment } else { segment };
+            (twin, segment, opposite)
+        });
+        twins.collect()
     }
 
     /// Divides curved edges that would otherwise coincide with another edge between the
@@ -490,7 +535,7 @@ impl SurfaceMesh {
             self.sizes.set_sources(sources);
             let mut changed = false;
             for edge in 0..self.edges.len() {
-                if self.edges[edge].twin.is_some_and(|(twin, _)| twin < edge) {
+                if self.edges[edge].twins.iter().any(|&(twin, _)| twin < edge) {
                     continue;
                 }
                 let is_long = |edge: usize, segment: usize| {
@@ -505,8 +550,8 @@ impl SurfaceMesh {
                 let long: Vec<usize> = (0..self.edges[edge].vertices.len() - 1)
                     .rev()
                     .filter(|&segment| {
-                        let twin = self.twin(edge, segment);
-                        is_long(edge, segment) || twin.is_some_and(|(e, s)| is_long(e, s))
+                        let mut twins = self.twins(edge, segment).into_iter();
+                        is_long(edge, segment) || twins.any(|(e, s, _)| is_long(e, s))
                     })
                     .collect();
                 for segment in long {
@@ -520,19 +565,18 @@ impl SurfaceMesh {
         }
     }
 
-    /// Adds a vertex near the middle of a segment, and of its twin if there is any.
+    /// Adds a vertex near the middle of a segment, and of its twins if there are any.
     ///
     /// Returns the edges and segments with their new vertices.
     fn divide(&mut self, edge: usize, segment: usize) -> Vec<(usize, usize, usize)> {
-        let twin = self.twin(edge, segment);
-        let opposite = self.edges[edge].twin.is_some_and(|(_, opposite)| opposite);
+        let twins = self.twins(edge, segment);
         let parameters = &self.edges[edge].parameters;
         let [a, b] = [parameters[segment], parameters[segment + 1]];
         let t = a + (0.5 + 0.1 * noise(self.points.len())) * (b - a);
-        let twin = twin.map(|(edge, segment)| (edge, segment, if opposite { 1.0 - t } else { t }));
-        let mut added = Vec::with_capacity(2);
-        for (index, segment, t) in std::iter::once((edge, segment, t)).chain(twin) {
+        let mut added = Vec::with_capacity(1 + twins.len());
+        for (index, segment, opposite) in std::iter::once((edge, segment, false)).chain(twins) {
             let vertex = self.points.len();
+            let t = if opposite { 1.0 - t } else { t };
             let edge = &mut self.edges[index];
             edge.parameters.insert(segment + 1, t);
             edge.vertices.insert(segment + 1, vertex);
@@ -722,6 +766,7 @@ impl SurfaceMesh {
         &mut self,
         part: &Part,
         limit: CurvatureLimit,
+        copies: Vec<(&PartCopy, Vec<usize>)>,
         options: &MeshOptions,
     ) -> Result<(), &'static str> {
         let (chart, mut outline) = self.outline(part)?;
@@ -809,6 +854,35 @@ impl SurfaceMesh {
         for edge in &mut outline.edges {
             edge.vertices.iter_mut().for_each(|v| *v += offset);
         }
+        let copies = copies.into_iter().map(|(copy, faces)| {
+            let edges = outline.edges.iter();
+            let pairs = edges.map(|edge| Some([edge.edge, *copy.edges.get(&edge.edge)?]));
+            let pairs = pairs.collect::<Option<Vec<_>>>();
+            let pairs = pairs.ok_or("closed surfaces cannot be repeated")?;
+            let pairs = pairs.into_iter().flat_map(|pair| {
+                let [own, other] = pair.map(|edge| self.edges[edge].vertices.iter().copied());
+                own.zip(other)
+            });
+            let partners: HashMap<usize, usize> = pairs.collect();
+            let points = &mut self.points;
+            let vertices = vertices.iter().map(|vertex| {
+                if *vertex == usize::MAX {
+                    return usize::MAX;
+                }
+                // Those that are not on an edge are new, such as the tip of a cone.
+                partners.get(vertex).copied().unwrap_or_else(|| {
+                    points.push(add(points[*vertex], copy.shift));
+                    points.len() - 1
+                })
+            });
+            Ok(FaceCopy {
+                faces,
+                vertices: vertices.collect(),
+                shift: copy.shift,
+                edges: copy.edges.clone(),
+            })
+        });
+        let copies = copies.collect::<Result<Vec<_>, &'static str>>()?;
         self.faces.push(FaceMesh {
             faces: part.faces.clone(),
             chart,
@@ -816,6 +890,7 @@ impl SurfaceMesh {
             vertices,
             edges: outline.edges,
             limit,
+            copies,
         });
         Ok(())
     }
@@ -890,36 +965,11 @@ impl SurfaceMesh {
         if distance(ends[0], ends[1]) < self.minimum_length {
             return Err(MeshError::NoTermination);
         }
-        for (edge, segment, vertex) in self.divide(edge, segment) {
-            self.add_to_faces(edge, segment, vertex)?;
-        }
-        Ok(())
-    }
-
-    /// Adds the new vertex of a divided segment to the faces along the edge.
-    fn add_to_faces(
-        &mut self,
-        edge: usize,
-        segment: usize,
-        vertex: usize,
-    ) -> Result<(), MeshError> {
-        let point = self.points[vertex];
+        let added = self.divide(edge, segment);
+        let vertex_on: HashMap<usize, usize> = added.iter().map(|a| (a.0, a.2)).collect();
         for face in &mut self.faces {
-            for chart_edge in face.edges.iter_mut().filter(|e| e.edge == edge) {
-                let (a, b) = (
-                    chart_edge.vertices[segment],
-                    chart_edge.vertices[segment + 1],
-                );
-                let [p, q] = [a, b].map(|v| face.triangulation.point(v));
-                let middle = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
-                let position = face.chart.coordinates_near(point, middle);
-                face.triangulation.walls.remove(&sorted2([a, b]));
-                let (chart_vertex, _) = face
-                    .triangulation
-                    .insert(position, shape(&face.chart, position))
-                    .ok_or(MeshError::NoTermination)?;
-                face.vertices.push(vertex);
-                chart_edge.vertices.insert(segment + 1, chart_vertex);
+            for &(edge, segment, vertex) in &added {
+                face.add_to_edge(edge, segment, self.points[vertex], &vertex_on)?;
             }
         }
         Ok(())
@@ -956,11 +1006,9 @@ impl SurfaceMesh {
     pub fn split_segments(&mut self, mut segments: Vec<(usize, usize)>) -> Result<(), MeshError> {
         for entry in &mut segments {
             // Twins are divided together.
-            if let Some(twin) = self.twin(entry.0, entry.1)
-                && twin.0 < entry.0
-            {
-                *entry = twin;
-            }
+            let twins = self.twins(entry.0, entry.1);
+            let twins = twins.into_iter().map(|(edge, segment, _)| (edge, segment));
+            *entry = twins.fold(*entry, std::cmp::min);
         }
         // From back to front, so that the remaining indices stay valid.
         segments.sort_unstable_by(|a, b| b.cmp(a));
@@ -1000,9 +1048,11 @@ impl SurfaceMesh {
             } = face.circle(vertices);
             let size = |position: Point2| {
                 let point = face.chart.point(position);
-                self.sizes
-                    .at(point)
-                    .min(face.curvature_limit(position, point))
+                let copies = face.copies.iter().map(|copy| add(point, copy.shift));
+                let limit = face.curvature_limit(position, point);
+                std::iter::once(point)
+                    .chain(copies)
+                    .fold(limit, |size, point| size.min(self.sizes.at(point)))
             };
             // An equilateral triangle has a radius of 0.58 times its edge length.
             if radius <= 0.72 * size(face.middle(vertices)) && radius <= 1.3 * shortest {
@@ -1032,7 +1082,12 @@ impl SurfaceMesh {
         let shape = shape(&face.chart, chart);
         let (_, created) = face.triangulation.insert(chart, shape)?;
         face.vertices.push(self.points.len());
-        self.points.push(face.chart.point(chart));
+        let point = face.chart.point(chart);
+        self.points.push(point);
+        for copy in &mut face.copies {
+            copy.vertices.push(self.points.len());
+            self.points.push(add(point, copy.shift));
+        }
         Some(created)
     }
 
@@ -1046,9 +1101,10 @@ impl SurfaceMesh {
         let mut segments = HashSet::new();
         let mut changed = false;
         for index in 0..self.faces.len() {
-            let missing: Vec<_> = self.faces[index]
+            let face = &self.faces[index];
+            let missing: Vec<_> = face
                 .inside_triangles()
-                .filter(|(_, vertices)| !present(vertices.map(|v| self.faces[index].vertices[v])))
+                .filter(|(_, vertices)| !face.mesh_vertices(*vertices).all(&present))
                 .collect();
             changed |= !missing.is_empty();
             for (triangle, vertices) in missing {
@@ -1085,9 +1141,10 @@ impl SurfaceMesh {
         let mut shared = Vec::new();
         for (index, face) in self.faces.iter().enumerate() {
             for (_, vertices) in face.inside_triangles() {
-                let key = sorted3(vertices.map(|v| face.vertices[v]));
-                if let Some(other) = known.insert(key, index) {
-                    shared.push((key, [index, other]));
+                for key in face.mesh_vertices(vertices).map(sorted3) {
+                    if let Some(other) = known.insert(key, index) {
+                        shared.push((key, [index, other]));
+                    }
                 }
             }
         }
@@ -1098,8 +1155,9 @@ impl SurfaceMesh {
                 if matches!(face.chart, Chart::Plane(_)) {
                     continue;
                 }
-                let is_same =
-                    |vertices: &[usize; 3]| sorted3(vertices.map(|v| face.vertices[v])) == key;
+                let is_same = |vertices: &[usize; 3]| {
+                    face.mesh_vertices(*vertices).any(|v| sorted3(v) == key)
+                };
                 let middle = face
                     .inside_triangles()
                     .map(|triangle| triangle.1)
@@ -1130,13 +1188,17 @@ impl SurfaceMesh {
                 for i in 0..3 {
                     let ends = [vertices[i], vertices[(i + 1) % 3]];
                     let key = sorted2(ends.map(|v| face.vertices[v]));
-                    middles.entry(key).or_insert_with(|| {
+                    let middle = *middles.entry(key).or_insert_with(|| {
                         let [a, b] = key.map(|v| self.points[v]);
                         let [p, q] = ends.map(|v| face.triangulation.point(v));
                         let near = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
                         let chord = scale(add(a, b), 0.5);
                         face.chart.point(face.chart.coordinates_near(chord, near))
                     });
+                    for copy in &face.copies {
+                        let key = sorted2(ends.map(|v| copy.vertices[v]));
+                        middles.entry(key).or_insert(add(middle, copy.shift));
+                    }
                 }
             }
         }
@@ -1146,8 +1208,12 @@ impl SurfaceMesh {
     /// Mesh vertices of all triangles together with the indices of their faces.
     pub fn triangles(&self) -> impl Iterator<Item = ([usize; 3], &[usize])> + '_ {
         self.faces.iter().flat_map(|face| {
-            face.inside_triangles()
-                .map(move |(_, vertices)| (vertices.map(|v| face.vertices[v]), &face.faces[..]))
+            let copies = face.copies.iter().map(|copy| (&copy.vertices, &copy.faces));
+            let all = std::iter::once((&face.vertices, &face.faces)).chain(copies);
+            all.flat_map(|(all, faces)| {
+                let triangles = face.inside_triangles();
+                triangles.map(move |(_, vertices)| (vertices.map(|v| all[v]), &faces[..]))
+            })
         })
     }
 }
@@ -1161,6 +1227,42 @@ fn shape(chart: &Chart, position: Point2) -> Metric {
 }
 
 impl FaceMesh {
+    /// Adds a point that divides a segment of an edge, if that belongs to the face. The new
+    /// vertices are given for this edge and all others that are divided with it.
+    fn add_to_edge(
+        &mut self,
+        edge: usize,
+        segment: usize,
+        point: Point,
+        added: &HashMap<usize, usize>,
+    ) -> Result<(), MeshError> {
+        for chart_edge in self.edges.iter_mut().filter(|e| e.edge == edge) {
+            let ends = [0, 1].map(|i| chart_edge.vertices[segment + i]);
+            let [p, q] = ends.map(|v| self.triangulation.point(v));
+            let middle = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
+            let position = self.chart.coordinates_near(point, middle);
+            self.triangulation.walls.remove(&sorted2(ends));
+            let (chart_vertex, _) = self
+                .triangulation
+                .insert(position, shape(&self.chart, position))
+                .ok_or(MeshError::NoTermination)?;
+            self.vertices.push(added[&edge]);
+            for copy in &mut self.copies {
+                copy.vertices.push(added[&copy.edges[&edge]]);
+            }
+            chart_edge.vertices.insert(segment + 1, chart_vertex);
+        }
+        Ok(())
+    }
+
+    /// The vertices of the mesh for those of a triangle in the chart, for the face and all
+    /// its copies.
+    fn mesh_vertices(&self, vertices: [usize; 3]) -> impl Iterator<Item = [usize; 3]> + '_ {
+        let copies = self.copies.iter().map(|copy| &copy.vertices);
+        let all = std::iter::once(&self.vertices).chain(copies);
+        all.map(move |all| vertices.map(|v| all[v]))
+    }
+
     /// The middle of a triangle in the chart.
     fn middle(&self, vertices: [usize; 3]) -> Point2 {
         let corners = vertices.map(|v| self.triangulation.point(v));

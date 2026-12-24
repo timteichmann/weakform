@@ -66,6 +66,12 @@ fn names_of(section: &Section) -> Option<[&str; 2]> {
         .ok()
 }
 
+/// Pairs of names that may be those of faces of a solid.
+pub(crate) fn periodic_names(document: &Document) -> Vec<[String; 2]> {
+    let sections = document.subsections("periodic").filter_map(names_of);
+    sections.map(|names| names.map(str::to_owned)).collect()
+}
+
 fn layers(document: &Document) -> impl Iterator<Item = &str> {
     let sections = document.subsections("layer");
     sections.map(|section| section.path[1].as_str())

@@ -116,6 +116,7 @@ impl Mesh {
             );
         }
         self.sort_vertices(&representatives);
+        self.share_bends();
     }
 
     /// The cell on the other side of a facet, also where the mesh repeats itself.
@@ -127,6 +128,19 @@ impl Mesh {
     /// The other side of a facet where the mesh repeats itself.
     pub fn link(&self, cell: usize, facet: usize) -> Option<&Link> {
         self.repetition.links.get(&(cell, facet))
+    }
+
+    /// Pairs of cells and their corners that are at the same place where the mesh repeats
+    /// itself.
+    pub(crate) fn linked_corners(&self) -> impl Iterator<Item = [(usize, usize); 2]> + '_ {
+        self.repetition
+            .links
+            .iter()
+            .flat_map(|(&(cell, facet), link)| {
+                let corners = facet_vertices(self.dimension, facet).iter();
+                let pairs = corners.zip(link.corners);
+                pairs.map(move |(&own, other)| [(cell, own), (link.cell, other)])
+            })
     }
 
     /// Whether all facets of both boundaries have partners.
@@ -232,14 +246,11 @@ impl Mesh {
     /// The same as [`Mesh::edge_classes`] for vertices.
     pub fn vertex_classes(&self) -> Vec<usize> {
         let mut classes: Vec<usize> = (0..self.vertices.len()).collect();
-        for (&(cell, facet), link) in &self.repetition.links {
-            let corners = facet_vertices(self.dimension, facet).iter();
-            let pairs = corners.zip(link.corners);
-            let pairs =
-                pairs.map(|(&own, other)| [self.cells[cell][own], self.cells[link.cell][other]]);
-            unite_first(&mut classes, pairs);
-        }
-        flatten(&mut classes);
+        let pairs = self.linked_corners();
+        unite(
+            &mut classes,
+            pairs.map(|pair| pair.map(|(cell, corner)| self.cells[cell][corner])),
+        );
         classes
     }
 

@@ -120,7 +120,6 @@ impl Mesh {
     ///
     /// Edges are bent less, or not at all, where cells would be squeezed too much.
     pub fn bend_edges(&mut self, middles: &HashMap<[usize; 2], Point>) {
-        const ATTEMPTS: usize = 4;
         let bends: Vec<Point> = self
             .edges()
             .iter()
@@ -141,6 +140,31 @@ impl Mesh {
             return;
         }
         self.bends = bends;
+        self.limit_bends();
+    }
+
+    /// Gives edges that are the same one where the mesh repeats itself the same bend.
+    pub(crate) fn share_bends(&mut self) {
+        if self.bends.is_empty() {
+            return;
+        }
+        let classes = self.edge_classes();
+        for (edge, &class) in classes.iter().enumerate() {
+            // The least one suits the cells on both sides.
+            if norm(self.bends[edge]) < norm(self.bends[class]) {
+                self.bends[class] = self.bends[edge];
+            }
+        }
+        for (edge, &class) in classes.iter().enumerate() {
+            self.bends[edge] = self.bends[class];
+        }
+        self.limit_bends();
+    }
+
+    /// Straightens edges where cells would be compressed too much.
+    fn limit_bends(&mut self) {
+        const ATTEMPTS: usize = 4;
+        let classes = self.edge_classes();
         let points = lattice(self.dimension());
         let mut attempts = vec![0; self.edges().len()];
         let mut suspects: Vec<usize> = (0..self.cell_count()).collect();
@@ -153,9 +177,14 @@ impl Mesh {
                 .iter()
                 .flat_map(|&cell| self.cell_edges(cell).iter().copied())
                 .filter(|&edge| self.bends[edge] != [0.0; 3])
+                .map(|edge| classes[edge])
                 .collect();
             edges.sort_unstable();
             edges.dedup();
+            let all = 0..classes.len();
+            let edges: Vec<usize> = all
+                .filter(|&edge| edges.binary_search(&classes[edge]).is_ok())
+                .collect();
             for &edge in &edges {
                 attempts[edge] += 1;
                 let factor = if attempts[edge] < ATTEMPTS { 0.5 } else { 0.0 };

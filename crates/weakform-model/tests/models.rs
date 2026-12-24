@@ -5529,6 +5529,61 @@ fn currents_in_a_core_shield_its_inside() {
 }
 
 #[test]
+fn spheres_in_a_cubic_array_resist_a_flow() {
+    // The spheres cross all sides of the cell, and the flow is oblique. They fill 1/8 of it.
+    let radius = (3.0 / 32.0 / PI).cbrt();
+    let (mut shapes, mut names) = (String::new(), Vec::new());
+    for index in 0..27 {
+        let steps = [index % 3, index / 3 % 3, index / 9].map(|i| f64::from(i) - 1.0);
+        let center = [0, 1, 2].map(|i| [0.12, 0.9, 0.2][i] + steps[i]);
+        let outside = center.map(|x| (-x).max(x - 1.0).max(0.0).powi(2));
+        if outside.iter().sum::<f64>() < radius * radius {
+            let [x, y, z] = center;
+            let name = format!("ball_{index}");
+            shapes += &format!("[shape.{name}]\nsphere = {x}, {y}, {z}, {radius}\n");
+            names.push(name);
+        }
+    }
+    let walls: Vec<String> = names.iter().map(|name| format!("{name}_surface")).collect();
+    let results = solve(&format!(
+        "
+        [geometry]
+        shapes = pores
+        [shape.cell]
+        box = 0, 0, 0, 1, 1, 1
+        {shapes}
+        [shape.pores]
+        difference = cell, {}
+        [mesh]
+        size = 0.3
+        [material.fluid]
+        density = 0
+        viscosity = 1
+        [flow]
+        zero_pressure_at = 0.5, 0.5, 0.5
+        [flow.pores]
+        force = 0.6, 0, 0.8
+        [flow.walls]
+        boundaries = {}
+        wall
+        [periodic.x]
+        boundaries = cell_x_min, cell_x_max
+        [periodic.y]
+        boundaries = cell_y_min, cell_y_max
+        [periodic.z]
+        boundaries = cell_z_min, cell_z_max
+        [results]
+        speed = integral: 0.6*vx + 0.8*vz
+        ",
+        names.join(", "),
+        walls.join(", "),
+    ));
+    // The drag compared to that of a single sphere (Zick and Homsy).
+    let speed = 1.0 / (6.0 * PI * radius * 4.292);
+    check(&results, "speed", speed, 0.01);
+}
+
+#[test]
 fn a_gas_repeats_itself() {
     // Denser gas moves around once.
     let results = solve(

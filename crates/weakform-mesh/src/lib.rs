@@ -29,7 +29,7 @@ use repeat::Repetition;
 pub use repeat::{Link, match_points, unite};
 pub use sketch::mesh_sketch;
 pub use sweep::{Layer, extrude, revolve};
-pub use volume::{MeshError, MeshOptions, mesh_solid};
+pub use volume::{MeshError, MeshOptions, mesh_periodic_solid, mesh_solid};
 pub use weakform_geometry::vector::Point;
 
 /// Vertices of each face of a tetrahedron, face `i` being opposite vertex `i`.

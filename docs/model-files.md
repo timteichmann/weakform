@@ -357,7 +357,10 @@ Structures that repeat need only one period of them. A section such as
 `[periodic.x]` with `boundaries = left, right` continues all fields from one
 boundary to the other, which must be its moved copy. Several sections make the
 model repeat in several directions. For solids made of layers, two curves of the sketch
-stand for the sides of all layers.
+stand for the sides of all layers. Both boundaries need the same shape, and then get
+the same mesh, also on imported solids, shapes that cross them and layers at walls. Where
+a boundary consists of several materials, each needs a section of its own. A flow without
+any opening needs `zero_pressure_at`, as the level of the pressure is arbitrary.
 
 ### Heat
 

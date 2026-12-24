@@ -6,15 +6,15 @@ use std::path::Path;
 use weakform_dxf::{Selection, read_dxf};
 use weakform_geometry::Sketch;
 use weakform_mesh::{
-    BoundaryLayers, Layer, Mesh, MeshOptions, box_mesh, extrude, interval_mesh, mesh_sketch,
-    mesh_solid, rectangle_mesh, revolve,
+    BoundaryLayers, Layer, Mesh, MeshOptions, box_mesh, extrude, interval_mesh,
+    mesh_periodic_solid, mesh_sketch, rectangle_mesh, revolve,
 };
 use weakform_msh::read_msh;
 
 use crate::ModelError;
 use crate::document::{Document, Entry, Section};
 use crate::formula::Names;
-use crate::periodic::periodic_curves;
+use crate::periodic::{periodic_curves, periodic_names, periodic_pairs};
 use crate::setup::unknown;
 use crate::shapes::{build_shapes, import};
 
@@ -36,6 +36,8 @@ pub(crate) fn build_mesh(
             name_part(&mut mesh, entry)?;
         }
     }
+    // Layers have to continue as well.
+    mesh.connect(&periodic_pairs(document, &mesh));
     let mut sections = document.subsections("mesh");
     match sections.find(|section| section.path[1] == "layers") {
         Some(section) => add_layers(&mesh, section, names),
@@ -177,12 +179,14 @@ fn mesh_geometry(document: &Document, names: &Names, directory: &Path) -> Result
         (Some(entry), None) if entry.key == "shapes" => {
             let solid = build_shapes(entry, document, names, directory)?;
             let options = mesh_options(options, names, solid.diagonal())?;
-            mesh_solid(&solid, &options).map_err(|error| entry.error(error))
+            mesh_periodic_solid(&solid, &periodic_names(document), &options)
+                .map_err(|error| entry.error(error))
         }
         (Some(entry), None) if ["step", "stl"].contains(&entry.key.as_str()) => {
             let solid = import(entry, geometry, names, directory)?;
             let options = mesh_options(options, names, solid.diagonal())?;
-            mesh_solid(&solid, &options).map_err(|error| entry.error(error))
+            mesh_periodic_solid(&solid, &periodic_names(document), &options)
+                .map_err(|error| entry.error(error))
         }
         (Some(entry), None) => structured_mesh(entry, options, document, names),
     }

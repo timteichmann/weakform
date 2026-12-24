@@ -53,7 +53,7 @@ fn find_crossing(sketch: &Sketch) -> Option<MeshError> {
 
 fn try_mesh_sketch(sketch: &Sketch, options: &MeshOptions) -> Result<Mesh, MeshError> {
     let geometry = sketch.geometry();
-    let mut surface = SurfaceMesh::new(geometry, sketch.repeated(), options)?;
+    let mut surface = SurfaceMesh::new(geometry, sketch.repeated(), &[], options)?;
     surface.improve_boundary_triangles()?;
 
     let mut boundary_names: Vec<String> = Vec::new();

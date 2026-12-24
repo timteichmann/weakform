@@ -3,7 +3,9 @@
 use std::f64::consts::{PI, SQRT_2};
 
 use weakform_geometry::{Frame, Solid};
-use weakform_mesh::{Mesh, MeshOptions, mesh_solid, quality};
+use weakform_mesh::{
+    BoundaryId, BoundaryLayers, Mesh, MeshOptions, mesh_periodic_solid, mesh_solid, quality,
+};
 use weakform_solids::*;
 use weakform_step::read_step;
 
@@ -257,4 +259,74 @@ fn imported_parts_in_air() {
     });
     let failures = failures.into_inner().unwrap();
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Meshes a solid that repeats itself between pairs of boundaries, with layers at walls.
+fn assert_repeats(solid: &Solid, pairs: &[[&str; 2]], size: f64, wall: Option<&str>) {
+    let names: Vec<[String; 2]> = pairs.iter().map(|pair| pair.map(str::to_owned)).collect();
+    let mut mesh = mesh_periodic_solid(solid, &names, &MeshOptions::with_size(size)).unwrap();
+    let pairs: Vec<[BoundaryId; 2]> = pairs
+        .iter()
+        .map(|pair| pair.map(|name| mesh.boundary(name).unwrap()))
+        .collect();
+    mesh.connect(&pairs);
+    if let Some(wall) = wall {
+        let layers = BoundaryLayers {
+            boundaries: vec![mesh.boundary(wall).unwrap()],
+            domains: Vec::new(),
+            heights: vec![0.02, 0.03],
+        };
+        mesh = mesh.with_layers(&layers).unwrap();
+    }
+    println!("{} cells", mesh.cell_count());
+    for pair in pairs {
+        let names = pair.map(|id| &mesh.boundary_names()[id.0]);
+        assert!(mesh.is_connected(pair), "{names:?}");
+    }
+    // Curved sides continue as well.
+    let bend = |edge: usize| -> [f64; 3] {
+        let start = mesh.vertices()[mesh.edges()[edge][0]];
+        let middle = mesh.edge_middle(edge);
+        std::array::from_fn(|i| middle[i] - start[i])
+    };
+    for (edge, class) in mesh.edge_classes().into_iter().enumerate() {
+        let (own, other) = (bend(edge), bend(class));
+        assert!((0..3).all(|i| (own[i] - other[i]).abs() < 1e-9));
+    }
+}
+
+#[test]
+fn opposite_sides_get_the_same_triangles() {
+    let sides = [
+        ["cube_x_min", "cube_x_max"],
+        ["cube_y_min", "cube_y_max"],
+        ["cube_z_min", "cube_z_max"],
+    ];
+    // Rods in all directions that cross in an open cell, whose edges begin anywhere.
+    let rods = [0, 1, 2].map(|axis| rod("rod", axis, 0.5, 3.0));
+    let foam = difference("part", &[&cube(), &rods[0], &rods[1], &rods[2]]).unwrap();
+    assert_repeats(&foam, &sides, 0.4, None);
+    assert_repeats(&foam, &sides, 0.4, Some("rod_side"));
+
+    // Grains of another material that continue on the other side.
+    let grains = [-0.9, 1.1].map(|x| sphere("grain", [x, 0.2, 0.3], 0.5).unwrap());
+    let both = union("grains", &[&grains[0], &grains[1]]).unwrap();
+    let inside = block("cut", [-1.0; 3], [1.0; 3]).unwrap();
+    let inside = intersection("grains", &[&inside, &both]).unwrap();
+    let mixture = together(&[&inside, &cube()]).unwrap();
+    let mut all = sides.to_vec();
+    all.push(["cut_x_min", "cut_x_max"]);
+    assert_repeats(&mixture, &all, 0.5, None);
+
+    // A curved tile whose sides fit into each other, turned into any direction.
+    let bumps = [("left", -1.8), ("right", -0.8)].map(|(name, x)| {
+        let bump = cylinder(name, [x, 0.0, -2.0], [0.0, 0.0, 4.0], 1.5).unwrap();
+        (name, bump)
+    });
+    let [(_, left), (_, right)] = &bumps;
+    let tile = intersection("tile", &[&cube(), right]).unwrap();
+    let tile = difference("tile", &[&tile, left]).unwrap();
+    let turned = tile.placed(&Frame::rotation([0.3, 1.0, 0.2], 0.7).unwrap());
+    let pairs = [["left_side", "right_side"], ["cube_z_min", "cube_z_max"]];
+    assert_repeats(&turned, &pairs, 0.4, None);
 }
