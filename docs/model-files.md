@@ -291,11 +291,13 @@ follows. `weakform mesh FILE.model` lists all names.
 
 **Sizes of cells** follow from the geometry and the physics unless they are given. There are
 enough cells across thin walls and gaps, along small domains, around holes and obstacles, and
-along each wave in studies with a `frequency`. Turbulent flows get thin layers at walls, flows
-with `order = 1` or `method = volumes` get them in narrow gaps, and conductors in oscillating magnetic fields get them where currents only flow close to the
-surface. `weakform run` and `weakform mesh` tell the reasons for the sizes. In `[mesh]`,
+along each wave in studies with a `frequency`. Turbulent flows get thin layers at walls, and
+conductors in oscillating magnetic fields get them where currents only flow close to the
+surface. Flows with `order = 1` or `method = volumes` get them in narrow gaps where the other
+cells are worth less than 5, 7 or 10 across (`coarse`, `normal`, `fine`): too little passes
+through a wide gap by about 4, 2 or 1 %, and through a duct by twice that. `weakform run` and `weakform mesh` tell the reasons for the sizes. In `[mesh]`,
 `accuracy` is `coarse`, `normal` (default) or `fine`. The number of cells is limited, to about
-60000 in volumes with `normal`, so details of very thin or intricate parts may remain coarse.
+60000 in volumes with `normal` besides these layers, so details of very thin or intricate parts may remain coarse.
 
 The following entries of `[mesh]` control the mesh of sketches, drawings, STEP and STL files.
 With `size`, no size is chosen automatically:

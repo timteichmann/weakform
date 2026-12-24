@@ -1274,12 +1274,12 @@ fn linear_flow_in_a_narrow_gap() {
     };
     for method in ["order = 1", "method = volumes"] {
         let (results, warnings) = start(method, "accuracy = coarse");
-        // Three cells across the gap.
+        // Five cells across the gap lose 1/25 of it.
         check(
             &results,
             "rate",
             0.01 * 1e-12 / (12.0 * 0.001) * 1000.0,
-            0.15,
+            0.05,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
     }

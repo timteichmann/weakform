@@ -383,7 +383,7 @@ impl<'a> Builder<'a> {
 
     /// Moves vertices so that the layers fit between the walls and the cells.
     fn make_room(&mut self, thickness: f64) -> Result<(), MeshError> {
-        const ATTEMPTS: usize = 40;
+        const ATTEMPTS: usize = 100;
         const REDUCTION: f64 = 0.75;
         let room = Room::new(self);
         let original = self.vertices.clone();
@@ -445,6 +445,8 @@ impl<'a> Builder<'a> {
 
     /// The sides of layers next to cells that have become too small.
     fn tight_sides(&self, room: &Room) -> Vec<usize> {
+        /// Layers whose height is reduced below this hardly move any cells.
+        const VANISHED: f64 = 0.1;
         let dimension = self.mesh.dimension();
         let mut found = Vec::new();
         let mut marks = vec![false; self.vertices.len()];
@@ -481,24 +483,40 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        // The nearest walls are responsible for cells further away.
+        // For cells further away, the walls next to each connected group of them are
+        // responsible, and those behind them where hardly any layers are left.
+        let mut group: Vec<usize> = (0..marks.len()).collect();
         let mut front: Vec<usize> = (0..marks.len()).filter(|&vertex| marks[vertex]).collect();
+        for &vertex in &front {
+            for &(other, _) in room.neighbors(vertex).iter().filter(|(v, _)| marks[*v]) {
+                let [a, b] = [vertex, other].map(|vertex| root(&mut group, vertex));
+                group[a.max(b)] = a.min(b);
+            }
+        }
+        for vertex in 0..group.len() {
+            group[vertex] = root(&mut group, vertex);
+        }
+        let mut is_done = vec![false; marks.len()];
         while !front.is_empty() {
+            for &vertex in &front {
+                let side = self.side_of[vertex];
+                if side != NONE {
+                    found.push(side);
+                    is_done[group[vertex]] |= self.sides[side].factor > VANISHED;
+                }
+            }
             let mut next = Vec::new();
             for vertex in front {
-                if self.side_of[vertex] != NONE {
-                    found.push(self.side_of[vertex]);
+                if is_done[group[vertex]] {
                     continue;
                 }
                 for &(other, _) in room.neighbors(vertex) {
                     if !marks[other] {
                         marks[other] = true;
+                        group[other] = group[vertex];
                         next.push(other);
                     }
                 }
-            }
-            if !found.is_empty() {
-                break;
             }
             front = next;
         }
@@ -797,7 +815,8 @@ fn without(vector: Point, directions: &[Point]) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{box_mesh, interval_mesh, rectangle_mesh};
+    use crate::{MeshOptions, box_mesh, interval_mesh, mesh_sketch, rectangle_mesh};
+    use weakform_geometry::Sketch;
 
     fn volume(mesh: &Mesh) -> f64 {
         (0..mesh.cell_count())
@@ -876,6 +895,27 @@ mod tests {
             .unwrap();
         assert_same_shape(&mesh, &new);
         assert!(first_height(&new, "y_min") < 0.17);
+    }
+
+    #[test]
+    fn every_tight_place_gets_thinner_layers() {
+        // Sharp teeth of different length leave little room in many places.
+        const TEETH: u32 = 4;
+        let length = f64::from(TEETH);
+        let mut corners = vec![[0.0, 0.0], [length, 0.0], [length, 1.0]];
+        for tooth in (0..TEETH).rev().map(f64::from) {
+            let tip = 0.2 + 0.7 * tooth / length;
+            corners.extend([[tooth + 0.7, 1.0], [tooth + 0.5, tip], [tooth + 0.3, 1.0]]);
+        }
+        corners.push([0.0, 1.0]);
+        let mut sketch = Sketch::default();
+        let sides = sketch.polygon(&corners, &vec!["wall"; corners.len()]);
+        sketch.domain("channel", &[&sides]);
+        let mesh = mesh_sketch(&sketch, &MeshOptions::with_size(0.03)).unwrap();
+        let new = mesh
+            .with_layers(&layers(&mesh, &["wall"], &[0.1; 2]))
+            .unwrap();
+        assert_same_shape(&mesh, &new);
     }
 
     #[test]

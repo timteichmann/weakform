@@ -483,8 +483,10 @@ pub struct Gap {
     /// The area of the wall, or its length.
     pub area: f64,
     pub thickness: f64,
-    /// The number of cells that a line across it passes.
-    pub cells: usize,
+    /// The number of equal layers in which linear functions follow a parabola between the
+    /// walls as well as in these cells. A viscous flow is too low by about one part in the
+    /// square of this number.
+    pub layers: f64,
 }
 
 impl Mesh {
@@ -515,13 +517,12 @@ impl Mesh {
             let (normal, area) = self.facet_normal(cell, side);
             let direction = scale(normal, -1.0);
             let path = follow(self, &is_wall, cell, side, start, direction)?;
-            let (thickness, cells) = (path.length, path.cells);
             Some(Gap {
                 boundary,
                 opposite: boundary_of[&path.end],
                 area,
-                thickness,
-                cells,
+                thickness: path.length,
+                layers: path.length / path.height,
             })
         });
         gaps.collect()
@@ -531,10 +532,32 @@ impl Mesh {
 /// A line from one wall to another.
 struct Path {
     length: f64,
-    /// The number of cells that it passes.
-    cells: usize,
+    /// The height of equal layers that would be as good as the cells on it.
+    height: f64,
     /// The cell and its side where it ends.
     end: (usize, usize),
+}
+
+/// The square of the height of a layer in which the slope of linear functions deviates from
+/// that of a parabola along a direction as much as in a cell.
+///
+/// Cells that are neither parallel nor normal to the direction have wrong slopes across it too.
+fn squared_height(mesh: &Mesh, cell: usize, direction: Point) -> f64 {
+    let dimension = mesh.dimension();
+    let points = mesh.cell_points(cell);
+    let along: [f64; 4] = std::array::from_fn(|i| dot(sub(points[i], points[0]), direction));
+    let along = &along[..=dimension];
+    let count = along.len() as f64;
+    let mean = along.iter().sum::<f64>() / count;
+    let spread = along.iter().map(|a| (a - mean).powi(2)).sum::<f64>() / (count * (count + 1.0));
+    let volume = mesh.cell_measure(cell);
+    let slope = (0..=dimension).fold([0.0; 3], |slope, side| {
+        let (normal, area) = mesh.facet_normal(cell, side);
+        let share = -area / (dimension as f64 * volume);
+        add(slope, scale(normal, share * along[side].powi(2) / 2.0))
+    });
+    let error = sub(slope, scale(direction, mean));
+    12.0 * (spread + dot(error, error))
 }
 
 /// The way to the next wall if it is opposite to the first one.
@@ -546,8 +569,9 @@ fn follow(
     start: Point,
     direction: Point,
 ) -> Option<Path> {
+    let (mut position, mut squares) = (0.0, 0.0);
     // Rounding could lead back and forth between the same cells.
-    for count in 1..=mesh.cell_count() {
+    for _ in 0..mesh.cell_count() {
         let points = mesh.cell_points(cell);
         let sides = (0..=mesh.dimension()).filter(|&side| side != entry);
         let exits = sides.filter_map(|side| {
@@ -557,10 +581,12 @@ fn follow(
             (speed > 1e-12).then(|| (dot(sub(corner, start), normal) / speed, side, speed))
         });
         let (length, side, speed) = exits.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        squares += (length - position).max(0.0) * squared_height(mesh, cell, direction);
+        position = length.max(position);
         if is_wall[cell][side] {
             return (speed > OPPOSITE && length > 0.0).then_some(Path {
                 length,
-                cells: count,
+                height: (squares / position).sqrt(),
                 end: (cell, side),
             });
         }
@@ -659,5 +685,26 @@ mod tests {
         let exact = 9.0 * 0.1 * std::f64::consts::PI * radius * radius;
         assert!(volume > 0.82 * exact, "{}", volume / exact);
         assert!(mesh.cell_count() < 3000, "{}", mesh.cell_count());
+    }
+
+    #[test]
+    fn cells_are_compared_with_equal_layers() {
+        let mean = |mesh: &Mesh, walls: [&str; 2]| {
+            let walls = walls.map(|name| mesh.boundary(name).unwrap());
+            let gaps = mesh.gaps(DomainId(0), &walls);
+            let losses = gaps.iter().map(|gap| gap.layers.powi(-2));
+            (gaps.len() as f64 / losses.sum::<f64>()).sqrt()
+        };
+        let mesh = crate::rectangle_mesh([0.0, 0.0], [2.0, 1.0], [8, 5]);
+        let layers = mean(&mesh, ["y_min", "y_max"]);
+        assert!((layers / 5.0 - 1.0).abs() < 0.1, "{layers}");
+        // Good triangles are lower than their sides are long.
+        let mut sketch = Sketch::default();
+        let corners = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]];
+        let sides = sketch.polygon(&corners, &["low", "right", "high", "left"]);
+        sketch.domain("channel", &[&sides]);
+        let (mesh, _) = mesh_automatically(Shape::Sketch(&sketch), &sizing(0.2, 1, 1.0)).unwrap();
+        let layers = mean(&mesh, ["low", "high"]);
+        assert!((5.0..6.5).contains(&layers), "{layers}");
     }
 }

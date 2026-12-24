@@ -329,6 +329,8 @@ impl<'a> Reader<'a> {
         /// The part of a boundary that has to be in a gap. Cells are always few in the
         /// corners between walls, where little flows.
         const LEAST_PART: f64 = 0.25;
+        /// The part of the wanted resolution that needs no layers.
+        const ENOUGH: f64 = 0.9;
         let Some(flow) = self.section("flow") else {
             return Vec::new();
         };
@@ -342,9 +344,8 @@ impl<'a> Reader<'a> {
         if !is_linear {
             return Vec::new();
         }
-        let count = self.accuracy.choose([1, 2, 3]);
-        // One layer of simplices consists of as many of them as there are dimensions.
-        let wanted = (2 * count + 1) * self.dimension;
+        // A wide gap then lets about 4, 2 or 1 % too little through, and a duct twice that.
+        let wanted = self.accuracy.choose([5.0, 7.0, 10.0]);
         let (domains, walls) = self.flow_walls(flow, mesh, true);
         let mut areas = vec![0.0; mesh.boundary_names().len()];
         for facet in mesh.boundary_facets() {
@@ -352,7 +353,7 @@ impl<'a> Reader<'a> {
         }
         let find = |domain: usize| {
             let mut gaps = mesh.gaps(DomainId(domain), &walls);
-            gaps.retain(|gap| gap.cells < wanted);
+            gaps.retain(|gap| gap.layers < ENOUGH * wanted);
             let mut parts = vec![0.0; areas.len()];
             for gap in &gaps {
                 parts[gap.boundary.0] += gap.area;
@@ -371,7 +372,11 @@ impl<'a> Reader<'a> {
                 sum += gap.area;
                 sum >= half
             })?;
-            let height = median.thickness / (2 * count + 1) as f64;
+            // The cells that are there already remain between the layers at both walls.
+            let losses = gaps.iter().map(|gap| gap.area / gap.layers.powi(2));
+            let present = (2.0 * half / losses.sum::<f64>()).sqrt();
+            let count = ((wanted - present) / 2.0).ceil().max(1.0) as usize;
+            let height = median.thickness / wanted;
             let name = &mesh.domain_names()[domain];
             let reason = format!(
                 "{name}: {height:.3e} m at wall, gap of {:.3e} m",
