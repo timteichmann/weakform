@@ -24,7 +24,36 @@ pub enum Shape {
     },
 }
 
-/// A surface with plane coordinates that are proportional to its parameters.
+/// Moves the coordinate around a closed surface along the other one, so that lines along
+/// the surface do not wind around it, as those of the parameters of swept pipes may.
+#[derive(Clone, Debug)]
+struct Twist {
+    /// The parameter that runs around the surface.
+    around: usize,
+    /// Values of the other parameter with the shift there and its slope, which is linear
+    /// in between.
+    places: Vec<(f64, f64, f64)>,
+}
+
+impl Twist {
+    /// The shift and its first two derivatives.
+    fn at(&self, t: f64) -> [f64; 3] {
+        let places = &self.places;
+        let next = places.partition_point(|place| place.0 <= t);
+        if next == 0 || next == places.len() {
+            let end = places[next.saturating_sub(1)];
+            return [end.1, end.2, 0.0];
+        }
+        let ((a, shift, slope), (b, _, last)) = (places[next - 1], places[next]);
+        let bend = (last - slope) / (b - a);
+        let along = t - a;
+        let shift = shift + along * (slope + along * bend / 2.0);
+        [shift, slope + along * bend, bend]
+    }
+}
+
+/// A surface with plane coordinates that are proportional to its parameters, except for
+/// the shift by a [`Twist`].
 ///
 /// The coordinates are scaled so that they roughly agree with lengths.
 #[derive(Clone, Debug)]
@@ -34,6 +63,7 @@ pub struct Patch {
     /// Coordinates per parameter.
     stretch: [f64; 2],
     is_closed: [bool; 2],
+    twist: Option<Twist>,
     /// Parameters and points spread over the surface.
     samples: Vec<([f64; 2], Point)>,
 }
@@ -70,6 +100,7 @@ impl Patch {
             ranges,
             stretch: [1.0; 2],
             is_closed: [false; 2],
+            twist: None,
             samples: Vec::new(),
         };
         let mut lengths = [0.0; 2];
@@ -99,7 +130,75 @@ impl Patch {
             })
         });
         patch.stretch = lengths.map(|sum| sum / patch.samples.len() as f64);
+        patch.twist = patch.find_twist(&parameters);
         Ok(patch)
+    }
+
+    /// Finds out whether lines along a surface that is closed in one direction wind around it.
+    fn find_twist(&self, parameters: &[Vec<f64>; 2]) -> Option<Twist> {
+        /// Smallest slope of the lines that matters.
+        const LEAST: f64 = 0.3;
+        let around = match self.is_closed {
+            [true, false] => 0,
+            [false, true] => 1,
+            _ => return None,
+        };
+        // Sharp edges have to stay straight lines.
+        if !self.creases(around).is_empty() {
+            return None;
+        }
+        let [low, high] = self.ranges[around];
+        let slope = |t: f64| {
+            let mut sums = [0.0; 2];
+            for i in 0..8 {
+                let mut position = [t; 2];
+                position[around] = low + (high - low) * f64::from(i) / 8.0;
+                let first = self.evaluate(position).first;
+                sums[0] += dot(first[around], first[1 - around]);
+                sums[1] += dot(first[around], first[around]);
+            }
+            if sums[1] > 0.0 {
+                sums[0] / sums[1]
+            } else {
+                0.0
+            }
+        };
+        let mut places: Vec<(f64, f64, f64)> = Vec::new();
+        for pair in parameters[1 - around].windows(2) {
+            places.extend(
+                (0..4)
+                    .map(|i| pair[0] + (pair[1] - pair[0]) * f64::from(i) / 4.0)
+                    .map(|t| (t, 0.0, slope(t))),
+            );
+        }
+        let end = self.ranges[1 - around][1];
+        places.push((end, 0.0, slope(end)));
+        for i in 1..places.len() {
+            let (before, shift, first) = places[i - 1];
+            places[i].1 = shift + (places[i].0 - before) * (first + places[i].2) / 2.0;
+        }
+        let steepest = places.iter().map(|place| place.2.abs()).fold(0.0, f64::max);
+        let matters = steepest * self.stretch[around] > LEAST * self.stretch[1 - around];
+        matters.then_some(Twist { around, places })
+    }
+
+    /// The parameters at a position.
+    fn parameters(&self, position: [f64; 2]) -> [f64; 2] {
+        let mut parameters = [0, 1].map(|i| position[i] / self.stretch[i]);
+        if let Some(twist) = &self.twist {
+            parameters[twist.around] -= twist.at(parameters[1 - twist.around])[0];
+        }
+        parameters
+    }
+
+    /// The position with the given parameters.
+    fn position(&self, mut parameters: [f64; 2]) -> [f64; 2] {
+        if let Some(twist) = &self.twist {
+            let around = twist.around;
+            let shifted = parameters[around] + twist.at(parameters[1 - around])[0];
+            parameters[around] = wrap(shifted, self.ranges[around], true);
+        }
+        [0, 1].map(|i| parameters[i] * self.stretch[i])
     }
 
     pub(crate) fn placed(&self, place: &Frame) -> Self {
@@ -164,7 +263,22 @@ impl Patch {
     /// The point with the given coordinates and its derivatives along them.
     pub fn at(&self, position: [f64; 2]) -> SurfacePoint {
         let [a, b] = self.stretch;
-        let mut local = self.evaluate([position[0] / a, position[1] / b]);
+        let parameters = self.parameters(position);
+        let mut local = self.evaluate(parameters);
+        if let Some(twist) = &self.twist {
+            let (around, along) = (twist.around, 1 - twist.around);
+            let [_, slope, bend] = twist.at(parameters[along]);
+            let first = local.first[around];
+            let [own, mixed, other] = [
+                local.second[2 * around],
+                local.second[1],
+                local.second[2 * along],
+            ];
+            local.first[along] = sub(local.first[along], scale(first, slope));
+            local.second[1] = sub(mixed, scale(own, slope));
+            let turned = sub(scale(own, slope * slope), scale(mixed, 2.0 * slope));
+            local.second[2 * along] = add(other, sub(turned, scale(first, bend)));
+        }
         local.first = [
             scale(local.first[0], 1.0 / a),
             scale(local.first[1], 1.0 / b),
@@ -190,7 +304,8 @@ impl Patch {
     /// If several points are about equally close, the one that is closest to
     /// `near` in the chart is chosen.
     pub fn project(&self, point: Point, near: Option<[f64; 2]>) -> [f64; 2] {
-        let near = near.map(|[u, v]| [u / self.stretch[0], v / self.stretch[1]]);
+        let expected = near;
+        let near = near.map(|near| self.parameters(near));
         let size = norm(point) + self.stretch[0] + self.stretch[1];
         if let Some(near) = near {
             // A point on the surface close to the expected place needs no search.
@@ -200,7 +315,7 @@ impl Patch {
                 (value - near[i]).abs() < 0.1 * (high - low)
             };
             if gap < 1e-11 * size && is_close(0, u) && is_close(1, v) {
-                return [u * self.stretch[0], v * self.stretch[1]];
+                return self.position([u, v]);
             }
         }
         // The closest samples, in order.
@@ -222,20 +337,15 @@ impl Patch {
             .collect();
         let closest = found.iter().map(|f| f.0).fold(f64::INFINITY, f64::min);
         let limit = closest + 1e-9 * size;
-        let from_near = |[u, v]: [f64; 2]| {
-            near.map_or(0.0, |near| {
-                let axis = |i: usize, value: f64| {
-                    let [low, high] = self.ranges[i];
-                    let period = high - low;
-                    let offset = value - near[i];
-                    let turns = if self.is_closed[i] {
-                        (offset / period).round()
-                    } else {
-                        0.0
-                    };
-                    (offset - turns * period) * self.stretch[i]
-                };
-                axis(0, u).hypot(axis(1, v))
+        let from_near = |parameters: [f64; 2]| {
+            expected.map_or(0.0, |expected| {
+                let position = self.position(parameters);
+                let periods = self.periods();
+                let [across, along] = [0, 1].map(|i| {
+                    let offset = position[i] - expected[i];
+                    periods[i].map_or(offset, |period| offset - (offset / period).round() * period)
+                });
+                across.hypot(along)
             })
         };
         let [u, v] = found
@@ -244,7 +354,7 @@ impl Patch {
             .map(|f| f.1)
             .min_by(|a, b| from_near(*a).total_cmp(&from_near(*b)))
             .unwrap_or([self.ranges[0][0], self.ranges[1][0]]);
-        [u * self.stretch[0], v * self.stretch[1]]
+        self.position([u, v])
     }
 
     /// Moves parameters to the closest point of the surface nearby.
@@ -365,4 +475,71 @@ pub(crate) fn metric([first, second]: [Point; 2]) -> [f64; 3] {
     let a = norm(first).max(FLOOR);
     let area = norm(cross(first, second));
     [a, dot(first, second) / a, (area / a).max(FLOOR)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tube along z whose circles are turned against each other by half a radian each.
+    fn twisted_tube() -> Patch {
+        let half = 0.5_f64.sqrt();
+        let square = [
+            [1, 0],
+            [1, 1],
+            [0, 1],
+            [-1, 1],
+            [-1, 0],
+            [-1, -1],
+            [0, -1],
+            [1, -1],
+            [1, 0],
+        ];
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for (i, corner) in square.iter().enumerate() {
+            for ring in 0..9 {
+                let (sin, cos) = (0.5 * f64::from(ring)).sin_cos();
+                let [x, y] = corner.map(f64::from);
+                points.push([x * cos - y * sin, x * sin + y * cos, 0.5 * f64::from(ring)]);
+                weights.push(if i % 2 == 0 { 1.0 } else { half });
+            }
+        }
+        let around = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4].map(f64::from).to_vec();
+        let along = [0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 8].map(f64::from).to_vec();
+        let surface = SplineSurface::new([2, 1], &points, [9, 9], [around, along], Some(&weights));
+        Patch::new(Shape::Spline(surface.unwrap()), 1.0).unwrap()
+    }
+
+    #[test]
+    fn coordinates_do_not_wind_around_a_tube() {
+        let patch = twisted_tube();
+        let period = patch.periods()[0].unwrap();
+        let [_, [low, high]] = patch.limits();
+        for i in 0..20 {
+            let position = [
+                period * 0.05 * f64::from(i),
+                low + (high - low) * (0.02 + 0.047 * f64::from(i)),
+            ];
+            let local = patch.at(position);
+            let [a, b] = local.first;
+            // The parameters themselves wind around it at an angle of 45 degrees.
+            assert!(dot(a, b).abs() < 0.15 * norm(a) * norm(b));
+            // The derivatives are those of the points.
+            for axis in 0..2 {
+                let step = 1e-6;
+                let [before, after] = [-step, step].map(|step| {
+                    let mut near = position;
+                    near[axis] += step;
+                    patch.at(near).point
+                });
+                let slope = scale(sub(after, before), 0.5 / step);
+                assert!(distance(slope, local.first[axis]) < 1e-6);
+            }
+            let found = patch.project(local.point, None);
+            let offset = found[0] - position[0];
+            assert!((offset - (offset / period).round() * period).abs() < 1e-9);
+            assert!((found[1] - position[1]).abs() < 1e-9);
+        }
+    }
 }

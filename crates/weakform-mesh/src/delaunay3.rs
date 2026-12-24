@@ -6,6 +6,7 @@ use weakform_geometry::vector::{Point, cross, dot, norm, sub};
 
 use crate::FACE_VERTICES;
 use crate::predicates::{in_sphere, orient3};
+use crate::recover::recover;
 
 const NONE: usize = usize::MAX;
 
@@ -24,6 +25,15 @@ struct Cell {
     alive: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, PartialOrd, Eq, Ord)]
+enum Change {
+    Nothing,
+    /// There are other cells at the vertex.
+    Cells,
+    /// The vertex is new.
+    New,
+}
+
 pub(crate) struct Delaunay3 {
     points: Vec<Point>,
     cells: Vec<Cell>,
@@ -32,6 +42,8 @@ pub(crate) struct Delaunay3 {
     /// Faces that insertions must not remove, with sorted vertices.
     /// Each comes with the bodies that it bounds, which are one or two.
     pub walls: HashMap<[usize; 3], Vec<usize>>,
+    /// What happened at each vertex since `missing_edges` and `missing_faces` were called.
+    changes: Vec<[Change; 2]>,
 }
 
 /// The space that a new point would be connected to.
@@ -80,6 +92,7 @@ impl Delaunay3 {
             free: Vec::new(),
             recent: 0,
             walls: HashMap::new(),
+            changes: vec![[Change::New; 2]; ENCLOSING],
         }
     }
 
@@ -205,7 +218,13 @@ impl Delaunay3 {
     pub fn fill(&mut self, cavity: Cavity) -> Vec<usize> {
         self.points.push(cavity.point);
         let vertex = self.points.len() - 1;
+        self.changes.push([Change::New; 2]);
         for &cell in &cavity.cells {
+            for v in self.cells[cell].vertices {
+                for change in &mut self.changes[v] {
+                    *change = (*change).max(Change::Cells);
+                }
+            }
             self.cells[cell].alive = false;
             self.free.push(cell);
         }
@@ -254,22 +273,96 @@ impl Delaunay3 {
         created
     }
 
-    pub fn edges(&self) -> HashSet<[usize; 2]> {
-        self.cells()
-            .flat_map(|cell| {
-                let v = self.vertices(cell);
-                crate::EDGE_VERTICES.map(|[a, b]| [v[a].min(v[b]), v[a].max(v[b])])
-            })
-            .collect()
+    /// Finds the `wanted` edges that are missing.
+    ///
+    /// Those between old vertices whose cells have not changed since the last call must have
+    /// been there.
+    pub fn missing_edges<K>(&mut self, wanted: impl Iterator<Item = (K, [usize; 2])>) -> Vec<K> {
+        self.missing(0, wanted, |v| {
+            crate::EDGE_VERTICES.map(|edge| edge.map(|i| v[i]))
+        })
     }
 
-    pub fn faces(&self) -> HashSet<[usize; 3]> {
-        self.cells()
-            .flat_map(|cell| {
-                let v = self.vertices(cell);
-                FACE_VERTICES.map(|face| sorted3(face.map(|i| v[i])))
+    /// Like [`Self::missing_edges`] for faces.
+    pub fn missing_faces<K>(&mut self, wanted: impl Iterator<Item = (K, [usize; 3])>) -> Vec<K> {
+        self.missing(1, wanted, |v| FACE_VERTICES.map(|face| face.map(|i| v[i])))
+    }
+
+    fn missing<K, const N: usize, const M: usize>(
+        &mut self,
+        kind: usize,
+        wanted: impl Iterator<Item = (K, [usize; N])>,
+        parts: impl Fn([usize; 4]) -> [[usize; N]; M],
+    ) -> Vec<K> {
+        let sorted = |mut part: [usize; N]| {
+            part.sort_unstable();
+            part
+        };
+        let has_changed = |part: &[usize; N]| {
+            let mut changes = part.iter().map(|&v| self.changes[v][kind]);
+            changes.clone().any(|change| change == Change::New)
+                || changes.all(|change| change == Change::Cells)
+        };
+        let mut candidates: HashMap<[usize; N], Vec<K>> = HashMap::new();
+        for (key, part) in wanted.filter(|(_, part)| has_changed(part)) {
+            candidates.entry(sorted(part)).or_default().push(key);
+        }
+        for cell in self.cells() {
+            for part in parts(self.vertices(cell)) {
+                if !candidates.is_empty() && has_changed(&part) {
+                    candidates.remove(&sorted(part));
+                }
+            }
+        }
+        for changes in &mut self.changes {
+            changes[kind] = Change::Nothing;
+        }
+        // These have to be looked at again.
+        for part in candidates.keys() {
+            for &v in part {
+                self.changes[v][kind] = Change::Cells;
+            }
+        }
+        candidates.into_values().flatten().collect()
+    }
+
+    /// Changes the connections until the cells contain all `wanted` triangles, of which those
+    /// with the indices in `missing` are not there yet.
+    ///
+    /// Returns the indices of triangles for which this fails. Then nothing is changed.
+    pub fn recover(&mut self, wanted: &[[usize; 3]], missing: &[usize]) -> Vec<usize> {
+        let mut cells: Vec<_> = self.cells().map(|cell| self.vertices(cell)).collect();
+        let open = recover(&self.points, &mut cells, wanted, missing);
+        if !open.is_empty() {
+            return open;
+        }
+        self.cells = cells
+            .into_iter()
+            .map(|vertices| Cell {
+                vertices,
+                neighbors: [NONE; 4],
+                region: OUTSIDE,
+                alive: true,
             })
-            .collect()
+            .collect();
+        self.free.clear();
+        self.recent = 0;
+        let mut sides: HashMap<[usize; 3], (usize, usize)> = HashMap::new();
+        for index in 0..self.cells.len() {
+            for (side, face) in FACE_VERTICES.iter().enumerate() {
+                let key = sorted3(face.map(|i| self.cells[index].vertices[i]));
+                match sides.remove(&key) {
+                    Some((other, other_side)) => {
+                        self.cells[index].neighbors[side] = other;
+                        self.cells[other].neighbors[other_side] = index;
+                    }
+                    None => {
+                        sides.insert(key, (index, side));
+                    }
+                }
+            }
+        }
+        open
     }
 
     /// Finds the body around each cell from the walls that separate them.

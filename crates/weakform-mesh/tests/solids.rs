@@ -12,6 +12,11 @@ const LIGAMENT: &str = include_str!("../../weakform-step/tests/data/ligament.ste
 /// A wedge with an angle of 10 degrees.
 const WEDGE: &str = include_str!("../../weakform-step/tests/data/wedge.step");
 
+/// A hexagon whose corners are cut by a cone, along hyperbolas.
+const NUT: &str = include_str!("../../weakform-step/tests/data/chamfered_nut.step");
+/// A round boss that touches the side of a rib along a line.
+const TANGENT_BOSS: &str = include_str!("../../weakform-step/tests/data/tangent_boss.step");
+
 const STACK: &str = include_str!("../../weakform-step/tests/data/stack.step");
 const STACK_TILTED: &str = include_str!("../../weakform-step/tests/data/stack_tilted.step");
 const PEGS: &str = include_str!("../../weakform-step/tests/data/pegs.step");
@@ -50,6 +55,33 @@ fn check(text: &str, exact: f64, sizes: &[f64], lowest_mean: f64) -> Vec<f64> {
             error
         })
         .collect()
+}
+
+#[test]
+fn edges_can_be_hyperbolas() {
+    // At each height, a disk with the radius of the cone without what extends beyond the
+    // sides at a distance of 5 mm, or the whole hexagon where its corners are inside.
+    let area = |height: f64| {
+        let radius: f64 = 6.5 - height / 3.0;
+        if radius > 10.0 / 3.0_f64.sqrt() {
+            return 50.0 * 3.0_f64.sqrt();
+        }
+        let half = (5.0 / radius).min(1.0).acos();
+        radius * radius * (PI - 6.0 * (half - half.sin() * half.cos()))
+    };
+    let step = 0.006;
+    let heights = (0..1000).map(|i| (f64::from(i) + 0.5) * step);
+    let exact: f64 = heights.map(|height| area(height) * step).sum();
+    let errors = check(NUT, exact * 1e-9, &[1.5e-3], 0.7);
+    assert!(errors[0] < 1e-3);
+}
+
+#[test]
+fn faces_can_touch_tangentially() {
+    // The space between both faces has an angle of zero, where cells cannot be good.
+    let mesh = mesh(TANGENT_BOSS, 0.01);
+    // The volume according to the program that wrote the file.
+    assert!((volume(&mesh) / 209_914.36e-9 - 1.0).abs() < 1e-3);
 }
 
 #[test]

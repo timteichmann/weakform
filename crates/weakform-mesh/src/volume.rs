@@ -1,6 +1,6 @@
 //! Tetrahedral meshing of solids.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use weakform_geometry::Solid;
 use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, sub};
@@ -232,6 +232,11 @@ fn mesh_with(
         .with_united_boundaries())
 }
 
+/// Number of the round of refinement from which on connections are changed instead.
+const RECOVERY: usize = 3;
+/// Rounds after which refinement ends if it does not get closer to a mesh with all triangles.
+const PATIENCE: usize = 5;
+
 /// Connects the vertices of the surface with tetrahedra, refining it until all
 /// its triangles are among their faces.
 fn embed(surface: &mut SurfaceMesh, body_of: &[usize]) -> Result<Delaunay3, MeshError> {
@@ -243,6 +248,9 @@ fn embed(surface: &mut SurfaceMesh, body_of: &[usize]) -> Result<Delaunay3, Mesh
         bound(f64::NEG_INFINITY, f64::max),
     );
     let limit = 20 * surface.points.len() + 10_000;
+    let mut rounds = 0;
+    // Of triangles that are not recovered, and the round of refinement.
+    let mut fewest = (usize::MAX, 0);
     loop {
         let present = volume.points().len() - ENCLOSING;
         for &point in &surface.points[present..] {
@@ -252,21 +260,51 @@ fn embed(surface: &mut SurfaceMesh, body_of: &[usize]) -> Result<Delaunay3, Mesh
         if surface.points.len() > limit {
             return Err(MeshError::NoTermination);
         }
-        let edges = volume.edges();
-        let missing = surface
-            .missing_segments(|a, b| edges.contains(&[a.min(b) + ENCLOSING, a.max(b) + ENCLOSING]));
+        let shifted = surface
+            .numbered_segments()
+            .map(|(key, segment)| (key, segment.map(|v| v + ENCLOSING)));
+        let missing = volume.missing_edges(shifted);
         if !missing.is_empty() {
             surface.split_segments(missing)?;
             surface.recover_segments()?;
             continue;
         }
-        let faces = volume.faces();
-        let changed =
-            surface.refine_missing(|face| faces.contains(&sorted3(face.map(|v| v + ENCLOSING))))?;
-        surface.recover_segments()?;
-        if !changed && !surface.separate_faces() {
+        let shifted = surface
+            .numbered_triangles()
+            .map(|(key, triangle)| (key, triangle.map(|v| v + ENCLOSING)));
+        let missing = volume.missing_faces(shifted);
+        if missing.is_empty() {
+            if surface.separate_faces() {
+                continue;
+            }
             break;
         }
+        rounds += 1;
+        if rounds < RECOVERY || surface.separate_faces() {
+            surface.refine_triangles(missing)?;
+            surface.recover_segments()?;
+            continue;
+        }
+        // Where surfaces almost touch, more points would never be enough.
+        let (keys, wanted): (Vec<_>, Vec<_>) = surface
+            .numbered_triangles()
+            .map(|(key, triangle)| (key, triangle.map(|v| v + ENCLOSING)))
+            .unzip();
+        let missing: HashSet<_> = missing.into_iter().collect();
+        let missing: Vec<usize> = (0..keys.len())
+            .filter(|&i| missing.contains(&keys[i]))
+            .collect();
+        let open = volume.recover(&wanted, &missing);
+        if open.is_empty() {
+            break;
+        }
+        if open.len() < fewest.0 {
+            fewest = (open.len(), rounds);
+        } else if rounds > fewest.1 + PATIENCE {
+            return Err(MeshError::NoTermination);
+        }
+        surface.refine_triangles(open.into_iter().map(|i| keys[i]).collect())?;
+        surface.recover_segments()?;
     }
     volume.walls = surface
         .triangles()

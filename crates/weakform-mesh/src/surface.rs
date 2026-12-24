@@ -1047,17 +1047,24 @@ impl SurfaceMesh {
             .try_for_each(|(edge, segment)| self.split_segment(edge, segment))
     }
 
-    /// Indices of segments that are missing in a set of vertex pairs.
-    pub fn missing_segments(&self, present: impl Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
-        let mut missing = Vec::new();
-        for (index, edge) in self.edges.iter().enumerate() {
-            for (segment, pair) in edge.vertices.windows(2).enumerate() {
-                if !present(pair[0], pair[1]) {
-                    missing.push((index, segment));
-                }
-            }
-        }
-        missing
+    /// The vertices of all segments with the indices of the edge and the segment.
+    pub fn numbered_segments(&self) -> impl Iterator<Item = ((usize, usize), [usize; 2])> + '_ {
+        self.edges.iter().enumerate().flat_map(|(index, edge)| {
+            let pairs = edge.vertices.windows(2).enumerate();
+            pairs.map(move |(segment, pair)| ((index, segment), [pair[0], pair[1]]))
+        })
+    }
+
+    /// The vertices of all triangles, also of copies, with the index of the face and the
+    /// triangle there.
+    pub fn numbered_triangles(&self) -> impl Iterator<Item = (Triangle, [usize; 3])> + '_ {
+        self.faces.iter().enumerate().flat_map(|(index, face)| {
+            face.inside_triangles()
+                .flat_map(move |(triangle, vertices)| {
+                    let all = face.mesh_vertices(vertices);
+                    all.map(move |mesh_vertices| ((index, triangle, vertices), mesh_vertices))
+                })
+        })
     }
 
     /// Adds points inside a face until its triangles are small and well shaped.
@@ -1084,7 +1091,14 @@ impl SurfaceMesh {
                     .fold(limit, |size, point| size.min(self.sizes.at(point)))
             };
             // An equilateral triangle has a radius of 0.58 times its edge length.
-            if radius <= 0.72 * size(face.middle(vertices)) && radius <= 1.3 * shortest {
+            // Sizes grow from the shortest segments, so much shorter edges only arise where the
+            // metric of a surface changes quickly. Better shapes cannot be reached there.
+            let wanted = size(face.middle(vertices));
+            let is_tiny = shortest < 0.1 * wanted;
+            // Where the metric changes quickly, that in the middle may not tell the true lengths.
+            let corners = vertices.map(|v| self.points[face.vertices[v]]);
+            let is_long = (0..3).any(|i| distance(corners[i], corners[(i + 1) % 3]) > 2.0 * wanted);
+            if radius <= 0.72 * wanted && (radius <= 1.3 * shortest || is_tiny) && !is_long {
                 continue;
             }
             if face.encroached_segment(center).is_some() {
@@ -1124,47 +1138,34 @@ impl SurfaceMesh {
         Some(created)
     }
 
-    /// Refines all triangles that `present` does not contain.
-    ///
-    /// Returns whether anything was changed.
-    pub fn refine_missing(
-        &mut self,
-        present: impl Fn([usize; 3]) -> bool,
-    ) -> Result<bool, MeshError> {
+    /// Refines the given triangles.
+    pub fn refine_triangles(&mut self, mut triangles: Vec<Triangle>) -> Result<(), MeshError> {
         let mut segments = HashSet::new();
-        let mut changed = false;
-        for index in 0..self.faces.len() {
+        triangles.sort_unstable();
+        triangles.dedup();
+        for (index, triangle, vertices) in triangles {
             let face = &self.faces[index];
-            let missing: Vec<_> = face
-                .inside_triangles()
-                .filter(|(_, vertices)| !face.mesh_vertices(*vertices).all(&present))
-                .collect();
-            changed |= !missing.is_empty();
-            for (triangle, vertices) in missing {
-                let face = &self.faces[index];
-                if !face.triangulation.exists(triangle, vertices) {
-                    continue;
-                }
-                let Circle {
-                    center, shortest, ..
-                } = face.circle(vertices);
-                if shortest < self.minimum_length {
-                    return Err(MeshError::NoTermination);
-                }
-                let middle = face.middle(vertices);
-                if let Some(segment) = face.encroached_segment(center) {
-                    segments.insert(segment);
-                } else if let Some(segment) = face.crossed_segment(middle, center) {
-                    segments.insert(segment);
-                } else if self.insert_in_face(index, center).is_none()
-                    && self.insert_in_face(index, middle).is_none()
-                {
-                    return Err(MeshError::NoTermination);
-                }
+            if !face.triangulation.exists(triangle, vertices) {
+                continue;
+            }
+            let Circle {
+                center, shortest, ..
+            } = face.circle(vertices);
+            if shortest < self.minimum_length {
+                return Err(MeshError::NoTermination);
+            }
+            let middle = face.middle(vertices);
+            if let Some(segment) = face.encroached_segment(center) {
+                segments.insert(segment);
+            } else if let Some(segment) = face.crossed_segment(middle, center) {
+                segments.insert(segment);
+            } else if self.insert_in_face(index, center).is_none()
+                && self.insert_in_face(index, middle).is_none()
+            {
+                return Err(MeshError::NoTermination);
             }
         }
-        self.split_segments(segments.into_iter().collect())?;
-        Ok(changed)
+        self.split_segments(segments.into_iter().collect())
     }
 
     /// Refines triangles that are the same in two faces, so that the thin region between
@@ -1250,6 +1251,9 @@ impl SurfaceMesh {
         })
     }
 }
+
+/// The index of a face, that of a triangle there, and its vertices in the chart.
+type Triangle = (usize, usize, [usize; 3]);
 
 /// The metric for insertions, without a common factor that does not matter there.
 fn shape(chart: &Chart, position: Point2) -> Metric {

@@ -588,6 +588,36 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Reads the part of a hyperbola or parabola between two points as a rational curve.
+    fn read_open_conic(&self, entity: &Entity<'a>, ends: [Point; 2]) -> Result<Curve> {
+        let frame = self.read_frame(entity.reference(1)?)?;
+        let first = entity.length(2, self.unit)?;
+        // The tangents at both ends meet in the middle control point.
+        let (middle, weight) = if entity.record.name == "HYPERBOLA" {
+            // The points are [first cosh(t), second sinh(t)].
+            let second = entity.length(3, self.unit)?;
+            let [a, b] = ends.map(|point| (frame.local(point)[1] / second).asinh());
+            let (mean, half) = ((a + b) / 2.0, (b - a) / 2.0);
+            let weight = half.cosh();
+            let middle = [first * mean.cosh() / weight, second * mean.sinh() / weight];
+            (middle, weight)
+        } else {
+            // The points are [first t^2, 2 first t].
+            let [a, b] = ends.map(|point| frame.local(point)[1] / (2.0 * first));
+            ([first * a * b, first * (a + b)], 1.0)
+        };
+        let points = [ends[0], frame.global([middle[0], middle[1], 0.0]), ends[1]];
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        match SplineCurve::new(2, &points, knots, Some(&[1.0, weight, 1.0])) {
+            Ok(curve) => Ok(Curve::Spline {
+                curve: Arc::new(curve),
+                start: 0.0,
+                end: 1.0,
+            }),
+            Err(message) => invalid(format!("{message} (#{})", entity.id)),
+        }
+    }
+
     /// The records of an instance by their name.
     fn part(&self, id: u64, name: &str) -> Result<Option<Entity<'a>>> {
         let mut records = self.records(id)?.iter();
@@ -874,6 +904,10 @@ impl<'a> Reader<'a> {
             }
             "CIRCLE" => [entity.length(2, self.unit)?; 2],
             "ELLIPSE" => [entity.length(2, self.unit)?, entity.length(3, self.unit)?],
+            "HYPERBOLA" | "PARABOLA" if closed => {
+                return invalid(format!("open curve #{id}, but edge closed"));
+            }
+            "HYPERBOLA" | "PARABOLA" => return self.read_open_conic(&entity, [start, end]),
             other => return unsupported(format!("edge type {other} (#{id})")),
         };
         let frame = self.read_frame(entity.reference(1)?)?;

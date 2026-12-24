@@ -17,6 +17,7 @@ mod locate;
 mod metric;
 mod optimize;
 mod predicates;
+mod recover;
 mod refine;
 mod remesh;
 mod repeat;

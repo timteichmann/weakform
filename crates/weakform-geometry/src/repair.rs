@@ -149,6 +149,17 @@ impl Solid {
                     return Ok((solid, repairs));
                 }
             }
+            // Where a solid touches itself, several vertices can have the same place.
+            let mut repair = Repair::new(&self, TOLERANCES[0] * size);
+            for body in repair.bodies() {
+                repair.unite_vertices(body);
+            }
+            if repair.repairs.united_vertices > 0 {
+                let (solid, repairs) = repair.finish();
+                if solid.validate().is_ok() {
+                    return Ok((solid, repairs));
+                }
+            }
             return Ok((self, Repairs::default()));
         };
         let mut best: Option<(usize, f64)> = None;
