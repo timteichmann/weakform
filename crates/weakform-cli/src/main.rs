@@ -14,7 +14,9 @@ use weakform_fem::{
 };
 use weakform_geometry::Solid;
 use weakform_linalg::phase_times;
-use weakform_mesh::{BoundaryId, Mesh, MeshOptions, box_mesh, mesh_sketch, mesh_solid, quality};
+use weakform_mesh::{
+    BoundaryId, LooseSurface, Mesh, MeshOptions, box_mesh, mesh_sketch, mesh_solid, quality,
+};
 use weakform_model::{
     History, MATERIAL_LIBRARY, Optimization, OscillatingResult, Progress, Simulation, Solution,
     draw_mesh, plain_results, read_mesh, read_optimization, read_sweep,
@@ -24,8 +26,8 @@ use weakform_physics::{
     Elasticity, add_elasticity, add_heat_conduction, thermal_strain, von_mises,
 };
 use weakform_render::write_png;
-use weakform_step::read_step_with_repairs;
-use weakform_stl::read_stl;
+use weakform_step::{read_step_faces, read_step_with_repairs};
+use weakform_stl::{read_stl, read_stl_triangles};
 use weakform_symbolic::Expr;
 
 const HELP: &str = "\
@@ -50,6 +52,8 @@ file (.model), or reads a mesh (.msh), and lists the faces or curves.
   --unit VALUE            Unit of length of an STL file or a mesh [default: 0.001],
                           or of a drawing [default: from the file]
   --layers NAME,...       Layers of a drawing to use [default: all]
+  --wrap VALUE            Wraps a damaged STEP or STL file; closes gaps up to twice
+                          the value and loses smaller details [default: off]
   --output PATH           Mesh file in VTK format (.vtu), or an image with the names
                           of the faces (.png) [default: none]
   --view AROUND,ABOVE     Direction of the image: angles in degrees around the z axis
@@ -90,6 +94,7 @@ fn mesh_file(
     size: Option<f64>,
     unit: Option<f64>,
     layers: &[String],
+    wrap: Option<f64>,
 ) -> Result<(Solid, Mesh), Box<dyn Error>> {
     let in_file = |error: &dyn Error| format!("{path}: {error}");
     let text = std::fs::read(path).map_err(|e| in_file(&e))?;
@@ -107,6 +112,21 @@ fn mesh_file(
         let sketch = read_dxf(&text, &selection).map_err(|e| in_file(&e))?;
         let size = size.unwrap_or_else(|| sketch.geometry().diagonal() / 30.0);
         let mesh = mesh_sketch(&sketch, &MeshOptions::with_size(size)).map_err(|e| in_file(&e))?;
+        return Ok((Solid::default(), mesh));
+    }
+    if let Some(width) = wrap {
+        let surface = if lowercase.ends_with(".stl") {
+            let unit = unit.unwrap_or(1e-3);
+            let triangles = read_stl_triangles(&text, unit).map_err(|e| in_file(&e))?;
+            LooseSurface::from_triangles(&triangles)
+        } else {
+            let solid = read_step_faces(&text).map_err(|e| in_file(&e))?;
+            LooseSurface::new(&solid, &MeshOptions::with_size(3.0 * width))
+        };
+        let size = size.unwrap_or_else(|| surface.diagonal() / 20.0);
+        let mesh = surface.wrapped(width, &MeshOptions::with_size(size));
+        let mesh = mesh.map_err(|e| in_file(&e))?;
+        print_notes(&surface.notes(&mesh, width));
         return Ok((Solid::default(), mesh));
     }
     let solid = if lowercase.ends_with(".stl") {
@@ -145,6 +165,7 @@ struct MeshCommand {
     size: Option<f64>,
     unit: Option<f64>,
     layers: Vec<String>,
+    wrap: Option<f64>,
     output: Option<String>,
     view: Option<[f64; 2]>,
 }
@@ -165,6 +186,7 @@ impl MeshCommand {
             match name.as_str() {
                 "--mesh-size" => options.size = Some(parse_number(&name, &value()?)?),
                 "--unit" => options.unit = Some(parse_number(&name, &value()?)?),
+                "--wrap" => options.wrap = Some(parse_number(&name, &value()?)?),
                 "--layers" => {
                     options.layers = value()?.split(',').map(str::to_owned).collect();
                 }
@@ -198,7 +220,8 @@ impl MeshCommand {
             let (mesh, notes) = read_mesh(&text, directory).map_err(|e| in_file(&e))?;
             (Vec::new(), mesh, notes)
         } else {
-            let (solid, mesh) = mesh_file(&self.file, self.size, self.unit, &self.layers)?;
+            let (solid, mesh) =
+                mesh_file(&self.file, self.size, self.unit, &self.layers, self.wrap)?;
             (solid.faces, mesh, Vec::new())
         };
         let dimension = mesh.dimension();
@@ -646,7 +669,7 @@ impl ThermalStress {
     fn run(&self) -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
         let mesh = match &self.geometry {
-            Some(path) => mesh_file(path, self.mesh_size, None, &[])?.1,
+            Some(path) => mesh_file(path, self.mesh_size, None, &[], None)?.1,
             None => box_mesh(self.size, self.divisions),
         };
         let face = |name: &Option<String>, option: &str, default: &str| match name {

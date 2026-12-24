@@ -25,6 +25,7 @@ mod sketch;
 mod surface;
 mod sweep;
 mod volume;
+mod wrap;
 
 pub use automatic::{DomainSizing, Reason, Shape, SizeNote, Sizing, mesh_automatically};
 pub use distance::NearestFacet;
@@ -44,6 +45,7 @@ pub use volume::{
     MeshError, MeshOptions, Wishes, mesh_periodic_solid, mesh_solid, mesh_solid_with,
 };
 pub use weakform_geometry::vector::Point;
+pub use wrap::{LooseSurface, LooseTriangle};
 
 /// Vertices of each face of a tetrahedron, face `i` being opposite vertex `i`.
 /// They are ordered counterclockwise when seen from outside.

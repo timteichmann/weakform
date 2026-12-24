@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use weakform_geometry::vector::{Point, add, cross, dot, norm, scale, sub};
+use weakform_geometry::vector::{Point, add, cross, dot, norm, scale, sub, unit};
 
 use crate::{Mesh, NONE, facet_vertices};
 
@@ -15,7 +15,9 @@ const CURVED_ANGLE: f64 = 0.2;
 const FLAT_ANGLE: f64 = 0.55;
 
 /// A segment or triangle with bent sides.
-struct Piece {
+pub(crate) struct Piece {
+    /// Any number that belongs to it.
+    pub tag: usize,
     corners: Vec<Point>,
     /// The bends of the sides `01`, `12` and `20`.
     bends: [Point; 3],
@@ -25,7 +27,7 @@ struct Piece {
 
 /// Pieces that belong together, with a tree of boxes.
 #[derive(Default)]
-struct Group {
+pub(crate) struct Group {
     pieces: Vec<Piece>,
     nodes: Vec<Node>,
 }
@@ -63,7 +65,7 @@ pub(crate) fn key(vertices: &[usize]) -> Key {
 }
 
 impl Piece {
-    fn new(corners: Vec<Point>, bends: [Point; 3]) -> Self {
+    pub fn new(corners: Vec<Point>, bends: [Point; 3], tag: usize) -> Self {
         // The curve stays within the box of its corners and twice the bends.
         let mut low = [f64::INFINITY; 3];
         let mut high = [f64::NEG_INFINITY; 3];
@@ -77,6 +79,7 @@ impl Piece {
             high = std::array::from_fn(|i| high[i].max(point[i]));
         }
         Piece {
+            tag,
             corners,
             bends,
             low,
@@ -109,8 +112,8 @@ impl Piece {
         (point, slopes)
     }
 
-    /// The closest point on the side from one corner to another.
-    fn nearest_on_side(&self, side: usize, target: Point) -> Point {
+    /// The place of the closest point on the side from one corner to another.
+    fn nearest_on_side(&self, side: usize, target: Point) -> [f64; 2] {
         let place = |t: f64| match side {
             0 => (t, 0.0, [1.0, 0.0]),
             1 => (1.0 - t, t, [-1.0, 1.0]),
@@ -138,10 +141,22 @@ impl Piece {
             }
         }
         let (u, v, _) = place(t);
+        [u, v]
+    }
+
+    pub fn nearest(&self, target: Point) -> Point {
+        let [u, v] = self.nearest_place(target);
         self.at(u, v).0
     }
 
-    fn nearest(&self, target: Point) -> Point {
+    /// The normal of a triangle at the point that is nearest to another one.
+    pub fn normal_near(&self, target: Point) -> Option<Point> {
+        let [u, v] = self.nearest_place(target);
+        let [a, b] = self.at(u, v).1;
+        unit(cross(a, b))
+    }
+
+    fn nearest_place(&self, target: Point) -> [f64; 2] {
         if self.corners.len() == 2 {
             return self.nearest_on_side(0, target);
         }
@@ -162,10 +177,10 @@ impl Piece {
             }
         }
         if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
-            return self.at(u, v).0;
+            return [u, v];
         }
         let candidates = [0, 1, 2].map(|side| self.nearest_on_side(side, target));
-        let distance = |point: &Point| norm(sub(*point, target));
+        let distance = |[u, v]: &[f64; 2]| norm(sub(self.at(*u, *v).0, target));
         let best = candidates
             .iter()
             .min_by(|a, b| distance(a).total_cmp(&distance(b)));
@@ -174,7 +189,7 @@ impl Piece {
 }
 
 impl Group {
-    fn new(pieces: Vec<Piece>) -> Self {
+    pub fn new(pieces: Vec<Piece>) -> Self {
         let mut group = Group {
             pieces,
             nodes: Vec::new(),
@@ -215,13 +230,18 @@ impl Group {
     }
 
     fn nearest(&self, target: Point) -> Point {
+        self.nearest_piece(target).0
+    }
+
+    /// The nearest point with the piece that it is on, of which there must be some.
+    pub fn nearest_piece(&self, target: Point) -> (Point, &Piece) {
         let distance = |node: usize| {
             let Node { low, high, .. } = &self.nodes[node];
             norm(std::array::from_fn(|i| {
                 (low[i] - target[i]).max(target[i] - high[i]).max(0.0)
             }))
         };
-        let mut best = (f64::INFINITY, target);
+        let mut best = (f64::INFINITY, target, 0);
         let mut stack = vec![0];
         while let Some(index) = stack.pop() {
             if distance(index) >= best.0 {
@@ -236,15 +256,16 @@ impl Group {
                 }
                 continue;
             }
-            for piece in &self.pieces[node.first..node.first + node.count] {
+            for index in node.first..node.first + node.count {
+                let piece = &self.pieces[index];
                 let point = piece.nearest(target);
                 let distance = norm(sub(point, target));
                 if distance < best.0 {
-                    best = (distance, point);
+                    best = (distance, point, index);
                 }
             }
         }
-        best.1
+        (best.1, &self.pieces[best.2])
     }
 }
 
@@ -275,7 +296,7 @@ impl Contour {
             for (i, target) in bends.iter_mut().enumerate().take(sides) {
                 *target = bend(vertices[i], vertices[(i + 1) % vertices.len()]);
             }
-            Piece::new(vertices.iter().map(|&v| position(v)).collect(), bends)
+            Piece::new(vertices.iter().map(|&v| position(v)).collect(), bends, 0)
         };
         // Facets with their vertices, seen from their first cell.
         let mut sides: Vec<(Vec<usize>, usize)> = Vec::new();

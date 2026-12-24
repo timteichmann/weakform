@@ -6,8 +6,9 @@ use std::path::Path;
 use weakform_dxf::{Selection, read_chains, read_dxf};
 use weakform_geometry::{Sketch, Solid};
 use weakform_mesh::{
-    BoundaryId, BoundaryLayers, Layer, Mesh, MeshError, MeshOptions, Shape, box_mesh, extrude,
-    interval_mesh, mesh_automatically, mesh_periodic_solid, mesh_sketch, rectangle_mesh, revolve,
+    BoundaryId, BoundaryLayers, Layer, LooseSurface, Mesh, MeshError, MeshOptions, Shape, box_mesh,
+    extrude, interval_mesh, mesh_automatically, mesh_periodic_solid, mesh_sketch, rectangle_mesh,
+    revolve,
 };
 use weakform_msh::read_msh;
 
@@ -16,7 +17,7 @@ use crate::document::{Document, Entry, Section};
 use crate::formula::Names;
 use crate::periodic::{periodic_curves, periodic_names, periodic_pairs};
 use crate::setup::unknown;
-use crate::shapes::{build_shapes, import};
+use crate::shapes::{WRAP_HINT, build_shapes, import, import_surface};
 use crate::sizing::{Accuracy, Demands, find_layers, read_accuracy};
 
 /// Edges of a sketch that are drawn by one entry, connected in order.
@@ -216,8 +217,18 @@ fn mesh_geometry(
             mesh_part(&solid, document, names, notes)?.map_err(|error| entry.error(error))
         }
         (Some(entry), None) if ["step", "stl"].contains(&entry.key.as_str()) => {
+            if let Some(wrap) = geometry.get("wrap") {
+                let width = wrap.positive(names)?;
+                let surface = import_surface(entry, geometry, names, directory, width)?;
+                return wrap_part(&surface, wrap, width, document, names, notes);
+            }
             let solid = import(entry, geometry, names, directory, notes)?;
-            mesh_part(&solid, document, names, notes)?.map_err(|error| entry.error(error))
+            mesh_part(&solid, document, names, notes)?.map_err(|error| match error {
+                MeshError::InvalidOptions | MeshError::TooLarge | MeshError::NoRoom => {
+                    entry.error(error)
+                }
+                _ => entry.error(format!("{error}{WRAP_HINT}")),
+            })
         }
         (Some(entry), None) => structured_mesh(entry, options, document, names, notes),
     }
@@ -268,6 +279,28 @@ fn mesh_part(
         notes.extend(found.iter().map(|note| demands.describe(note)));
         mesh
     }))
+}
+
+/// Meshes what a surface encloses that has gaps or parts that cross.
+fn wrap_part(
+    surface: &LooseSurface,
+    entry: &Entry,
+    width: f64,
+    document: &Document,
+    names: &Names,
+    notes: &mut Vec<String>,
+) -> Result<Mesh, ModelError> {
+    let accuracy = read_accuracy(document)?;
+    let section = document.section("mesh");
+    let mut options = mesh_options(section, names, surface.diagonal(), 3, accuracy)?;
+    if let Some(accuracy) = accuracy {
+        let demands = Demands::new(document, names, &["domain_1".to_owned()], 3, accuracy);
+        options.size = options.size.min(demands.ceiling());
+    }
+    let mesh = surface.wrapped(width, &options);
+    let mesh = mesh.map_err(|error| entry.error(error))?;
+    notes.extend(surface.notes(&mesh, width));
+    Ok(mesh)
 }
 
 /// Meshes a sketch and extrudes or revolves it if asked for.

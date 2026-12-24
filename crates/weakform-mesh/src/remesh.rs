@@ -48,6 +48,8 @@ enum Place {
 struct Remesher<'a> {
     dimension: usize,
     is_curved: bool,
+    /// The cosine of the largest angle between old and new facets.
+    turn: f64,
     contour: Contour,
     background: Locator<'a>,
     /// Logarithms of the metric at the vertices of the background.
@@ -172,6 +174,12 @@ impl Mesh {
     /// # Panics
     /// If [`Mesh::can_be_remeshed`] is false or the metric is not valid.
     pub fn remeshed(&self, metrics: &[Metric]) -> Mesh {
+        let turn = if self.is_curved() { TURN } else { FLAT_TURN };
+        self.remeshed_with(metrics, turn)
+    }
+
+    /// Like [`Mesh::remeshed`] with the cosine of the largest angle between old and new facets.
+    pub(crate) fn remeshed_with(&self, metrics: &[Metric], turn: f64) -> Mesh {
         assert!(self.can_be_remeshed());
         assert_eq!(metrics.len(), self.vertices.len());
         assert!(metrics.iter().all(Metric::is_valid));
@@ -179,7 +187,7 @@ impl Mesh {
         let mut tagged = self.clone();
         tagged.tag_interfaces();
         let contour = Contour::new(&tagged);
-        let mut remesher = Remesher::new(self, &tagged, contour, metrics);
+        let mut remesher = Remesher::new(self, &tagged, contour, metrics, turn);
         remesher.qualities = remesher
             .cells
             .iter()
@@ -228,7 +236,13 @@ fn least_gain(quality: f64) -> f64 {
 }
 
 impl<'a> Remesher<'a> {
-    fn new(background: &'a Mesh, tagged: &Mesh, contour: Contour, metrics: &[Metric]) -> Self {
+    fn new(
+        background: &'a Mesh,
+        tagged: &Mesh,
+        contour: Contour,
+        metrics: &[Metric],
+        turn: f64,
+    ) -> Self {
         let dimension = tagged.dimension;
         let count = tagged.vertices.len();
         let mut places = vec![Place::Inside; count];
@@ -256,6 +270,7 @@ impl<'a> Remesher<'a> {
         Remesher {
             dimension,
             is_curved: tagged.is_curved(),
+            turn,
             background: Locator::new(background),
             logarithms: metrics.iter().map(|metric| metric.map(f64::ln)).collect(),
             points: tagged.vertices.clone(),
@@ -537,7 +552,7 @@ impl<'a> Remesher<'a> {
         if change.old_facets.is_empty() {
             return true;
         }
-        let limit = if self.is_curved { TURN } else { FLAT_TURN };
+        let limit = self.turn;
         let normals = |facets: &[(Key, usize)]| -> Vec<(Point, usize)> {
             let parts = facets.iter();
             parts.map(|(f, group)| (self.normal(f), *group)).collect()
@@ -842,7 +857,7 @@ impl<'a> Remesher<'a> {
             .map(|&c| self.measure(&self.cells[c]))
             .sum();
         let new: f64 = change.new.iter().map(|(cell, _)| self.measure(cell)).sum();
-        let is_bent = self.is_curved && !change.old_facets.is_empty();
+        let is_bent = self.turn < FLAT_TURN && !change.old_facets.is_empty();
         let tolerance = if is_bent { 0.3 } else { 1e-9 };
         (new - old).abs() <= tolerance * old
     }
@@ -914,7 +929,7 @@ impl<'a> Remesher<'a> {
         let step = sub(mean, position);
         let old_normals: Vec<Point> = facets.iter().map(|facet| self.normal(facet)).collect();
         let (old_metric, old_home) = (metric, self.homes[vertex]);
-        let limit = if self.is_curved { TURN } else { FLAT_TURN };
+        let limit = self.turn;
         for factor in [1.0, 0.5, 0.2] {
             let target = add(position, scale(step, factor));
             let target = match place {

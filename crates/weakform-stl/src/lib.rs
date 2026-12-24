@@ -50,6 +50,16 @@ pub fn read_stl(data: &[u8], unit: f64) -> Result<Solid, StlError> {
     surface.build(&planes)
 }
 
+/// Reads the triangles alone, which need not enclose a volume.
+pub fn read_stl_triangles(data: &[u8], unit: f64) -> Result<Vec<[Point; 3]>, StlError> {
+    let triangles = parser::parse(data)?;
+    if triangles.is_empty() {
+        return Err(StlError::Invalid("No triangles".to_owned()));
+    }
+    let scaled = |corners: &[Point; 3]| corners.map(|point| scale(point, unit));
+    Ok(triangles.iter().map(scaled).collect())
+}
+
 /// A surface of triangles that share their corners.
 struct Triangulation {
     points: Vec<Point>,

@@ -57,6 +57,13 @@ pub fn read_step(text: &[u8]) -> Result<Solid> {
 
 /// Like [`read_step`], with what was changed to close gaps between faces.
 pub fn read_step_with_repairs(text: &[u8]) -> Result<(Solid, Repairs)> {
+    read_step_faces(text)?
+        .repaired()
+        .map_err(StepError::Invalid)
+}
+
+/// Reads the faces as they are in the file, which need not enclose a volume.
+pub fn read_step_faces(text: &[u8]) -> Result<Solid> {
     let instances = parser::parse(text)?;
     let mut reader = Reader {
         instances: &instances,
@@ -75,7 +82,7 @@ pub fn read_step_with_repairs(text: &[u8]) -> Result<(Solid, Repairs)> {
     reader.angle_unit = reader.assigned_unit("PLANE_ANGLE_UNIT")?.unwrap_or(1.0);
     reader.extent = reader.largest_distance()?;
     reader.read_solids()?;
-    reader.solid.repaired().map_err(StepError::Invalid)
+    Ok(reader.solid)
 }
 
 struct Reader<'a> {

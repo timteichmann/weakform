@@ -69,8 +69,10 @@ pub fn unite(representatives: &mut [usize], pairs: impl IntoIterator<Item = [usi
 
 /// Connects numbers, of which some then only refer to their representatives indirectly.
 fn unite_first(representatives: &mut [usize], pairs: impl IntoIterator<Item = [usize; 2]>) {
-    let find = |representatives: &[usize], mut index: usize| {
+    let find = |representatives: &mut [usize], mut index: usize| {
         while representatives[index] != index {
+            // Later searches take half the steps.
+            representatives[index] = representatives[representatives[index]];
             index = representatives[index];
         }
         index

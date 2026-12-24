@@ -6,11 +6,12 @@ use std::rc::Rc;
 
 use weakform_geometry::vector::Point;
 use weakform_geometry::{Body, Frame, Solid};
+use weakform_mesh::{LooseSurface, MeshOptions};
 use weakform_solids::{
     block, cone, cylinder, difference, intersection, sphere, together, torus, union,
 };
-use weakform_step::read_step_with_repairs;
-use weakform_stl::read_stl;
+use weakform_step::{StepError, read_step_faces, read_step_with_repairs};
+use weakform_stl::{StlError, read_stl, read_stl_triangles};
 
 use crate::ModelError;
 use crate::document::{Document, Entry, Section};
@@ -39,18 +40,59 @@ pub(crate) fn import(
     directory: &Path,
     notes: &mut Vec<String>,
 ) -> Result<Solid, ModelError> {
-    let path = directory.join(&entry.value);
-    let data = std::fs::read(&path)
-        .map_err(|error| entry.error(format!("{}: {error}", path.display())))?;
+    let data = read_file(entry, directory)?;
+    // Only a base shape can be wrapped.
+    let hint = if section.path.len() == 1 {
+        WRAP_HINT
+    } else {
+        ""
+    };
     if entry.key == "step" {
-        let (solid, repairs) = read_step_with_repairs(&data).map_err(|error| entry.error(error))?;
+        let (solid, repairs) = read_step_with_repairs(&data).map_err(|error| match error {
+            StepError::Invalid(_) => entry.error(format!("{error}{hint}")),
+            _ => entry.error(error),
+        })?;
         notes.extend(repairs.notes());
         return Ok(solid);
     }
     // The files do not tell their unit.
     let unit = section.require("unit")?.positive(names)?;
-    read_stl(&data, unit).map_err(|error| entry.error(error))
+    read_stl(&data, unit).map_err(|error| match error {
+        StlError::Invalid(_) => entry.error(format!("{error}{hint}")),
+        _ => entry.error(error),
+    })
 }
+
+/// Added to errors that wrapping avoids.
+pub(crate) const WRAP_HINT: &str = "; \"wrap\" closes defects";
+
+fn read_file(entry: &Entry, directory: &Path) -> Result<Vec<u8>, ModelError> {
+    let path = directory.join(&entry.value);
+    std::fs::read(&path).map_err(|error| entry.error(format!("{}: {error}", path.display())))
+}
+
+/// Reads the faces of a file that need not enclose a volume, as triangles suitable for
+/// wrapping with a width.
+pub(crate) fn import_surface(
+    entry: &Entry,
+    section: &Section,
+    names: &Names,
+    directory: &Path,
+    width: f64,
+) -> Result<LooseSurface, ModelError> {
+    let data = read_file(entry, directory)?;
+    if entry.key == "step" {
+        let solid = read_step_faces(&data).map_err(|error| entry.error(error))?;
+        let options = MeshOptions::with_size(TRIANGLES * width);
+        return Ok(LooseSurface::new(&solid, &options));
+    }
+    let unit = section.require("unit")?.positive(names)?;
+    let triangles = read_stl_triangles(&data, unit).map_err(|error| entry.error(error))?;
+    Ok(LooseSurface::from_triangles(&triangles))
+}
+
+/// The size of triangles on faces that are wrapped, relative to the width.
+const TRIANGLES: f64 = 3.0;
 
 /// The solid that consists of the shapes listed in an entry.
 pub(crate) fn build_shapes(

@@ -6987,6 +6987,56 @@ fn imported_shapes_are_placed() {
     }
 }
 
+#[test]
+fn surfaces_with_defects_are_wrapped() {
+    // A bar of 40 mm by 10 mm by 10 mm in which one of twelve triangles is missing.
+    let corner = |i: usize| [40 * (i & 1), 10 * (i >> 1 & 1), 10 * (i >> 2)];
+    let sides = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    let halves = sides
+        .iter()
+        .flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]]);
+    // The missing one is half of an end.
+    let halves = halves.enumerate().filter(|(index, _)| *index != 8);
+    let mut content = "solid bar\n".to_owned();
+    for (_, triangle) in halves {
+        content += "facet normal 0 0 0\nouter loop\n";
+        for [x, y, z] in triangle.map(corner) {
+            content += &format!("vertex {x} {y} {z}\n");
+        }
+        content += "endloop\nendfacet\n";
+    }
+    content += "endsolid bar\n";
+    let directory = std::env::temp_dir().join(format!("weakform-wrap-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("bar.stl"), content).unwrap();
+    let start = |wrap: &str| {
+        let text = format!(
+            "[geometry]\nstl = bar.stl\nunit = 0.001\n{wrap}\n[material.any]\n\
+             conductivity = 1\n[heat]\nsource = 1\n[heat.face_1]\ntemperature = 0\n[results]\n\
+             volume = integral: 1"
+        );
+        Simulation::new(&text, &directory, &[])
+    };
+    let error = |wrap: &str| start(wrap).err().unwrap();
+    let (plain, narrow) = (error(""), error("wrap = 0.001"));
+    let mut wrapped = start("wrap = 0.0031").unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert!(plain.message.contains("\"wrap\""), "{plain}");
+    assert_eq!(narrow.line, Some(4));
+    assert!(narrow.message.contains("openings"), "{narrow}");
+    assert!(wrapped.mesh_notes()[0].starts_with("Wrap"));
+    let (solutions, _) = wrapped.run(None, |_| ()).unwrap();
+    let results = wrapped.results(&solutions[0].state).unwrap();
+    check(&results, "volume", 4e-6, 0.05);
+}
+
 /// A bar along `x` with a law for its material, which is pulled at one end.
 fn pulled_bar(geometry: &str, switches: &str, material: &str, pull: &str) -> String {
     let dimension = geometry.split(',').count() / 2;

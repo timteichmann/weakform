@@ -132,6 +132,15 @@ edges and faces narrower than the gaps vanish, and plane faces called `closed_1`
 openings that remain. All of this is listed with the notes on the mesh. Files that only contain
 surfaces are read as well if these enclose a volume.
 
+`wrap = 0.002` meshes STEP and STL files that cannot be repaired, with holes, overlaps or faces
+that cross. A surface is wrapped around everything in the file. It closes gaps up to twice this
+width and follows the original faces elsewhere, but sharp edges can have nicks of about the
+width. Details smaller than that are lost, narrow gaps between parts are filled, and everything
+becomes the single domain `domain_1`. Boundaries keep the names of STEP files. The notes on the
+mesh tell the volume, which should be checked, and the faces that were lost: parts thinner than
+three times the width can vanish where they have holes. A small width is accurate but takes
+longer; a hundredth of the size of the part is a good start.
+
 **STL files** describe the surface by triangles. Those in a common plane become one
 face, and faces at an angle of less than 30 degrees one boundary, such as all around a
 hole. Boundaries are called `face_1`, ..., and the bodies of a file with several ones

@@ -94,6 +94,8 @@ pub enum MeshError {
     NoTermination,
     /// The mesh does not enclose a volume although all faces were meshed.
     Inconsistent,
+    /// Openings of a surface are too wide to be closed by wrapping.
+    Open,
 }
 
 impl std::fmt::Display for MeshError {
@@ -116,6 +118,10 @@ impl std::fmt::Display for MeshError {
                 "Mesh refinement not converged; check geometry for self-intersections and sharp angles"
             ),
             MeshError::Inconsistent => write!(f, "Surface mesh not closed or bodies overlapping"),
+            MeshError::Open => write!(
+                f,
+                "No enclosed volume; openings too wide or part too thin for the wrap width"
+            ),
         }
     }
 }
