@@ -455,8 +455,8 @@ impl Problem {
 
 /// The part of a Jacobian that belongs to [`Part::Ahead`].
 ///
-/// It would couple volumes that are not neighbors. A matrix with these entries would be
-/// several times larger, but the products with vectors are cheap.
+/// It couples volumes that are not neighbors. A matrix with these entries is several times
+/// larger, but the products with vectors are cheap.
 pub(crate) struct Extrapolation {
     volumes: Arc<ControlVolumes>,
     /// Place of the field and component.
@@ -502,6 +502,38 @@ impl Extrapolation {
             }
         }
         true
+    }
+
+    /// Adds the column and value of each entry to the rows of a matrix.
+    pub fn add_entries(&self, rows: &mut [Vec<(u32, f64)>]) {
+        let volumes = &self.volumes;
+        for volume in 0..volumes.count() {
+            for index in volumes.faces(volume) {
+                let face = &volumes.faces[index];
+                let values = &self.values[index * self.trials.len()..][..self.trials.len()];
+                for (trial, value) in self.trials.iter().zip(values) {
+                    let value = trial.factor * value;
+                    if value == 0.0 {
+                        continue;
+                    }
+                    let side = match trial.is_other {
+                        true => face.neighbor as usize,
+                        false => volume,
+                    };
+                    let (field, component) = self.tests[trial.test];
+                    let row = &mut rows[volumes.unknown(volume, field) + component];
+                    let (field, component) = trial.field;
+                    let column = |volume| (volumes.unknown(volume, field) + component) as u32;
+                    let mut own = 0.0;
+                    for next in &volumes.faces[volumes.faces(side)] {
+                        let entry = value * along(next.slope, face.offset);
+                        row.push((column(next.neighbor as usize), entry));
+                        own -= entry;
+                    }
+                    row.push((column(side), own));
+                }
+            }
+        }
     }
 
     /// Adds the product with `x` to `y`.

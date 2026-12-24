@@ -108,6 +108,34 @@ impl CsrMatrix {
         values[position] += value;
     }
 
+    /// The matrix with further entries, given by the column and value for each row. Those
+    /// at the same place add up.
+    pub fn with_entries(&self, mut entries: Vec<Vec<(u32, f64)>>) -> CsrMatrix {
+        assert_eq!(entries.len(), self.size());
+        for (row, entries) in entries.iter_mut().enumerate() {
+            let (columns, values) = self.row(row);
+            entries.extend(columns.iter().copied().zip(values.iter().copied()));
+            entries.sort_unstable_by_key(|entry| entry.0);
+            entries.dedup_by(|next, first| {
+                let is_same = next.0 == first.0;
+                if is_same {
+                    first.1 += next.1;
+                }
+                is_same
+            });
+        }
+        let mut row_starts = vec![0];
+        for entries in &entries {
+            row_starts.push(row_starts[row_starts.len() - 1] + entries.len());
+        }
+        let columns = entries.iter().flatten().map(|entry| entry.0).collect();
+        let mut result = CsrMatrix::from_pattern(row_starts, columns);
+        for (value, entry) in result.values.iter_mut().zip(entries.iter().flatten()) {
+            *value = entry.1;
+        }
+        result
+    }
+
     /// The matrix with rows and columns exchanged.
     pub fn transposed(&self) -> CsrMatrix {
         let size = self.size();

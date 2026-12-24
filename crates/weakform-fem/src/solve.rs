@@ -66,6 +66,8 @@ const ITERATIVE_TOLERANCE: f64 = 1e-4;
 /// Iterations after which a less accurate step is taken, as the next one with a new Jacobian
 /// comes closer to the solution than many more of them.
 const ENOUGH_ITERATIONS: usize = 300;
+/// Iterations for the extrapolations after which factors should include them.
+const MOST_FOR_EXTRAPOLATIONS: usize = 60;
 /// Largest number of steps with the same factors.
 const LARGEST_REUSE: usize = 12;
 /// Largest relative change of the time step for which old factors may still be useful.
@@ -163,6 +165,10 @@ pub(crate) struct System {
     /// Factors of an earlier Jacobian, which may still be close to the current one.
     factors: Option<Factors>,
     analysis: Option<Analysis>,
+    /// Whether the factors have to include the extrapolations.
+    completes: Completes,
+    /// The same as `analysis` with the extrapolations.
+    complete_analysis: Option<Analysis>,
     /// Whether there has been enough memory for factors before.
     has_room: bool,
     /// Whether iterations for discontinuous fields took too long before.
@@ -171,6 +177,17 @@ pub(crate) struct System {
     has_slow_corners: bool,
     /// Resistance on the way to a solution.
     hold: Option<Hold>,
+}
+
+/// Whether factors include the parts of a Jacobian that its matrix does not contain.
+#[derive(Clone, Copy, PartialEq)]
+enum Completes {
+    /// Iterations take care of them.
+    NotYet,
+    /// There were too many iterations.
+    Yes,
+    /// The factors would be too large.
+    Never,
 }
 
 /// Springs that hold every unknown where it was.
@@ -293,6 +310,26 @@ impl Operator for Jacobian<'_> {
     }
 }
 
+impl Jacobian<'_> {
+    /// The matrix with all other parts.
+    fn complete(&self) -> CsrMatrix {
+        let mut rows = vec![Vec::new(); self.matrix.size()];
+        for part in self.extrapolations {
+            part.add_entries(&mut rows);
+        }
+        for (row, entries) in rows.iter_mut().enumerate() {
+            if self.fixed[row] {
+                entries.clear();
+            }
+            entries.retain(|(column, _)| !self.fixed[*column as usize]);
+            for (column, value) in entries {
+                *value *= self.scale[row] * self.scale[*column as usize];
+            }
+        }
+        self.matrix.with_entries(rows)
+    }
+}
+
 /// How steps with old factors ended.
 enum Reuse {
     Converged(SolveReport),
@@ -333,6 +370,8 @@ impl System {
             meetings: Meetings::new(),
             kernels,
             extrapolations: Vec::new(),
+            completes: Completes::NotYet,
+            complete_analysis: None,
             factors: None,
             analysis: None,
             has_room: false,
@@ -758,7 +797,33 @@ impl Problem {
             let position = position.map(|i| (old[i] / scale[i]).powi(2));
             let position = position.sum::<f64>().sqrt();
             let mut damping = 1.0;
-            let solver = if is_direct {
+            let jacobian = Jacobian {
+                matrix,
+                extrapolations: &system.extrapolations,
+                fixed: &fixed,
+                scale: &scale,
+            };
+            let has_extrapolations = !system.extrapolations.is_empty();
+            let mut complete = None;
+            if is_direct && has_extrapolations && system.completes == Completes::Yes {
+                let matrix = jacobian.complete();
+                let analysis = timed(Phase::Analysis, || {
+                    Analysis::new(&matrix, system.complete_analysis.as_ref())
+                });
+                if analysis.value_count() <= DIRECT_VALUES && analysis.has_room() {
+                    complete = Some(timed(Phase::Factorization, || {
+                        SparseLu::with_analysis(&matrix, &analysis)
+                    }));
+                    system.complete_analysis = Some(analysis);
+                } else {
+                    system.completes = Completes::Never;
+                }
+            }
+            let may_complete =
+                is_direct && has_extrapolations && system.completes == Completes::NotYet;
+            let solver = if let Some(factors) = complete {
+                Solver::Direct(factors)
+            } else if is_direct {
                 let analysis = timed(Phase::Analysis, || {
                     Analysis::new(matrix, system.analysis.as_ref())
                 });
@@ -780,12 +845,6 @@ impl Problem {
                 }))
             };
             let preconditioner = solver.preconditioner();
-            let jacobian = Jacobian {
-                matrix,
-                extrapolations: &system.extrapolations,
-                fixed: &fixed,
-                scale: &scale,
-            };
             // Iterations also correct for rounding errors of the direct solver.
             let is_exact = is_direct && system.extrapolations.is_empty();
             let linear = if is_exact {
@@ -827,10 +886,17 @@ impl Problem {
                 })
             };
             let enough = match options.reuse {
+                _ if may_complete => MOST_FOR_EXTRAPOLATIONS.min(linear.max_iterations),
                 true => ENOUGH_ITERATIONS.min(linear.max_iterations),
                 false => linear.max_iterations,
             };
             let mut outcome = solve(enough);
+            if may_complete && !outcome.converged {
+                // Repeats this iteration with other factors.
+                linear_iterations += outcome.iterations;
+                system.completes = Completes::Yes;
+                continue;
+            }
             if !outcome.converged && outcome.relative_residual > largest {
                 let first = outcome.iterations;
                 if first < linear.max_iterations {
@@ -1370,6 +1436,56 @@ pub(crate) fn eliminate(matrix: &mut CsrMatrix, fixed: &[bool]) {
             if fixed[row] || fixed[column] {
                 *value = if row == column { 1.0 } else { 0.0 };
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use weakform_mesh::{DomainId, box_mesh};
+    use weakform_symbolic::Expr;
+
+    use super::*;
+
+    #[test]
+    fn a_complete_jacobian_gives_the_same_products() {
+        let mut problem = Problem::new(box_mesh([1.0, 2.0, 1.5], [3, 2, 2]));
+        let u = problem.add_field("u", 1, Element::Linear);
+        let v = problem.add_field("v", 2, Element::Linear);
+        let faces = Region::VolumeFaces(DomainId(0));
+        let first = u.ahead(0) * v.value(1) + v.neighbor_ahead(1).pow(2.0) - u.neighbor(0);
+        problem.add_term(faces, u.value_slot(0), first);
+        let second = Expr::normal(0) * v.ahead(0) * u.ahead(0) + v.value(1);
+        problem.add_term(faces, v.value_slot(0), second);
+        problem.add_term(faces, v.value_slot(1), v.neighbor(1) - v.value(1));
+        let mut state = problem.zero_state();
+        let varied = |i: usize| (1.7 * i as f64 + 0.3).sin();
+        state.values = (0..state.values.len()).map(varied).collect();
+
+        let mut system = System::new(&problem).unwrap();
+        system.fit(&problem, &state);
+        let matrix = Arc::make_mut(&mut system.matrix);
+        matrix.set_zero();
+        let rates = problem.no_rates();
+        let assembled = problem.assemble(&system.kernels, &state, &rates, Some(matrix));
+        assert!(!assembled.extrapolations.is_empty());
+        let size = matrix.size();
+        let fixed: Vec<bool> = (0..size).map(|i| i % 7 == 0).collect();
+        let scale: Vec<f64> = (0..size).map(|i| 1.0 + 0.1 * (i % 5) as f64).collect();
+        eliminate(matrix, &fixed);
+        matrix.scale_symmetrically(&scale);
+        let jacobian = Jacobian {
+            matrix,
+            extrapolations: &assembled.extrapolations,
+            fixed: &fixed,
+            scale: &scale,
+        };
+        let x: Vec<f64> = (0..size).map(|i| (0.9 * i as f64).cos()).collect();
+        let [mut parts, mut whole] = [vec![0.0; size], vec![0.0; size]];
+        jacobian.multiply(&x, &mut parts);
+        jacobian.complete().multiply(&x, &mut whole);
+        for (a, b) in parts.iter().zip(&whole) {
+            assert!((a - b).abs() < 1e-12 * norm(&parts), "{a} {b}");
         }
     }
 }
