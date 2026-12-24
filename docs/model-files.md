@@ -256,7 +256,14 @@ next to certain domains, such as the top of one part of an extruded sketch:
 pads = top of pad_1, pad_2
 ```
 
-The original boundary keeps the rest.
+The original boundary keeps the rest, if there is any. `all` stands for all outer faces
+that no earlier entry contains, such as those of an imported part in air:
+
+```
+[boundaries]
+mount = face_3, face_4 of sink
+cooled = all of sink
+```
 
 **Solids from sketches:** `extrude = 0.01` in `[geometry]` moves the sketch along
 `z`, and `revolve = 360` turns it around the axis `x = 0`, by an angle in degrees.

@@ -306,15 +306,16 @@ impl Mesh {
         self
     }
 
-    /// Moves the facets of some boundaries that touch some domains to a new boundary.
+    /// Moves the facets of some boundaries that touch some domains to a new boundary, which
+    /// replaces those of which nothing remains.
     ///
-    /// Returns how many were moved and how many remain.
+    /// Returns how many were moved. If there are none, nothing changes.
     pub fn split_boundary(
         &mut self,
         name: &str,
         boundaries: &[BoundaryId],
         domains: &[DomainId],
-    ) -> [usize; 2] {
+    ) -> usize {
         let moves: Vec<bool> = self
             .boundary_facets
             .iter()
@@ -325,6 +326,9 @@ impl Mesh {
             })
             .collect();
         let count = moves.iter().filter(|&&moves| moves).count();
+        if count == 0 {
+            return 0;
+        }
         let new = BoundaryId(self.boundary_names.len());
         self.boundary_names.push(name.to_owned());
         let facets = self.boundary_facets.iter_mut();
@@ -332,7 +336,39 @@ impl Mesh {
         for (facet, _) in facets.zip(&moves).filter(|(_, moves)| **moves) {
             facet.boundary = new;
         }
-        [count, moves.len() - count]
+        let mut is_kept: Vec<bool> = (0..=new.0)
+            .map(|index| !boundaries.contains(&BoundaryId(index)))
+            .collect();
+        for facet in &self.boundary_facets {
+            is_kept[facet.boundary.0] = true;
+        }
+        let kept = is_kept.iter().scan(0, |next, &is_kept| {
+            let number = *next;
+            *next += usize::from(is_kept);
+            Some(BoundaryId(number))
+        });
+        let numbers: Vec<BoundaryId> = kept.collect();
+        for facet in &mut self.boundary_facets {
+            facet.boundary = numbers[facet.boundary.0];
+        }
+        let mut is_kept = is_kept.into_iter();
+        self.boundary_names.retain(|_| is_kept.next() == Some(true));
+        count
+    }
+
+    /// The boundaries with nothing but one of the given domains next to them, in part or
+    /// everywhere.
+    pub fn outer_boundaries(&self, domains: &[DomainId]) -> Vec<BoundaryId> {
+        let mut is_found = vec![false; self.boundary_names.len()];
+        for facet in &self.boundary_facets {
+            let mut sides = self.facet_sides(facet);
+            let is_next = sides.next().map(|(cell, _)| self.cell_domain(cell));
+            let is_next = is_next.is_some_and(|domain| domains.contains(&domain));
+            is_found[facet.boundary.0] |= is_next && sides.next().is_none();
+        }
+        let indices = is_found.iter().enumerate();
+        let found = indices.filter(|(_, is_found)| **is_found);
+        found.map(|(index, _)| BoundaryId(index)).collect()
     }
 
     /// Makes one boundary of all those with the same name.

@@ -156,15 +156,37 @@ impl Demands {
         }
     }
 
-    /// Explains sizes to the user.
-    pub fn describe(&self, note: &SizeNote) -> String {
+    /// Explains sizes to the user, with one line for all domains with the same size and reason.
+    pub fn describe(&self, notes: &[SizeNote]) -> Vec<String> {
+        let mut lines: Vec<(String, Option<usize>, usize)> = Vec::new();
+        for note in notes {
+            let text = self.reason(note);
+            match lines.iter_mut().find(|line| line.0 == text) {
+                Some(line) => line.2 += 1,
+                None => lines.push((text, note.domain, 0)),
+            }
+        }
+        let line = |(text, domain, more): (String, Option<usize>, usize)| {
+            let Some(domain) = domain else {
+                return text;
+            };
+            let name = &self.names[domain];
+            match more {
+                0 => format!("{name}: {text}"),
+                1 => format!("{name} and 1 other: {text}"),
+                _ => format!("{name} and {more} others: {text}"),
+            }
+        };
+        lines.into_iter().map(line).collect()
+    }
+
+    fn reason(&self, note: &SizeNote) -> String {
         let Some(domain) = note.domain else {
             return format!(
                 "Sizes below {:.3e} m increased, number of cells limited",
                 note.size
             );
         };
-        let place = self.names[domain].as_str();
         let reason = match note.reason {
             Reason::Extent => "size of domain".to_owned(),
             Reason::Ceiling => self.domains[domain].1.to_owned(),
@@ -172,7 +194,7 @@ impl Demands {
             Reason::Thickness(thickness) => format!("wall or gap of {thickness:.3e} m"),
             Reason::Budget => "limited by number of cells".to_owned(),
         };
-        format!("{place}: {:.3e} m, {reason}", note.size)
+        format!("{:.3e} m, {reason}", note.size)
     }
 }
 

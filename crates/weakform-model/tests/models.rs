@@ -6642,10 +6642,15 @@ fn parts_of_boundaries_have_names() {
         -1.25,
         1e-9,
     );
+    // The new name replaces that of the whole boundary.
+    check(&solve(&text("hot = x_min of left")), "q", -1.0, 1e-9);
+    // The sides and the top, as the bottom has a name already.
+    let outer = "bottom = y_min of left\nhot = all of left";
+    check(&solve(&text(outer)), "q", -1.25, 1e-9);
     for wrong in [
         "hot = y_min",
         "hot = x_max of left",
-        "hot = x_min of left",
+        "hot = x_min of left\nmore = x_min of left",
         "left = y_min of left",
     ] {
         assert!(

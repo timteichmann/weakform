@@ -168,20 +168,24 @@ pub fn mesh_automatically(
     let mut most = MOST_FOR_SHAPE * sizing.cells;
     let last = MOST_FOR_DETAILS * most;
     let mut curve_floor = DETAIL * options.size;
+    // Whether more cells than allowed were needed with any of the sizes.
+    let mut is_limited = false;
     let first = loop {
-        let is_coarser = curve_floor > DETAIL * sizing.options.size;
-        match generate(&none, Vec::new(), &options, curve_floor, most) {
-            Err(MeshError::TooLarge) if curve_floor < options.size / 3.0 => {
+        let result = generate(&none, Vec::new(), &options, curve_floor, most);
+        is_limited |= matches!(result, Err(MeshError::TooLarge));
+        match result {
+            // Without the finest details, places where surfaces almost touch can be easier.
+            Err(MeshError::TooLarge | MeshError::NoTermination)
+                if curve_floor < options.size / 3.0 =>
+            {
                 curve_floor *= 2.0 * COARSER;
             }
             Err(MeshError::TooLarge) if options.size < COARSEST * sizing.options.size => {
                 options.size *= COARSER;
             }
             // Sizes that suit the shape need more cells.
-            Err(error) if is_coarser || matches!(error, MeshError::TooLarge) => {
-                if most >= last {
-                    return Err(error);
-                }
+            Err(_) if is_limited && most < last => {
+                is_limited = false;
                 most *= 2;
                 options.size = sizing.options.size;
                 curve_floor = DETAIL * options.size;
@@ -198,7 +202,11 @@ pub fn mesh_automatically(
         let cells = |demand: &Demand| demand.cells(floor, dimension, options.growth);
         demands.iter().map(cells).sum::<f64>() + first.cell_count() as f64
     };
-    let mut floor = DETAIL * options.size;
+    // Below all wanted sizes, it would have no effect.
+    let wanted = demands.iter().map(|demand| demand.size);
+    let wanted = wanted.chain(sizing.sources.iter().map(|source| source.size));
+    let smallest = wanted.fold(options.size, f64::min);
+    let mut floor = smallest.max(DETAIL * options.size);
     while estimate(floor) > limit && floor < options.size {
         floor *= 1.05;
     }
@@ -222,9 +230,13 @@ pub fn mesh_automatically(
         }
         let most = (1.5 * limit) as usize;
         match generate(&ceilings, sources, &options, curve_floor, most) {
-            // The estimate was too low.
-            Err(MeshError::TooLarge) if floor < options.size => floor *= COARSER,
-            Err(MeshError::TooLarge) => return Ok((first, notes(&demands, floor, &options))),
+            // The estimate was too low, or cells next to each other differ too much.
+            Err(MeshError::TooLarge | MeshError::NoTermination) if floor < options.size => {
+                floor *= COARSER;
+            }
+            Err(MeshError::TooLarge | MeshError::NoTermination) => {
+                return Ok((first, notes(&demands, floor, &options)));
+            }
             result => return Ok((result?, notes(&demands, floor, &options))),
         }
     }

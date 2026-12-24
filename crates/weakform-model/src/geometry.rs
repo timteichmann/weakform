@@ -35,8 +35,10 @@ pub(crate) fn build_mesh(
 ) -> Result<Mesh, ModelError> {
     let mut mesh = mesh_geometry(document, names, directory, notes)?;
     if let Some(section) = document.section("boundaries") {
+        let mut groups = Vec::new();
         for entry in section.all() {
-            name_part(&mut mesh, entry)?;
+            name_part(&mut mesh, entry, &groups)?;
+            groups.push(entry.key.as_str());
         }
     }
     // Layers have to continue as well.
@@ -131,23 +133,30 @@ fn add_layers(mesh: &Mesh, section: &Section, names: &Names) -> Result<Mesh, Mod
 }
 
 /// Names the part of boundaries next to some domains, such as `top of chip`.
-fn name_part(mesh: &mut Mesh, entry: &Entry) -> Result<(), ModelError> {
+///
+/// `all` stands for all outer ones that are not in one of the groups.
+fn name_part(mesh: &mut Mesh, entry: &Entry, groups: &[&str]) -> Result<(), ModelError> {
     let (boundaries, domains) = entry
         .value
         .split_once(" of ")
         .ok_or_else(|| entry.error("Boundaries and domains required, e.g. \"top of chip\""))?;
-    let boundaries = find_boundaries(mesh, entry, boundaries)?;
     let domains = crate::formula::split_list(domains).into_iter().map(|name| {
         let id = mesh.domain(name);
         id.ok_or_else(|| entry.error(unknown("domain", name, mesh.domain_names())))
     });
     let domains = domains.collect::<Result<Vec<_>, _>>()?;
+    let boundaries = if boundaries.trim() == "all" {
+        let mut outer = mesh.outer_boundaries(&domains);
+        outer.retain(|boundary| !groups.contains(&mesh.boundary_names()[boundary.0].as_str()));
+        outer
+    } else {
+        find_boundaries(mesh, entry, boundaries)?
+    };
     if mesh.boundary(&entry.key).is_some() || mesh.domain(&entry.key).is_some() {
         return Err(entry.error("Duplicate name"));
     }
     match mesh.split_boundary(&entry.key, &boundaries, &domains) {
-        [0, _] => Err(entry.error("Selected boundaries and domains not adjacent")),
-        [_, 0] => Err(entry.error("Selection equals the entire boundary")),
+        0 => Err(entry.error("Selected boundaries and domains not adjacent")),
         _ => Ok(()),
     }
 }
@@ -276,7 +285,7 @@ fn mesh_part(
     let shape = Shape::Solid(solid, &pairs);
     let result = mesh_automatically(shape, &demands.sizing(options));
     Ok(result.map(|(mesh, found)| {
-        notes.extend(found.iter().map(|note| demands.describe(note)));
+        notes.extend(demands.describe(&found));
         mesh
     }))
 }
@@ -346,7 +355,7 @@ fn mesh_drawing(
     }
     let result = mesh_automatically(Shape::Sketch(sketch), &sizing);
     let (mesh, found) = result.map_err(failed)?;
-    notes.extend(found.iter().map(|note| demands.describe(note)));
+    notes.extend(demands.describe(&found));
     if is_swept {
         sweep(mesh, geometry, document, names, &options, demands.across())
     } else {
