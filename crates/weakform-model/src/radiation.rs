@@ -3,8 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
-use weakform_fem::{BoundaryId, DistantSource};
-use weakform_mesh::{BoundaryFacet, Point, facet_vertices};
+use weakform_fem::{BoundaryId, DistantSource, Exchange, Movement, Region};
+use weakform_geometry::vector::{Point, cross, dot, norm, scale, sub};
+use weakform_mesh::{BoundaryFacet, facet_vertices};
 use weakform_physics::{
     Image, Patch, STEFAN_BOLTZMANN, absorption, balance_views, filled_views, view_areas,
 };
@@ -39,9 +40,6 @@ pub(crate) fn add_surface_radiation(
         if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
             return failed("radiation is not linear and needs a stationary study or one in time");
         }
-        if !setup.shapes.is_empty() {
-            return failed("radiation between surfaces is not possible in moving regions so far");
-        }
         add_exchange(setup, heat, section)?;
     }
     Ok(())
@@ -56,24 +54,104 @@ fn emissivity(setup: &Setup<'_>, entry: &Entry) -> Result<f64, ModelError> {
     }
 }
 
-/// The corners of a facet, as a piece of the circumference with axial symmetry.
-fn outline(setup: &Setup<'_>, cell: usize, facet: usize) -> Vec<Point> {
+/// The corners of a facet.
+fn corners(setup: &Setup<'_>, (cell, facet): (usize, usize)) -> Vec<Point> {
     let mesh = setup.problem.mesh();
     let vertices = mesh.cell_vertices(cell);
-    let corners = facet_vertices(mesh.dimension(), facet);
-    let corners: Vec<Point> = corners
-        .iter()
-        .map(|&i| mesh.vertices()[vertices[i]])
-        .collect();
-    if !setup.is_axisymmetric() {
-        return corners;
+    let corners = facet_vertices(mesh.dimension(), facet).iter();
+    corners.map(|&i| mesh.vertices()[vertices[i]]).collect()
+}
+
+/// A direction perpendicular to a facet, which side depends on the order of its corners.
+fn perpendicular(corners: &[Point]) -> Point {
+    let normal = match corners {
+        [a, b] => cross(sub(*b, *a), [0.0, 0.0, 1.0]),
+        [a, b, c] => cross(sub(*b, *a), sub(*c, *a)),
+        _ => [1.0, 0.0, 0.0],
+    };
+    scale(normal, 1.0 / norm(normal))
+}
+
+/// What radiation in a space depends on besides the positions of its surfaces.
+struct Space {
+    dimension: usize,
+    is_axisymmetric: bool,
+    /// For each patch 1 or -1, depending on which side radiates.
+    sides: Vec<f64>,
+    emissivities: Vec<f64>,
+    images: Vec<Image>,
+    /// What black surroundings radiate per area. Without them, the space is closed.
+    outside: Option<f64>,
+    /// Names of the boundaries that the patches belong to.
+    names: Vec<String>,
+}
+
+impl Space {
+    /// The outline of a facet, as a piece of the circumference with axial symmetry.
+    fn outline(&self, corners: &[Point]) -> Vec<Point> {
+        if !self.is_axisymmetric {
+            return corners.to_vec();
+        }
+        let (sin, cos) = (PI / SECTORS as f64).sin_cos();
+        let at = |[r, z, _]: Point, side: f64| [r * cos, side * r * sin, z];
+        let mut points = vec![at(corners[0], -1.0), at(corners[0], 1.0)];
+        points.extend([at(corners[1], 1.0), at(corners[1], -1.0)]);
+        points.dedup();
+        points
     }
-    let (sin, cos) = (PI / SECTORS as f64).sin_cos();
-    let at = |[r, z, _]: Point, side: f64| [r * cos, side * r * sin, z];
-    let mut points = vec![at(corners[0], -1.0), at(corners[0], 1.0)];
-    points.extend([at(corners[1], 1.0), at(corners[1], -1.0)]);
-    points.dedup();
-    points
+
+    /// What each patch absorbs of the radiation of the others. After their corners, those
+    /// of facets follow that only block the view.
+    fn exchange(&self, corners: &[Vec<Point>], areas: &[f64]) -> Result<Exchange, String> {
+        let count = self.sides.len();
+        let patches = corners.iter().zip(&self.sides).map(|(corners, side)| {
+            let normal = scale(perpendicular(corners), *side);
+            Patch {
+                corners: self.outline(corners),
+                normal: if self.is_axisymmetric {
+                    // The one of the flat piece in the direction of the first axis.
+                    [normal[0], 0.0, normal[1]]
+                } else {
+                    normal
+                },
+            }
+        });
+        let patches: Vec<Patch> = patches.collect();
+        let obstacles = corners[count..].iter().map(|corners| self.outline(corners));
+        let obstacles: Vec<Vec<Point>> = obstacles
+            .filter(|corners| self.dimension == 2 || corners.len() > 2)
+            .collect();
+        let flat: Vec<f64> = patches.iter().map(Patch::area).collect();
+        let mut views = view_areas(self.dimension, &patches, &obstacles, &self.images);
+        if self.outside.is_none() {
+            let filled = filled_views(&views, &flat);
+            let gap = |i: usize| (filled[i] - 1.0).abs();
+            let worst = (0..count).max_by(|&a, &b| gap(a).total_cmp(&gap(b)));
+            if let Some(worst) = worst.filter(|&i| gap(i) > LARGEST_GAP) {
+                let [x, y, z] = patches[worst].corners[0];
+                return Err(format!(
+                    "\"{}\" sees others in only {:.0} % of the directions near ({x:.3e}, \
+                     {y:.3e}, {z:.3e}); list all surfaces around it or give the temperature of \
+                     the \"surroundings\"",
+                    self.names[worst],
+                    100.0 * filled[worst],
+                ));
+            }
+        }
+        // Views are those of flat pieces. The exact areas make sure that all heat arrives.
+        let mut areas = areas.to_vec();
+        if self.is_axisymmetric {
+            areas.iter_mut().for_each(|area| *area /= SECTORS as f64);
+        }
+        balance_views(&mut views, &areas, self.outside.is_none());
+        let absorbed = absorption(&views, &areas, &self.emissivities);
+        let outside = self.outside.unwrap_or(0.0);
+        let constant = absorbed.environment.iter().map(|part| part * outside);
+        Ok(Exchange {
+            factors: absorbed.factors,
+            constant: constant.collect(),
+        })
+    }
 }
 
 fn add_exchange(
@@ -120,7 +198,11 @@ fn add_exchange(
     };
     let name = |facet: &BoundaryFacet| &mesh.boundary_names()[facet.boundary.0];
     let mut facets = Vec::new();
-    let mut patches = Vec::new();
+    let mut names = Vec::new();
+    let mut outlines = Vec::new();
+    let mut directions = Vec::new();
+    let mut moving = Vec::new();
+    let mut growth = Vec::new();
     let mut emissivities = Vec::new();
     let mut listed = HashSet::new();
     for facet in mesh.boundary_facets() {
@@ -155,13 +237,18 @@ fn add_exchange(
             Some(&(cell, side)) => mesh.facet_normal(cell, side).0.map(|x| -x),
             None => mesh.facet_normal(cell, side).0,
         };
-        let corners = outline(setup, cell, side);
-        let normal = if setup.is_axisymmetric() {
-            // The one of the flat piece in the direction of the first axis.
-            [normal[0], 0.0, normal[1]]
-        } else {
-            normal
-        };
+        let corners = corners(setup, (cell, side));
+        // It stays on its side of the facet in any movement.
+        directions.push(dot(perpendicular(&corners), normal).signum());
+        let domain = mesh.cell_domain(cell);
+        let displacement = setup.shapes.displacement(domain);
+        growth.push(displacement.map(|_| {
+            let region = Region::Boundary(facet.boundary);
+            setup.shapes.growth(&setup.problem, region, domain)
+        }));
+        moving.push((cell, side, displacement));
+        outlines.push(corners);
+        names.push(name(facet).clone());
         let value = special.get(&facet.boundary).copied().or(general);
         let Some(value) = value else {
             return Err(ModelError::new(
@@ -170,10 +257,9 @@ fn add_exchange(
             ));
         };
         facets.push((cell, side));
-        patches.push(Patch { corners, normal });
         emissivities.push(value);
     }
-    let count = patches.len();
+    let count = facets.len();
     let largest = if setup.is_axisymmetric() {
         LARGEST_COUNT / 4
     } else {
@@ -204,10 +290,17 @@ fn add_exchange(
         };
         is_outside && !listed.contains(&(facet.cell, facet.facet))
     });
-    let obstacles: Vec<Vec<Point>> = blocking
-        .map(|facet| outline(setup, facet.cell, facet.facet))
-        .filter(|corners| dimension == 2 && !setup.is_axisymmetric() || corners.len() > 2)
-        .collect();
+    for facet in blocking {
+        // Both sides move together, but only one of them may tell how.
+        let sides = mesh.facet_sides(facet).map(|(cell, side)| {
+            let displacement = setup.shapes.displacement(mesh.cell_domain(cell));
+            (cell, side, displacement)
+        });
+        let movement = sides.into_iter().find(|(_, _, field)| field.is_some());
+        let place = movement.unwrap_or((facet.cell, facet.facet, None));
+        moving.push(place);
+        outlines.push(corners(setup, (place.0, place.1)));
+    }
 
     let mut images = vec![Image::SAME];
     let reflect = |images: &mut Vec<Image>, mirror: Image| {
@@ -234,48 +327,28 @@ fn add_exchange(
             .flat_map(|turn| images.iter().map(move |image| turn.after(image)))
             .collect();
     }
-    let flat: Vec<f64> = patches.iter().map(Patch::area).collect();
-    let mut views = view_areas(space, &patches, &obstacles, &images);
-    if surroundings.is_none() {
-        let filled = filled_views(&views, &flat);
-        let gap = |i: usize| (filled[i] - 1.0).abs();
-        let worst = (0..count).max_by(|&a, &b| gap(a).total_cmp(&gap(b)));
-        if let Some(worst) = worst.filter(|&i| gap(i) > LARGEST_GAP) {
-            let facet = facets[worst];
-            let mut all = mesh.boundary_facets().iter();
-            let boundary = all.find(|f| mesh.facet_sides(f).any(|side| side == facet));
-            let corners = &patches[worst].corners;
-            let message = format!(
-                "\"{}\" sees others in only {:.0} % of the directions near ({:.3e}, {:.3e}, \
-                 {:.3e}); list all surfaces around it or give the temperature of the \
-                 \"surroundings\"",
-                boundary.map_or("", |facet| name(facet)),
-                100.0 * filled[worst],
-                corners[0][0],
-                corners[0][1],
-                corners[0][2],
-            );
-            return Err(ModelError::new(section.line, message));
-        }
-    }
-    // Views are those of flat pieces. The exact areas make sure that all heat arrives.
-    let mut areas = setup.problem.facet_areas(heat.field, &facets);
-    if setup.is_axisymmetric() {
-        areas.iter_mut().for_each(|area| *area /= SECTORS as f64);
-    }
-    balance_views(&mut views, &areas, surroundings.is_none());
-    let absorbed = absorption(&views, &areas, &emissivities);
-    let outside = surroundings.map_or(0.0, |t| STEFAN_BOLTZMANN * t.powi(4));
-
+    let areas = setup.problem.facet_areas(heat.field, &facets);
+    let space = Space {
+        dimension: space,
+        is_axisymmetric: setup.is_axisymmetric(),
+        sides: directions,
+        emissivities: emissivities.clone(),
+        images,
+        outside: surroundings.map(|t| STEFAN_BOLTZMANN * t.powi(4)),
+        names,
+    };
+    let exchange = space.exchange(&outlines, &areas);
+    let exchange = exchange.map_err(|message| ModelError::new(section.line, message))?;
+    let is_moving = moving.iter().any(|(_, _, field)| field.is_some());
     setup.problem.add_distant_source(DistantSource {
         field: heat.field,
         facets,
-        factors: absorbed.factors,
-        constant: absorbed
-            .environment
-            .iter()
-            .map(|part| part * outside)
-            .collect(),
+        exchange,
+        movement: is_moving.then(|| Movement {
+            facets: moving,
+            growth,
+            views: Box::new(move |corners, areas| space.exchange(corners, areas)),
+        }),
         emission: |temperature| {
             let cube = STEFAN_BOLTZMANN * temperature.powi(3);
             [cube * temperature, 4.0 * cube]

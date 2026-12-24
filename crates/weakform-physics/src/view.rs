@@ -341,7 +341,7 @@ fn view_from_triangle(
     normal: Point,
     patch: &Patch,
     obstacles: &Obstacles,
-    depth: usize,
+    (seed, depth): (u64, usize),
 ) -> f64 {
     let middle = center(&triangle);
     let radius = triangle
@@ -357,7 +357,11 @@ fn view_from_triangle(
         let parts = [[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]];
         let parts = parts.into_iter();
         return parts
-            .map(|part| view_from_triangle(part, normal, patch, obstacles, depth - 1))
+            .zip(1..)
+            .map(|(part, index)| {
+                let place = (4 * seed + index, depth - 1);
+                view_from_triangle(part, normal, patch, obstacles, place)
+            })
             .sum();
     }
     let points = if gap > 15.0 * radius {
@@ -384,7 +388,7 @@ fn view_from_triangle(
             let targets: Vec<Point> = chosen
                 .map(|(index, &target)| {
                     let corner = patch.corners[index as usize % patch.corners.len()];
-                    let shift = 0.3 * noise(point, index);
+                    let shift = 0.3 * noise(16 * seed + 4 * number as u64 + index);
                     add(target, scale(sub(corner, target), shift))
                 })
                 .collect();
@@ -407,23 +411,30 @@ fn view_from_triangle(
 }
 
 /// A reproducible pseudorandom number between -0.5 and 0.5.
-fn noise(point: Point, index: u64) -> f64 {
-    let mut x = point.iter().fold(index, |hash, value| {
-        (hash ^ value.to_bits())
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            .rotate_left(29)
-    });
+fn noise(seed: u64) -> f64 {
+    let mut x = seed.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^= x >> 31;
     x as f64 / u64::MAX as f64 - 0.5
 }
 
-fn view_from(from: &Patch, to: &Patch, obstacles: &Obstacles) -> f64 {
+/// `seed` stands for the pair of patches. Choices that depend on it stay the same as the
+/// patches move, so that the view does not jump.
+fn view_from(from: &Patch, to: &Patch, obstacles: &Obstacles, seed: u64) -> f64 {
     let pairs = from.corners[1..].windows(2);
     let triangles = pairs.map(|pair| [from.corners[0], pair[0], pair[1]]);
     triangles
-        .map(|t| view_from_triangle(t, from.normal, to, obstacles, 3))
+        .zip(0..)
+        .map(|(t, index)| {
+            view_from_triangle(
+                t,
+                from.normal,
+                to,
+                obstacles,
+                (1000 * (4 * seed + index), 3),
+            )
+        })
         .sum()
 }
 
@@ -495,9 +506,10 @@ pub fn view_areas(
                 1 => 1.0,
                 2 => view_of_segments(first, second, &obstacles),
                 _ => {
-                    let views = [(first, second), (second, first)];
-                    let sum: f64 = views.map(|(a, b)| view_from(a, b, &obstacles)).iter().sum();
-                    sum / 2.0
+                    let pair = ((from * count + to) * images.len() + index) as u64;
+                    let there = view_from(first, second, &obstacles, 2 * pair);
+                    let back = view_from(second, first, &obstacles, 2 * pair + 1);
+                    (there + back) / 2.0
                 }
             }
         });

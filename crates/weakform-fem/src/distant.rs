@@ -1,26 +1,61 @@
 //! Sources that depend on a field at distant facets, like the radiation between surfaces.
 
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use weakform_linalg::{CsrMatrix, thread_count};
+use weakform_mesh::{Point, facet_vertices};
+use weakform_symbolic::Expr;
 
 use crate::assembly::{Piece, Residual};
 use crate::problem::Region;
-use crate::{BoundaryId, Field, Problem, State};
+use crate::{BoundaryId, Error, Field, Problem, State};
 
 /// A source on facets that depends linearly on what all these facets emit, and lose.
 pub struct DistantSource {
     pub field: Field,
     /// Cells with the index of their facet.
     pub facets: Vec<(usize, usize)>,
-    /// What a facet receives per area for what another one emits per area, row by row.
-    pub factors: Vec<f64>,
-    /// What each facet receives per area in addition.
-    pub constant: Vec<f64>,
+    /// How they act on each other in the initial shape.
+    pub exchange: Exchange,
+    /// How this changes if they move.
+    pub movement: Option<Movement>,
     /// What is emitted per area for a value of the field, and its derivative.
     pub emission: fn(f64) -> [f64; 2],
     /// A factor for the emission of each facet.
     pub strengths: Vec<f64>,
+}
+
+/// How facets act on each other.
+#[derive(Clone, Debug)]
+pub struct Exchange {
+    /// What a facet receives per area for what another one emits per area, row by row.
+    pub factors: Vec<f64>,
+    /// What each facet receives per area in addition.
+    pub constant: Vec<f64>,
+}
+
+/// Computes how facets act on each other from the corners of all facets of a [`Movement`]
+/// and the areas of those of the source, or tells why this is impossible.
+pub type Views = dyn Fn(&[Vec<Point>], &[f64]) -> Result<Exchange, String> + Send + Sync;
+
+/// Facets of a [`DistantSource`] that move.
+pub struct Movement {
+    /// Cells with the index of their facet and the displacement there, if they move: first
+    /// all facets of the source, then others that matter for the views.
+    pub facets: Vec<(usize, usize, Option<Field>)>,
+    /// How much larger the area of each facet of the source has become, if it moves.
+    pub growth: Vec<Option<Expr>>,
+    pub views: Box<Views>,
+}
+
+/// The exchange for the shape in some state.
+struct Current {
+    corners: Vec<Vec<Point>>,
+    /// For each facet of the source the areas that its quadrature points stand for.
+    weights: Vec<Vec<f64>>,
+    areas: Vec<f64>,
+    exchange: Exchange,
 }
 
 /// A facet with its share in the integrals of the functions of a field.
@@ -30,12 +65,24 @@ struct PreparedFacet {
     functions: Vec<usize>,
     /// For each quadrature point its weight and the values of these functions.
     points: Vec<(f64, Vec<f64>)>,
-    area: f64,
+}
+
+impl PreparedFacet {
+    fn weights(&self) -> Vec<f64> {
+        self.points.iter().map(|(weight, _)| *weight).collect()
+    }
 }
 
 pub(crate) struct PreparedSource {
     source: DistantSource,
     facets: Vec<PreparedFacet>,
+    current: Mutex<Arc<Current>>,
+}
+
+impl PreparedSource {
+    fn current(&self) -> Arc<Current> {
+        Arc::clone(&self.current.lock().expect("nothing panics with it"))
+    }
 }
 
 impl Problem {
@@ -46,25 +93,139 @@ impl Problem {
     pub fn add_distant_source(&mut self, source: DistantSource) {
         let count = source.facets.len();
         assert!(
-            source.factors.len() == count * count
-                && source.constant.len() == count
+            source.exchange.factors.len() == count * count
+                && source.exchange.constant.len() == count
                 && source.strengths.len() == count
                 && source.field.components() == 1
                 && self.data(source.field).element.is_nodal()
         );
         let facets = self.prepare_facets(source.field, &source.facets);
-        self.distant.push(PreparedSource { source, facets });
+        let weights: Vec<Vec<f64>> = facets.iter().map(PreparedFacet::weights).collect();
+        let current = Current {
+            corners: match &source.movement {
+                Some(movement) => self.current_corners(movement, None),
+                None => Vec::new(),
+            },
+            areas: weights.iter().map(|weights| weights.iter().sum()).collect(),
+            weights,
+            exchange: source.exchange.clone(),
+        };
+        self.distant.push(PreparedSource {
+            source,
+            facets,
+            current: Mutex::new(Arc::new(current)),
+        });
     }
 
     /// The areas of facets, given by a cell and the index of the facet, or of the rings
     /// that they stand for with axial symmetry.
     pub fn facet_areas(&self, field: Field, facets: &[(usize, usize)]) -> Vec<f64> {
         let facets = self.prepare_facets(field, facets);
-        facets.iter().map(|facet| facet.area).collect()
+        let areas = facets.iter().map(|facet| facet.weights().iter().sum());
+        areas.collect()
+    }
+
+    /// Whether distant sources depend on the shape.
+    pub(crate) fn has_moving_sources(&self) -> bool {
+        self.distant.iter().any(|d| d.source.movement.is_some())
+    }
+
+    /// Corners of the facets of a movement, initially or for a state.
+    fn current_corners(&self, movement: &Movement, state: Option<&State>) -> Vec<Vec<Point>> {
+        let facets = movement.facets.iter().map(|&(cell, facet, field)| {
+            let vertices = self.mesh().cell_vertices(cell);
+            let corners = facet_vertices(self.dimension(), facet);
+            let corner = |&local: &usize| {
+                let mut point = self.mesh().vertices()[vertices[local]];
+                if let Some((field, state)) = field.zip(state) {
+                    let data = self.data(field);
+                    let first = data.offset + self.node(data, cell, local) * data.stride;
+                    for component in 0..field.components() {
+                        point[component] += state.values[first + component];
+                    }
+                }
+                point
+            };
+            corners.iter().map(corner).collect()
+        });
+        facets.collect()
+    }
+
+    /// Makes distant sources fit to the shape in a state if any of their facets has moved
+    /// by more than `tolerance` times its size since this was done last. Returns the largest
+    /// movement compared to the size if so.
+    pub(crate) fn update_distant_sources(
+        &self,
+        state: &State,
+        tolerance: f64,
+    ) -> Result<Option<f64>, Error> {
+        let mut largest = None;
+        for prepared in &self.distant {
+            let Some(movement) = &prepared.source.movement else {
+                continue;
+            };
+            let old = prepared.current();
+            let corners = self.current_corners(movement, Some(state));
+            let distance = |a: &Point, b: &Point| {
+                let squares = a.iter().zip(b).map(|(a, b)| (a - b).powi(2));
+                squares.sum::<f64>().sqrt()
+            };
+            let moved = corners.iter().zip(&old.corners).map(|(new, old)| {
+                let size = match old.as_slice() {
+                    [first, .., last] => distance(first, last),
+                    _ => self.mean_cell_length(),
+                };
+                let moves = new.iter().zip(old).map(|(a, b)| distance(a, b));
+                moves.fold(0.0, f64::max) / size
+            });
+            let moved = moved.fold(0.0, f64::max);
+            // States without a value are not solutions anyway.
+            if !moved.is_finite() || moved <= tolerance {
+                continue;
+            }
+            let weights = self.current_weights(prepared, movement, state)?;
+            let areas: Vec<f64> = weights.iter().map(|weights| weights.iter().sum()).collect();
+            let exchange = (movement.views)(&corners, &areas).map_err(Error::Exchange)?;
+            *prepared.current.lock().expect("nothing panics with it") = Arc::new(Current {
+                corners,
+                weights,
+                areas,
+                exchange,
+            });
+            largest = Some(moved.max(largest.unwrap_or(0.0)));
+        }
+        Ok(largest)
+    }
+
+    /// The weights of quadrature points for the areas in a state.
+    fn current_weights(
+        &self,
+        prepared: &PreparedSource,
+        movement: &Movement,
+        state: &State,
+    ) -> Result<Vec<Vec<f64>>, Error> {
+        let facets = prepared.facets.iter().zip(&prepared.source.facets);
+        let facets = facets.zip(&movement.growth);
+        facets
+            .map(|((facet, &place), growth)| {
+                let mut weights = facet.weights();
+                if let Some(growth) = growth {
+                    let values = self.evaluate_on_facet(state, growth, place, self.facet_degree());
+                    for (weight, value) in weights.iter_mut().zip(values?) {
+                        *weight *= value;
+                    }
+                }
+                Ok(weights)
+            })
+            .collect()
+    }
+
+    fn facet_degree(&self) -> usize {
+        self.quadrature_degree() + 2
     }
 
     fn prepare_facets(&self, field: Field, facets: &[(usize, usize)]) -> Vec<PreparedFacet> {
-        let degree = self.quadrature_degree() + 2;
+        let degree = self.facet_degree();
         let rules = self.rules(Region::Boundary(BoundaryId(0)), degree, degree);
         let layout = self.layout();
         let facets = facets.iter().map(|&(cell, facet)| {
@@ -97,7 +258,6 @@ impl Problem {
             PreparedFacet {
                 cell,
                 functions,
-                area: points.iter().map(|(weight, _)| weight).sum(),
                 points,
             }
         });
@@ -133,7 +293,9 @@ impl Problem {
         mut matrix: Option<&mut CsrMatrix>,
     ) {
         for prepared in &self.distant {
-            let PreparedSource { source, facets } = prepared;
+            let PreparedSource { source, facets, .. } = prepared;
+            let current = prepared.current();
+            let Exchange { factors, constant } = &current.exchange;
             let count = facets.len();
             let dofs = self.distant_dofs(prepared);
             // The mean emission of each facet with its derivatives.
@@ -141,15 +303,18 @@ impl Problem {
             let mut slopes: Vec<Vec<f64>> = Vec::with_capacity(count);
             // The integral of each function.
             let mut shares: Vec<Vec<f64>> = Vec::with_capacity(count);
-            for ((facet, dofs), strength) in facets.iter().zip(&dofs).zip(&source.strengths) {
+            let parts = facets.iter().zip(&dofs).zip(&source.strengths);
+            for (((facet, dofs), strength), (weights, area)) in
+                parts.zip(current.weights.iter().zip(&current.areas))
+            {
                 let mut total = 0.0;
                 let mut slope = vec![0.0; dofs.len()];
                 let mut share = vec![0.0; dofs.len()];
-                for (weight, values) in &facet.points {
+                for ((_, values), weight) in facet.points.iter().zip(weights) {
                     let pairs = values.iter().zip(dofs);
                     let value = pairs.map(|(value, &dof)| value * state.values[dof]).sum();
                     let [emission, derivative] = (source.emission)(value);
-                    let factor = weight * strength / facet.area;
+                    let factor = weight * strength / area;
                     total += factor * emission;
                     for (i, (value, &dof)) in values.iter().zip(dofs).enumerate() {
                         slope[i] += factor * derivative * value;
@@ -169,12 +334,12 @@ impl Problem {
                 shares.push(share);
             }
             for (i, dofs) in dofs.iter().enumerate() {
-                let row = &source.factors[i * count..(i + 1) * count];
+                let row = &factors[i * count..(i + 1) * count];
                 let parts = row
                     .iter()
                     .zip(&emitted)
                     .map(|(factor, value)| factor * value);
-                let received: f64 = source.constant[i] + parts.sum::<f64>();
+                let received: f64 = constant[i] + parts.sum::<f64>();
                 for (&dof, share) in dofs.iter().zip(&shares[i]) {
                     residual.values[dof] -= share * received;
                     residual.magnitudes[dof] += (share * received).abs();
@@ -201,10 +366,8 @@ impl Problem {
             let compute = |receivers: &[(usize, f64)]| -> Vec<f64> {
                 let mut row = vec![0.0; unknowns.len()];
                 for j in 0..count {
-                    let factors = receivers.iter();
-                    let factor: f64 = factors
-                        .map(|(i, share)| share * source.factors[i * count + j])
-                        .sum();
+                    let parts = receivers.iter();
+                    let factor: f64 = parts.map(|(i, share)| share * factors[i * count + j]).sum();
                     if factor != 0.0 {
                         for (&column, slope) in columns[j].iter().zip(&slopes[j]) {
                             row[column] -= factor * slope;
@@ -244,7 +407,6 @@ mod tests {
     use super::*;
     use crate::{Element, SolveOptions};
     use weakform_mesh::interval_mesh;
-    use weakform_symbolic::Expr;
 
     #[test]
     fn distant_ends_exchange_what_they_emit() {
@@ -261,8 +423,11 @@ mod tests {
         problem.add_distant_source(DistantSource {
             field,
             facets,
-            factors: vec![0.0, 0.5, 0.5, 0.0],
-            constant: vec![0.0; 2],
+            exchange: Exchange {
+                factors: vec![0.0, 0.5, 0.5, 0.0],
+                constant: vec![0.0; 2],
+            },
+            movement: None,
             emission: |u| [u * u, 2.0 * u],
             strengths: vec![1.0; 2],
         });

@@ -22,6 +22,8 @@ pub enum Error {
     NotLinear,
     /// The equations are not polynomials of the imaginary unit.
     ImaginaryUnit,
+    /// Distant sources have no value for the current shape, for the given reason.
+    Exchange(String),
     /// Eigenvalues cannot be computed for the given reason.
     Eigenvalues(String),
 }
@@ -30,7 +32,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         const HINT: &str = "check that every field is sufficiently constrained";
         match self {
-            Error::InvalidSymbol(message) => write!(f, "{message}"),
+            Error::InvalidSymbol(message) | Error::Exchange(message) => write!(f, "{message}"),
             Error::Factorization(pivot) => {
                 write!(
                     f,

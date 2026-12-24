@@ -123,6 +123,11 @@ impl MovingDomains {
         }
     }
 
+    /// The displacement of a domain, if its shape changes.
+    pub fn displacement(&self, domain: DomainId) -> Option<Field> {
+        self.find(domain).map(|part| part.mesh.displacement)
+    }
+
     /// The displacement of the mesh in each domain without a solid.
     pub fn displacements(&self) -> impl Iterator<Item = (DomainId, Field)> {
         let parts = self.parts.iter().filter(|part| !part.is_solid);

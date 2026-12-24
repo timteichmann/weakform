@@ -448,7 +448,45 @@ impl Problem {
         Err(last_error)
     }
 
+    /// Solves the equations, with distant sources that fit to the resulting shape.
     pub(crate) fn newton(
+        &self,
+        system: &mut System,
+        state: &mut State,
+        rates: &RateFormula,
+        options: &SolveOptions,
+    ) -> Result<SolveReport, Error> {
+        if !self.has_moving_sources() {
+            return self.newton_for_sources(system, state, rates, options);
+        }
+        const MOST_ROUNDS: usize = 30;
+        // Movements that do not matter, compared to the size of facets.
+        let is_in_time = rates.factors.iter().any(|&factor| factor != 0.0);
+        let tolerance = if is_in_time { 1e-3 } else { 1e-5 };
+        self.update_distant_sources(state, tolerance)?;
+        let mut moved = None;
+        let (mut newton_iterations, mut linear_iterations) = (0, 0);
+        for _ in 0..MOST_ROUNDS {
+            let report = self.newton_for_sources(system, state, rates, options)?;
+            newton_iterations += report.newton_iterations;
+            linear_iterations += report.linear_iterations;
+            moved = self.update_distant_sources(state, tolerance)?;
+            if moved.is_none() {
+                return Ok(SolveReport {
+                    newton_iterations,
+                    linear_iterations,
+                    ..report
+                });
+            }
+        }
+        Err(Error::NotConverged {
+            iterations: newton_iterations,
+            field: String::new(),
+            residual: moved.unwrap_or(0.0),
+        })
+    }
+
+    fn newton_for_sources(
         &self,
         system: &mut System,
         state: &mut State,

@@ -1045,6 +1045,7 @@ impl Problem {
     ) -> Result<f64, Error> {
         assert!(component < field.components());
         let kernels = self.compile_kernels(false)?;
+        self.update_distant_sources(state, 1e-3)?;
         let residual = self.assemble(&kernels, state, &self.no_rates(), None);
         let data = self.data(field);
         Ok(self
@@ -1060,6 +1061,42 @@ impl Problem {
         let program = graph.compile(&[root]);
         self.check_symbols(&program, region)?;
         Ok(program)
+    }
+
+    /// The values of an expression at the quadrature points of a facet of a cell.
+    pub(crate) fn evaluate_on_facet(
+        &self,
+        state: &State,
+        expr: &Expr,
+        (cell, facet): (usize, usize),
+        degree: usize,
+    ) -> Result<Vec<f64>, Error> {
+        let region = Region::Boundary(BoundaryId(0));
+        let program = self.compile_single(expr, region)?;
+        let layout = self.layout();
+        let rules = self.rules(region, degree, degree);
+        let piece = Piece {
+            cell,
+            facet: Some(facet),
+            neighbor: None,
+            touch: None,
+        };
+        let (mut inputs, mut registers, mut values) = (Vec::new(), Vec::new(), Vec::new());
+        self.visit_points(
+            &piece,
+            false,
+            &rules,
+            &mut self.side(cell),
+            &mut None,
+            |_, location, side, neighbor| {
+                let sides = (side, neighbor);
+                self.gather_inputs(&program, &layout, location, sides, state, &mut inputs);
+                let mut value = [0.0];
+                program.evaluate(&inputs, &mut registers, &mut value);
+                values.push(value[0]);
+            },
+        );
+        Ok(values)
     }
 
     /// Integrates an expression over a region for a given state.

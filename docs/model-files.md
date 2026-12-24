@@ -408,6 +408,10 @@ emissivity = 0.3
 Temperatures must be absolute. All facets of the mesh on these surfaces are coupled with
 each other, so a few thousand of them already need some time and memory.
 
+Surfaces may move, with `large_deformation` in `[solid]` or with `[moving_mesh]`. What they
+see of each other and their areas then follow from their current places. This takes about as
+long in each time step as it does once for surfaces at rest.
+
 ### Solids
 
 Unknowns: displacement `ux`, ... Derived: stress `sxx`, `sxy`, ... (`srr`,

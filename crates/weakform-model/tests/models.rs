@@ -5308,6 +5308,148 @@ fn heat_radiates_into_the_surroundings() {
 }
 
 #[test]
+fn plates_radiate_less_as_they_move_apart() {
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        a = point 0, 0
+        b = point 1, 0
+        c = point 1, 0.1
+        d = point 0, 0.1
+        e = point 0, 0.6
+        f = point 1, 0.6
+        g = point 1, 0.7
+        h = point 0, 0.7
+        l1 = line a, b
+        l2 = line b, c
+        low = line c, d
+        l4 = line d, a
+        up = line e, f
+        u2 = line f, g
+        top = line g, h
+        u4 = line h, e
+        lower = domain l1, l2, low, l4
+        upper = domain up, u2, top, u4
+        [mesh]
+        size = 0.1
+        [material.steel]
+        youngs_modulus = 1e9
+        poisson_ratio = 0.3
+        conductivity = 1e6
+        density = 1
+        heat_capacity = 1
+        [solid]
+        large_deformation
+        [solid.l1]
+        fixed
+        [solid.top]
+        displacement = 0, t
+        [heat]
+        initial = 300
+        [heat.l1]
+        temperature = 1000
+        [heat.top]
+        temperature = 10
+        [radiation.gap]
+        boundaries = low, up
+        emissivity = 1
+        surroundings = 1
+        [study]
+        end = 1
+        step = 0.25
+        [results]
+        q = reaction(top): T
+        ",
+    );
+    // Their distance grows from 0.5 to 1.5.
+    let view = f64::hypot(1.0, 1.5) - 1.5;
+    let expected = -view * 5.670_374_419e-8 * (1e12 - 1e4);
+    check(&results, "q", expected, 1e-4);
+}
+
+#[test]
+fn a_rod_grows_until_it_radiates_all_heat() {
+    // A long rod in a cold shell expands with its temperature, which depends on its surface.
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        core = circle 0, 0, 1
+        inside = circle 0, 0, 2
+        outside = circle 0, 0, 2.2
+        rod = domain core
+        shell = domain outside; inside
+        [mesh]
+        size = 0.3
+        [material.steel]
+        domains = shell
+        youngs_modulus = 1e9
+        poisson_ratio = 0.3
+        conductivity = 1e5
+        [material.rod]
+        domains = rod
+        youngs_modulus = 1e9
+        poisson_ratio = 0.3
+        conductivity = 1e5
+        expansion = 2e-4
+        [solid]
+        large_deformation
+        reference_temperature = 300
+        [solid.outside]
+        fixed
+        [solid.inside]
+        fixed
+        [solid.core]
+        spring = 1
+        [heat]
+        initial = 300
+        [heat.rod]
+        source = 1e4
+        [heat.outside]
+        temperature = 300
+        [radiation.gap]
+        boundaries = core, inside
+        emissivity = 0.8
+        [radiation.gap.inside]
+        emissivity = 0.5
+        [results]
+        T = average(core): T
+        grown = average(core): sqrt((x+ux)^2+(y+uy)^2)
+        ",
+    );
+    // Without stress at the surface, but held along the axis.
+    let radius = |t: f64| {
+        let free = 1.0 + 2e-4 * (t - 300.0);
+        let [shear, lame] = [1.0 / 2.6, 0.3 / (1.3 * 0.4)];
+        bisect([1.0, 2.0], |r| {
+            shear * ((r / free).powi(2) - 1.0) + lame * (r * r / free.powi(3)).ln()
+        })
+    };
+    let temperature = bisect([300.0, 1000.0], |t| {
+        let r = radius(t);
+        let resistance = 1.0 / 0.8 + r / 2.0 * (1.0 / 0.5 - 1.0);
+        let radiated = 5.670_374_419e-8 * (t.powi(4) - 300_f64.powi(4)) * 2.0 * PI * r / resistance;
+        radiated - 1e4 * PI * r * r
+    });
+    check(&results, "T", temperature, 1e-3);
+    check(&results, "grown", radius(temperature), 1e-4);
+}
+
+/// Where a function that rises becomes zero.
+fn bisect([mut low, mut high]: [f64; 2], function: impl Fn(f64) -> f64) -> f64 {
+    for _ in 0..60 {
+        let middle = 0.5 * (low + high);
+        if function(middle) < 0.0 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
+#[test]
 fn magnetic_fields_enter_plates_in_one_dimension() {
     // Half of a plate between currents on its surfaces that oscillate.
     let (conductivity, frequency) = (5e7, 50.0);
@@ -6359,14 +6501,11 @@ fn stretched_rubber_yields_and_relaxes() {
     let law = "relaxation_fractions = 0.4, 0.2\nrelaxation_times = 0.5, 2";
     check(&run(2, law, "relaxation"), "stress", expected, 1e-3);
 
-    let mut range = [0.0, strain];
-    for _ in 0..60 {
-        let plastic = 0.5 * (range[0] + range[1]);
-        let yields = elastic(strain - plastic) > 1.0 + 0.5 * plastic;
-        range[usize::from(!yields)] = plastic;
-    }
+    let plastic = bisect([0.0, strain], |plastic| {
+        1.0 + 0.5 * plastic - elastic(strain - plastic)
+    });
     let results = run(1, "yield_stress = 1 + 0.5*ep", "plasticity");
-    check(&results, "stress", 1.0 + 0.5 * range[0], 1e-3);
+    check(&results, "stress", 1.0 + 0.5 * plastic, 1e-3);
 }
 
 #[test]
