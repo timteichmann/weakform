@@ -89,6 +89,14 @@ pub fn mix(a: Color, b: Color, fraction: f64) -> Color {
     })
 }
 
+/// Black or white, whichever is easier to see on a color.
+pub fn visible_on(ground: Color) -> Color {
+    let light = ground.map(|part| (f64::from(part) / 255.0).powf(2.2));
+    let brightness = 0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2];
+    // Here the contrast to both is the same.
+    if brightness > 0.18 { INK } else { SURFACE }
+}
+
 /// Round numbers that divide a range into about `count` parts.
 pub fn ticks(low: f64, high: f64, count: usize) -> Vec<f64> {
     let rough = (high - low) / count as f64;

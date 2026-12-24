@@ -5,7 +5,9 @@ use std::sync::OnceLock;
 
 use crate::Image;
 use crate::canvas::{Align, Canvas, Corner};
-use crate::color::{Color, GRID, INK, SECONDARY_INK, SURFACE, Scale, labels, mix, ticks};
+use crate::color::{
+    Color, GRID, INK, SECONDARY_INK, SURFACE, Scale, labels, mix, ticks, visible_on,
+};
 use crate::text::{Face, text_width};
 
 /// Samples per pixel in each direction for pictures that are kept.
@@ -578,7 +580,9 @@ impl Scene {
         project: impl Fn([f64; 3]) -> [f64; 2],
     ) {
         let largest = limits(self.arrows.iter().map(|a| dot(a.vector, a.vector).sqrt()))[1];
-        for arrow in &self.arrows {
+        let places = self.arrows.iter().map(|arrow| project(arrow.position));
+        let grounds = canvas.colors(places);
+        for (arrow, ground) in self.arrows.iter().zip(grounds) {
             let [x, y] = project(arrow.position);
             let along = [dot(arrow.vector, right), -dot(arrow.vector, up)];
             let [dx, dy] = along.map(|part| part / largest * longest);
@@ -590,10 +594,11 @@ impl Scene {
             let (start, tip) = ([x - dx / 2.0, y - dy / 2.0], [x + dx / 2.0, y + dy / 2.0]);
             let head = (0.35 * length).min(7.0);
             let (cos, sin) = (dx / length * head, dy / length * head);
-            canvas.line([start, tip], 1.4, self.style.ink);
+            let color = visible_on(ground.unwrap_or(self.style.surface));
+            canvas.line([start, tip], 1.4, color);
             for side in [-0.5, 0.5] {
                 let end = [tip[0] - cos + side * sin, tip[1] - sin - side * cos];
-                canvas.line([tip, end], 1.4, self.style.ink);
+                canvas.line([tip, end], 1.4, color);
             }
         }
     }

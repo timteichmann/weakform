@@ -380,6 +380,22 @@ impl Canvas {
         self.add_line(ends, width, color, Some(tolerance));
     }
 
+    /// Colors at some positions, or nothing outside of the picture.
+    pub fn colors(&mut self, places: impl Iterator<Item = [f64; 2]>) -> Vec<Option<Color>> {
+        self.flush();
+        let color = |place: [f64; 2]| {
+            if place.iter().any(|x| *x < 0.0) {
+                return None;
+            }
+            let [column, row] = place.map(|x| (x * self.factor) as usize);
+            let band = self.bands.get(row / self.rows)?;
+            let band = band.lock().unwrap_or_else(PoisonError::into_inner);
+            let index = (row - band.first) * band.width + column;
+            (column < band.width).then(|| band.samples.get(index).copied())?
+        };
+        places.map(color).collect()
+    }
+
     pub fn rectangle(&mut self, low: [f64; 2], high: [f64; 2], color: Color) {
         let scale = self.factor;
         self.shapes.push(Shape::Rectangle {
