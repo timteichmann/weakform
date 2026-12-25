@@ -121,6 +121,13 @@ fn round_shapes() {
     let notched = difference("notched", &[&spike, &notch]).unwrap();
     let exact = 53.0 * PI / 864.0 * 1e-9;
     assert_close(volume(&mesh(&notched, 0.0004)), exact, 1e-3);
+    // The groove touches the plane through the middle of the ball.
+    let ball = sphere("ball", [0.0; 3], 0.75).unwrap();
+    let groove = cylinder("groove", [0.5, -1.0, -0.75], [0.0, 2.0, 0.0], 0.75).unwrap();
+    let rest = difference("rest", &[&ball, &groove]).unwrap();
+    let shared = intersection("shared", &[&ball, &groove]).unwrap();
+    let sum = volume(&mesh(&rest, 0.2)) + volume(&mesh(&shared, 0.2));
+    assert_close(sum, 0.5625 * PI, 1e-3);
     let drilled = difference("drilled", &[&tip, &hole]).unwrap();
     let rest = intersection("rest", &[&tip, &hole]).unwrap();
     let sum = volume(&mesh(&drilled, 0.25)) + volume(&mesh(&rest, 0.15));

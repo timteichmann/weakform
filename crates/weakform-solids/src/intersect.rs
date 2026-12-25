@@ -64,7 +64,9 @@ pub(crate) fn pierce(curve: &Curve, surface: &Surface, tolerance: f64) -> Vec<Pi
                 }
             }
         }
-        if at_a.abs().min(at_b.abs()) >= at_middle.abs() {
+        // The lowest place can also be close to one of the ends.
+        let change = (at_a - at_middle).abs() + (at_b - at_middle).abs();
+        if at_a.abs().min(at_b.abs()).min(at_middle.abs()) <= tolerance + change {
             let (parameter, value) = lowest(&gap, [a, b]);
             if value <= tolerance {
                 found.push(Piercing {

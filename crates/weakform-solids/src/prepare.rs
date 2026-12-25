@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use weakform_geometry::vector::{Point, scale};
-use weakform_geometry::{Chart, Curve, Edge, EdgeUse, Patch, Solid, Surface};
+use weakform_geometry::vector::{Point, dot, norm, scale};
+use weakform_geometry::{Chart, Curve, Edge, EdgeUse, Frame, Patch, Solid, Surface};
 
+use crate::intersect::{lies_on, pierce};
 use crate::join::{join, same_closed_surface};
 use crate::open::open;
 
@@ -63,6 +64,72 @@ pub fn prepare(solid: &Solid) -> Result<Prepared, String> {
     open(join(result, &body_of, size)?, 1e-6 * size)
 }
 
+/// The curve that divides a closed surface.
+fn closed_curve(surface: &Surface) -> Option<Curve> {
+    let circle = |center: Point, x: Point, y: Point| Curve::Arc {
+        center,
+        x,
+        y,
+        start_angle: 0.0,
+        sweep: TAU,
+    };
+    match surface {
+        // The equator, between two halves.
+        Surface::Sphere { frame, radius } => Some(circle(
+            frame.origin,
+            scale(frame.x, *radius),
+            scale(frame.y, *radius),
+        )),
+        Surface::Torus {
+            frame,
+            major,
+            minor,
+        } => Some(circle(
+            frame.global([*major, 0.0, 0.0]),
+            scale(frame.x, *minor),
+            scale(frame.z, *minor),
+        )),
+        Surface::Patch(patch) => ring(patch),
+        _ => None,
+    }
+}
+
+/// The same closed surface in different positions, beginning with its own.
+fn turned_surfaces(surface: &Surface) -> impl Iterator<Item = Surface> {
+    let mut surfaces = vec![surface.clone()];
+    let (Surface::Sphere { frame, .. } | Surface::Torus { frame, .. }) = surface else {
+        return surfaces.into_iter();
+    };
+    for step in 1..6 {
+        let mut turned = surface.clone();
+        let axis = match turned {
+            Surface::Torus { .. } => [0.0, 0.0, 1.0],
+            _ => [1.0, 0.6, 0.3],
+        };
+        let turn = Frame::rotation(axis, 0.5 * f64::from(step));
+        let place = turn.map_or(*frame, |turn| frame.place(&turn));
+        if let Surface::Sphere { frame, .. } | Surface::Torus { frame, .. } = &mut turned {
+            *frame = place;
+        }
+        surfaces.push(turned);
+    }
+    surfaces.into_iter()
+}
+
+/// Whether a circle runs along a surface somewhere, but not everywhere.
+fn is_tangent(circle: &Curve, surface: &Surface) -> bool {
+    let near = 1e-2 * circle.length() / TAU;
+    if lies_on(circle, surface, 1e-6 * near) {
+        return false;
+    }
+    let places = pierce(circle, surface, near).into_iter();
+    places.map(|place| place.parameter).any(|t| {
+        let [point, slope, _] = circle.evaluate(t);
+        let normal = surface.signed_distance(point).1;
+        dot(slope, normal).abs() < 0.1 * norm(slope)
+    })
+}
+
 /// A curve around a surface that is closed on all sides.
 fn ring(patch: &Arc<Patch>) -> Option<Curve> {
     let is_closed = |axis: usize| {
@@ -99,7 +166,13 @@ pub(crate) fn simplify(solid: &Solid) -> Prepared {
     for (index, face) in solid.faces.iter().enumerate() {
         let loops: Vec<_> = face.loops.iter().cloned().flat_map(remove_seams).collect();
         if loops.is_empty() {
-            result.add_closed(index, face.surface.clone());
+            let others = solid
+                .bodies
+                .iter()
+                .filter(|body| !body.faces.contains(&index));
+            let others = others.flat_map(|body| &body.faces);
+            let others = others.map(|&face| &solid.faces[face].surface).collect();
+            result.add_closed(index, &face.surface, others);
         } else {
             result.parts.push(Part {
                 faces: vec![index],
@@ -113,40 +186,26 @@ pub(crate) fn simplify(solid: &Solid) -> Prepared {
 }
 
 impl Prepared {
-    /// Divides a closed surface by an additional circle.
-    fn add_closed(&mut self, face: usize, surface: Surface) {
+    /// Divides a closed surface by an additional circle, which should not touch the others.
+    fn add_closed(&mut self, face: usize, surface: &Surface, others: Vec<&Surface>) {
         // Touching surfaces are divided at the same place.
         let mut known = self.parts.iter().map(|part| &part.surface);
         let same = known
-            .find(|known| same_closed_surface(known, &surface))
+            .find(|known| same_closed_surface(known, surface))
             .cloned();
-        let surface = same.unwrap_or(surface);
-        let circle = |center: Point, x: Point, y: Point| Curve::Arc {
-            center,
-            x,
-            y,
-            start_angle: 0.0,
-            sweep: TAU,
-        };
-        let curve = match &surface {
-            // The equator, between two halves.
-            Surface::Sphere { frame, radius } => Some(circle(
-                frame.origin,
-                scale(frame.x, *radius),
-                scale(frame.y, *radius),
-            )),
-            Surface::Torus {
-                frame,
-                major,
-                minor,
-            } => Some(circle(
-                frame.global([*major, 0.0, 0.0]),
-                scale(frame.x, *minor),
-                scale(frame.z, *minor),
-            )),
-            Surface::Patch(patch) => ring(patch),
-            _ => None,
-        };
+        let surface = same.unwrap_or_else(|| {
+            let is_free = |turned: &Surface| {
+                let circle = closed_curve(turned);
+                circle.is_some_and(|circle| {
+                    let others = others.iter();
+                    let mut others = others.filter(|other| !same_closed_surface(other, surface));
+                    !others.any(|other| is_tangent(&circle, other))
+                })
+            };
+            let mut turned = turned_surfaces(surface);
+            turned.find(is_free).unwrap_or_else(|| surface.clone())
+        });
+        let curve = closed_curve(&surface);
         let Some(curve) = curve else {
             // The mesher reports faces that have no boundary.
             self.parts.push(Part {
