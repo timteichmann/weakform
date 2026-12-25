@@ -46,8 +46,8 @@ use weakform_fem::{
     Region, SolveOptions, SolveReport, State, TransientOptions, write_vtu,
 };
 
-pub use document::ModelError;
 use document::{Document, Section};
+pub use document::{ModelError, split_comment, unquoted};
 use formula::Names;
 pub use geometry::{ImportedDrawing, Outline, read_drawing, read_outlines};
 pub use graph::History;

@@ -104,6 +104,27 @@ impl Section {
     }
 }
 
+/// Splits a line into its content and its comment, which starts with `#` outside of quotes.
+pub fn split_comment(line: &str) -> (&str, &str) {
+    let mut start = 0;
+    while let Some(place) = line[start..].find(['#', '"']) {
+        let place = start + place;
+        if line[place..].starts_with('#') {
+            return line.split_at(place);
+        }
+        // A single quote has no meaning.
+        let end = line[place + 1..].find('"').map_or(0, |length| length + 1);
+        start = place + 1 + end;
+    }
+    (line, "")
+}
+
+/// A value without the quotes around it, which file names with `#` need.
+pub fn unquoted(value: &str) -> &str {
+    let inner = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+    inner.filter(|v| !v.contains('"')).unwrap_or(value)
+}
+
 pub(crate) struct Document {
     pub(crate) sections: Vec<Section>,
 }
@@ -113,7 +134,7 @@ impl Document {
         let mut sections: Vec<Section> = Vec::new();
         for (index, line) in text.lines().enumerate() {
             let number = index + 1;
-            let line = line.split('#').next().unwrap_or("").trim();
+            let line = split_comment(line).0.trim();
             if line.is_empty() {
                 continue;
             }
@@ -153,7 +174,7 @@ impl Document {
                     format!("Duplicate entry \"{key}\""),
                 ));
             }
-            let value = value.trim().to_owned();
+            let value = unquoted(value.trim()).to_owned();
             section.entries.push(Entry::new(number, key, value));
         }
         Ok(Document { sections })

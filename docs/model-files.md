@@ -4,6 +4,7 @@ A model file describes a simulation as text. `weakform run FILE` solves it. The
 directory `examples` contains complete models.
 
 A file consists of sections with entries, one per line. `#` starts a comment.
+File names that contain it need quotes: `step = "part #2.step"`.
 
 ```
 [parameters]
