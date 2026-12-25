@@ -29,6 +29,7 @@ Files without a directory are in that of the row above.
 | Contact between moving surfaces | `meeting.rs`, `weakform-physics/src/contact.rs` | same points for both sides, strength of the penalty | `forces_balance_in_a_partly_open_press_fit`, `a_ring_is_shrunk_onto_a_shaft` |
 | Direct solver | `weakform-linalg/src/direct.rs`, `dense.rs` | alternating scaling of rows and columns; unknowns without a pivot become zero | `solves_saddle_point_systems`, `unknowns_without_pivot_are_delayed`, `solves_systems_with_extreme_units` |
 | Order of elimination | `ordering.rs` | size of undivided parts | `order_is_a_permutation_even_if_disconnected` |
+| Separators of graphs | `separator.rs` | effort, largest part, order in which vertices are merged | `a_grid_is_divided_along_its_short_side` |
 | Matrix products | `weakform-kernels/src/product.rs` | sizes of the tiles | `products_match_the_definition` |
 | Iterative solver | `gmres.rs` | length before a restart | `solves_nonsymmetric_system` |
 | Incomplete factorizations | `ilu.rs`, `block_ilu.rs` | - | `ilu_is_exact_without_fill_in`, `chains_of_blocks_are_solved_exactly` |

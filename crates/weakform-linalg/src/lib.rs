@@ -13,6 +13,7 @@ mod nested;
 mod ordering;
 mod overlay;
 mod schwarz;
+mod separator;
 mod symmetric;
 mod timing;
 mod two_level;

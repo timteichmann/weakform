@@ -234,13 +234,29 @@ impl Symbolic {
         // Each one comes with the number of unnecessary zeros it stores.
         let mut stack: Vec<(FrontStructure, usize)> = Vec::new();
         let mut marks = vec![NONE; size];
+        // What marks the structure on top of the stack.
+        let mut stamp = NONE;
         for (position, &parent) in parents.iter().enumerate() {
             if parent != NONE {
                 children[parent].push(position);
             }
         }
         for position in 0..size {
+            // Most columns continue the one before without entries at other places.
+            let child_count = children[position].len();
+            let later = graph.neighbors(order[position]).iter();
+            let later = later.map(|&n| positions[n as usize] as usize);
+            let is_same = child_count == 1
+                && parents[position - 1] == position
+                && later.filter(|&n| n > position).all(|n| marks[n] == stamp);
+            if is_same {
+                let ((_, pivots, structure), _) = stack.last_mut().expect("the child is there");
+                structure.pop();
+                *pivots += 1;
+                continue;
+            }
             let mut structure: Vec<u32> = Vec::new();
+            stamp = position;
             marks[position] = position;
             let mut add = |other: u32, structure: &mut Vec<u32>| {
                 if other as usize > position
@@ -252,13 +268,13 @@ impl Symbolic {
             for &n in graph.neighbors(order[position]) {
                 add(positions[n as usize], &mut structure);
             }
-            let child_count = children[position].len();
             for (front, _) in &stack[stack.len() - child_count..] {
                 for &other in &front.2 {
                     add(other, &mut structure);
                 }
             }
-            structure.sort_unstable();
+            // The next position comes last.
+            structure.sort_unstable_by(|a, b| b.cmp(a));
             let mut first = position;
             let mut pivots = 1;
             let mut zeros = 0;
@@ -285,6 +301,7 @@ impl Symbolic {
             stack.push(((first, pivots, structure), zeros));
         }
         fronts.extend(stack.into_iter().map(|(front, _)| front));
+        fronts.iter_mut().for_each(|front| front.2.reverse());
         fronts.sort_unstable_by_key(|front| front.0);
 
         let mut front_of = vec![0; size];

@@ -27,7 +27,7 @@ const ROUNDED_ASYMMETRY: f64 = 1e-9;
 /// values, which take about 3 GB, are used for them.
 const DIRECT_VALUES: usize = 400_000_000;
 /// The same where the corners of elements help the iterations.
-const DIRECT_NESTED_VALUES: usize = 100_000_000;
+const DIRECT_NESTED_VALUES: usize = 200_000_000;
 /// Above this number of unknowns, factors for fields on edges are expected to have more
 /// values than that. Counting them would take a large part of the time.
 const DIRECT_EDGES: usize = 150_000;
@@ -1194,6 +1194,11 @@ impl Problem {
                     residual: size,
                     fluctuation: None,
                 }));
+            }
+            if !size.is_finite() {
+                // The last step went where the equations have no value.
+                *state = start;
+                return Ok(Reuse::Failed);
             }
             let step = known_step.take();
             let Some(mut step) = step.or_else(|| factors.step(system, &residual)) else {
