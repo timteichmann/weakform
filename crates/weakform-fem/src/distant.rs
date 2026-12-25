@@ -3,11 +3,11 @@
 use std::sync::{Arc, Mutex};
 
 use weakform_kernels::map;
-use weakform_linalg::CsrMatrix;
+use weakform_linalg::{CsrMatrix, dot};
 use weakform_mesh::{Point, facet_vertices};
 use weakform_symbolic::Expr;
 
-use crate::assembly::{Piece, Residual};
+use crate::assembly::{Piece, Remote, Residual};
 use crate::problem::Region;
 use crate::{BoundaryId, Error, Field, Problem, State};
 
@@ -275,17 +275,6 @@ impl Problem {
         facets.collect()
     }
 
-    /// For each unknown of distant sources, all those it is coupled to.
-    pub(crate) fn distant_couplings(&self) -> Vec<Vec<usize>> {
-        let groups = self.distant.iter().map(|prepared| {
-            let mut dofs: Vec<usize> = self.distant_dofs(prepared).into_iter().flatten().collect();
-            dofs.sort_unstable();
-            dofs.dedup();
-            dofs
-        });
-        groups.collect()
-    }
-
     pub(crate) fn add_distant_sources(
         &self,
         state: &State,
@@ -345,50 +334,93 @@ impl Problem {
                     residual.magnitudes[dof] += (share * received).abs();
                 }
             }
-            let Some(matrix) = matrix.as_deref_mut() else {
-                continue;
-            };
-            // Facets that receive something at each unknown.
-            let mut unknowns = dofs.concat();
-            unknowns.sort_unstable();
-            unknowns.dedup();
-            let index = |dof: usize| unknowns.binary_search(&dof).expect("it is listed");
-            let mut receivers: Vec<Vec<(usize, f64)>> = vec![Vec::new(); unknowns.len()];
-            for (i, (dofs, shares)) in dofs.iter().zip(&shares).enumerate() {
-                for (&dof, &share) in dofs.iter().zip(shares) {
-                    receivers[index(dof)].push((i, share));
-                }
-            }
-            let columns: Vec<Vec<usize>> = dofs
-                .iter()
-                .map(|dofs| dofs.iter().map(|&dof| index(dof)).collect())
-                .collect();
-            let compute = |receivers: &[(usize, f64)]| -> Vec<f64> {
-                let mut row = vec![0.0; unknowns.len()];
-                for j in 0..count {
-                    let parts = receivers.iter();
-                    let factor: f64 = parts.map(|(i, share)| share * factors[i * count + j]).sum();
-                    if factor != 0.0 {
-                        for (&column, slope) in columns[j].iter().zip(&slopes[j]) {
-                            row[column] -= factor * slope;
-                        }
-                    }
-                }
-                row
-            };
-            let rows = map(receivers.len(), |i| compute(&receivers[i]));
-            for (&dof, values) in unknowns.iter().zip(&rows) {
-                let (pattern, entries) = matrix.row_mut(dof);
-                // Both lists are sorted.
-                let mut position = 0;
-                for (&column, value) in unknowns.iter().zip(values) {
-                    while pattern[position] as usize != column {
-                        position += 1;
-                    }
-                    entries[position] += value;
-                }
+            if matrix.is_some() {
+                residual.remote.push(Box::new(Reception {
+                    current,
+                    dofs,
+                    slopes,
+                    shares,
+                }));
             }
         }
+    }
+}
+
+/// How much what facets receive changes with the values at all of them.
+struct Reception {
+    current: Arc<Current>,
+    /// Unknowns of the functions of each facet.
+    dofs: Vec<Vec<usize>>,
+    /// Derivatives of the mean emission of each facet.
+    slopes: Vec<Vec<f64>>,
+    /// The integral of each function.
+    shares: Vec<Vec<f64>>,
+}
+
+impl Reception {
+    /// All unknowns once, and the places of those of each facet among them.
+    fn unknowns(&self) -> (Vec<usize>, Vec<Vec<usize>>) {
+        let mut unknowns = self.dofs.concat();
+        unknowns.sort_unstable();
+        unknowns.dedup();
+        let index = |dof: &usize| unknowns.binary_search(dof).expect("it is listed");
+        let places = self.dofs.iter();
+        let places = places.map(|dofs| dofs.iter().map(index).collect());
+        let places = places.collect();
+        (unknowns, places)
+    }
+}
+
+impl Remote for Reception {
+    fn add_entries(&self, rows: &mut [Vec<(u32, f64)>]) {
+        let factors = &self.current.exchange.factors;
+        let count = self.dofs.len();
+        let (unknowns, places) = self.unknowns();
+        // Facets that receive something at each unknown.
+        let mut receivers: Vec<Vec<(usize, f64)>> = vec![Vec::new(); unknowns.len()];
+        for (i, (places, shares)) in places.iter().zip(&self.shares).enumerate() {
+            for (&place, &share) in places.iter().zip(shares) {
+                receivers[place].push((i, share));
+            }
+        }
+        let entries = map(unknowns.len(), |place| {
+            let mut row = vec![0.0; unknowns.len()];
+            for (j, (places, slopes)) in places.iter().zip(&self.slopes).enumerate() {
+                let parts = receivers[place].iter();
+                let factor: f64 = parts.map(|(i, share)| share * factors[i * count + j]).sum();
+                for (&column, slope) in places.iter().zip(slopes) {
+                    row[column] -= factor * slope;
+                }
+            }
+            row
+        });
+        for (&dof, values) in unknowns.iter().zip(entries) {
+            let entries = unknowns.iter().map(|&column| column as u32).zip(values);
+            rows[dof].extend(entries.filter(|&(_, value)| value != 0.0));
+        }
+    }
+
+    fn add_product(&self, x: &[f64], y: &mut [f64]) {
+        let count = self.dofs.len();
+        let facets = self.dofs.iter().zip(&self.slopes);
+        let emitted = facets.map(|(dofs, slopes)| {
+            let parts = dofs.iter().zip(slopes);
+            parts.map(|(&dof, slope)| slope * x[dof]).sum()
+        });
+        let emitted: Vec<f64> = emitted.collect();
+        let received = map(count, |i| {
+            let factors = &self.current.exchange.factors;
+            dot(&factors[i * count..(i + 1) * count], &emitted)
+        });
+        for ((dofs, shares), received) in self.dofs.iter().zip(&self.shares).zip(received) {
+            for (&dof, share) in dofs.iter().zip(shares) {
+                y[dof] -= share * received;
+            }
+        }
+    }
+
+    fn dense_count(&self) -> usize {
+        self.unknowns().0.len().pow(2)
     }
 }
 

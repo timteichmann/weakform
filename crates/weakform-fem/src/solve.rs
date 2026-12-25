@@ -7,9 +7,8 @@ use weakform_linalg::{
 };
 use weakform_symbolic::Symbol;
 
-use crate::assembly::{Kernel, Residual};
+use crate::assembly::{Kernel, Remote, Residual};
 use crate::basis::Element;
-use crate::control::Extrapolation;
 use crate::meeting::Meetings;
 use crate::problem::FieldData;
 use crate::{Error, Problem, Region, State};
@@ -66,8 +65,10 @@ const ITERATIVE_TOLERANCE: f64 = 1e-4;
 /// Iterations after which a less accurate step is taken, as the next one with a new Jacobian
 /// comes closer to the solution than many more of them.
 const ENOUGH_ITERATIONS: usize = 300;
-/// Iterations for the extrapolations after which factors should include them.
-const MOST_FOR_EXTRAPOLATIONS: usize = 60;
+/// Iterations for remote couplings after which factors should include them.
+const MOST_FOR_REMOTE: usize = 60;
+/// Largest number of entries of remote couplings that factors may include.
+const DENSE_VALUES: usize = 20_000_000;
 /// Largest number of steps with the same factors.
 const LARGEST_REUSE: usize = 12;
 /// Largest relative change of the time step for which old factors may still be useful.
@@ -161,13 +162,13 @@ pub(crate) struct System {
     /// The Jacobian of a long step on that way, which guides iterations with `matrix`.
     guide: Option<Arc<CsrMatrix>>,
     /// What the matrix does not contain of the current Jacobian.
-    extrapolations: Vec<Extrapolation>,
+    remote: Vec<Box<dyn Remote>>,
     /// Factors of an earlier Jacobian, which may still be close to the current one.
     factors: Option<Factors>,
     analysis: Option<Analysis>,
-    /// Whether the factors have to include the extrapolations.
+    /// Whether the factors have to include the remote couplings.
     completes: Completes,
-    /// The same as `analysis` with the extrapolations.
+    /// The same as `analysis` with the remote couplings.
     complete_analysis: Option<Analysis>,
     /// Whether there has been enough memory for factors before.
     has_room: bool,
@@ -248,14 +249,14 @@ impl Factors {
             })
             .collect();
         timed(Phase::Solution, || match &self.solver {
-            Solver::Direct(factors) if system.extrapolations.is_empty() => {
+            Solver::Direct(factors) if system.remote.is_empty() => {
                 factors.apply(&mut step);
                 Some(step)
             }
             solver => {
                 let jacobian = Jacobian {
                     matrix: &system.matrix,
-                    extrapolations: &system.extrapolations,
+                    remote: &system.remote,
                     fixed: &self.fixed,
                     scale: &self.scale,
                 };
@@ -282,7 +283,7 @@ impl Factors {
 /// The complete linear system for a scaled step.
 struct Jacobian<'a> {
     matrix: &'a CsrMatrix,
-    extrapolations: &'a [Extrapolation],
+    remote: &'a [Box<dyn Remote>],
     fixed: &'a [bool],
     scale: &'a [f64],
 }
@@ -294,14 +295,14 @@ impl Operator for Jacobian<'_> {
 
     fn multiply(&self, x: &[f64], result: &mut [f64]) {
         self.matrix.multiply(x, result);
-        if self.extrapolations.is_empty() {
+        if self.remote.is_empty() {
             return;
         }
         let is_free = |i: usize| f64::from(u8::from(!self.fixed[i]));
         let step = x.iter().enumerate();
         let step: Vec<f64> = step.map(|(i, x)| x * self.scale[i] * is_free(i)).collect();
         let mut rest = vec![0.0; x.len()];
-        for part in self.extrapolations {
+        for part in self.remote {
             part.add_product(&step, &mut rest);
         }
         for (i, result) in result.iter_mut().enumerate() {
@@ -314,7 +315,7 @@ impl Jacobian<'_> {
     /// The matrix with all other parts.
     fn complete(&self) -> CsrMatrix {
         let mut rows = vec![Vec::new(); self.matrix.size()];
-        for part in self.extrapolations {
+        for part in self.remote {
             part.add_entries(&mut rows);
         }
         for (row, entries) in rows.iter_mut().enumerate() {
@@ -369,7 +370,7 @@ impl System {
             rounding: vec![0.0; problem.dof_count()],
             meetings: Meetings::new(),
             kernels,
-            extrapolations: Vec::new(),
+            remote: Vec::new(),
             completes: Completes::NotYet,
             complete_analysis: None,
             factors: None,
@@ -629,10 +630,7 @@ impl Problem {
                 } else {
                     DIRECT_LIMIT
                 };
-                // Distant sources couple too much for incomplete factors.
-                self.mesh.dimension() < 3
-                    || !self.distant.is_empty()
-                    || self.unknown_count() < direct_limit
+                self.mesh.dimension() < 3 || self.unknown_count() < direct_limit
             }
         };
         // The multigrid for linear elements also copes with a pressure.
@@ -681,7 +679,7 @@ impl Problem {
             let assembled = timed(Phase::Assembly, || {
                 self.assemble(&system.kernels, state, &rates.factors, Some(matrix))
             });
-            system.extrapolations = assembled.extrapolations;
+            system.remote = assembled.remote;
             if let Some(field) = self.undefined_field(matrix) {
                 return Err(Error::NotConverged {
                     iterations: iteration,
@@ -723,7 +721,7 @@ impl Problem {
             }
             let mut lifting = vec![0.0; gap.len()];
             matrix.multiply(&gap, &mut lifting);
-            for part in &system.extrapolations {
+            for part in &system.remote {
                 part.add_product(&gap, &mut lifting);
             }
             eliminate(matrix, &fixed);
@@ -799,13 +797,17 @@ impl Problem {
             let mut damping = 1.0;
             let jacobian = Jacobian {
                 matrix,
-                extrapolations: &system.extrapolations,
+                remote: &system.remote,
                 fixed: &fixed,
                 scale: &scale,
             };
-            let has_extrapolations = !system.extrapolations.is_empty();
+            let has_remote = !system.remote.is_empty();
             let mut complete = None;
-            if is_direct && has_extrapolations && system.completes == Completes::Yes {
+            let entries: usize = system.remote.iter().map(|part| part.dense_count()).sum();
+            if entries > DENSE_VALUES {
+                system.completes = Completes::Never;
+            }
+            if is_direct && has_remote && system.completes == Completes::Yes {
                 let matrix = jacobian.complete();
                 let analysis = timed(Phase::Analysis, || {
                     Analysis::new(&matrix, system.complete_analysis.as_ref())
@@ -819,8 +821,7 @@ impl Problem {
                     system.completes = Completes::Never;
                 }
             }
-            let may_complete =
-                is_direct && has_extrapolations && system.completes == Completes::NotYet;
+            let may_complete = is_direct && has_remote && system.completes == Completes::NotYet;
             let solver = if let Some(factors) = complete {
                 Solver::Direct(factors)
             } else if is_direct {
@@ -846,7 +847,7 @@ impl Problem {
             };
             let preconditioner = solver.preconditioner();
             // Iterations also correct for rounding errors of the direct solver.
-            let is_exact = is_direct && system.extrapolations.is_empty();
+            let is_exact = is_direct && system.remote.is_empty();
             let linear = if is_exact {
                 GmresOptions {
                     max_iterations: 60,
@@ -886,7 +887,7 @@ impl Problem {
                 })
             };
             let enough = match options.reuse {
-                _ if may_complete => MOST_FOR_EXTRAPOLATIONS.min(linear.max_iterations),
+                _ if may_complete => MOST_FOR_REMOTE.min(linear.max_iterations),
                 true => ENOUGH_ITERATIONS.min(linear.max_iterations),
                 false => linear.max_iterations,
             };
@@ -1480,7 +1481,7 @@ mod tests {
         matrix.set_zero();
         let rates = problem.no_rates();
         let assembled = problem.assemble(&system.kernels, &state, &rates, Some(matrix));
-        assert!(!assembled.extrapolations.is_empty());
+        assert!(!assembled.remote.is_empty());
         let size = matrix.size();
         let fixed: Vec<bool> = (0..size).map(|i| i % 7 == 0).collect();
         let scale: Vec<f64> = (0..size).map(|i| 1.0 + 0.1 * (i % 5) as f64).collect();
@@ -1488,7 +1489,7 @@ mod tests {
         matrix.scale_symmetrically(&scale);
         let jacobian = Jacobian {
             matrix,
-            extrapolations: &assembled.extrapolations,
+            remote: &assembled.remote,
             fixed: &fixed,
             scale: &scale,
         };

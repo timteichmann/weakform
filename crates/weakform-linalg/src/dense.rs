@@ -40,6 +40,22 @@ const DROPPED: f64 = 1e30;
 /// Passing on more unknowns than this costs too much; the matrix is singular anyway.
 const MAX_DELAYED: usize = 500;
 
+/// What remains of a square matrix, stored by rows, after the elimination of its first
+/// unknowns: `D - C A⁻¹ B` for the blocks `A`, `B`, `C` and `D`.
+///
+/// The diagonal of `A` should be close to one.
+pub fn schur_complement(mut matrix: Vec<f64>, size: usize, eliminated: usize) -> Vec<f64> {
+    let mut labels: Vec<u32> = (0..eliminated as u32).collect();
+    let pivoting = Pivoting {
+        smallest: ROUNDING,
+        can_delay: false,
+        parallel: true,
+    };
+    factorize(&mut matrix, size, &mut labels, &pivoting);
+    let rows = matrix.chunks_exact(size).skip(eliminated);
+    rows.flat_map(|row| &row[eliminated..]).copied().collect()
+}
+
 /// Partially factorizes a square matrix in place, eliminating the first unknowns.
 ///
 /// Rows and columns are exchanged only among those of the `labels`, which follow

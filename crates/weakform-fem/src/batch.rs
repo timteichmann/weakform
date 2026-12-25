@@ -7,7 +7,7 @@ use weakform_linalg::{CsrMatrix, RowBlock};
 use weakform_symbolic::{LANES, Lanes, Part, Slot, Symbol};
 
 use crate::assembly::{
-    Kernel, Layout, LocalMap, Location, Piece, Residual, Rules, Side, uses_neighbors,
+    Kernel, Layout, LocalMap, Location, Piece, Remote, Residual, Rules, Side, uses_neighbors,
 };
 use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES};
 use crate::volume::{CellBuffers, CellPlan};
@@ -295,14 +295,16 @@ impl Problem {
         let size = self.dof_count();
         // The values with their magnitudes.
         let mut totals = vec![[0.0; 2]; size];
-        let mut extrapolations = Vec::new();
+        let mut remote: Vec<Box<dyn Remote>> = Vec::new();
         let mut workers: Vec<Worker> = Vec::new();
         for kernel in kernels {
             if kernel.volumes.is_some() {
                 let matrix = matrix.as_deref_mut();
                 let extrapolation =
                     self.assemble_volumes(kernel, state, rate_factors, &mut totals, matrix);
-                extrapolations.extend(extrapolation);
+                if let Some(extrapolation) = extrapolation {
+                    remote.push(Box::new(extrapolation));
+                }
                 continue;
             }
             let plan = self.plan(kernel, state, rate_factors, matrix.is_some());
@@ -345,7 +347,7 @@ impl Problem {
         let mut residual = Residual {
             values: totals.iter().map(|total| total[0]).collect(),
             magnitudes: totals.iter().map(|total| total[1]).collect(),
-            extrapolations,
+            remote,
         };
         self.add_distant_sources(state, &mut residual, matrix);
         residual

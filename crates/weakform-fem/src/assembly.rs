@@ -11,7 +11,7 @@ use weakform_mesh::{BoundaryId, Mesh, Point, facet_vertices};
 use weakform_symbolic::{Expr, Graph, NodeId, Part, Program, Slot, Symbol};
 
 use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES, Table, Tables, reference_nodes};
-use crate::control::{ControlVolumes, Extrapolation};
+use crate::control::ControlVolumes;
 use crate::meeting::Meetings;
 use crate::problem::{Coordinates, Term};
 use crate::{Error, Field, Problem, Region, State, quadrature};
@@ -413,7 +413,24 @@ pub(crate) struct Residual {
     /// Sum of the magnitudes of all contributions to each entry.
     pub magnitudes: Vec<f64>,
     /// What the matrix of the Jacobian does not contain.
-    pub extrapolations: Vec<Extrapolation>,
+    pub remote: Vec<Box<dyn Remote>>,
+}
+
+/// A part of a Jacobian that couples distant unknowns.
+///
+/// A matrix with its entries, and even more its factors, would be much larger, but the
+/// products with vectors are cheap.
+pub(crate) trait Remote: Send + Sync {
+    /// Adds the column and value of each entry to the rows of a matrix.
+    fn add_entries(&self, rows: &mut [Vec<(u32, f64)>]);
+
+    /// Adds the product with `x` to `y`.
+    fn add_product(&self, x: &[f64], y: &mut [f64]);
+
+    /// Number of entries if there may be far more than in the matrix without them.
+    fn dense_count(&self) -> usize {
+        0
+    }
 }
 
 /// Number of pieces that a thread processes at a time.
@@ -795,7 +812,6 @@ impl Problem {
                 inner_regions.iter().any(is_inside).then_some(neighbor)
             })
         };
-        let distant = self.distant_couplings();
         let size = self.dof_count();
         let mut row_starts = Vec::with_capacity(size + 1);
         row_starts.push(0);
@@ -849,12 +865,6 @@ impl Problem {
                 }
                 if !cells.is_empty() {
                     dofs.retain(|dof| !voids.iter().any(|void| void.contains(dof)));
-                }
-                let first = data.offset + node * data.stride;
-                for group in &distant {
-                    if group.binary_search(&first).is_ok() {
-                        dofs.extend(group);
-                    }
                 }
                 dofs.sort_unstable();
                 dofs.dedup();

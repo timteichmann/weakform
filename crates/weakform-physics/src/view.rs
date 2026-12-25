@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::thread;
 
 use weakform_geometry::vector::{Point, add, cross, dot, norm, scale, sub};
-use weakform_linalg::{CsrMatrix, Preconditioner, SparseLu, thread_count};
+use weakform_linalg::{for_each_chunk, schur_complement, thread_count};
 
 /// A flat piece of a surface: a point, a segment, a triangle or a quadrilateral for one,
 /// two and three dimensions.
@@ -595,57 +595,54 @@ pub struct Absorption {
 
 /// Computes what gray patches absorb after any number of reflections.
 ///
-/// The environment fills what is left of their views.
+/// The views have to be symmetric. The environment fills what is left of them.
 pub fn absorption(views: &[f64], areas: &[f64], emissivities: &[f64]) -> Absorption {
     let count = areas.len();
-    let filled = filled_views(views, areas);
-    // What arrives at each patch is the sum of what others emit and reflect.
-    let columns: Vec<u32> = (0..count * count).map(|i| (i % count) as u32).collect();
-    let starts = (0..=count).map(|row| row * count).collect();
-    let mut matrix = CsrMatrix::from_pattern(starts, columns);
-    for (row, area) in areas.iter().enumerate() {
-        let (_, values) = matrix.row_mut(row);
-        for (column, value) in values.iter_mut().enumerate() {
-            let view = views[row * count + column] / area;
-            *value = f64::from(row == column) - view * (1.0 - emissivities[column]);
-        }
-    }
-    let solver = SparseLu::new(&matrix);
-    // The last one is the environment.
-    let solve = |column: usize| -> Vec<f64> {
-        let mut arriving: Vec<f64> = (0..count)
-            .map(|row| {
-                if column < count {
-                    views[row * count + column] / areas[row]
-                } else {
-                    (1.0 - filled[row]).max(0.0)
-                }
-            })
-            .collect();
-        solver.apply(&mut arriving);
-        let pairs = arriving.iter().zip(emissivities);
-        pairs
-            .map(|(value, emissivity)| value * emissivity)
-            .collect()
+    let left = filled_views(views, areas).into_iter().zip(areas);
+    let left: Vec<f64> = left
+        .map(|(filled, area)| (1.0 - filled).max(0.0) * area)
+        .collect();
+    // The environment is the last one.
+    let view = |row: usize, column: usize| match (row == count, column == count) {
+        (true, true) => 0.0,
+        (true, false) => left[column],
+        (false, true) => left[row],
+        (false, false) => views[row * count + column],
     };
-    let indices: Vec<usize> = (0..=count).collect();
-    let mut solutions: Vec<Vec<f64>> = thread::scope(|scope| {
-        let size = indices.len().div_ceil(thread_count());
-        let handles: Vec<_> = indices
-            .chunks(size)
-            .map(|part| scope.spawn(|| part.iter().map(|&c| solve(c)).collect::<Vec<_>>()))
-            .collect();
-        let handles = handles.into_iter();
-        handles
-            .flat_map(|handle| handle.join().expect("the solution does not panic"))
-            .collect()
-    });
-    let environment = solutions.pop().expect("there is a column for it");
-    let mut factors = vec![0.0; count * count];
-    for (column, values) in solutions.iter().enumerate() {
-        for (row, value) in values.iter().enumerate() {
-            factors[row * count + column] = *value;
+    // What patches reflect is unknown. With `V` for the views, `s` for the square root of
+    // reflectivity over area and `r` for the reflecting patches, the equations for it are
+    // symmetric, and `V + V s (1 - s V s)⁻¹ s V` arrives.
+    let reflecting = (0..count).filter(|&i| emissivities[i] < 1.0);
+    let reflecting = reflecting.map(|i| (i, ((1.0 - emissivities[i]) / areas[i]).sqrt()));
+    let reflecting: Vec<(usize, f64)> = reflecting.collect();
+    let size = reflecting.len() + count + 1;
+    let mut matrix = vec![0.0; size * size];
+    for_each_chunk(&mut matrix, size, |row, values| {
+        let (own, others) = values.split_at_mut(reflecting.len());
+        let (patch, factor) = match row.checked_sub(own.len()) {
+            None => reflecting[row],
+            Some(patch) => (patch, 1.0),
+        };
+        for (value, &(other, scale)) in own.iter_mut().zip(&reflecting) {
+            *value = -factor * scale * view(patch, other);
         }
+        if row < reflecting.len() {
+            own[row] += 1.0;
+        }
+        for (other, value) in others.iter_mut().enumerate() {
+            *value = -factor * view(patch, other);
+        }
+    });
+    let arriving = schur_complement(matrix, size, reflecting.len());
+    let mut factors = Vec::with_capacity(count * count);
+    let mut environment = Vec::with_capacity(count);
+    for (row, (area, emissivity)) in arriving
+        .chunks(count + 1)
+        .zip(areas.iter().zip(emissivities))
+    {
+        let absorbed = |value: &f64| -value * emissivity / area;
+        factors.extend(row[..count].iter().map(absorbed));
+        environment.push(absorbed(&row[count]));
     }
     Absorption {
         factors,

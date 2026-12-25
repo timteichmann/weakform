@@ -19,6 +19,7 @@ mod two_level;
 
 pub use block_ilu::BlockIlu0;
 pub use csr::{CsrMatrix, RowBlock};
+pub use dense::schur_complement;
 pub use direct::{Analysis, SparseLu};
 pub use gmres::{GmresOptions, GmresOutcome, gmres};
 pub use ilu::{Ilu0, ZeroPivot};
@@ -30,7 +31,7 @@ pub use schwarz::Schwarz;
 pub use symmetric::symmetric_eigen;
 pub use timing::{Phase, phase_times, timed};
 pub use two_level::{Aggregate, TwoLevel};
-pub use weakform_kernels::{dot, thread_count};
+pub use weakform_kernels::{dot, for_each_chunk, thread_count};
 
 /// A linear map from vectors to vectors of the same size, such as a matrix.
 pub trait Operator {

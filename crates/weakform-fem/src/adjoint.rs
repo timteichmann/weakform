@@ -55,7 +55,7 @@ impl Problem {
         let matrix = Arc::make_mut(&mut system.matrix);
         matrix.set_zero();
         let residual = self.assemble(&system.kernels, state, &factors, Some(matrix));
-        if !residual.extrapolations.is_empty() {
+        if !residual.remote.is_empty() {
             return Ok(None);
         }
         for (row, fixed) in fixed.iter_mut().enumerate() {

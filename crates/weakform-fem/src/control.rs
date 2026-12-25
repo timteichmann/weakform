@@ -13,7 +13,7 @@ use weakform_linalg::CsrMatrix;
 use weakform_mesh::{DomainId, EDGE_VERTICES, Point};
 use weakform_symbolic::{LANES, Lanes, Part, Program, Slot, Symbol};
 
-use crate::assembly::{Kernel, Shape, Side};
+use crate::assembly::{Kernel, Remote, Shape, Side};
 use crate::basis::Element;
 use crate::problem::Coordinates;
 use crate::{Error, Problem, Region, State};
@@ -528,7 +528,7 @@ impl Problem {
 /// The part of a Jacobian that belongs to [`Part::Ahead`].
 ///
 /// It couples volumes that are not neighbors. A matrix with these entries is several times
-/// larger, but the products with vectors are cheap.
+/// larger.
 pub(crate) struct Extrapolation {
     volumes: Arc<ControlVolumes>,
     /// Place of the field and component.
@@ -575,9 +575,10 @@ impl Extrapolation {
         }
         true
     }
+}
 
-    /// Adds the column and value of each entry to the rows of a matrix.
-    pub fn add_entries(&self, rows: &mut [Vec<(u32, f64)>]) {
+impl Remote for Extrapolation {
+    fn add_entries(&self, rows: &mut [Vec<(u32, f64)>]) {
         let volumes = &self.volumes;
         for volume in 0..volumes.count() {
             for index in volumes.faces(volume) {
@@ -608,8 +609,7 @@ impl Extrapolation {
         }
     }
 
-    /// Adds the product with `x` to `y`.
-    pub fn add_product(&self, x: &[f64], y: &mut [f64]) {
+    fn add_product(&self, x: &[f64], y: &mut [f64]) {
         let volumes = &self.volumes;
         let mut fields: Vec<(usize, usize)> = Vec::new();
         let trials: Vec<(usize, usize, bool, f64)> = self
