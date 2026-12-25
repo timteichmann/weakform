@@ -38,12 +38,18 @@ const DIRECT_LIMIT: usize = 150_000;
 const TOLERANCE: f64 = 1e-4;
 /// How strongly the surroundings of an extreme value count for it.
 const SHARPNESS: f64 = 20.0;
+/// Polynomials up to this degree count exactly in the weights of surroundings.
+const DEGREE: usize = 4;
 
 impl Problem {
-    /// Finds how much a goal depends on the residual of each equation.
+    /// Finds how much the sum of goals with factors depends on the residual of each equation.
     ///
     /// Returns `None` if the equations cannot be solved with reasonable effort.
-    pub fn influence(&self, state: &State, goal: &Goal) -> Result<Option<Influence>, Error> {
+    pub fn influence(
+        &self,
+        state: &State,
+        goals: &[(f64, Goal)],
+    ) -> Result<Option<Influence>, Error> {
         if !self.distant.is_empty() {
             // Facets that see each other have no entries in the matrix.
             return Ok(None);
@@ -62,22 +68,31 @@ impl Problem {
             *fixed |= matrix.row(row).1.iter().all(|&value| value == 0.0);
         }
         let mut matrix = matrix.transposed();
-        let mut gradient = self.gradient(state, goal)?;
+        let mut gradient = vec![0.0; self.dof_count()];
+        for (factor, goal) in goals {
+            let own = self.gradient(state, goal)?;
+            for (sum, value) in gradient.iter_mut().zip(own) {
+                *sum += factor * value;
+            }
+        }
         // The sum of the residuals at a boundary is a reaction. The influence of these is
         // one, as if this value was prescribed.
         let mut prescribed = vec![0.0; gradient.len()];
-        if let Goal::Reaction(boundaries, field, component, _) = goal {
+        for (factor, goal) in goals {
+            let Goal::Reaction(boundaries, field, component, _) = goal else {
+                continue;
+            };
             let data = self.data(*field);
             for &boundary in boundaries {
                 for node in self.boundary_nodes(data, boundary) {
-                    prescribed[data.offset + node * data.stride + component] = -1.0;
+                    prescribed[data.offset + node * data.stride + component] -= factor;
                 }
             }
-            let mut lifting = vec![0.0; gradient.len()];
-            matrix.multiply(&prescribed, &mut lifting);
-            for (value, lifting) in gradient.iter_mut().zip(&lifting) {
-                *value -= lifting;
-            }
+        }
+        let mut lifting = vec![0.0; gradient.len()];
+        matrix.multiply(&prescribed, &mut lifting);
+        for (value, lifting) in gradient.iter_mut().zip(&lifting) {
+            *value -= lifting;
         }
         eliminate(&mut matrix, &fixed);
         let scale = self.scaling(&matrix);
@@ -147,7 +162,8 @@ impl Problem {
                 let distance = (0..self.mesh.axes())
                     .map(|axis| ((Expr::coordinate(axis) - position[axis]) / width).pow(2.0));
                 let weight = (-distance.fold(Expr::from(0.0), |sum, part| sum + part)).exp();
-                vec![(Region::Volume, weight * expr)]
+                let sum = self.integrate(state, Region::Volume, &weight, DEGREE)?;
+                vec![(Region::Volume, weight * expr / sum)]
             }
         };
         let mut problem = self.with_equations(Vec::new(), Vec::new());
@@ -196,12 +212,22 @@ impl Problem {
         } else {
             (high, 1.0)
         };
+        let sharpness = sign * SHARPNESS / range;
         let weighted = parts.iter().map(|(region, expr)| {
-            let exponent = (expr - extreme) * (sign * SHARPNESS / range);
+            let exponent = (expr - extreme) * sharpness;
             // Fields between their nodes may exceed the largest value a little.
             (*region, exponent.min(&5.0.into()).exp())
         });
-        Ok(weighted.collect())
+        let weighted: Vec<(Region, Expr)> = weighted.collect();
+        // The derivative is a mean of that of the formula with these weights.
+        let mut sum = 0.0;
+        for (region, weight) in &weighted {
+            sum += self.integrate(state, *region, weight, DEGREE)?;
+        }
+        let parts = weighted.into_iter();
+        Ok(parts
+            .map(|(region, weight)| (region, weight / (sum * sharpness)))
+            .collect())
     }
 }
 
@@ -241,16 +267,16 @@ mod tests {
         let right = problem.mesh().boundary("x_max").unwrap();
         let square = vec![(Region::Boundary(right), field.value(0).pow(2.0))];
         let goals = [
-            Goal::Integrals(square.clone()),
-            Goal::Reaction(vec![left], field, 0, Vec::new()),
+            vec![(1.0, Goal::Integrals(square.clone()))],
+            vec![(1.0, Goal::Reaction(vec![left], field, 0, Vec::new()))],
         ];
+        let both = vec![(0.7, goals[0][0].1.clone()), (-2.0, goals[1][0].1.clone())];
+        let goals = [&goals[..], &[both]].concat();
         let evaluate = |problem: &Problem, state: &State, goal: usize| {
-            if goal == 0 {
-                let (region, expr) = &square[0];
-                problem.integrate(state, *region, expr, 5).unwrap()
-            } else {
-                problem.reaction(state, field, 0, left).unwrap()
-            }
+            let (region, expr) = &square[0];
+            let square = problem.integrate(state, *region, expr, 5).unwrap();
+            let reaction = problem.reaction(state, field, 0, left).unwrap();
+            [square, reaction, 0.7 * square - 2.0 * reaction][goal]
         };
         // A further source changes the goal by the integral of its product with the influence.
         let strength = 1e-4;

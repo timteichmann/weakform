@@ -1291,8 +1291,7 @@ drag_coefficient = -2*drag/(density*speed^2*diameter)
 ```
 
 For oscillations, it uses the mean value of a result, or the amplitude if the mean value is
-zero. A mesh that is refined for a formula follows the errors of the whole solution, as for
-`force` and `torque`; the results in it are more efficient goals.
+zero. The time is `t`. A formula can also be the `goal` in `[refinement]`.
 
 At boundaries between domains, derivatives are taken from the first domain. A
 domain after the boundary selects a side: `integral(a/b, b): qx*nx`. Domains without the

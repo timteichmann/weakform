@@ -381,9 +381,9 @@ impl Refinement {
         &self,
         problem: &Problem,
         state: &State,
-        goal: &Goal,
+        goals: &[(f64, Goal)],
     ) -> Result<Option<Errors>, Error> {
-        let Some(influence) = problem.influence(state, goal)? else {
+        let Some(influence) = problem.influence(state, goals)? else {
             return Ok(None);
         };
         let mut squares = vec![0.0; problem.mesh().cell_count()];

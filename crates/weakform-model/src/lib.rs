@@ -655,19 +655,19 @@ impl Simulation {
         let goal = match target {
             Target::Result(name) => {
                 let result = self.results.iter().find(|result| result.name == *name);
-                result.and_then(Quantity::goal)
+                result.map(|result| result.goals(&self.problem, &solution.state))
             }
-            Target::Quantity(quantity) => quantity.goal(),
+            Target::Quantity(quantity) => Some(quantity.goals(&self.problem, &solution.state)),
             Target::Field(regions, expr) => {
                 let goal = refinement::field_goal(&self.problem, (regions, expr), &solution.state);
-                Some(goal.map_err(failed)?)
+                Some(goal.map(|goal| Some(vec![(1.0, goal)])).map_err(failed))
             }
         };
-        let Some(goal) = goal else {
+        let Some(goals) = goal.transpose()?.flatten() else {
             return Ok(None);
         };
         refinement
-            .estimate_goal(&self.problem, &solution.state, &goal)
+            .estimate_goal(&self.problem, &solution.state, &goals)
             .map_err(failed)
     }
 

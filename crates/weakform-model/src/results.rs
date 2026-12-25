@@ -1,5 +1,6 @@
 //! Numbers that are computed from a solution.
 
+use std::cell::{Cell, RefCell};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -7,10 +8,10 @@ use weakform_fem::{Coordinates, Field, Goal, Oscillation, Problem, Region, State
 use weakform_mesh::{BoundaryId, DomainId, Point};
 use weakform_symbolic::{Expr, Symbol};
 
-use crate::ModelError;
 use crate::document::Entry;
-use crate::formula::{Names, constant, parse, split_list};
+use crate::formula::{constant, parse, split_list};
 use crate::setup::{Setup, is_name, unknown};
+use crate::{ModelError, failed};
 
 /// Polynomials up to this degree are integrated exactly.
 const DEGREE: usize = 5;
@@ -32,8 +33,8 @@ enum Operation {
 #[derive(Clone)]
 enum Source {
     Solution(Arc<Operation>),
-    /// A formula, the results in it and what else it may contain.
-    Formula(String, Vec<Quantity>, Names),
+    /// A formula of results that are known before, with a [`part_symbol`] for each of them.
+    Formula(Expr, Vec<Quantity>),
 }
 
 /// A named result.
@@ -71,26 +72,46 @@ fn read_formula(
     entry: &Entry,
     known: &[Quantity],
 ) -> Result<Source, ModelError> {
-    let mut names = setup.given.clone();
     let usable = known.iter().filter(|result| is_name(&result.name));
-    for result in usable.clone() {
-        names.insert(result.name.clone(), 1.0.into());
+    let mut names = setup.given.clone();
+    for (index, result) in usable.clone().enumerate() {
+        names.insert(result.name.clone(), Expr::symbol(part_symbol(index)));
     }
-    parse(&entry.value, &names).map_err(|message| {
+    let formula = parse(&entry.value, &names).map_err(|message| {
         let hint = "; expected operation, e.g. \"max: T\", or formula of derived values above";
         entry.error(format!("{message}{hint}"))
     })?;
-    let is_used = |name: &str| {
-        let is_word = |c: char| c.is_alphanumeric() || c == '_';
-        let mut words = entry.value.split(|c| !is_word(c));
-        words.any(|word| word == name)
-    };
-    let parts = usable.filter(|result| is_used(&result.name)).cloned();
-    Ok(Source::Formula(
-        entry.value.clone(),
-        parts.collect(),
-        setup.given.clone(),
-    ))
+    // Only the results that occur are evaluated.
+    let (used, has_others) = (RefCell::new(Vec::new()), Cell::new(false));
+    let formula = formula.substitute(&|symbol| match symbol {
+        Symbol::Domain(index) => {
+            let mut used = used.borrow_mut();
+            let place = used.iter().position(|&other| other == index);
+            let place = place.unwrap_or_else(|| {
+                used.push(index);
+                used.len() - 1
+            });
+            Some(Expr::symbol(part_symbol(place)))
+        }
+        Symbol::Time => None,
+        _ => {
+            has_others.set(true);
+            None
+        }
+    });
+    if has_others.get() {
+        let message =
+            "Position not available in formula of derived values; value at a point: at(...)";
+        return Err(entry.error(message));
+    }
+    let known: Vec<&Quantity> = usable.collect();
+    let parts = used.into_inner().into_iter().map(|i| known[i].clone());
+    Ok(Source::Formula(formula, parts.collect()))
+}
+
+/// Stands for a result in a formula of several ones, which contains no domains.
+fn part_symbol(index: usize) -> Symbol {
+    Symbol::Domain(index)
 }
 
 fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelError> {
@@ -379,11 +400,13 @@ impl Quantity {
     ) -> Result<OscillatingResult, ModelError> {
         let operation = match &self.source {
             Source::Solution(operation) => operation,
-            Source::Formula(formula, parts, given) => {
-                let value = combine(formula, parts, given, |part| {
-                    Ok(part.evaluate_oscillation(problem, oscillation)?.plain())
+            Source::Formula(formula, parts) => {
+                let values = parts.iter().map(|part| {
+                    let value = part.evaluate_oscillation(problem, oscillation)?;
+                    Ok(value.plain())
                 });
-                return Ok(OscillatingResult::Formula(value?));
+                let values: Vec<f64> = values.collect::<Result<_, ModelError>>()?;
+                return Ok(OscillatingResult::Formula(combine(formula, &values, 0.0)));
             }
         };
         let values = |count: u32| -> Result<Vec<(f64, f64)>, ModelError> {
@@ -417,30 +440,36 @@ impl Quantity {
         Ok(OscillatingResult::Extreme(values.fold(f64::NAN, pick)))
     }
 
-    /// What the result depends on, if errors can be weighted for it.
-    pub fn goal(&self) -> Option<Goal> {
-        let with = |regions: &[Region], expr: &Expr| {
-            let parts = regions.iter().map(|&region| (region, expr.clone()));
-            parts.collect()
-        };
-        let Source::Solution(operation) = &self.source else {
-            return None;
-        };
-        match &**operation {
-            Operation::Largest(regions, expr) => Some(Goal::Extreme(with(regions, expr), false)),
-            Operation::Smallest(regions, expr) => Some(Goal::Extreme(with(regions, expr), true)),
-            Operation::Integral(parts) | Operation::Average(parts, _) => {
-                Some(Goal::Integrals(parts.clone()))
+    /// What the result depends on in the surroundings of a solution, with factors, if errors
+    /// can be weighted for it.
+    pub fn goals(
+        &self,
+        problem: &Problem,
+        state: &State,
+    ) -> Result<Option<Vec<(f64, Goal)>>, ModelError> {
+        let operation = match &self.source {
+            Source::Solution(operation) => operation,
+            Source::Formula(formula, parts) => {
+                let values = parts.iter().map(|part| part.evaluate(problem, state));
+                let values: Vec<f64> = values.collect::<Result<_, _>>()?;
+                let mut goals = Vec::new();
+                for (index, part) in parts.iter().enumerate() {
+                    let slope = formula.derivative(part_symbol(index));
+                    let slope = combine(&slope, &values, state.time);
+                    if slope == 0.0 {
+                        continue;
+                    }
+                    let own = part.goals(problem, state)?;
+                    let Some(own) = own.filter(|_| slope.is_finite()) else {
+                        return Ok(None);
+                    };
+                    goals.extend(own.into_iter().map(|(factor, goal)| (slope * factor, goal)));
+                }
+                return Ok(Some(goals));
             }
-            Operation::At(position, expr) => Some(Goal::At(*position, expr.clone())),
-            Operation::Reaction(boundaries, field, component, supplies) => Some(Goal::Reaction(
-                boundaries.clone(),
-                *field,
-                *component,
-                supplies.clone(),
-            )),
-            Operation::Around(..) => None,
-        }
+        };
+        let goal = operation.goal(problem, state).map_err(failed)?;
+        Ok(goal.map(|goal| vec![goal]))
     }
 
     pub fn evaluate(&self, problem: &Problem, state: &State) -> Result<f64, ModelError> {
@@ -450,29 +479,68 @@ impl Quantity {
                 .compute(problem, state)
                 .map_err(|error| failed(error.to_string()))?
                 .ok_or_else(|| failed("Position outside the model".to_owned())),
-            Source::Formula(formula, parts, given) => {
-                combine(formula, parts, given, |part| part.evaluate(problem, state))
+            Source::Formula(formula, parts) => {
+                let values = parts.iter().map(|part| part.evaluate(problem, state));
+                let values: Vec<f64> = values.collect::<Result<_, _>>()?;
+                Ok(combine(formula, &values, state.time))
             }
         }
     }
 }
 
-/// The value of a formula of other results.
-fn combine(
-    formula: &str,
-    parts: &[Quantity],
-    given: &Names,
-    evaluate: impl Fn(&Quantity) -> Result<f64, ModelError>,
-) -> Result<f64, ModelError> {
-    let mut names = given.clone();
-    for part in parts {
-        names.insert(part.name.clone(), evaluate(part)?.into());
-    }
-    let value = parse(formula, &names).ok();
-    Ok(value.as_ref().and_then(constant).unwrap_or(f64::NAN))
+/// The value of a formula of other results, or not a number if there is none.
+fn combine(formula: &Expr, values: &[f64], time: f64) -> f64 {
+    let value = formula.substitute(&|symbol| match symbol {
+        Symbol::Domain(index) => values.get(index).map(|&value| value.into()),
+        Symbol::Time => Some(time.into()),
+        _ => None,
+    });
+    constant(&value).unwrap_or(f64::NAN)
+}
+
+/// The sum of integrals over several regions.
+fn integrate(
+    problem: &Problem,
+    state: &State,
+    parts: &[(Region, Expr)],
+) -> Result<f64, weakform_fem::Error> {
+    let parts = parts.iter();
+    parts
+        .map(|(region, expr)| problem.integrate(state, *region, expr, DEGREE))
+        .sum()
 }
 
 impl Operation {
+    /// What the result depends on, with a factor.
+    fn goal(
+        &self,
+        problem: &Problem,
+        state: &State,
+    ) -> Result<Option<(f64, Goal)>, weakform_fem::Error> {
+        let with = |regions: &[Region], expr: &Expr| {
+            let parts = regions.iter().map(|&region| (region, expr.clone()));
+            parts.collect()
+        };
+        let goal = match self {
+            Operation::Largest(regions, expr) => Some(Goal::Extreme(with(regions, expr), false)),
+            Operation::Smallest(regions, expr) => Some(Goal::Extreme(with(regions, expr), true)),
+            Operation::Integral(parts) => Some(Goal::Integrals(parts.clone())),
+            Operation::Average(parts, sizes) => {
+                let factor = 1.0 / integrate(problem, state, sizes)?;
+                return Ok(Some((factor, Goal::Integrals(parts.clone()))));
+            }
+            Operation::At(position, expr) => Some(Goal::At(*position, expr.clone())),
+            Operation::Reaction(boundaries, field, component, supplies) => Some(Goal::Reaction(
+                boundaries.clone(),
+                *field,
+                *component,
+                supplies.clone(),
+            )),
+            Operation::Around(..) => None,
+        };
+        Ok(goal.map(|goal| (1.0, goal)))
+    }
+
     fn compute(
         &self,
         problem: &Problem,
@@ -487,12 +555,7 @@ impl Operation {
             }
             Ok(result)
         };
-        let integrate = |parts: &[(Region, Expr)]| -> Result<f64, weakform_fem::Error> {
-            parts
-                .iter()
-                .map(|(region, expr)| problem.integrate(state, *region, expr, DEGREE))
-                .sum()
-        };
+        let integrate = |parts| integrate(problem, state, parts);
         match self {
             Operation::Largest(regions, expr) => extreme(regions, expr, f64::max).map(Some),
             Operation::Smallest(regions, expr) => extreme(regions, expr, f64::min).map(Some),

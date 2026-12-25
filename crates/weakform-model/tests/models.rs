@@ -970,6 +970,7 @@ top = max: T";
         ("max: T", "maximum: T", 12, "Unknown operation"),
         ("max: T", "at(1): T", 12, "2 coordinates"),
         ("max: T", "2*T", 12, "formula of derived values"),
+        ("top = max: T", "a = max: T\nb = a*x", 13, "at(...)"),
         ("top = max: T", "a = 2*b\nb = max: T", 12, "\"b\""),
         ("max: T", "reaction(x_min): q", 12, "available: T"),
         ("[results]", "[result]", 11, "Unknown or unused section"),
@@ -8382,8 +8383,9 @@ fn a_goal_is_reached_or_found_to_be_singular() {
         "{HOT_HOLE}
         [results]
         heat = reaction(inner): T
+        resistance = 1/heat
         [refinement]
-        goal = heat, 0.1 %
+        goal = resistance, 0.1 %
         "
     ));
     let exact = 2.0 * std::f64::consts::PI / 50.0f64.ln();
