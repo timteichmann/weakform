@@ -278,16 +278,25 @@ fn is_between(point: Point, a: Point, b: Point) -> bool {
     distance(point, add(a, scale(along, share))) <= HEIGHT * square.sqrt()
 }
 
+/// Whether the shortest arcs from `a` to `b` and from `c` to `d` cross on a sphere around the
+/// origin.
+fn arcs_cross([a, b]: [Point; 2], [c, d]: [Point; 2]) -> bool {
+    let (first, second) = (cross(a, b), cross(c, d));
+    let sides = [
+        -dot(first, c),
+        dot(first, d),
+        dot(second, a),
+        -dot(second, b),
+    ];
+    sides.iter().all(|&side| side > 0.0) || sides.iter().all(|&side| side < 0.0)
+}
+
 /// A projection of a sphere from a point far away from the face within the loops.
 ///
 /// The loops run counterclockwise around the face as seen from outside.
 /// The points to choose from are spread by a Fibonacci lattice.
 fn sphere_chart(center: Point, radius: f64, loops: &[Vec<Point>]) -> Option<Chart> {
     const SAMPLES: u32 = 300;
-    let chart = |pole: Point| {
-        let frame = Frame::new(center, pole, None)?;
-        Some(Chart::Sphere { frame, radius })
-    };
     // Points to the right of the boundary are outside of the face.
     let mut candidates: Vec<Point> = Vec::new();
     for path in loops {
@@ -298,7 +307,6 @@ fn sphere_chart(center: Point, radius: f64, loops: &[Vec<Point>]) -> Option<Char
             candidates.extend([0.3, 1.0, 3.0].map(|step| add(middle, scale(right, step))));
         }
     }
-    let first = chart(*candidates.first()?)?;
     let golden = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
     candidates.extend((0..SAMPLES).map(|i| {
         let z = 1.0 - (2.0 * f64::from(i) + 1.0) / f64::from(SAMPLES);
@@ -306,16 +314,28 @@ fn sphere_chart(center: Point, radius: f64, loops: &[Vec<Point>]) -> Option<Char
         let distance = (1.0 - z * z).sqrt();
         [distance * cos, distance * sin, z]
     }));
-    let polygons: Vec<Vec<Point2>> = loops
+    // Shortest arcs between the points of the loops.
+    let borders: Vec<[Point; 2]> = loops
         .iter()
-        .map(|path| path.iter().map(|&p| first.coordinates(p)).collect())
+        .flat_map(|path| {
+            let next = path.iter().cycle().skip(1);
+            path.iter().zip(next)
+        })
+        .map(|(&a, &b)| [a, b].map(|point| sub(point, center)))
         .collect();
     let mut best: Option<(f64, Point)> = None;
     for candidate in candidates.into_iter().filter_map(unit) {
         let point = add(center, scale(candidate, radius));
-        let position = first.coordinates(point);
-        let crossings = polygons.iter().filter(|p| polygon_contains(p, position));
-        if crossings.count() % 2 == 1 {
+        // The way from a border begins on a known side of it. A single one can hit a corner.
+        let is_inside = |&start: &usize| {
+            let [a, b] = borders[start];
+            let way = [scale(add(a, b), 0.5), candidate];
+            let others = borders.iter().enumerate().filter(|other| other.0 != start);
+            let crossings = others.filter(|other| arcs_cross(way, *other.1)).count();
+            (dot(cross(a, b), candidate) > 0.0) == (crossings % 2 == 0)
+        };
+        let starts = [0, 1, 2].map(|i| i * borders.len() / 3);
+        if starts.iter().filter(|start| is_inside(start)).count() > 1 {
             continue;
         }
         let nearest = loops
@@ -327,7 +347,8 @@ fn sphere_chart(center: Point, radius: f64, loops: &[Vec<Point>]) -> Option<Char
             best = Some((nearest, candidate));
         }
     }
-    chart(best?.1)
+    let frame = Frame::new(center, best?.1, None)?;
+    Some(Chart::Sphere { frame, radius })
 }
 
 /// Complains about edges whose length is lost in the rounding of their positions.
@@ -711,7 +732,8 @@ impl SurfaceMesh {
                 parameter: (current.parameters[index] + current.parameters[index + 1]) / 2.0,
                 length: distance(a, b),
             };
-            is_too_long(mesh, &segment)
+            // Where points coincide, there would be no end.
+            segment.length > 1e-9 * mesh.sizes.maximum && is_too_long(mesh, &segment)
         };
         loop {
             let mut changed = false;

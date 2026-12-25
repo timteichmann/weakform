@@ -86,16 +86,44 @@ pub(crate) fn pierce(curve: &Curve, surface: &Surface, tolerance: f64) -> Vec<Pi
     }
     // Real crossings come first, since both kinds are found at some places.
     found.sort_by_key(|piercing| piercing.touches);
-    let mut result: Vec<Piercing> = Vec::new();
+    let mut places: Vec<Piercing> = Vec::new();
     for piercing in found {
         let point = curve.point(piercing.parameter);
         let is_known =
             |other: &Piercing| distance(curve.point(other.parameter), point) <= 10.0 * tolerance;
-        if !result.iter().any(is_known) {
-            result.push(piercing);
+        if !places.iter().any(is_known) {
+            places.push(piercing);
         }
     }
-    result
+    places.sort_by(|a, b| a.parameter.total_cmp(&b.parameter));
+    // A curve that touches a surface can cross it several times within the tolerance.
+    let stays = |a: &Piercing, b: &Piercing| {
+        [0.25, 0.5, 0.75].into_iter().all(|part| {
+            let t = a.parameter + part * (b.parameter - a.parameter);
+            gap(t).abs() <= tolerance
+        })
+    };
+    places.chunk_by(stays).map(contact).collect()
+}
+
+/// The place that stands for neighboring ones at the same contact.
+fn contact(places: &[Piercing]) -> Piercing {
+    let end = places.iter().find(|p| [0.0, 1.0].contains(&p.parameter));
+    let crossings: Vec<f64> = places
+        .iter()
+        .filter(|place| !place.touches)
+        .map(|place| place.parameter)
+        .collect();
+    let count = crossings.len();
+    let parameter = match end {
+        Some(end) => end.parameter,
+        None if count > 0 => (crossings[(count - 1) / 2] + crossings[count / 2]) / 2.0,
+        None => places[0].parameter,
+    };
+    Piercing {
+        parameter,
+        touches: count.is_multiple_of(2),
+    }
 }
 
 /// The root of a function between two places at which its signs differ.

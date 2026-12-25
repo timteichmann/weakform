@@ -208,9 +208,14 @@ impl Joiner {
         for (index, edge) in self.edges.iter().enumerate() {
             let [start, end] = edge.vertices;
             let others = by_ends.entry([start.min(end), start.max(end)]).or_default();
-            let middle = edge.curve.point(0.5);
-            let same =
-                |&&other: &&usize| closest(&self.edges[other].curve, middle).1 <= self.tolerance;
+            // Different circles can have two points in common.
+            let points = [0.5, 0.25, 0.75].map(|t| edge.curve.point(t));
+            let same = |&&other: &&usize| {
+                let curve = &self.edges[other].curve;
+                points
+                    .iter()
+                    .all(|&p| closest(curve, p).1 <= self.tolerance)
+            };
             let replacement = match others.iter().find(same) {
                 Some(&other) => {
                     let other_edge = &self.edges[other];
@@ -263,9 +268,18 @@ impl Joiner {
         points.iter().all(|points| {
             let sum = points.iter().fold([0.0; 3], |sum, &p| add(sum, p));
             let middle = scale(sum, 1.0 / points.len() as f64);
-            let [p, q] = [a, b].map(|part| part.surface.project(middle));
-            let is_flat = matches!(a.surface, Surface::Plane(_) | Surface::Cylinder { .. });
-            is_flat || distance(p, q) <= 4.0 * self.tolerance
+            match a.surface {
+                Surface::Plane(_) => true,
+                // The middle can lie on the axis, from where the way out is not known.
+                Surface::Cylinder { .. } => points.iter().all(|&point| {
+                    let [p, q] = [a, b].map(|part| part.surface.signed_distance(point).1);
+                    dot(p, q).abs() > 1.0 - 1e-6
+                }),
+                _ => {
+                    let [p, q] = [a, b].map(|part| part.surface.project(middle));
+                    distance(p, q) <= 4.0 * self.tolerance
+                }
+            }
         })
     }
 

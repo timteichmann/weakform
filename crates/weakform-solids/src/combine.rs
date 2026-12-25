@@ -5,11 +5,12 @@
 //! contains a point.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::f64::consts::{PI, TAU};
 
 use weakform_geometry::vector::{Point, add, distance, dot, scale, unit};
-use weakform_geometry::{Body, Curve, Edge, Face, Solid, Surface};
+use weakform_geometry::{Body, Curve, Edge, Face, Frame, Solid, Surface};
 
-use crate::curves::{Bounds, closest, crossings};
+use crate::curves::{Bounds, closest, crossings, passages, samples, self_crossings, stay_close};
 use crate::intersect::{Pair, Piercing, lies_on, pierce};
 use crate::join::Joiner;
 use crate::parallel::parallel;
@@ -253,6 +254,22 @@ fn remove_unused(solid: &mut Solid) {
     solid.vertices = new_vertices;
 }
 
+/// The angle by which a curve goes around the axis of a frame.
+fn turn_around(frame: &Frame, curve: &Curve) -> f64 {
+    let angles: Vec<f64> = samples(curve)
+        .into_iter()
+        .map(|point| {
+            let [x, y, _] = frame.local(point);
+            y.atan2(x)
+        })
+        .collect();
+    let changes = angles.windows(2).map(|ends| {
+        let change = ends[1] - ends[0];
+        change - TAU * (change / TAU).round()
+    });
+    changes.sum()
+}
+
 /// A box around a part, including where it bulges beyond its boundary.
 fn surroundings(part: &Part, edges: &[Edge], tolerance: f64) -> Bounds {
     let margin = 20.0 * tolerance;
@@ -263,7 +280,7 @@ fn surroundings(part: &Part, edges: &[Edge], tolerance: f64) -> Bounds {
         .map(|current| Bounds::of_curve(&edges[current.edge].curve, margin))
         .collect();
     let mut points: Vec<Point> = boxes.iter().flat_map(|b| [b.low, b.high]).collect();
-    let around = |frame: &weakform_geometry::Frame, radius: f64, heights: [f64; 2]| {
+    let around = |frame: &Frame, radius: f64, heights: [f64; 2]| {
         let corners = (0..8).map(|i| {
             let sign = |bit: usize| if i >> bit & 1 == 0 { -radius } else { radius };
             frame.global([sign(0), sign(1), heights[i >> 2]])
@@ -288,7 +305,15 @@ fn surroundings(part: &Part, edges: &[Edge], tolerance: f64) -> Bounds {
             let high = heights.clone().fold(f64::NEG_INFINITY, f64::max);
             let tip = cone.frame.local(cone.tip())[2];
             let low = heights.fold(f64::INFINITY, f64::min).max(tip);
-            let low = if part.loops.len() == 1 { tip } else { low };
+            let around_axis = part.loops.iter().filter(|path| {
+                let turns = path.iter().map(|current| {
+                    let turn = turn_around(&cone.frame, &edges[current.edge].curve);
+                    if current.reversed { -turn } else { turn }
+                });
+                turns.sum::<f64>().abs() > PI
+            });
+            // A single loop around the axis does not keep the face away from the tip.
+            let low = if around_axis.count() == 1 { tip } else { low };
             let radius = cone.radius + high * cone.half_angle.tan();
             points.extend(around(&cone.frame, radius, [low, high]));
         }
@@ -489,6 +514,46 @@ impl Cutter<'_> {
         cuts
     }
 
+    /// Adds vertices where new curves only touch the boundaries of their parts.
+    fn add_contacts(&mut self, curves: &[Cut], boxes: &[Bounds]) {
+        let tolerance = self.joiner.tolerance;
+        for (cut, bounds) in curves.iter().zip(boxes) {
+            let loops = cut
+                .parts
+                .iter()
+                .flat_map(|&part| &self.joiner.parts[part].loops);
+            let border: BTreeSet<usize> = loops.flatten().map(|current| current.edge).collect();
+            for edge in border {
+                let other = self.joiner.edges[edge].curve.clone();
+                if !bounds.overlaps(&Bounds::of_curve(&other, tolerance)) {
+                    continue;
+                }
+                for [t, _] in crossings(&cut.curve, &other, tolerance) {
+                    let point = cut.curve.point(t);
+                    let mut parts = cut.parts.iter();
+                    if parts.all(|&part| self.regions[part].locate(point) != Place::Outside) {
+                        self.add_contact([&cut.curve, &other], t);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Adds a vertex where a curve crosses or touches another one, unless there is one at the
+    /// same contact.
+    fn add_contact(&mut self, [curve, other]: [&Curve; 2], t: f64) {
+        let tolerance = self.joiner.tolerance;
+        let is_known = |&vertex: &Point| {
+            let known = passages(curve, vertex, 10.0 * tolerance);
+            known
+                .into_iter()
+                .any(|known| stay_close(curve, other, [known, t], tolerance))
+        };
+        if !self.joiner.vertices.iter().any(is_known) {
+            self.joiner.vertex_at(curve.point(t));
+        }
+    }
+
     /// Divides the new curves where they meet anything, and adds the pieces that belong
     /// to both of their parts.
     fn add_curves(&mut self) {
@@ -508,11 +573,22 @@ impl Cutter<'_> {
                     let point = first.curve.point(t);
                     let mut parts = first.parts.iter().chain(&second.parts);
                     if parts.all(|&part| self.regions[part].locate(point) != Place::Outside) {
-                        self.joiner.vertex_at(point);
+                        self.add_contact([&first.curve, &second.curve], t);
                     }
                 }
             }
         }
+        for cut in &curves {
+            // Where surfaces touch, the curve in which they intersect can cross itself.
+            for t in self_crossings(&cut.curve, tolerance) {
+                let point = cut.curve.point(t);
+                let mut parts = cut.parts.iter();
+                if parts.all(|&part| self.regions[part].locate(point) != Place::Outside) {
+                    self.joiner.vertex_at(point);
+                }
+            }
+        }
+        self.add_contacts(&curves, &boxes);
         for (cut, bounds) in curves.iter().zip(&boxes) {
             let curve = &cut.curve;
             let start = curve.point(0.0);
@@ -522,14 +598,14 @@ impl Cutter<'_> {
                 if !bounds.contains(point) {
                     continue;
                 }
-                let (t, gap) = closest(curve, point);
-                if gap > 10.0 * tolerance {
-                    continue;
-                }
-                if is_closed && distance(curve.point(t), start) <= 10.0 * tolerance {
-                    stops.extend([(0.0, vertex), (1.0, vertex)]);
-                } else {
-                    stops.push((t, vertex));
+                for t in passages(curve, point, 10.0 * tolerance) {
+                    if is_closed && distance(curve.point(t), start) <= 10.0 * tolerance {
+                        if stops.iter().all(|stop| stop.0 > 0.0 || stop.1 != vertex) {
+                            stops.extend([(0.0, vertex), (1.0, vertex)]);
+                        }
+                    } else {
+                        stops.push((t, vertex));
+                    }
                 }
             }
             stops.sort_by(|a, b| a.0.total_cmp(&b.0));

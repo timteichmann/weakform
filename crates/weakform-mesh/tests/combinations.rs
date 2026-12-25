@@ -170,6 +170,60 @@ fn tangent_surfaces() {
     assert_close(volume(&mesh(&inner, 0.3)), exact, 5e-3);
 }
 
+/// Cones that keep their tip, although something else cuts into their side.
+#[test]
+fn cones_with_openings() {
+    let long = cone("peak", [0.5, -0.5, 0.0], [0.0, 2.0, 0.0], [1.0, 0.0]).unwrap();
+    let short = cone("peak", [0.0, 0.0, -0.5], [0.0, -1.0, 0.0], [1.0, 0.0]).unwrap();
+    // A box whose corner reaches into the side, and a ball that leaves narrow corners.
+    let slab = block("other", [1.0, 0.0, 0.5], [3.0, 0.5, 1.5]).unwrap();
+    let ball = sphere("other", [0.5, 0.0, -0.5], 1.0).unwrap();
+    for (peak, other, exact) in [
+        (&long, &slab, 2.0 / 3.0 * PI + 1.0),
+        (&short, &ball, 5.0 / 3.0 * PI),
+    ] {
+        let whole = union("part", &[peak, other]).unwrap();
+        let common = intersection("part", &[peak, other]).unwrap();
+        // The union is put into air, for which its faces are examined again.
+        let air = block("air", [-4.0; 3], [4.0; 3]).unwrap();
+        let scene = mesh(&together(&[&whole, &air]).unwrap(), 0.4);
+        let sum = domain_volume(&scene, "part") + volume(&mesh(&common, 0.2));
+        assert_close(sum, exact, 4e-3);
+    }
+}
+
+/// Surfaces that touch where the curves in which they intersect cross.
+#[test]
+fn tangent_surfaces_that_cross() {
+    let common = |a: &Solid, b: &Solid| intersection("part", &[a, b]).unwrap();
+    // Two equal cylinders.
+    let (first, second) = (rod("a", 0, 0.5, 3.0), rod("b", 2, 0.5, 3.0));
+    let both = common(&first, &second);
+    assert_close(volume(&mesh(&both, 0.3)), 2.0 / 3.0, 2e-3);
+    // The body of Viviani, a ball in a cylinder that touches it and its middle.
+    let ball = sphere("ball", [0.0; 3], 1.0).unwrap();
+    let post = cylinder("post", [0.5, 0.0, -2.0], [0.0, 0.0, 4.0], 0.5).unwrap();
+    let exact = 2.0 / 3.0 * PI - 8.0 / 9.0;
+    assert_close(volume(&mesh(&common(&ball, &post), 0.3)), exact, 2e-3);
+    // Others without a simple formula: a cylinder that touches a larger one from inside, two
+    // cones that touch, and a box whose edges end on the ball at the height of its middle.
+    let small = cylinder("a", [0.0, -1.0, -0.5], [0.0, 2.0, 0.0], 0.5).unwrap();
+    let large = cylinder("b", [-0.5, 0.5, -1.0], [2.0, 0.0, 0.0], 1.0).unwrap();
+    let tip = cone("a", [0.0, 1.0, -0.5], [0.0, -1.0, 0.0], [1.0, 0.0]).unwrap();
+    let stub = cone("b", [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.5, 0.25]).unwrap();
+    let corner = block("b", [-0.5, -0.5, -0.5], [1.5, 1.5, 0.0]).unwrap();
+    let cone_volumes = PI / 3.0 + 7.0 / 48.0 * PI;
+    for (a, b, exact) in [
+        (&small, &large, 2.5 * PI),
+        (&tip, &stub, cone_volumes),
+        (&ball, &corner, 4.0 / 3.0 * PI + 2.0),
+    ] {
+        let whole = union("part", &[a, b]).unwrap();
+        let sum = [whole, common(a, b)].map(|solid| volume(&mesh(&solid, 0.3)));
+        assert_close(sum[0] + sum[1], exact, 2e-3);
+    }
+}
+
 #[test]
 fn touching_bodies_share_their_faces() {
     let base = block("base", [0.0; 3], [2.0, 2.0, 1.0]).unwrap();

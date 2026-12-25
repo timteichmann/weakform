@@ -265,9 +265,8 @@ impl Drawing {
     /// Finds all lines between two points, with positions from 0 to 1.
     ///
     /// Lines that begin or end with a piece around these points are left out there.
-    /// Returns `None` if `is_strict` is set and a corner of a line or an end of the
-    /// path is hit.
-    fn hits(&self, a: Point2, b: Point2, is_strict: bool) -> Option<Vec<Hit>> {
+    /// Returns `None` if a corner of a line or an end of the path is hit.
+    fn hits(&self, a: Point2, b: Point2) -> Option<Vec<Hit>> {
         let direction = sub2(b, a);
         let length = length2(direction);
         let mut hits = Vec::new();
@@ -300,7 +299,7 @@ impl Drawing {
                             (offset[0] * direction[0] + offset[1] * direction[1])
                                 / (length * length)
                         };
-                        if side_p.abs().min(side_q.abs()) < small && is_strict {
+                        if side_p.abs().min(side_q.abs()) < small {
                             let is_met = [(p, side_p), (q, side_q)].iter().any(|&(p, side)| {
                                 side.abs() < small && (-1e-9..=1.0 + 1e-9).contains(&along(p))
                             });
@@ -323,7 +322,7 @@ impl Drawing {
                             continue;
                         }
                         // The line passes through the start or the end of the path.
-                        if is_strict && position.abs().min((position - 1.0).abs()) < 1e-9 {
+                        if position.abs().min((position - 1.0).abs()) < 1e-9 {
                             return None;
                         }
                         if !(0.0..=1.0).contains(&position) {
@@ -364,8 +363,8 @@ impl Drawing {
             if !check(bend) {
                 return None;
             }
-            let mut hits = self.hits(a, bend, true)?;
-            let second = self.hits(bend, b, true)?;
+            let mut hits = self.hits(a, bend)?;
+            let second = self.hits(bend, b)?;
             hits.extend(second.into_iter().map(|hit| Hit {
                 position: hit.position + 1.0,
                 ..hit
@@ -1022,12 +1021,21 @@ fn cycles(drawing: &Drawing, used: &[usize], edges: &[Edge]) -> Result<Vec<Vec<E
     }
     for around in leaving.values_mut() {
         let lengths = around.iter().map(|(_, e)| edges[e.edge].curve.length());
-        // The direction at a small distance tells tangent curves apart.
-        let step = 1e-3 * lengths.fold(f64::INFINITY, f64::min);
-        for (angle, current) in around.iter_mut() {
-            *angle = drawing.departure(&edges[current.edge].curve, current.reversed, step);
+        let shortest = lengths.fold(f64::INFINITY, f64::min);
+        // The direction at a small distance tells tangent curves apart, or that at a larger one
+        // if they are very close to each other.
+        for step in [1e-3, 1e-2, 1e-1] {
+            for (angle, current) in around.iter_mut() {
+                let curve = &edges[current.edge].curve;
+                *angle = drawing.departure(curve, current.reversed, step * shortest);
+            }
+            around.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let last = around[around.len() - 1].0 - TAU;
+            let before = std::iter::once(last).chain(around.iter().map(|other| other.0));
+            if before.zip(around.iter()).all(|(a, b)| b.0 - a > 1e-3) {
+                break;
+            }
         }
-        around.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
     let mut visited: HashSet<(usize, bool)> = HashSet::new();
     let mut cycles = Vec::new();
@@ -1073,16 +1081,21 @@ fn interior_points(drawing: &Drawing, lines: &[(usize, bool)]) -> Vec<Point> {
             let (direction, start) = drawing.piece(line, piece);
             let sign = if reversed { -1.0 } else { 1.0 };
             let factor = sign * size / length2(direction);
-            let mut end = [
-                start[0] - factor * direction[1],
-                start[1] + factor * direction[0],
-            ];
-            for (value, limits) in end.iter_mut().zip(drawing.limits) {
-                if let Some([low, high]) = limits {
-                    *value = value.clamp(low, high);
+            // A line through a corner can miss both lines that end there.
+            let tilts = [0.0, 0.0137, -0.0371, 0.0893];
+            let (end, hits) = tilts.into_iter().find_map(|tilt| {
+                let mut end = [
+                    start[0] + factor * (tilt * direction[0] - direction[1]),
+                    start[1] + factor * (tilt * direction[1] + direction[0]),
+                ];
+                for (i, limits) in drawing.limits.into_iter().enumerate() {
+                    if let Some([low, high]) = limits {
+                        // Lines often run along the limits.
+                        end[i] = start[i] + 0.9973 * (end[i].clamp(low, high) - start[i]);
+                    }
                 }
-            }
-            let hits = drawing.hits(start, end, false).unwrap_or_default();
+                Some((end, drawing.hits(start, end)?))
+            })?;
             let reach = share * hits.first().map_or(1.0, |hit| hit.position);
             let position = [0, 1].map(|i| start[i] + reach * (end[i] - start[i]));
             let point = drawing.point(position);
@@ -1090,10 +1103,10 @@ fn interior_points(drawing: &Drawing, lines: &[(usize, bool)]) -> Vec<Point> {
                 let ends = line.points.windows(2);
                 ends.map(|ends| segment_distance(point, ends[0], ends[1]))
             });
-            (distances.fold(f64::INFINITY, f64::min), point)
+            Some((distances.fold(f64::INFINITY, f64::min), point))
         })
     });
-    let mut candidates: Vec<(f64, Point)> = candidates.collect();
+    let mut candidates: Vec<(f64, Point)> = candidates.flatten().collect();
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
     let furthest = candidates.first().map_or(0.0, |candidate| candidate.0);
     let far = candidates.into_iter();

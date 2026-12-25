@@ -1,7 +1,9 @@
 //! Searches along curves.
 
+use std::f64::consts::FRAC_PI_2;
+
 use weakform_geometry::Curve;
-use weakform_geometry::vector::{Point, distance, dot, sub};
+use weakform_geometry::vector::{Point, distance, dot, sub, unit};
 
 /// Number of straight pieces that stand for a curve in rough searches.
 const PIECES: usize = 32;
@@ -18,41 +20,84 @@ pub(crate) fn samples(curve: &Curve) -> Vec<Point> {
     parameters(curve).map(|t| curve.point(t)).collect()
 }
 
+/// Follows a curve to the place next to a parameter that is closest to a point.
+fn refine(curve: &Curve, point: Point, start: f64) -> (f64, f64) {
+    let gap = |t: f64| distance(curve.point(t), point);
+    let mut best = (start, gap(start));
+    for _ in 0..30 {
+        let [position, slope, _] = curve.evaluate(best.0);
+        let step = dot(sub(point, position), slope) / dot(slope, slope);
+        let mut factor = 1.0;
+        let next = loop {
+            let t = (best.0 + factor * step).clamp(0.0, 1.0);
+            let next = (t, gap(t));
+            if next.1 < best.1 || factor < 1e-3 {
+                break next;
+            }
+            factor *= 0.5;
+        };
+        if next.1 >= best.1 {
+            break;
+        }
+        best = next;
+    }
+    best
+}
+
+/// The places of a curve that are closer to a point than those next to them.
+///
+/// Those that are certainly further away than `limit` allows for the lowest distance so far are
+/// left out.
+fn nearest(curve: &Curve, point: Point, limit: impl Fn(f64) -> f64) -> Vec<(f64, f64)> {
+    let places: Vec<(f64, Point)> = parameters(curve).map(|t| (t, curve.point(t))).collect();
+    let gaps: Vec<f64> = places.iter().map(|&(_, p)| distance(p, point)).collect();
+    let mut starts: Vec<(f64, f64, f64)> = Vec::new();
+    for (index, &gap) in gaps.iter().enumerate() {
+        let neighbors = [index.wrapping_sub(1), index + 1];
+        if neighbors
+            .iter()
+            .any(|&i| gaps.get(i).is_some_and(|&other| other < gap))
+        {
+            continue;
+        }
+        let lengths = neighbors.map(|i| {
+            let other = places.get(i);
+            other.map_or(0.0, |other| distance(other.1, places[index].1))
+        });
+        // The curve between two places can be longer than the straight line.
+        let reach = 1.5 * lengths[0].max(lengths[1]);
+        starts.push((places[index].0, gap, gap - reach));
+    }
+    starts.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut lowest = f64::INFINITY;
+    let mut found = Vec::new();
+    for (start, _, bound) in starts {
+        if bound <= limit(lowest) {
+            let place = refine(curve, point, start);
+            lowest = lowest.min(place.1);
+            found.push(place);
+        }
+    }
+    found
+}
+
+/// The parameters at which a curve passes a point. There can be several.
+pub(crate) fn passages(curve: &Curve, point: Point, tolerance: f64) -> Vec<f64> {
+    let mut found: Vec<f64> = Vec::new();
+    for (t, gap) in nearest(curve, point, |_| tolerance) {
+        if gap <= tolerance && found.iter().all(|other| (other - t).abs() > 1e-3) {
+            found.push(t);
+        }
+    }
+    found
+}
+
 /// The parameter of the closest point of a curve, with its distance.
 pub(crate) fn closest(curve: &Curve, point: Point) -> (f64, f64) {
-    let gap = |t: f64| distance(curve.point(t), point);
-    let refine = |start: (f64, f64)| {
-        let mut best = start;
-        for _ in 0..30 {
-            let [position, slope, _] = curve.evaluate(best.0);
-            let step = dot(sub(point, position), slope) / dot(slope, slope);
-            let mut factor = 1.0;
-            let next = loop {
-                let t = (best.0 + factor * step).clamp(0.0, 1.0);
-                let next = (t, gap(t));
-                if next.1 < best.1 || factor < 1e-3 {
-                    break next;
-                }
-                factor *= 0.5;
-            };
-            if next.1 >= best.1 {
-                break;
-            }
-            best = next;
-        }
-        best
-    };
-    let best = parameters(curve)
-        .map(|t| (t, gap(t)))
+    let places = nearest(curve, point, |lowest| lowest).into_iter();
+    places
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .expect("there are always samples");
-    let found = refine(best);
-    if best.0 > 0.0 && best.0 < 1.0 {
-        return found;
-    }
-    // The ends of closed curves are at the same place, but the search stops there.
-    let other = refine((1.0 - best.0, gap(1.0 - best.0)));
-    if other.1 < found.1 { other } else { found }
+        .expect("there are always samples")
 }
 
 /// A box that contains some points.
@@ -153,5 +198,64 @@ pub(crate) fn crossings(a: &Curve, b: &Curve, tolerance: f64) -> Vec<[f64; 2]> {
             }
         }
     }
+    // Around a contact, curves stay close to each other for a while. Its middle counts.
+    let away = |s: f64| closest(b, a.point(s)).1;
+    let mut found: Vec<([f64; 2], f64)> = found.into_iter().map(|p| (p, away(p[0]))).collect();
+    found.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut result: Vec<[f64; 2]> = Vec::new();
+    for (place, _) in found {
+        if !result
+            .iter()
+            .any(|other| stay_close(a, b, [other[0], place[0]], tolerance))
+        {
+            result.push(place);
+        }
+    }
+    result
+}
+
+/// Parameters at which a curve crosses itself.
+///
+/// The curve is divided into parts that turn too little for this, which then cross each other.
+pub(crate) fn self_crossings(curve: &Curve, tolerance: f64) -> Vec<f64> {
+    let mut ends = vec![0.0];
+    let mut turn = 0.0;
+    let mut before: Option<Point> = None;
+    for t in parameters(curve) {
+        let along = unit(curve.evaluate(t)[1]);
+        if let (Some(before), Some(along)) = (before, along) {
+            turn += dot(before, along).clamp(-1.0, 1.0).acos();
+        }
+        before = along;
+        if turn > FRAC_PI_2 && t < 1.0 {
+            ends.push(t);
+            turn = 0.0;
+        }
+    }
+    ends.push(1.0);
+    let parts: Vec<([f64; 2], Curve)> = ends
+        .windows(2)
+        .map(|ends| ([ends[0], ends[1]], curve.part(ends[0], ends[1])))
+        .collect();
+    let mut found = Vec::new();
+    for (index, (first, a)) in parts.iter().enumerate() {
+        for (second, b) in &parts[..index] {
+            for [s, t] in crossings(a, b, tolerance) {
+                let s = first[0] + s * (first[1] - first[0]);
+                let t = second[0] + t * (second[1] - second[0]);
+                // Neighboring parts meet at their ends.
+                if (0.01..0.99).contains(&(s - t).abs()) {
+                    found.push(s);
+                }
+            }
+        }
+    }
     found
+}
+
+/// Whether a curve remains close to another one between two parameters.
+pub(crate) fn stay_close(a: &Curve, b: &Curve, [from, to]: [f64; 2], tolerance: f64) -> bool {
+    let parts = [0.25, 0.5, 0.75].map(|part| from + part * (to - from));
+    let mut points = parts.into_iter().map(|t| a.point(t));
+    points.all(|point| closest(b, point).1 <= 2.0 * tolerance)
 }
