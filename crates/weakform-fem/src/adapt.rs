@@ -295,7 +295,8 @@ impl Problem {
     }
 
     /// Transfers a solution to this problem from one with the same fields on any other mesh
-    /// of the same shape. Fields of edge elements are zero in the result.
+    /// of the same shape. Fields of edge elements and those with one value per facet are zero
+    /// in the result.
     ///
     /// # Panics
     /// If the domains or fields are not the same.

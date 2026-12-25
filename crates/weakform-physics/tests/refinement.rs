@@ -142,6 +142,54 @@ fn solutions_are_transferred_exactly() {
 }
 
 #[test]
+fn values_on_boundaries_are_transferred_to_other_meshes() {
+    let [x, y, z] = [0, 1, 2].map(Expr::coordinate);
+    let value = &x * &y - z.pow(2.0) + 3.0 * &x + 2.0;
+    let create = |mesh: Mesh| {
+        let domains: Vec<usize> = (0..mesh.cell_count())
+            .map(|cell| {
+                usize::from(
+                    mesh.cell_points(cell)[..4]
+                        .iter()
+                        .any(|p| p[0] > 0.5 + 1e-9),
+                )
+            })
+            .collect();
+        let mesh = mesh.with_domains(vec!["a".to_owned(), "b".to_owned()], &domains);
+        let top = mesh.boundary("z_max").unwrap();
+        let mut problem = Problem::new(mesh);
+        // One belongs to a domain and continues on the top of the other one.
+        let extended = problem.add_field("extended", 1, Element::Quadratic);
+        let first = problem.mesh().domain("a").unwrap();
+        problem.restrict(extended, &[first]);
+        problem.extend_to(extended, &[top]);
+        let skin = problem.add_field("skin", 1, Element::Quadratic);
+        problem.restrict_to_boundaries(skin, &[top]);
+        let mut state = problem.zero_state();
+        for field in [extended, skin] {
+            problem.interpolate(&mut state, field, 0, &value).unwrap();
+        }
+        (problem, [extended, skin], top, state)
+    };
+    let (coarse, fields, top, state) = create(box_mesh([1.0; 3], [2, 2, 1]));
+    let refinement = coarse.mesh().refined(&[3, 17]);
+    let (fine, ..) = create(refinement.mesh.clone());
+    let (other, ..) = create(box_mesh([1.0; 3], [4, 3, 2]));
+    let results = [
+        (&fine, fine.transfer(&coarse, &state, &refinement)),
+        (&other, other.transfer_from(&coarse, &state)),
+    ];
+    for (problem, result) in &results {
+        for field in fields {
+            let error = (field.value(0) - &value).pow(2.0);
+            let error = problem.integrate(result, Region::Boundary(top), &error, 4);
+            let error = error.unwrap();
+            assert!(error < 1e-20, "{error}");
+        }
+    }
+}
+
+#[test]
 fn solutions_move_between_refinements_of_the_same_mesh() {
     let base = box_mesh([1.0, 2.0, 1.0], [2, 2, 1]);
     let [x, y, z] = [0, 1, 2].map(Expr::coordinate);

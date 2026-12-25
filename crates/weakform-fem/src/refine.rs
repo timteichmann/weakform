@@ -212,8 +212,8 @@ impl Problem {
 
     /// Transfers a solution to this problem from one on a coarser mesh.
     ///
-    /// Both problems have the same fields. Fields of edge elements are zero in the
-    /// result.
+    /// Both problems have the same fields. Fields of edge elements and those with one value
+    /// per facet are zero in the result.
     ///
     /// # Panics
     /// If the meshes or fields do not belong together.
@@ -404,6 +404,22 @@ impl Problem {
         }
     }
 
+    /// The cells in which a field exists, and those with a facet on which it does.
+    fn places_of(&self, field: &FieldData) -> impl Iterator<Item = (usize, Option<usize>)> {
+        let domains = field.domains.as_ref();
+        let is_active = move |cell: usize| {
+            field.facets.is_none()
+                && domains.is_none_or(|domains| domains.contains(&self.mesh.cell_domain(cell)))
+        };
+        let cells = (0..self.mesh.cell_count()).filter(move |&cell| is_active(cell));
+        let facets = self.mesh.boundary_facets().iter();
+        let facets = facets
+            .filter(move |facet| field.beyond.contains(&facet.boundary) && !is_active(facet.cell));
+        cells
+            .map(|cell| (cell, None))
+            .chain(facets.map(|facet| (facet.cell, Some(facet.facet))))
+    }
+
     /// Evaluates solutions of another problem at the nodes of this one. `locate` finds
     /// the cell of the other mesh for reference coordinates in a cell of this one.
     pub(crate) fn transfer_all(
@@ -428,18 +444,18 @@ impl Problem {
         let (mut own, mut others) = (Vec::new(), Vec::new());
         for (new, old) in self.fields.iter().zip(&other.fields) {
             assert!(new.element == old.element && new.stride == old.stride);
-            if new.element.is_edge() {
+            if new.element.is_edge() || new.element == Element::Facet {
                 continue;
             }
             let count = new.element.local_count(dimension);
-            for cell in 0..self.mesh.cell_count() {
-                let domain = self.mesh.cell_domain(cell);
-                if new.domains.as_ref().is_some_and(|d| !d.contains(&domain)) {
-                    continue;
-                }
+            for (cell, facet) in self.places_of(new) {
                 own.clear();
                 self.cell_dofs(new, cell, &mut own);
-                for local in 0..count {
+                let locals = match facet {
+                    Some(facet) => new.element.facet_nodes(dimension, facet),
+                    None => (0..count).collect(),
+                };
+                for local in locals {
                     let node = match new.element {
                         Element::Constant | Element::Uniform => {
                             let center = 1.0 / (dimension as f64 + 1.0);
