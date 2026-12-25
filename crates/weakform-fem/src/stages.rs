@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use weakform_symbolic::{Graph, Symbol};
 
-use crate::problem::{Constraint, FieldData, Problem};
+use crate::problem::{Constraint, FieldData, Problem, Region};
 
 impl Problem {
     /// The equations of fields that depend on each other, in an order in which each part only
@@ -23,6 +23,12 @@ impl Problem {
         for (field, needs) in needs.iter_mut().enumerate() {
             let mut graph = Graph::default();
             let own = self.terms.iter().filter(|term| term.test.field.0 == field);
+            // The displacement determines which points meet.
+            for term in own.clone() {
+                if let Region::Meeting(index, _) = term.region {
+                    needs[self.meetings[index].displacement.id().0] = true;
+                }
+            }
             let own: Vec<_> = own.map(|term| graph.insert(&term.coefficient)).collect();
             for symbol in graph.compile(&own).symbols() {
                 if let Symbol::Field(slot) | Symbol::Neighbor(slot) | Symbol::Exchange(slot) =
@@ -99,7 +105,7 @@ impl Problem {
 
 #[cfg(test)]
 mod tests {
-    use weakform_mesh::interval_mesh;
+    use weakform_mesh::{interval_mesh, rectangle_mesh};
 
     use crate::{Element, Field, Problem, Region};
 
@@ -124,6 +130,24 @@ mod tests {
             [true, false, false, false],
             [false, false, false, true],
         ];
+        assert_eq!(stages.iter().map(solved).collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn exchange_where_bodies_meet_needs_their_displacement() {
+        let mut problem = Problem::new(rectangle_mesh([0.0; 2], [1.0; 2], [1; 2]));
+        let heat = problem.add_field("heat", 1, Element::Linear);
+        let shift = problem.add_field("shift", 2, Element::Linear);
+        let names = ["x_min", "x_max"];
+        let ends = names.map(|name| Region::Boundary(problem.mesh().boundary(name).unwrap()));
+        let index = problem.add_meeting(shift, [&ends[..1], &ends[1..]]);
+        let region = Region::Meeting(index, 0);
+        problem.add_term(region, heat.value_slot(0), heat.value(0) - heat.neighbor(0));
+        problem.add_term(Region::Volume, shift.value_slot(0), shift.value(0));
+        problem.add_term(Region::Volume, shift.value_slot(1), shift.value(1));
+        let stages = problem.stages();
+        let solved = |stage: &Problem| [heat, shift].map(|field| stage.is_solved(field));
+        let expected = [[false, true], [true, false]];
         assert_eq!(stages.iter().map(solved).collect::<Vec<_>>(), expected);
     }
 }

@@ -22,7 +22,7 @@ pub(crate) type Meetings = HashMap<usize, BTreeSet<usize>>;
 /// Two surfaces that may touch.
 #[derive(Clone)]
 pub(crate) struct Meeting {
-    displacement: Field,
+    pub(crate) displacement: Field,
     /// Cells with the index of their facet, for both surfaces. Integrals are taken over
     /// the first one.
     sides: [Vec<(usize, usize)>; 2],
