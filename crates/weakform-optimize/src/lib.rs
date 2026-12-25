@@ -217,7 +217,8 @@ pub fn optimize(
     let mut radius = task.first_step.min(0.5);
     let mut has_converged = false;
     let mut models: Vec<Quadratic> = Vec::new();
-    let mut center = 0;
+    // The point around which the models were formed last.
+    let mut origin = 0;
     let mut failures = 0;
 
     while used < task.evaluations {
@@ -225,7 +226,7 @@ pub fn optimize(
             has_converged = true;
             break;
         }
-        center = merit.best(&points);
+        let center = merit.best(&points);
         let middle = points[center].position.clone();
         let (chosen, missing) = choose_points(&points, center, radius);
         if let Some(direction) = missing {
@@ -267,6 +268,7 @@ pub fn optimize(
         }
 
         models = fit(&points, &chosen, center, radius, &models);
+        origin = center;
         let limits: Vec<[f64; 2]> = middle
             .iter()
             .map(|x| [(-x / radius).max(-1.0), ((1.0 - x) / radius).min(1.0)])
@@ -321,11 +323,10 @@ pub fn optimize(
     let slopes = if models.is_empty() || !matches!(task.goal, Goal::Fit(_)) {
         Vec::new()
     } else {
-        // The last region is small compared to the ranges, so its center will do.
         let shift: Vec<f64> = points[best]
             .position
             .iter()
-            .zip(&points[center].position)
+            .zip(&points[origin].position)
             .map(|(a, b)| a - b)
             .collect();
         let slopes = models.iter().map(|model| {
@@ -509,6 +510,30 @@ mod tests {
         for (value, square) in deviations.iter().zip([bb, aa]) {
             let expected = (square / determinant).sqrt();
             assert!((value / expected - 1.0).abs() < 0.02, "{value} {expected}");
+        }
+    }
+
+    #[test]
+    fn slopes_belong_to_the_best_point_when_evaluations_run_out() {
+        let targets = [0.0, 1.0].iter().enumerate().map(|(output, value)| Target {
+            output,
+            value: *value,
+            deviation: 1.0,
+        });
+        let ranges = [[-2.0, 2.0]; 2];
+        let mut task = task(&[-1.2, 1.0], &ranges, Goal::Fit(targets.collect()));
+        task.first_step = 0.05;
+        for evaluations in 20..40 {
+            task.evaluations = evaluations;
+            let optimum = optimize(&task, |x| {
+                Some(vec![10.0 * (x[1] - x[0].powi(3)), x[0] + 0.1 * x[1] * x[1]])
+            });
+            let optimum = optimum.unwrap();
+            // The second output is quadratic, so that its approximation is exact.
+            let expected = [1.0, 0.2 * optimum.variables[1]];
+            for (slope, expected) in optimum.slopes[1].iter().zip(expected) {
+                assert!((slope - expected).abs() < 1e-6, "{slope} {expected}");
+            }
         }
     }
 
