@@ -7,7 +7,7 @@ const BLOCK: usize = 96;
 /// Number of pivots eliminated before the rest of a block is updated.
 const PANEL: usize = 16;
 /// Updates with fewer multiplications than this run on the calling thread.
-const PARALLEL_WORK: usize = 1_000_000;
+const PARALLEL_WORK: usize = 200_000;
 
 /// How a front eliminates its unknowns.
 pub(crate) struct Pivoting {

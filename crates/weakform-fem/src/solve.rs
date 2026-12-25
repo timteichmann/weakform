@@ -56,7 +56,7 @@ const ROUNDED_DIAGONAL: f64 = 1e-6;
 /// entries of the row, are what remains of fluxes that cancel.
 const CANCELLED_DIAGONAL: f64 = 1e-6;
 /// Largest ratio of two steps with the same factors, above which new ones are faster.
-const SLOW_CONVERGENCE: f64 = 0.4;
+const SLOW_CONVERGENCE: f64 = 0.5;
 /// Accuracy of linear systems that are solved with an earlier Jacobian by iteration. The
 /// steps after it correct for the rest.
 const REUSED_TOLERANCE: f64 = 1e-3;
@@ -167,6 +167,8 @@ pub(crate) struct System {
     remote: Vec<Box<dyn Remote>>,
     /// Factors of an earlier Jacobian, which may still be close to the current one.
     factors: Option<Factors>,
+    /// Whether the last factors are still useful at the start of a step in time.
+    trust: Trust,
     /// Whether the factors have to include the remote couplings.
     completes: Completes,
     /// How to factorize the matrix with the remote couplings.
@@ -179,6 +181,33 @@ pub(crate) struct System {
     has_slow_corners: bool,
     /// Resistance on the way to a solution.
     hold: Option<Hold>,
+}
+
+/// Remembers how often factors of the step before have not led to the solution.
+#[derive(Default)]
+struct Trust {
+    /// Number of steps that do not try them after the last failure.
+    pause: usize,
+    /// How many of these are left.
+    remaining: usize,
+}
+
+impl Trust {
+    /// Whether to try the factors in this step.
+    fn is_due(&mut self) -> bool {
+        let is_due = self.remaining == 0;
+        self.remaining = self.remaining.saturating_sub(1);
+        is_due
+    }
+
+    fn record(&mut self, has_converged: bool) {
+        const LONGEST_PAUSE: usize = 7;
+        self.pause = match has_converged {
+            true => 0,
+            false => (2 * self.pause + 1).min(LONGEST_PAUSE),
+        };
+        self.remaining = self.pause;
+    }
 }
 
 /// Whether factors include the parts of a Jacobian that its matrix does not contain.
@@ -443,6 +472,7 @@ impl System {
             completes: Completes::NotYet,
             complete_analysis: None,
             factors: None,
+            trust: Trust::default(),
             has_room: false,
             needs_direct: false,
             has_slow_corners: false,
@@ -654,10 +684,13 @@ impl Problem {
         let mut target = state.clone();
         let mut fixed = self.apply_constraints(&mut target)?;
         // Within a study in time, the last factors often lead to the solution.
-        if system.factors.as_ref().is_some_and(|f| f.is_similar(rates)) {
+        if system.factors.as_ref().is_some_and(|f| f.is_similar(rates)) && system.trust.is_due() {
             let start = state.clone();
             state.values.clone_from(&target.values);
-            match self.reuse_factors(system, state, rates, options, Known::default())? {
+            let outcome = self.reuse_factors(system, state, rates, options, Known::default())?;
+            let has_converged = matches!(outcome, Reuse::Converged(_));
+            system.trust.record(has_converged);
+            match outcome {
                 Reuse::Converged(report) => return Ok(report),
                 Reuse::Slow => {}
                 Reuse::Failed => *state = start,
@@ -1016,11 +1049,9 @@ impl Problem {
             last_step = relative_step(&step, position, is_reliable && !is_limited);
             // The forces of a symmetric Jacobian belong to an energy. Its slope along the step
             // tells where it is lowest, which also leads to solutions that are far away.
-            let has_energy = is_constrained
-                && system.remote.is_empty()
-                && matrix.is_symmetric(0..matrix.size(), ROUNDED_ASYMMETRY);
+            // This is only looked at if the whole step is not good enough.
             let slope = dot(&rhs, &step);
-            let has_energy = has_energy && slope > 0.0;
+            let mut has_energy = None;
             let mut search = Search::default();
             let mut best: Option<(f64, f64)> = None;
             let mut is_far_off = false;
@@ -1032,7 +1063,7 @@ impl Problem {
                 let mut next_step = right_hand_side(&residual, 1.0 - damping);
                 let is_last = trials >= MOST_TRIALS;
                 trials += 1;
-                if has_energy && !is_last {
+                if has_energy == Some(true) && !is_last {
                     let rest = dot(&next_step, &step) / slope;
                     if rest < -LARGEST_REVERSAL {
                         damping = search.next(damping, rest);
@@ -1055,6 +1086,14 @@ impl Problem {
                 let is_closer = is_negligible || next <= (1.0 - progress) * current;
                 if is_last || is_closer && (!search.has_turned() || next <= current / 2.0) {
                     break next_step;
+                }
+                if has_energy.is_none() {
+                    let is_symmetric = || matrix.is_symmetric(0..matrix.size(), ROUNDED_ASYMMETRY);
+                    let is_likely = is_constrained && slope > 0.0 && system.remote.is_empty();
+                    if *has_energy.insert(is_likely && is_symmetric()) {
+                        // The same step is judged again.
+                        continue;
+                    }
                 }
                 if is_closer && best.is_none_or(|(smallest, _)| next < smallest) {
                     best = Some((next, damping));

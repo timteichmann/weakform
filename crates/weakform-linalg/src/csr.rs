@@ -309,12 +309,23 @@ impl CsrMatrix {
     ///
     /// This suits matrices that are scaled to a diagonal of one.
     pub fn is_symmetric(&self, range: Range<usize>, tolerance: f64) -> bool {
-        range.clone().all(|row| {
+        let is_same = |row: usize| {
             let (columns, values) = self.row(row);
             let own = columns.iter().map(|&column| column as usize).zip(values);
             own.filter(|(column, _)| range.contains(column))
                 .all(|(column, value)| (value - self.get(column, row)).abs() <= tolerance)
-        })
+        };
+        // The first rows often tell already.
+        let rows = range.len().div_ceil(8 * thread_count()).max(1);
+        let first = range.clone().take(rows);
+        if !first.clone().all(is_same) {
+            return false;
+        }
+        let parts = map(range.len().div_ceil(rows), |part| {
+            let rows = range.clone().skip(part * rows).take(rows);
+            part == 0 || rows.into_iter().all(is_same)
+        });
+        parts.into_iter().all(|is_same| is_same)
     }
 
     /// Replaces the matrix `A` by `D A D` with the diagonal matrix `D`.
