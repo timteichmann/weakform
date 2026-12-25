@@ -109,6 +109,18 @@ fn round_shapes() {
     let turn = Frame::rotation([0.0, 0.0, 1.0], 2.0 * PI / 3.0).unwrap();
     let slice = intersection("slice", &[&tip, &side, &side.placed(&turn)]).unwrap();
     assert_close(volume(&mesh(&slice, 0.2)), PI / 9.0, 1e-3);
+    // The loop around the notch runs through the tip.
+    let spike = cone(
+        "spike",
+        [0.0, 0.0, 0.00025],
+        [0.0, 0.00075, 0.0],
+        [0.0005, 0.0],
+    )
+    .unwrap();
+    let notch = block("notch", [0.0, 0.0005, -0.0005], [0.00075, 0.0015, 0.0005]).unwrap();
+    let notched = difference("notched", &[&spike, &notch]).unwrap();
+    let exact = 53.0 * PI / 864.0 * 1e-9;
+    assert_close(volume(&mesh(&notched, 0.0004)), exact, 1e-3);
     let drilled = difference("drilled", &[&tip, &hole]).unwrap();
     let rest = intersection("rest", &[&tip, &hole]).unwrap();
     let sum = volume(&mesh(&drilled, 0.25)) + volume(&mesh(&rest, 0.15));

@@ -582,6 +582,15 @@ impl Region {
     /// around it, or none if this is not necessary.
     pub fn dividing_curves(&self) -> Vec<Curve> {
         let drawing = &self.drawing;
+        // The chart around a pole on the boundary covers everything around it.
+        let reaches_pole = |line: &Line| {
+            [0.0, 1.0]
+                .iter()
+                .any(|&t| drawing.pole_at(line.curve.point(t)).is_some())
+        };
+        if drawing.lines.iter().any(reaches_pole) {
+            return Vec::new();
+        }
         let axes: Vec<Option<usize>> = self.loops.iter().map(|path| self.ring_axis(path)).collect();
         // The mesher cuts faces open along a straight line, which only works between
         // two circles.
