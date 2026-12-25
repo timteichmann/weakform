@@ -50,7 +50,8 @@ fn unsupported<T>(message: impl Into<String>) -> Result<T> {
     Err(StepError::Unsupported(message.into()))
 }
 
-/// Reads the solids in a STEP file, each with its place in the assembly. Lengths are converted to meters.
+/// Reads the solids in a STEP file, each with its place in the assembly. Lengths are converted
+/// to meters.
 pub fn read_step(text: &[u8]) -> Result<Solid> {
     Ok(read_step_with_repairs(text)?.0)
 }

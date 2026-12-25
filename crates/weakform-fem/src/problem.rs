@@ -379,7 +379,8 @@ impl Problem {
 
     /// Sets the polynomial degree allowed for coefficients in the integration.
     ///
-    /// The default is 1, and 0 for linear elements in a volume. It suffices for coefficients that vary little within a cell.
+    /// The default is 1, and 0 for linear elements in a volume. It suffices for coefficients
+    /// that vary little within a cell.
     pub fn set_coefficient_degree(&mut self, degree: usize) {
         self.extra_degree = Some(degree);
     }

@@ -304,3 +304,20 @@ impl Problem {
         Ok(result)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_determine_cubic_polynomials() {
+        // The powers of the imaginary unit.
+        let units = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+        for (power, [real, imaginary]) in units.into_iter().enumerate() {
+            let samples = SAMPLES.map(|sample| vec![sample.powi(power as i32)]);
+            for (weights, expected) in [(REAL, real), (IMAGINARY, imaginary), (EXCESS, 0.0)] {
+                assert!((weighted_sum(&samples, weights)[0] - expected).abs() < 1e-14);
+            }
+        }
+    }
+}

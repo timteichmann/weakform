@@ -1073,8 +1073,8 @@ impl Problem {
         });
     }
 
-    /// Improves a state with the factors of an earlier Jacobian as long as this
-    /// converges quickly (simplified Newton steps). Prescribed values must be in place.
+    /// Improves a state with the factors of an earlier Jacobian as long as this converges
+    /// quickly (simplified Newton steps). Prescribed values must be in place.
     ///
     /// `last` is the size of the step before with the same factors.
     fn reuse_factors(

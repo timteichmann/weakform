@@ -186,10 +186,10 @@ fn curl_axes(dimension: usize, components: usize) -> &'static [usize] {
 
 /// Electromagnetic waves of any shape in time.
 ///
-/// The magnetic flux density is the curl of a vector potential, whose rate of change
-/// is the negative electric field. The potential is multiplied by the speed of light in
-/// a vacuum, so both fields have values of a similar size. Both have the same components, as those of
-/// a [`Wave`].
+/// The magnetic flux density is the curl of a vector potential, whose rate of change is the
+/// negative electric field. The potential is multiplied by the speed of light in a vacuum, so
+/// both fields have values of a similar size. Both have the same components, as those of a
+/// [`Wave`].
 #[derive(Clone, Copy, Debug)]
 pub struct Pulse {
     pub field: Field,

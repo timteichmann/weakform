@@ -135,7 +135,8 @@ fn secants(x: &[f64], y: &[f64]) -> Result<Vec<f64>, String> {
         .collect())
 }
 
-/// The slope at an end from the two closest intervals, without overshoot.
+/// The slope at an end of the parabola through the three closest points, limited such that the
+/// curve does not overshoot.
 fn end_slope([h, k]: [f64; 2], [a, b]: [f64; 2]) -> f64 {
     let slope = ((2.0 * h + k) * a - h * b) / (h + k);
     if slope * a <= 0.0 {

@@ -282,11 +282,11 @@ fn on_facet(dimension: usize, facet: usize, place: [f64; 2]) -> Point {
 impl Problem {
     /// Lets the surfaces of two bodies meet wherever their displacement takes them.
     ///
-    /// Returns the number of the meeting for [`Region::Meeting`]. The smaller surface
-    /// becomes the first one, since the edge of the other one could lie between its
-    /// quadrature points otherwise. Each surface consists of
-    /// regions of boundaries that belong to a single domain. Points belong together along the current normal of the
-    /// surface that they are seen from.
+    /// Returns the number of the meeting for [`Region::Meeting`]. The smaller surface becomes
+    /// the first one, since the edge of the other one could lie between its quadrature points
+    /// otherwise. Each surface consists of regions of boundaries that belong to a single
+    /// domain. Points belong together along the current normal of the surface that they are
+    /// seen from.
     ///
     /// # Panics
     /// If the displacement does not have a component for each axis or can jump everywhere.
