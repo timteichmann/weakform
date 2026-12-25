@@ -1393,6 +1393,65 @@ fn mistakes_in_sketches_are_errors() {
 }
 
 #[test]
+fn a_solid_is_solved_iteratively_next_to_a_magnetic_field() {
+    let run = |solver: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            box = 0, 0, 0, 1, 1, 1
+            [mesh]
+            divisions = 4, 4, 4
+            [material.m]
+            youngs_modulus = 1e9
+            poisson_ratio = 0.3
+            [solid]
+            [solid.domain_1]
+            force = 1e6, 0, 0
+            [solid.z_min]
+            fixed
+            [magnetic]
+            [magnetic.domain_1]
+            current_density = 0, 0, 1e6*sin(pi*x)
+            [magnetic.sides]
+            boundaries = x_min, x_max, z_min, z_max
+            insulated
+            [study]
+            linear_solver = {solver}
+            [results]
+            shift = max: ux
+            field = max: By"
+        ))
+    };
+    let direct = run("direct");
+    for (name, value) in run("iterative") {
+        check(&direct, &name, value, 1e-5);
+    }
+}
+
+#[test]
+fn a_goal_of_zero_ends_the_refinement() {
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        rim = circle 0, 0, 1
+        disc = domain rim
+        [mesh]
+        size = 0.5
+        [material.metal]
+        conductivity = 1
+        [heat]
+        [heat.rim]
+        temperature = 0
+        [refinement]
+        goal = most, 1 %
+        [results]
+        most = max: T",
+    );
+    assert_eq!(find(&results, "most"), 0.0);
+}
+
+#[test]
 fn an_axis_may_have_rounding_errors() {
     let results = solve(
         "

@@ -300,7 +300,8 @@ fn product(a: &[f32], b: &[f32]) -> f64 {
 fn collect(matrix: &CsrMatrix, nodes: &Nodes) -> (BlockMatrix<f64>, Vec<u32>) {
     let size = nodes.size;
     let count = nodes.unknowns.len() / size;
-    let mut location = vec![(0u32, 0u32); matrix.size()];
+    // Unknowns that no node has are left out.
+    let mut location = vec![(u32::MAX, 0u32); matrix.size()];
     for (place, &unknown) in nodes.unknowns.iter().enumerate() {
         if unknown != u32::MAX {
             location[unknown as usize] = ((place / size) as u32, (place % size) as u32);
@@ -313,7 +314,8 @@ fn collect(matrix: &CsrMatrix, nodes: &Nodes) -> (BlockMatrix<f64>, Vec<u32>) {
             if unknown != u32::MAX {
                 let (columns, values) = matrix.row(unknown as usize);
                 let used = columns.iter().zip(values).filter(|(_, v)| **v != 0.0);
-                target.extend(used.map(|(&column, _)| location[column as usize].0));
+                let nodes = used.map(|(&column, _)| location[column as usize].0);
+                target.extend(nodes.filter(|&node| node != u32::MAX));
             }
         }
         target.sort_unstable();
@@ -353,8 +355,8 @@ fn collect(matrix: &CsrMatrix, nodes: &Nodes) -> (BlockMatrix<f64>, Vec<u32>) {
             }
             let (entries, sources) = matrix.row(unknown as usize);
             for (&column, &value) in entries.iter().zip(sources) {
-                if value != 0.0 {
-                    let (node, j) = location[column as usize];
+                let (node, j) = location[column as usize];
+                if value != 0.0 && node != u32::MAX {
                     let place = own.binary_search(&number[node as usize]);
                     let place = place.expect("collected above");
                     values[place * size * size + j as usize * size + i] = value;

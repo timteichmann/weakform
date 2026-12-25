@@ -131,6 +131,7 @@ impl Problem {
 
     /// The unknowns at each point of the mesh with the shapes of smooth errors, for
     /// fields that only have values at points.
+    /// Fields without equations have no part in it.
     ///
     /// `with_rotations` adds rigid rotations of vector fields.
     pub(crate) fn nodes(&self, fixed: &[bool], scale: &[f64], with_rotations: bool) -> Nodes {
@@ -140,13 +141,17 @@ impl Problem {
             2 => &[2],
             _ => &[0, 1, 2],
         };
+        let fields: Vec<&FieldData> = self.solved_fields().collect();
         let own_count = |field: &FieldData| field.element.node_count(&self.mesh);
-        let shared = self.fields.iter().map(own_count).max().unwrap_or(0);
-        let copies: usize = self.fields.iter().map(|field| field.copies.len()).sum();
-        let size = self.fields.iter().map(|field| field.stride).sum();
+        let shared = fields
+            .iter()
+            .map(|field| own_count(field))
+            .max()
+            .unwrap_or(0);
+        let copies: usize = fields.iter().map(|field| field.copies.len()).sum();
+        let size = fields.iter().map(|field| field.stride).sum();
         let is_vector = |field: &FieldData| field.components == self.mesh.dimension();
-        let mode_count = self
-            .fields
+        let mode_count = fields
             .iter()
             .map(|field| field.components + if is_vector(field) { axes.len() } else { 0 })
             .sum();
@@ -157,7 +162,7 @@ impl Problem {
         let mut unknowns = vec![u32::MAX; (shared + copies) * size];
         let mut modes = vec![0.0; unknowns.len() * mode_count];
         let (mut slot, mut mode, mut next_copy) = (0, 0, shared);
-        for field in &self.fields {
+        for field in fields {
             let own = own_count(field);
             for node in 0..self.node_count(field) {
                 let place = if node < own {

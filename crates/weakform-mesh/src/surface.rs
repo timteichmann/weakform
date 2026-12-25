@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use weakform_geometry::vector::{Point, add, cross, distance, dot, scale, sub, unit};
+use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, sub, unit};
 use weakform_geometry::{Chart, Cone, Curve, Frame, Solid, Surface};
 use weakform_solids::{Part, PartCopy, find_copies, prepare};
 
@@ -1264,9 +1264,30 @@ impl SurfaceMesh {
         })
     }
 
+    /// The length of edges that is wanted at a place on a face.
+    fn wanted_size(&self, face: &FaceMesh, position: Point2) -> f64 {
+        let point = face.chart.point(position);
+        let copies = face.copies.iter().map(|copy| add(point, copy.shift));
+        let limit = face.curvature_limit(position, point);
+        std::iter::once(point)
+            .chain(copies)
+            .fold(limit, |size, point| size.min(self.sizes.at(point)))
+    }
+
     /// Adds points inside a face until its triangles are small and well shaped.
     fn refine_face(&mut self, index: usize) -> Result<(), MeshError> {
         let mut queue: Vec<(usize, [usize; 3])> = self.faces[index].inside_triangles().collect();
+        // The first triangles tell roughly how many there will be, with half as many vertices.
+        let face = &self.faces[index];
+        let expected = queue.iter().map(|&(_, vertices)| {
+            let [a, b, c] = vertices.map(|v| self.points[face.vertices[v]]);
+            let area = norm(cross(sub(b, a), sub(c, a))) / 2.0;
+            let size = self.wanted_size(face, face.middle(vertices));
+            area / (3_f64.sqrt() / 4.0 * size * size)
+        });
+        if expected.sum::<f64>() / 2.0 > 2.0 * self.wishes.limit as f64 {
+            return Err(MeshError::TooLarge);
+        }
         while let Some((triangle, vertices)) = queue.pop() {
             let face = &self.faces[index];
             if !face.triangulation.exists(triangle, vertices)
@@ -1279,18 +1300,10 @@ impl SurfaceMesh {
                 radius,
                 shortest,
             } = face.circle(vertices);
-            let size = |position: Point2| {
-                let point = face.chart.point(position);
-                let copies = face.copies.iter().map(|copy| add(point, copy.shift));
-                let limit = face.curvature_limit(position, point);
-                std::iter::once(point)
-                    .chain(copies)
-                    .fold(limit, |size, point| size.min(self.sizes.at(point)))
-            };
             // An equilateral triangle has a radius of 0.58 times its edge length.
             // Sizes grow from the shortest segments, so much shorter edges only arise where the
             // metric of a surface changes quickly. Better shapes cannot be reached there.
-            let wanted = size(face.middle(vertices));
+            let wanted = self.wanted_size(face, face.middle(vertices));
             let is_tiny = shortest < 0.1 * wanted;
             // Where the metric changes quickly, that in the middle may not tell the true lengths.
             let corners = vertices.map(|v| self.points[face.vertices[v]]);

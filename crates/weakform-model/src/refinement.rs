@@ -432,6 +432,10 @@ impl Refinement {
         if count >= self.limit || excess.is_some_and(|excess| excess <= 1.0) {
             return Ok(None);
         }
+        // Nothing changes anywhere, for instance without any load.
+        if !errors.squares.iter().sum::<f64>().is_normal() {
+            return Ok(None);
+        }
         let mut adaptation = Adaptation::new(problem);
         for state in solutions.iter().flatten().chain(&errors.influence) {
             for part in self.fields.iter().flat_map(|field| &field.parts) {
