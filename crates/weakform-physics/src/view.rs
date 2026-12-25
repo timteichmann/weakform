@@ -1,5 +1,6 @@
 //! How much surfaces see of each other.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -20,12 +21,15 @@ pub struct Patch {
 pub struct Image {
     axes: [Point; 3],
     offset: Point,
+    /// Number of images with the same view, for which it stands. None for the others.
+    weight: f64,
 }
 
 impl Image {
     pub const SAME: Image = Image {
         axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         offset: [0.0; 3],
+        weight: 1.0,
     };
 
     /// A turn around the third axis.
@@ -33,7 +37,7 @@ impl Image {
         let (sin, cos) = angle.sin_cos();
         Image {
             axes: [[cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0]],
-            offset: [0.0; 3],
+            ..Image::SAME
         }
     }
 
@@ -45,11 +49,17 @@ impl Image {
         image
     }
 
+    /// This image, standing for a number of them with the same view.
+    pub fn weighted(self, weight: f64) -> Self {
+        Image { weight, ..self }
+    }
+
     /// This image of another one.
     pub fn after(&self, first: &Image) -> Self {
         Image {
             axes: first.axes.map(|axis| self.turned(axis)),
             offset: self.moved(first.offset),
+            weight: self.weight * first.weight,
         }
     }
 
@@ -193,8 +203,14 @@ impl Obstacles {
         self.divide(range.start + middle..range.end);
     }
 
-    fn block(&self, from: Point, to: Point) -> bool {
+    /// Whether something is between two points. `last` is the shape that was found before,
+    /// which is likely to be in the way again.
+    fn block(&self, from: Point, to: Point, last: &Cell<usize>) -> bool {
         let direction = sub(to, from);
+        let known = self.shapes.get(last.get());
+        if known.is_some_and(|shape| self.crosses(shape, from, direction)) {
+            return true;
+        }
         let inverse = direction.map(|x| 1.0 / x);
         let mut stack = [0usize; 64];
         let mut depth = usize::from(!self.boxes.is_empty());
@@ -226,8 +242,10 @@ impl Obstacles {
                     depth += 2;
                 }
                 None => {
-                    let mut shapes = self.shapes[bounds.shapes.clone()].iter();
-                    if shapes.any(|shape| self.crosses(shape, from, direction)) {
+                    let crosses =
+                        |&index: &usize| self.crosses(&self.shapes[index], from, direction);
+                    if let Some(index) = bounds.shapes.clone().find(crosses) {
+                        last.set(index);
                         return true;
                     }
                 }
@@ -264,6 +282,19 @@ impl Obstacles {
         let turned = cross(offset, edge);
         let v = dot(direction, turned) / determinant;
         v >= -1e-9 && u + v <= 1.0 + 1e-9 && is_between(dot(other, turned) / determinant)
+    }
+}
+
+/// Lines of sight of a single thread.
+struct Rays<'a> {
+    obstacles: &'a Obstacles,
+    /// The shape that blocked the last one.
+    last: Cell<usize>,
+}
+
+impl Rays<'_> {
+    fn block(&self, from: Point, to: Point) -> bool {
+        self.obstacles.block(from, to, &self.last)
     }
 }
 
@@ -340,7 +371,7 @@ fn view_from_triangle(
     triangle: [Point; 3],
     normal: Point,
     patch: &Patch,
-    obstacles: &Obstacles,
+    rays: &Rays,
     (seed, depth): (u64, usize),
 ) -> f64 {
     let middle = center(&triangle);
@@ -360,7 +391,7 @@ fn view_from_triangle(
             .zip(1..)
             .map(|(part, index)| {
                 let place = (4 * seed + index, depth - 1);
-                view_from_triangle(part, normal, patch, obstacles, place)
+                view_from_triangle(part, normal, patch, rays, place)
             })
             .sum();
     }
@@ -393,7 +424,7 @@ fn view_from_triangle(
                 })
                 .collect();
             let is_open = |&&target: &&Point| {
-                dot(sub(target, point), normal) > 0.0 && !obstacles.block(point, target)
+                dot(sub(target, point), normal) > 0.0 && !rays.block(point, target)
             };
             let in_front = |&&target: &&Point| dot(sub(target, point), normal) > 0.0;
             let open = targets.iter().filter(is_open).count();
@@ -421,26 +452,20 @@ fn noise(seed: u64) -> f64 {
 
 /// `seed` stands for the pair of patches. Choices that depend on it stay the same as the
 /// patches move, so that the view does not jump.
-fn view_from(from: &Patch, to: &Patch, obstacles: &Obstacles, seed: u64) -> f64 {
+fn view_from(from: &Patch, to: &Patch, rays: &Rays, seed: u64) -> f64 {
     let pairs = from.corners[1..].windows(2);
     let triangles = pairs.map(|pair| [from.corners[0], pair[0], pair[1]]);
     triangles
         .zip(0..)
         .map(|(t, index)| {
-            view_from_triangle(
-                t,
-                from.normal,
-                to,
-                obstacles,
-                (1000 * (4 * seed + index), 3),
-            )
+            view_from_triangle(t, from.normal, to, rays, (1000 * (4 * seed + index), 3))
         })
         .sum()
 }
 
 /// The view between two segments by crossed strings, which is exact as long as nothing is in
 /// between.
-fn view_of_segments(from: &Patch, to: &Patch, obstacles: &Obstacles) -> f64 {
+fn view_of_segments(from: &Patch, to: &Patch, rays: &Rays) -> f64 {
     let a = clip(&from.corners, to.corners[0], to.normal);
     let b = clip(&to.corners, from.corners[0], from.normal);
     let ([a, b], [c, d]) = (a.as_slice(), b.as_slice()) else {
@@ -458,7 +483,7 @@ fn view_of_segments(from: &Patch, to: &Patch, obstacles: &Obstacles) -> f64 {
     for i in 0..PARTS {
         for j in 0..PARTS {
             let [i, j] = [i, j].map(|index| index as f64);
-            if obstacles.block(along(*a, *b, i + 0.5), along(*c, *d, j + 0.5)) {
+            if rays.block(along(*a, *b, i + 0.5), along(*c, *d, j + 0.5)) {
                 blocked += 1;
             } else {
                 let [a, b] = [along(*a, *b, i), along(*a, *b, i + 1.0)];
@@ -586,23 +611,29 @@ pub fn view_areas(
     });
     let outlines = moved.iter().flatten().map(|patch| patch.corners.clone());
     let obstacles = Obstacles::new(outlines.chain(copies), dimension == 2);
-    let view = |from: usize, to: usize| -> f64 {
+    let view = |from: usize, to: usize, rays: &Rays| -> f64 {
         let first = &patches[from];
         let parts = moved.iter().enumerate().map(|(index, moved)| {
             let second = &moved[to];
-            if (from == to && index == 0) || !first.faces(second) || !second.faces(first) {
+            let weight = images[index].weight;
+            if weight == 0.0
+                || (from == to && index == 0)
+                || !first.faces(second)
+                || !second.faces(first)
+            {
                 return 0.0;
             }
-            match dimension {
+            let view = match dimension {
                 1 => 1.0,
-                2 => view_of_segments(first, second, &obstacles),
+                2 => view_of_segments(first, second, rays),
                 _ => {
                     let pair = ((from * count + to) * images.len() + index) as u64;
-                    let there = view_from(first, second, &obstacles, 2 * pair);
-                    let back = view_from(second, first, &obstacles, 2 * pair + 1);
+                    let there = view_from(first, second, rays, 2 * pair);
+                    let back = view_from(second, first, rays, 2 * pair + 1);
                     (there + back) / 2.0
                 }
-            }
+            };
+            weight * view
         });
         parts.sum()
     };
@@ -611,17 +642,21 @@ pub fn view_areas(
     for (patch, &number) in union.numbers.iter().enumerate() {
         groups[number].push(patch);
     }
-    let between = |row: usize, column: usize| -> f64 {
+    let between = |row: usize, column: usize, rays: &Rays| -> f64 {
         let pairs = groups[row].iter().flat_map(|&from| {
             let others = groups[column].iter();
             others.map(move |&to| (from.min(to), from.max(to)))
         });
-        pairs.map(|(from, to)| view(from, to)).sum()
+        pairs.map(|(from, to)| view(from, to, rays)).sum()
     };
     let mut views = vec![0.0; size * size];
     for_each_chunk(&mut views, size, |row, values| {
+        let rays = Rays {
+            obstacles: &obstacles,
+            last: Cell::new(usize::MAX),
+        };
         for (column, value) in values.iter_mut().enumerate().skip(row) {
-            *value = between(row, column);
+            *value = between(row, column, &rays);
         }
     });
     for row in 0..size {

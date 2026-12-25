@@ -315,7 +315,8 @@ impl Canvas {
         let (columns, all_rows) = (width * sampling, height * sampling);
         // Bands consist of whole pixels.
         let rows = sampling * height.div_ceil(4 * thread_count()).max(1);
-        let bands = (0..all_rows.div_ceil(rows)).map(|index| {
+        // Several threads together get the memory faster.
+        let bands = map(all_rows.div_ceil(rows), |index| {
             let first = index * rows;
             let count = rows.min(all_rows - first) * columns;
             Mutex::new(Band {
@@ -334,7 +335,7 @@ impl Canvas {
             shapes: Vec::new(),
             texts: Vec::new(),
             rows,
-            bands: bands.collect(),
+            bands,
         }
     }
 

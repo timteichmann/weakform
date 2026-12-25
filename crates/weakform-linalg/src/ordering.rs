@@ -130,10 +130,10 @@ impl Graph {
 
 /// Parts with at most this many vertices are not divided further. Their neighbors fit into
 /// the bits of a number.
-const LEAF_SIZE: usize = 64;
+const LEAF_SIZE: usize = 128;
 
 /// Parts above this size are divided further by several threads at once.
-const PARALLEL_SIZE: usize = 2000;
+const PARALLEL_SIZE: usize = 500;
 
 /// Orders unknowns by nested dissection.
 ///
@@ -201,29 +201,31 @@ fn order_part(graph: &Graph, vertices: Vec<u32>, labels: &Labels) -> Vec<u32> {
 fn order_leaf(graph: &Graph, vertices: &[u32], labels: &Labels) -> Vec<u32> {
     let size = vertices.len();
     // One bit for each neighbor.
-    let mut neighbors: Vec<u64> = (0..size)
+    let mut neighbors: Vec<u128> = (0..size)
         .map(|v| graph.neighbors(v).iter().fold(0, |bits, &n| bits | 1 << n))
         .collect();
+    let cost = |v: usize, mut bits: u128| {
+        let mut weight = 0;
+        while bits != 0 {
+            weight += labels.weights[vertices[bits.trailing_zeros() as usize] as usize];
+            bits &= bits - 1;
+        }
+        (labels.is_late[vertices[v] as usize], weight)
+    };
+    let mut costs: Vec<(bool, u32)> = (0..size).map(|v| cost(v, neighbors[v])).collect();
     let mut remaining: Vec<usize> = (0..size).collect();
     let mut order = Vec::with_capacity(size);
     while !remaining.is_empty() {
-        let cost = |v: usize| {
-            let mut bits = neighbors[v];
-            let mut weight = 0;
-            while bits != 0 {
-                weight += labels.weights[vertices[bits.trailing_zeros() as usize] as usize];
-                bits &= bits - 1;
-            }
-            (labels.is_late[vertices[v] as usize], weight)
-        };
-        let next = (0..remaining.len()).min_by_key(|&place| cost(remaining[place]));
+        let next = (0..remaining.len()).min_by_key(|&place| costs[remaining[place]]);
         let vertex = remaining.remove(next.expect("some are left"));
         order.push(vertices[vertex]);
         let own = std::mem::take(&mut neighbors[vertex]);
-        for &other in &remaining {
-            if own >> other & 1 == 1 {
-                neighbors[other] = (neighbors[other] | own) & !(1 << vertex) & !(1 << other);
-            }
+        let mut others = own;
+        while others != 0 {
+            let other = others.trailing_zeros() as usize;
+            others &= others - 1;
+            neighbors[other] = (neighbors[other] | own) & !(1 << vertex) & !(1 << other);
+            costs[other] = cost(other, neighbors[other]);
         }
     }
     order

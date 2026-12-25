@@ -327,7 +327,15 @@ fn add_exchange(
     let mut space = dimension;
     if setup.is_axisymmetric() {
         space = 3;
-        let turns = (0..SECTORS).map(|i| Image::turn(2.0 * PI * i as f64 / SECTORS as f64));
+        let turns = (0..SECTORS).map(|i| {
+            // Turns by opposite angles have the same view.
+            let weight = match 2 * i {
+                0 | SECTORS => 1.0,
+                twice if twice < SECTORS => 2.0,
+                _ => 0.0,
+            };
+            Image::turn(2.0 * PI * i as f64 / SECTORS as f64).weighted(weight)
+        });
         images = turns
             .flat_map(|turn| images.iter().map(move |image| turn.after(image)))
             .collect();
