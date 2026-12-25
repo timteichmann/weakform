@@ -754,6 +754,8 @@ impl Problem {
         let mut couplings: HashSet<(usize, usize)> = HashSet::new();
         let mut outer_couplings: HashSet<(usize, usize)> = HashSet::new();
         let mut inner_regions = Vec::new();
+        let tests = kernels.iter().flat_map(|kernel| &kernel.tests);
+        let solved: HashSet<usize> = tests.map(|test| test.field.0).collect();
         // Facets of boundaries across which fields are connected.
         let mut crossings: HashMap<(usize, usize), usize> = HashMap::new();
         for kernel in kernels {
@@ -818,12 +820,14 @@ impl Problem {
             for (node, cells) in node_cells.iter().enumerate() {
                 // All unknowns of a node couple to the same columns.
                 dofs.clear();
-                if cells.is_empty() {
-                    // Another node takes its place, see `Problem::unite`.
+                if cells.is_empty() || !solved.contains(&row_field) {
+                    // Another node takes its place, see `Problem::unite`, or the values are
+                    // given.
                     let first = data.offset + node * data.stride;
                     dofs.extend(first..first + data.stride);
                 }
-                for &cell in cells {
+                let coupled = cells.iter().filter(|_| solved.contains(&row_field));
+                for &cell in coupled {
                     for (column_field, column_data) in self.fields.iter().enumerate() {
                         // The diagonal block is always present to hold constraint rows.
                         if row_field == column_field
