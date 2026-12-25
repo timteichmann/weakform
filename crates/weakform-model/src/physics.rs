@@ -917,12 +917,17 @@ fn add_force_everywhere(
     force: &[Expr],
 ) {
     for &region in regions {
-        let flow = setup.linear_flows.iter().find(|(domain, flow)| {
-            region == Region::Domain(*domain) && flow.velocity() == active.field
-        });
-        match flow {
-            Some((_, flow)) => flow.add_force(&mut setup.problem, region, force),
-            None => add_force(&mut setup.problem, region, active.field, force),
+        let is_here = |domain: DomainId, velocity: Field| {
+            region == Region::Domain(domain) && velocity == active.field
+        };
+        let mut linear = setup.linear_flows.iter();
+        let mut volumes = setup.volume_flows.iter();
+        if let Some((_, flow)) = linear.find(|(at, flow)| is_here(*at, flow.velocity())) {
+            flow.add_force(&mut setup.problem, region, force);
+        } else if let Some((_, flow)) = volumes.find(|(at, flow)| is_here(*at, flow.velocity())) {
+            flow.add_force(&mut setup.problem, region, force);
+        } else {
+            add_force(&mut setup.problem, region, active.field, force);
         }
     }
 }
@@ -1041,7 +1046,8 @@ pub(crate) fn stabilize(
             domain,
             value: ratio,
             limit: LARGEST_TRANSPORT_RATIO,
-            is_for_flow: true,
+            // They carry momentum in the same way as linear elements.
+            is_for_volumes: active.section.name() != "flow",
         });
     }
     Ok(())

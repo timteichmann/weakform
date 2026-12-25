@@ -114,7 +114,7 @@ pub(crate) struct Check {
     pub value: Expr,
     pub limit: f64,
     /// Whether control volumes would help.
-    pub is_for_flow: bool,
+    pub is_for_volumes: bool,
 }
 
 /// The solution of an equation, or both parts of a complex one.

@@ -129,7 +129,8 @@ impl PhaseField {
         }
         match method {
             FlowMethod::Linear(flow) => flow.add_force(problem, region, &force),
-            _ => add_force(problem, region, velocity, &force),
+            FlowMethod::Volumes(flow) => flow.add_force(problem, region, &force),
+            FlowMethod::Quadratic => add_force(problem, region, velocity, &force),
         }
         true
     }

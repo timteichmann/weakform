@@ -4,23 +4,27 @@
 //! exactly. The volumes surround the vertices of the mesh and share their unknowns with
 //! linear elements. Stresses, sources and everything that is coupled to the flow can
 //! therefore use the same terms as with elements, and all are solved together.
+//!
+//! The flow carries its own momentum according to the elements as well. Along curved walls
+//! with flat cells and in vortices, values at the faces between volumes are far less accurate.
 
 use weakform_fem::{DomainId, Field, Problem, Region, delayed, offset};
 use weakform_symbolic::{Expr, Symbol, sum};
 
+use crate::elasticity::add_force;
 use crate::flow::{flow_stress, restraint};
 use crate::operators::{add_tensor_flux, divergence};
-use crate::stabilized::{Passing, delayed_relative};
+use crate::stabilized::{Damping, Passing, delayed_relative};
 
 /// Prevents divisions by zero where nothing moves.
 pub(crate) const TINY: f64 = 1e-60;
 
 /// Incompressible flow whose velocity and pressure are both linear between vertices.
 ///
-/// Upwind values keep a fast flow stable even where the cells are too large for it.
 pub struct VolumeFlow {
     domain: DomainId,
     velocity: Field,
+    damping: Damping,
     /// Velocity of the mesh, or empty if it does not move.
     motion: Vec<Expr>,
     is_transient: bool,
@@ -32,7 +36,8 @@ pub struct VolumeFlow {
 }
 
 impl VolumeFlow {
-    /// Adds the balances of mass and momentum in a domain.
+    /// Adds the balances of mass and momentum in a domain. Forces per volume must be added
+    /// with [`VolumeFlow::add_force`].
     ///
     /// `is_transient` is whether the flow changes in time. `motion` is the velocity of the
     /// mesh, or empty if it does not move. [`crate::MovingDomains`] takes care of the rest.
@@ -75,27 +80,46 @@ impl VolumeFlow {
             sum(velocity.map(|(axis, value)| value * Expr::normal(axis))) - &last_leak
         };
 
+        let place = (velocity, motion);
         let flow = VolumeFlow {
             domain,
             velocity,
+            damping: Damping::new(problem, place, density, viscosity, is_transient),
             motion: motion.to_vec(),
             is_transient,
             flux: through(&along),
             resting_flux: through(&mean.iter().map(delayed).collect::<Vec<_>>()),
         };
-        // Differences compared to the speed that need no limit.
-        const NEGLIGIBLE: f64 = 0.1;
-        let square = sum(axes.clone().map(|i| match motion.get(i) {
-            Some(motion) => (velocity.value(i) - motion).pow(2.0),
-            None => velocity.value(i).pow(2.0),
-        }));
-        let negligible = NEGLIGIBLE * (square + TINY).sqrt();
+        let components: Vec<Expr> = axes.clone().map(|i| velocity.value(i)).collect();
+        let seen = delayed_relative(&components, motion);
         for i in axes {
-            flow.add_transport(problem, (velocity, i), density, viscosity, &negligible);
-            let restraint = density * restraint(problem, velocity, i);
-            problem.add_term(Region::Volumes(domain), velocity.value_slot(i), restraint);
+            let slopes =
+                sum((seen.iter().enumerate())
+                    .map(|(axis, along)| along * velocity.derivative(i, axis)));
+            problem.add_term(region, velocity.value_slot(i), density * slopes);
+            // What passes between two volumes only because of their pressures takes its
+            // momentum along.
+            let difference = velocity.neighbor(i) - velocity.value(i);
+            let carried = -&factors[0] * &last_leak * difference / 2.0;
+            problem.add_term(faces, velocity.value_slot(i), carried);
+            let resistance = density * restraint(problem, velocity, i)
+                + flow.damping.passing.delay(&velocity.rate(i));
+            problem.add_term(flow.stores(), velocity.value_slot(i), resistance);
         }
+        let excess = flow.damping.excess(problem, pressure);
+        flow.damping.add(problem, region, &excess);
         flow
+    }
+
+    pub fn velocity(&self) -> Field {
+        self.velocity
+    }
+
+    /// Adds a force per volume.
+    pub fn add_force(&self, problem: &mut Problem, region: Region, force: &[Expr]) {
+        add_force(problem, region, self.velocity, force);
+        let excess: Vec<Expr> = force.iter().map(|force| -force).collect();
+        self.damping.add(problem, region, &excess);
     }
 
     /// Where everything that the flow carries has to be stored.
@@ -132,11 +156,6 @@ impl VolumeFlow {
         let zero = Expr::constant(0.0);
         let difference = field.neighbor(component) - field.value(component);
         let small = between(&negligible.pow(2.0));
-        let change_to_face = if field.components() > 1 {
-            vector_change_to_face
-        } else {
-            scalar_change_to_face
-        };
         let to_face = |ahead: Expr| delayed(&change_to_face(&difference, &ahead, &small));
         let from_here = to_face(field.ahead(component));
         let from_there = &difference - to_face(field.neighbor_ahead(component));
@@ -191,21 +210,10 @@ impl VolumeFlow {
 ///
 /// Along curved walls with flat cells, gradients say little about the way to the neighbor
 /// and `ahead` can be a thousand times too large. The mean of both volumes remains then.
-fn scalar_change_to_face(difference: &Expr, ahead: &Expr, small: &Expr) -> Expr {
+fn change_to_face(difference: &Expr, ahead: &Expr, small: &Expr) -> Expr {
     let behind = 2.0 * ahead - difference;
     let squares = behind.pow(2.0) + difference.pow(2.0);
     ahead * (behind * difference + small) / (squares + 2.0 * small)
-}
-
-/// Like [`scalar_change_to_face`] for a component of a vector.
-///
-/// A component has extremes without a meaning of their own, for example where a flow
-/// turns. Values are therefore not kept within those of the neighbors, which would smear
-/// the flow. Only the difference from the mean of both volumes is limited.
-fn vector_change_to_face(difference: &Expr, ahead: &Expr, small: &Expr) -> Expr {
-    let excess = ahead - difference;
-    let allowed = difference.pow(2.0) + small;
-    difference / 2.0 + &excess * &allowed / (2.0 * (allowed.clone() + 4.0 * excess.pow(2.0)))
 }
 
 /// The mean of a quantity in two neighboring volumes.

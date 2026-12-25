@@ -65,6 +65,61 @@ impl Passing {
     }
 }
 
+/// What keeps a linear velocity from oscillating where the flow is fast.
+///
+/// It acts along the flow and in proportion to the error of the balance of momentum.
+pub(crate) struct Damping {
+    velocity: Field,
+    density: Expr,
+    pub passing: Passing,
+    /// The velocity compared to that of the mesh. On the way to a stationary solution, it is
+    /// that at the beginning of the step.
+    along: Vec<Expr>,
+}
+
+impl Damping {
+    /// `motion` is the velocity of the mesh, or empty if it does not move.
+    pub fn new(
+        problem: &Problem,
+        (velocity, motion): (Field, &[Expr]),
+        density: &Expr,
+        viscosity: &Expr,
+        is_transient: bool,
+    ) -> Self {
+        let components = (0..problem.dimension()).map(|i| velocity.value(i));
+        let components: Vec<Expr> = components.collect();
+        let along = delayed_relative(&components, motion);
+        Damping {
+            velocity,
+            density: density.clone(),
+            passing: Passing::new(problem, &along, density, viscosity, is_transient),
+            along,
+        }
+    }
+
+    /// The balance of momentum without viscous stresses and forces, for [`Damping::add`].
+    pub fn excess(&self, problem: &Problem, pressure: Field) -> Vec<Expr> {
+        let excess = |i: usize| {
+            let rate = self.velocity.rate(i);
+            let transport = own_transport(problem, self.velocity, i);
+            let delay = self.passing.delay(&rate);
+            &self.density * (rate + transport) + delay + pressure.derivative(0, i)
+        };
+        (0..problem.dimension()).map(excess).collect()
+    }
+
+    /// Adds the damping that belongs to a part of the balance of momentum.
+    pub fn add(&self, problem: &mut Problem, region: Region, excess: &[Expr]) {
+        for (i, excess) in excess.iter().enumerate() {
+            let change = &self.passing.time * excess;
+            for (axis, along) in self.along.iter().enumerate() {
+                let slot = self.velocity.derivative_slot(i, axis);
+                problem.add_term(region, slot, &self.density * along * &change);
+            }
+        }
+    }
+}
+
 /// Incompressible flow whose velocity and pressure are both linear in each cell.
 ///
 /// It has far fewer couplings than one with a quadratic velocity, which matters most for
@@ -72,11 +127,7 @@ impl Passing {
 pub struct LinearFlow {
     velocity: Field,
     pressure: Field,
-    density: Expr,
-    passing: Passing,
-    /// The velocity compared to that of the mesh. On the way to a stationary solution, it is
-    /// that at the beginning of the step.
-    along: Vec<Expr>,
+    damping: Damping,
     /// Velocity of the mesh, or empty if it does not move.
     motion: Vec<Expr>,
     is_transient: bool,
@@ -96,33 +147,24 @@ impl LinearFlow {
         viscosity: &Expr,
         is_transient: bool,
     ) -> Self {
-        let components = (0..problem.dimension()).map(|i| velocity.value(i));
-        let components: Vec<Expr> = components.collect();
-        let along = delayed_relative(&components, motion);
+        let place = (velocity, motion);
         let flow = LinearFlow {
             velocity,
             pressure,
-            density: density.clone(),
-            passing: Passing::new(problem, &along, density, viscosity, is_transient),
-            along,
+            damping: Damping::new(problem, place, density, viscosity, is_transient),
             motion: motion.to_vec(),
             is_transient,
         };
         add_incompressible_flow(problem, region, velocity, pressure, density, viscosity);
-        let excess: Vec<Expr> = (0..problem.dimension())
-            .map(|i| {
-                let rate = velocity.rate(i) + own_transport(problem, velocity, i);
-                density * rate + flow.passing.delay(&velocity.rate(i)) + pressure.derivative(0, i)
-            })
-            .collect();
+        let excess = flow.damping.excess(problem, pressure);
         flow.add_excess(problem, region, &excess);
         for i in 0..problem.dimension() {
-            let delay = flow.passing.delay(&velocity.rate(i));
+            let delay = flow.damping.passing.delay(&velocity.rate(i));
             problem.add_term(region, velocity.value_slot(i), delay);
         }
         // Without this, too much fluid is lost where the flow is fast.
         let size = sum((0..problem.dimension()).map(|i| cell_metric(i, i)));
-        let loss = divergence(problem, velocity) / (size * &flow.passing.time);
+        let loss = divergence(problem, velocity) / (size * &flow.damping.passing.time);
         for i in 0..problem.dimension() {
             problem.add_term(region, velocity.derivative_slot(i, i), loss.clone());
         }
@@ -159,13 +201,9 @@ impl LinearFlow {
 
     /// Adds the terms that belong to a part of the balance of momentum.
     fn add_excess(&self, problem: &mut Problem, region: Region, excess: &[Expr]) {
+        self.damping.add(problem, region, excess);
         for (i, excess) in excess.iter().enumerate() {
-            let change = &self.passing.time * excess;
-            for (axis, along) in self.along.iter().enumerate() {
-                let along = &self.density * along;
-                let slot = self.velocity.derivative_slot(i, axis);
-                problem.add_term(region, slot, along * &change);
-            }
+            let change = &self.damping.passing.time * excess;
             problem.add_term(region, self.pressure.derivative_slot(0, i), -change);
         }
     }

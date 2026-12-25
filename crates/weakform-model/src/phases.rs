@@ -108,7 +108,7 @@ pub(crate) fn add_phases(
             domain,
             value: steepness * cell_size(),
             limit: 1.1 / CELLS_PER_INTERFACE,
-            is_for_flow: false,
+            is_for_volumes: false,
         });
     }
     let start = match (section.get("distance"), section.get("initial")) {

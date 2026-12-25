@@ -234,7 +234,7 @@ pub(crate) fn add_waves(
             domain: *domain,
             value: omega * index * cell_size(),
             limit: LARGEST_PHASE,
-            is_for_flow: false,
+            is_for_volumes: false,
         });
     }
     for (strengths, suffix) in [(strengths, ""), (others, "_im")] {

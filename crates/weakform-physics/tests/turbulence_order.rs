@@ -191,7 +191,8 @@ fn errors(method: Method, model: TurbulenceModel, strength: f64, n: usize) -> Ve
         Method::Volumes => {
             let place = (DOMAIN, &[][..]);
             let flow = VolumeFlow::add(&mut problem, place, u, p, &density, &total, false);
-            add_force(&mut problem, REGION, u, &force);
+
+            flow.add_force(&mut problem, REGION, &force);
             volumes = Some(flow);
         }
     }

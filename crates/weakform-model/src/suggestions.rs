@@ -86,7 +86,7 @@ impl Simulation {
                 return Ok(Some(format!("\"{name}\" negative at sharp changes")));
             }
         }
-        for check in self.checks.iter().filter(|check| check.is_for_flow) {
+        for check in self.checks.iter().filter(|check| check.is_for_volumes) {
             if self.exceeds(check, state)? {
                 return Ok(Some("coarse mesh".to_owned()));
             }

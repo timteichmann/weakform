@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 
 use weakform_fem::{DomainId, Element, Field, Problem, Region, SolveOptions, State};
 use weakform_geometry::Sketch;
-use weakform_mesh::{MeshOptions, mesh_sketch, rectangle_mesh};
+use weakform_mesh::{BoundaryLayers, MeshOptions, mesh_sketch, rectangle_mesh};
 use weakform_physics::*;
 use weakform_symbolic::{Expr, sum};
 
@@ -50,10 +50,10 @@ impl Method {
 }
 
 impl Flow {
-    fn add_force(&self, problem: &mut Problem, velocity: Field, force: &[Expr]) {
+    fn add_force(&self, problem: &mut Problem, force: &[Expr]) {
         match self {
             Flow::Elements(flow) => flow.add_force(problem, REGION, force),
-            Flow::Volumes(_) => add_force(problem, REGION, velocity, force),
+            Flow::Volumes(flow) => flow.add_force(problem, REGION, force),
         }
     }
 
@@ -157,7 +157,7 @@ fn fluid_at_rest_stays_at_rest() {
         let mut problem = Problem::new(rectangle_mesh([0.0; 2], [1.0; 2], [5, 5]));
         let (u, p) = add_fields(&mut problem);
         let flow = method.add_flow(&mut problem, (u, p), 2.0, 0.1);
-        flow.add_force(&mut problem, u, &[0.0.into(), (-20.0).into()]);
+        flow.add_force(&mut problem, &[0.0.into(), (-20.0).into()]);
         for name in SIDES {
             prescribe(&mut problem, u, name, &[0.0.into(), 0.0.into()]);
         }
@@ -171,6 +171,77 @@ fn fluid_at_rest_stays_at_rest() {
         ];
         assert!(errors.iter().all(|&error| error < 1e-9), "{errors:?}");
     }
+}
+
+/// Flow around a turning cylinder, whose wall has cells 10000 times longer than high.
+#[test]
+fn flat_cells_on_a_curved_wall_do_not_disturb_a_vortex() {
+    let (outer, size) = (1.5, 0.1);
+    let mut sketch = Sketch::default();
+    let sides = [("outer", outer), ("inner", 1.0)];
+    let [around, inner] = sides.map(|(name, radius)| sketch.circle(name, [0.0; 2], radius));
+    sketch.domain("fluid", &[&[around], &[inner]]);
+    let options = MeshOptions {
+        max_angle: size,
+        ..MeshOptions::with_size(size)
+    };
+    let mesh = mesh_sketch(&sketch, &options).unwrap();
+    let layers = BoundaryLayers {
+        boundaries: vec![mesh.boundary("inner").unwrap()],
+        domains: Vec::new(),
+        heights: (0..10).map(|i| 1e-5 * 1.3_f64.powi(i)).collect(),
+    };
+    let mesh = mesh.with_layers(&layers).unwrap();
+    let [x, y] = [0, 1].map(Expr::coordinate);
+    let square = x.pow(2.0) + y.pow(2.0);
+    let exact = [-&y / &square, &x / &square];
+    for method in Method::ALL {
+        let mut problem = Problem::new(mesh.clone());
+        let (u, p) = add_fields(&mut problem);
+        method.add_flow(&mut problem, (u, p), 1.0, 1e-2);
+        for (name, _) in sides {
+            prescribe(&mut problem, u, name, &exact);
+        }
+        problem.constrain_point(p, 0, [1.0, 0.0, 0.0], 0.0);
+        let mut state = problem.zero_state();
+        problem.solve(&mut state, &SolveOptions::default()).unwrap();
+        let [high, low] = sides.map(|(name, _)| {
+            let side = Region::Boundary(problem.mesh().boundary(name).unwrap());
+            let integral = |value: Expr| problem.integrate(&state, side, &value, 2).unwrap();
+            integral(p.value(0)) / integral(1.0.into())
+        });
+        let rise = (high - low) / (0.5 * (1.0 - 1.0 / (outer * outer)));
+        println!("{method:?}: pressure rise {rise:.4}");
+        // The square of the size compared to the radius.
+        assert!((rise - 1.0).abs() < size * size, "{rise}");
+    }
+}
+
+#[test]
+fn volumes_conserve_momentum() {
+    let mut sketch = Sketch::default();
+    let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let sides = sketch.polygon(&corners, &["wall"; 4]);
+    sketch.domain("fluid", &[&sides]);
+    let mesh = mesh_sketch(&sketch, &MeshOptions::with_size(0.1)).unwrap();
+    let mut problem = Problem::new(mesh);
+    let (u, p) = add_fields(&mut problem);
+    Method::Volumes.add_flow(&mut problem, (u, p), 1.0, 1e-3);
+    // A lid moves along the upper side. Nothing passes the walls.
+    let [x, y] = [0, 1].map(Expr::coordinate);
+    let lid = 16.0 * (&x * (1.0 - &x)).pow(2.0) * y;
+    prescribe(&mut problem, u, "wall", &[lid, 0.0.into()]);
+    problem.constrain_point(p, 0, [0.0; 3], 0.0);
+    let mut state = problem.zero_state();
+    let options = SolveOptions {
+        tolerance: 1e-10,
+        ..SolveOptions::default()
+    };
+    problem.solve_gradually(&mut state, &options).unwrap();
+    let wall = problem.mesh().boundary("wall").unwrap();
+    let force = [0, 1].map(|i| problem.reaction(&state, u, i, wall).unwrap());
+    println!("force of all walls {force:?}");
+    assert!(force.iter().all(|force| force.abs() < 1e-8), "{force:?}");
 }
 
 /// Laminar flow around a cylinder in a channel, a benchmark by Schäfer and Turek.
@@ -229,7 +300,7 @@ fn natural_convection_matches_benchmark() {
             add_heat_conduction(&mut problem, REGION, t, &1.0.into());
             flow.add_transport(&mut problem, u, t);
             let buoyancy = rayleigh * prandtl * t.value(0);
-            flow.add_force(&mut problem, u, &[0.0.into(), buoyancy]);
+            flow.add_force(&mut problem, &[0.0.into(), buoyancy]);
             for name in SIDES {
                 prescribe(&mut problem, u, name, &[0.0.into(), 0.0.into()]);
             }

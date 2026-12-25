@@ -212,7 +212,7 @@ impl Swirl {
                 flow.stabilize(problem, region, self.field, (density, viscosity), &excess);
             }
             FlowMethod::Volumes(flow) => {
-                problem.add_term(region, velocity.value_slot(0), -outwards);
+                flow.add_force(problem, region, &[outwards, 0.0.into()]);
                 problem.add_term(flow.stores(), test, storage);
                 // Differences compared to the speed that need no limit.
                 let negligible = 0.1 * (value.pow(2.0) + TINY).sqrt();

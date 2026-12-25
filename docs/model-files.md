@@ -916,13 +916,13 @@ flows through a gap that is a single linear cell wide, which `weakform run` warn
 `method = volumes` describes the flow by balances of small volumes around the points of
 the mesh instead. No mass, momentum, heat or substance is lost between them. It has the same
 number of unknowns as `order = 1`, and everything else can be coupled to it in the same way:
-heat, substances, turbulence, solids and meshes that move. Compared to `order = 1`, fast
-flows are more accurate, and temperatures and concentrations hardly exceed their real limits
-at sharp changes, which are a little wider instead.
+heat, substances, turbulence, solids and meshes that move. The flow itself is about as
+accurate as with `order = 1`, or slightly less so. Temperatures and concentrations hardly
+exceed their real limits at sharp changes, which are a little wider instead.
 
-Volumes suit fast flow on meshes that are coarse for it, concentrations and temperatures that
-change suddenly, and heat that turbulent flow carries through a volume. Quadratic elements are
-better for slow flow and for thin wings.
+Volumes suit concentrations and temperatures that change suddenly, and heat that turbulent
+flow carries through a volume. Quadratic elements describe the flow itself far better with
+the same mesh, as long as they converge.
 `weakform run` suggests volumes where they are likely to be better.
 
 Without these entries, turbulent flow in three dimensions uses linear elements. All other
