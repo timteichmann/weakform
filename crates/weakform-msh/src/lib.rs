@@ -68,16 +68,16 @@ impl Words<'_> {
     }
 }
 
-/// The dimension, corners and all nodes of the types of elements that are supported.
-fn shape(kind: usize) -> Result<(usize, usize, usize), MshError> {
+/// The dimension and the number of nodes of the types of elements that are supported.
+fn shape(kind: usize) -> Result<(usize, usize), MshError> {
     Ok(match kind {
-        15 => (0, 1, 1),
-        1 => (1, 2, 2),
-        8 => (1, 2, 3),
-        2 => (2, 3, 3),
-        9 => (2, 3, 6),
-        4 => (3, 4, 4),
-        11 => (3, 4, 10),
+        15 => (0, 1),
+        1 => (1, 2),
+        8 => (1, 3),
+        2 => (2, 3),
+        9 => (2, 6),
+        4 => (3, 4),
+        11 => (3, 10),
         _ => {
             let message = format!(
                 "element type {kind} not supported; supported: linear and quadratic lines, triangles, tetrahedra"
@@ -161,7 +161,8 @@ fn read(text: &str) -> Result<File, MshError> {
                 for index in 0..physical {
                     let group: i64 = words.next()?;
                     if index == 0 {
-                        groups.insert((dimension, tag), group);
+                        // The sign tells the orientation within the group.
+                        groups.insert((dimension, tag), group.abs());
                     }
                 }
                 if dimension > 0 {
@@ -205,7 +206,7 @@ fn read(text: &str) -> Result<File, MshError> {
     let mut elements = Vec::new();
     let mut words = section("Elements")?;
     let mut element = |words: &mut Words, kind, group| -> Result<(), MshError> {
-        let (dimension, _, count) = shape(kind)?;
+        let (dimension, count) = shape(kind)?;
         let mut nodes = Vec::with_capacity(count);
         for _ in 0..count {
             nodes.push(words.next()?);

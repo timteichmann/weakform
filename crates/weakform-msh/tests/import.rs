@@ -103,7 +103,9 @@ fn write(mesh: &Mesh, version: usize, is_curved: bool) -> String {
     let [a, b, c, d] = counts;
     writeln!(text, "$Entities\n{a} {b} {c} {d}").unwrap();
     for group in (1..=boundaries).chain(51..51 + domains) {
-        writeln!(text, "{} 0 0 0 1 1 1 1 {group} 2 5 -6", group + 100).unwrap();
+        // The sign tells the orientation of the part within its group.
+        let sign = ["", "-"][group % 2];
+        writeln!(text, "{} 0 0 0 1 1 1 1 {sign}{group} 2 5 -6", group + 100).unwrap();
     }
     let count = points.len();
     writeln!(text, "$EndEntities\n$Nodes\n2 {count} 7 {}", node(count)).unwrap();
