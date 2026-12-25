@@ -296,6 +296,35 @@ fn gas_reaches_the_state_behind_a_shock() {
 }
 
 #[test]
+fn gas_has_no_values_elsewhere() {
+    // The formula for the density is negative in the solid, which comes first.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 2
+        [mesh]
+        divisions = 20
+        [domains]
+        solid = 0, 1
+        room = 1, 2
+        [gas]
+        domains = room
+        order = 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = x - 0.5, 0, 1
+        [study]
+        end = 0.1
+        [results]
+        mass = integral: rho
+        density = at(1.75): rho
+        ",
+    );
+    check(&results, "mass", 1.0, 1e-9);
+    check(&results, "density", 1.25, 1e-6);
+}
+
+#[test]
 fn pressure_acts_on_the_side_with_the_physics() {
     // The normal of the interface points out of the first domain, which is not
     // the solid one here.

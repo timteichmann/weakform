@@ -65,8 +65,15 @@ pub(crate) fn create_gas<'a>(
     };
     let count = setup.problem.dimension() + 2;
     let start = section.require("initial")?;
-    // Any place serves to find out what is typical.
-    let place = setup.problem.mesh().vertices()[0];
+    // Any place in the gas serves to find out what is typical.
+    let domains = setup.active_domains(section)?;
+    let mesh = setup.problem.mesh();
+    let cell = (0..mesh.cell_count()).find(|&cell| domains.contains(&mesh.cell_domain(cell)));
+    let corners = mesh.cell_vertices(cell.unwrap_or(0));
+    let place: [f64; 3] = std::array::from_fn(|axis| {
+        let values = corners.iter().map(|&vertex| mesh.vertices()[vertex][axis]);
+        values.sum::<f64>() / corners.len() as f64
+    });
     let typical = |value: &Expr| {
         let value = value.substitute(&|symbol| match symbol {
             Symbol::Coordinate(axis) => Some(place[axis].into()),
@@ -121,8 +128,7 @@ pub(crate) fn create_gas<'a>(
         })
     };
     let velocity: Vec<Expr> = velocity.into_iter().map(defined).collect();
-    let [density, pressure, temperature, sound, speed] =
-        [density, pressure, temperature, sound, speed].map(defined);
+    let [pressure, temperature, sound, speed] = [pressure, temperature, sound, speed].map(defined);
     setup.define("rho", density.clone())?;
     for (axis, value) in setup.axes().to_vec().iter().zip(&velocity) {
         setup.define_in(domains, &format!("v{axis}"), value.clone());
