@@ -543,17 +543,29 @@ impl Problem {
         self.fields.iter().any(|field| field.facets.is_some())
     }
 
-    /// The fields that exist in volumes, with their unknowns.
-    pub(crate) fn volumes(&self) -> (Problem, Vec<u32>) {
-        let fields = self.fields.iter().filter(|field| field.facets.is_none());
+    /// The problem of only some fields, and their unknowns. It has no conditions, and
+    /// coefficients still refer to all fields.
+    pub(crate) fn part(&self, is_included: impl Fn(&FieldData) -> bool) -> (Problem, Vec<u32>) {
+        let fields = self.fields.iter().filter(|field| is_included(field));
         let unknowns = fields.clone().flat_map(|field| self.dof_range(field));
         let unknowns = unknowns.map(|unknown| unknown as u32).collect();
+        let mut count = 0;
+        let numbers = self.fields.iter().map(|field| {
+            count += usize::from(is_included(field));
+            is_included(field).then(|| FieldId(count - 1))
+        });
+        let numbers: Vec<Option<FieldId>> = numbers.collect();
+        let terms = self.terms.iter().filter_map(|term| {
+            let mut term = term.clone();
+            term.test.field = numbers[term.test.field.0]?;
+            Some(term)
+        });
         let mut problem = Problem {
             mesh: self.mesh.clone(),
             coordinates: self.coordinates,
             fields: fields.cloned().collect(),
-            terms: self.terms.clone(),
-            given_terms: self.given_terms.clone(),
+            terms: terms.collect(),
+            given_terms: Vec::new(),
             constraints: Vec::new(),
             distant: Vec::new(),
             meetings: Vec::new(),

@@ -172,7 +172,9 @@ pub fn gmres(
 
 /// Makes a vector orthogonal to an orthonormal basis and returns the projections.
 ///
-/// The classical Gram-Schmidt method with a second pass is accurate up to rounding.
+/// The classical Gram-Schmidt method with a second pass is accurate up to rounding. That pass is
+/// only needed if most of the vector is removed, since what is left has the rounding errors of the
+/// whole.
 fn remove_projections(vector: &mut [f64], basis: &[Vec<f64>]) -> Vec<f64> {
     let mut sums = vec![0.0; basis.len()];
     // Short pieces stay in the cache for all vectors of the basis.
@@ -182,23 +184,26 @@ fn remove_projections(vector: &mut [f64], basis: &[Vec<f64>]) -> Vec<f64> {
         _ => 1,
     };
     let length = pieces.div_ceil(tasks.max(1)).max(1) * PIECE;
-    // The second pass removes the rounding errors of the first.
     for _ in 0..2 {
         let parts = map(vector.len().div_ceil(length), |index| {
-            let mut sums = vec![0.0; basis.len()];
+            // The last one is the square of the vector itself.
+            let mut sums = vec![0.0; basis.len() + 1];
             let end = ((index + 1) * length).min(vector.len());
             for first in (index * length..end).step_by(PIECE) {
                 let range = first..(first + PIECE).min(end);
                 for (sum, other) in sums.iter_mut().zip(basis) {
                     *sum += dot(&other[range.clone()], &vector[range.clone()]);
                 }
+                let own = &vector[range];
+                sums[basis.len()] += dot(own, own);
             }
             sums
         });
-        let mut projections = vec![0.0; basis.len()];
+        let mut projections = vec![0.0; basis.len() + 1];
         for part in parts {
             add_scaled(&mut projections, 1.0, &part);
         }
+        let square = projections.pop().unwrap_or(0.0);
         for_each_chunk(vector, length, |index, part| {
             for (number, piece) in part.chunks_mut(PIECE).enumerate() {
                 let first = index * length + number * PIECE;
@@ -208,6 +213,9 @@ fn remove_projections(vector: &mut [f64], basis: &[Vec<f64>]) -> Vec<f64> {
             }
         });
         add_scaled(&mut sums, 1.0, &projections);
+        if dot(&projections, &projections) <= square / 2.0 {
+            break;
+        }
     }
     sums
 }

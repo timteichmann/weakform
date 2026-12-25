@@ -10,7 +10,7 @@ use weakform_symbolic::Symbol;
 use crate::assembly::{Kernel, Remote, Residual};
 use crate::basis::Element;
 use crate::meeting::Meetings;
-use crate::problem::FieldData;
+use crate::problem::{FieldData, Term};
 use crate::{Error, Problem, Region, State};
 
 /// Residuals below this fraction of the terms that cancel in them are rounding errors.
@@ -23,6 +23,9 @@ const DIRECT_LIMIT: usize = 60_000;
 const LINEAR_DIRECT_LIMIT: usize = 15_000;
 /// Differences between opposite entries of a scaled matrix that are rounding errors.
 const ROUNDED_ASYMMETRY: f64 = 1e-9;
+/// The same for discontinuous fields, times the unknowns of each cell: the more there are,
+/// the more unknowns are connected.
+const DIRECT_BLOCKS: usize = 600_000;
 /// Iterations are slow for problems with a pressure, so that factors with up to this many
 /// values, which take about 3 GB, are used for them.
 const DIRECT_VALUES: usize = 400_000_000;
@@ -177,6 +180,8 @@ pub(crate) struct System {
     has_room: bool,
     /// Whether iterations for discontinuous fields took too long before.
     needs_direct: bool,
+    /// Whether factors would need too much memory, so that only iterations are left.
+    lacks_room: bool,
     /// Whether solving for the corners of elements has not helped the iterations.
     has_slow_corners: bool,
     /// Resistance on the way to a solution.
@@ -475,6 +480,7 @@ impl System {
             trust: Trust::default(),
             has_room: false,
             needs_direct: false,
+            lacks_room: false,
             has_slow_corners: false,
             hold: None,
         })
@@ -723,19 +729,20 @@ impl Problem {
         // Relative size of the last step if its linear system was solved accurately.
         let mut last_step = f64::INFINITY;
         // Changes in time are mostly local, so few iterations are needed for them.
-        let changes_locally = self.is_discontinuous()
+        let changes_locally = (self.is_discontinuous() || self.has_carried_part())
             && rates.factors.iter().any(|&factor| factor != 0.0)
             && self.unknown_count() > LOCAL_LIMIT;
         let is_automatic = options.linear_solver == LinearSolver::Automatic;
         let mut is_direct = match options.linear_solver {
             LinearSolver::Direct => true,
             LinearSolver::Iterative => false,
+            LinearSolver::Automatic if system.lacks_room => false,
             LinearSolver::Automatic if changes_locally => system.needs_direct,
             LinearSolver::Automatic => {
                 // Without rates, changes spread over all cells, which takes many
                 // iterations for discontinuous fields.
                 let direct_limit = if self.is_discontinuous() {
-                    2 * DIRECT_LIMIT
+                    DIRECT_BLOCKS / self.unknown_count().div_ceil(self.mesh.cell_count().max(1))
                 } else if self.is_linear() {
                     LINEAR_DIRECT_LIMIT
                 } else {
@@ -744,9 +751,15 @@ impl Problem {
                 self.mesh.dimension() < 3 || self.unknown_count() < direct_limit
             }
         };
+        // Whether iterations have not found a step.
+        let mut has_iterated = false;
         // The multigrid for linear elements also copes with a pressure.
         let has_grids = self.is_linear();
-        let mut is_open = is_automatic && !is_direct && !self.is_discontinuous() && !has_grids;
+        let mut is_open = is_automatic
+            && !is_direct
+            && !changes_locally
+            && !self.is_discontinuous()
+            && !has_grids;
         let reference = self.reference_values();
         // Number of short steps in a row.
         let mut shortened = 0;
@@ -941,6 +954,13 @@ impl Problem {
                 let analysis = self.analyze(matrix);
                 // Later on, earlier factors make room for new ones.
                 if !std::mem::replace(&mut system.has_room, true) && !analysis.has_room() {
+                    system.has_room = false;
+                    if is_automatic && !has_iterated && !self.has_edges() {
+                        // Many iterations are better than no solution.
+                        system.lacks_room = true;
+                        is_direct = false;
+                        continue;
+                    }
                     let needed = analysis.memory();
                     return Err(Error::Memory { needed });
                 }
@@ -978,7 +998,7 @@ impl Problem {
                     tolerance: options.linear.tolerance.max(ITERATIVE_TOLERANCE),
                     max_iterations: if uses_corners && !is_unlimited {
                         MOST_CORNER_STEPS
-                    } else if changes_locally && is_automatic {
+                    } else if changes_locally && is_automatic && !system.lacks_room {
                         LOCAL_ITERATIONS
                     } else {
                         options.linear.max_iterations
@@ -1030,7 +1050,11 @@ impl Problem {
                 is_open = is_automatic;
                 continue;
             }
-            let is_slow = changes_locally && is_automatic && !is_direct && !outcome.converged;
+            let is_slow = changes_locally
+                && is_automatic
+                && !system.lacks_room
+                && !is_direct
+                && !outcome.converged;
             system.needs_direct |= is_slow;
             if is_slow || outcome.relative_residual.is_nan() || outcome.relative_residual > largest
             {
@@ -1040,6 +1064,7 @@ impl Problem {
                     return Err(Error::Singular);
                 }
                 // Repeats this iteration.
+                has_iterated = !is_slow;
                 is_direct = true;
                 continue;
             }
@@ -1343,6 +1368,29 @@ impl Problem {
         })
     }
 
+    /// Whether a discontinuous field is carried through the facets between cells, such as
+    /// the density of a gas, instead of depending only on other fields in the same cell.
+    fn is_carried(&self, field: &FieldData) -> bool {
+        let is_discontinuous = matches!(
+            field.element,
+            Element::Constant | Element::DiscontinuousLinear
+        );
+        let is_tested = |term: &Term| {
+            term.region.is_inner() && std::ptr::eq(&self.fields[term.test.field.0], field)
+        };
+        is_discontinuous
+            && field.united.is_empty()
+            && field.copies.is_empty()
+            && self.terms.iter().any(is_tested)
+    }
+
+    /// Whether only some of the fields are carried from cell to cell.
+    fn has_carried_part(&self) -> bool {
+        let mut fields = self.solved_fields();
+        let is_first = fields.next().is_some_and(|field| self.is_carried(field));
+        fields.any(|field| self.is_carried(field) != is_first)
+    }
+
     /// Whether all fields are linear in each cell and continuous.
     fn is_linear(&self) -> bool {
         self.solved_fields().all(|f| f.element == Element::Linear)
@@ -1363,18 +1411,45 @@ impl Problem {
         scale: &[f64],
         uses_corners: bool,
     ) -> Box<dyn Preconditioner> {
-        if self.has_surfaces() {
-            let (volumes, unknowns) = self.volumes();
+        let solve_part = |part: &Problem, unknowns: &[u32], matrix: CsrMatrix| {
             let pick = |values: &[f64]| -> Vec<f64> {
                 unknowns.iter().map(|&i| values[i as usize]).collect()
             };
-            let scale = pick(scale);
             let fixed: Vec<bool> = unknowns.iter().map(|&i| fixed[i as usize]).collect();
-            let solve = |matrix: CsrMatrix| {
-                volumes.divided_solver(&Arc::new(matrix), &fixed, &scale, uses_corners)
+            part.divided_solver(&Arc::new(matrix), &fixed, &pick(scale), uses_corners)
+        };
+        let solve_exactly =
+            |matrix: CsrMatrix| -> Box<dyn Preconditioner> { Box::new(SparseLu::new(&matrix)) };
+        if self.has_carried_part() {
+            let (carried, second) = self.part(|field| self.is_carried(field));
+            let (rest, first) = self.part(|field| !self.is_carried(field));
+            let solve_first = |matrix: CsrMatrix| {
+                if rest.mesh.dimension() < 3 || rest.unknown_count() < DIRECT_LIMIT {
+                    solve_exactly(matrix)
+                } else {
+                    solve_part(&rest, &first, matrix)
+                }
             };
-            let exact = self.unknowns_on_surfaces();
-            return Box::new(Overlay::new(matrix.clone(), exact, unknowns.clone(), solve));
+            // The gas hardly moves what is around it within a step, but not the reverse.
+            let solver = Overlay::new(
+                matrix.clone(),
+                (first.clone(), solve_first),
+                (second.clone(), |matrix| {
+                    solve_part(&carried, &second, matrix)
+                }),
+            );
+            return Box::new(solver.once());
+        }
+        if self.has_surfaces() {
+            let (volumes, unknowns) = self.part(|field| field.facets.is_none());
+            let on_surfaces = self.unknowns_on_surfaces();
+            return Box::new(Overlay::new(
+                matrix.clone(),
+                (on_surfaces, solve_exactly),
+                (unknowns.clone(), |matrix| {
+                    solve_part(&volumes, &unknowns, matrix)
+                }),
+            ));
         }
         if self.is_discontinuous() {
             let parts = self.compact_cells(CELLS_PER_PART);
