@@ -105,18 +105,28 @@ pub fn add_eddy_currents(
 
 /// Adds a condition that makes a potential on edge elements unique.
 ///
-/// The curl does not change when a gradient is added to the potential. The
-/// condition makes the potential free of sources, with a new scalar field that
-/// is returned. It must be constrained to zero wherever the tangential part of
-/// the potential is prescribed. Currents must be free of sources as well; the
-/// new field takes up any that are not.
-pub fn add_gauge(problem: &mut Problem, region: Region, potential: Field) -> Field {
-    let gauge = problem.add_field("gauge", 1, gauge_element(problem.element(potential)));
-    for i in 0..problem.dimension() {
-        problem.add_term(region, potential.value_slot(i), gauge.derivative(0, i));
-        problem.add_term(region, gauge.derivative_slot(0, i), potential.value(i));
+/// The curl does not change when a gradient is added to the potential. The condition makes
+/// the potential free of sources, with a new scalar field `gauge` on an element according to
+/// [`gauge_element`]. It must be constrained to zero wherever the tangential part of the
+/// potential is prescribed. Currents must be free of sources as well; the new field takes up
+/// any that are not. `permeability` is a typical one.
+pub fn add_gauge(
+    problem: &mut Problem,
+    region: Region,
+    potential: Field,
+    (gauge, permeability): (Field, f64),
+) {
+    // Around holes and in models that repeat themselves, there are potentials without a
+    // flux density that nothing else determines. This is too weak to change any others, by
+    // an own value.
+    const HOLD: f64 = 1e-8;
+    let hold = HOLD / (permeability * problem.mesh_length().powi(2));
+    for axis in 0..problem.dimension() {
+        let value = potential.value(axis);
+        let sum = hold * &value + gauge.derivative(0, axis);
+        problem.add_term(region, potential.value_slot(axis), sum);
+        problem.add_term(region, gauge.derivative_slot(0, axis), value);
     }
-    gauge
 }
 
 /// The element of a scalar field whose gradients a field on edges can represent.

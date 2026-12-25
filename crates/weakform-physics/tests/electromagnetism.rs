@@ -208,7 +208,8 @@ fn edge_element_errors(element: Element, n: usize) -> [f64; 2] {
     let mut problem = Problem::new(mesh);
     problem.set_coefficient_degree(3);
     let a = problem.add_field("potential", 3, element);
-    let gauge = add_gauge(&mut problem, Region::Volume, a);
+    let gauge = problem.add_field("gauge", 1, gauge_element(element));
+    add_gauge(&mut problem, Region::Volume, a, (gauge, 1.0));
     let b = curl(a);
     let permeability = 1.0 + 0.5 * Expr::coordinate(0);
     let h: Vec<Expr> = b.iter().map(|b| b / &permeability).collect();

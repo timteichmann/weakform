@@ -2623,7 +2623,8 @@ fn add_magnetic_part(
         setup.field_stresses.push((domain, stress));
         strengths.push((domain, strength));
         if let Some(gauge) = gauge.filter(|_| insulators.contains(&domain)) {
-            add_gauge_terms(&mut setup.problem, region, active.field, gauge);
+            let gauge = (gauge, VACUUM_PERMEABILITY);
+            add_gauge(&mut setup.problem, region, active.field, gauge);
         }
     }
     let strength = setup.piecewise_vector(&strengths);
@@ -3359,32 +3360,4 @@ fn domain_sides(
         .iter()
         .filter(|&&domain| touches(setup, boundary, domain));
     touching.map(|&domain| (boundary, domain)).collect()
-}
-
-/// The conditions that make a potential on edge elements unique, in one region.
-fn add_gauge_terms(
-    problem: &mut weakform_fem::Problem,
-    region: Region,
-    potential: Field,
-    gauge: Field,
-) {
-    // Around holes and in models that repeat themselves, there are potentials without a
-    // flux density that nothing else determines. This is too weak to change any others, by
-    // an own value.
-    const HOLD: f64 = 1e-8;
-    let hold = HOLD / (VACUUM_PERMEABILITY * problem.mesh_length().powi(2));
-    for axis in 0..3 {
-        let value = potential.value(axis);
-        problem.add_term(region, potential.value_slot(axis), hold * value);
-        problem.add_term(
-            region,
-            potential.value_slot(axis),
-            gauge.derivative(0, axis),
-        );
-        problem.add_term(
-            region,
-            gauge.derivative_slot(0, axis),
-            potential.value(axis),
-        );
-    }
 }
