@@ -148,6 +148,28 @@ fn round_shapes() {
     assert_close(sum, 0.40625 * PI, 1e-3);
 }
 
+/// Surfaces that touch along circles and at points, without crossing.
+#[test]
+fn tangent_surfaces() {
+    // The end of the rod is as far from its middle as the ball reaches.
+    let rod = cylinder("rod", [0.0; 3], [0.0, 0.0, 1.0], 1.0).unwrap();
+    let ball = sphere("ball", [0.0; 3], 1.0).unwrap();
+    let half = 2.0 / 3.0 * PI;
+    let domed = union("part", &[&rod, &ball]).unwrap();
+    assert_close(volume(&mesh(&domed, 0.5)), PI + half, 2e-3);
+    let common = intersection("part", &[&rod, &ball]).unwrap();
+    assert_close(volume(&mesh(&common, 0.5)), half, 2e-3);
+    let rest = difference("part", &[&ball, &rod]).unwrap();
+    assert_close(volume(&mesh(&rest, 0.5)), half, 2e-3);
+    // A ring that touches the rod from inside.
+    let ring = torus("ring", [0.0, 0.0, 0.5], [0.0, 0.0, 1.0], 0.75, 0.25).unwrap();
+    let whole = union("part", &[&rod, &ring]).unwrap();
+    assert_close(volume(&mesh(&whole, 0.5)), PI, 2e-3);
+    let inner = intersection("part", &[&rod, &ring]).unwrap();
+    let exact = 2.0 * PI * PI * 0.75 * 0.25 * 0.25;
+    assert_close(volume(&mesh(&inner, 0.3)), exact, 5e-3);
+}
+
 #[test]
 fn touching_bodies_share_their_faces() {
     let base = block("base", [0.0; 3], [2.0, 2.0, 1.0]).unwrap();

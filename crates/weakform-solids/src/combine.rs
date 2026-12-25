@@ -123,9 +123,16 @@ pub fn combine(
     let places = parallel(samples.len(), |index| {
         let part = &prepared.parts[index];
         let own: HashSet<usize> = part.faces.iter().map(|&face| body_of[face]).collect();
-        // Another body may touch the part at some of the samples.
+        // Another body may touch the part at some of the samples, where its sides are not
+        // clear.
+        let touches = |&&sample: &&Point| {
+            let mut others = bodies.iter().enumerate();
+            others.any(|(body, shell)| !own.contains(&body) && probe.touches(shell, sample))
+        };
+        let (doubtful, clear): (Vec<&Point>, Vec<&Point>) =
+            samples[index].iter().partition(touches);
         let mut sides = Err(String::new());
-        for &sample in &samples[index] {
+        for &sample in clear.into_iter().chain(doubtful) {
             let normal = part.surface.signed_distance(sample).1;
             let around = bodies.iter().enumerate().map(|(index, body)| {
                 let own_normal = own.contains(&index).then_some(normal);
@@ -579,6 +586,16 @@ struct Probe<'a> {
 }
 
 impl Probe<'_> {
+    /// Whether a point is on the boundary of a body.
+    fn touches(&self, body: &Shell, point: Point) -> bool {
+        body.parts.iter().any(|&part| {
+            let region = &self.regions[part];
+            self.boxes[part].contains(point)
+                && region.surface.signed_distance(point).0.abs() <= 100.0 * self.tolerance
+                && region.locate(point) != Place::Outside
+        })
+    }
+
     /// Whether a body contains the places next to a point of a face, on the side to
     /// which its normal points and on the other side.
     ///
