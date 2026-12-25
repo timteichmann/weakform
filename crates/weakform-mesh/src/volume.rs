@@ -11,6 +11,10 @@ use crate::size::SizeSource;
 use crate::surface::SurfaceMesh;
 use crate::{Mesh, signed_volume};
 
+/// Meshes with more cells are not made, whatever sizes are asked for, so that a mistake does
+/// not use up the memory.
+pub const MOST_CELLS: usize = 10_000_000;
+
 #[derive(Clone, Copy, Debug)]
 pub struct MeshOptions {
     /// Desired length of the mesh edges. Small features get smaller elements.
@@ -66,7 +70,8 @@ impl Default for Wishes {
             faces: Vec::new(),
             bodies: Vec::new(),
             floor: 0.0,
-            limit: usize::MAX,
+            // There are about five tetrahedra for each vertex.
+            limit: MOST_CELLS / 5,
             grades_from_faces: false,
         }
     }

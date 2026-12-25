@@ -43,7 +43,7 @@ pub use size::SizeSource;
 pub use sketch::{mesh_sketch, mesh_sketch_with};
 pub use sweep::{Layer, extrude, revolve};
 pub use volume::{
-    MeshError, MeshOptions, Wishes, mesh_periodic_solid, mesh_solid, mesh_solid_with,
+    MOST_CELLS, MeshError, MeshOptions, Wishes, mesh_periodic_solid, mesh_solid, mesh_solid_with,
 };
 pub use weakform_geometry::vector::Point;
 pub use wrap::{LooseSurface, LooseTriangle};
@@ -614,6 +614,16 @@ impl Mesh {
         }
         self.check_orientation();
         self
+    }
+
+    /// Moves vertices to where a coordinate is zero if they are as close as a tolerance, which
+    /// is meant for errors from rounding.
+    pub fn flatten(&mut self, axis: usize, tolerance: f64) {
+        for vertex in &mut self.vertices {
+            if vertex[axis].abs() <= tolerance {
+                vertex[axis] = 0.0;
+            }
+        }
     }
 
     /// Moves every vertex that is not on a boundary or interface.

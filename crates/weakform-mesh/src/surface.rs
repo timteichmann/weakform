@@ -36,6 +36,34 @@ struct EdgeMesh {
     twins: Vec<(usize, bool)>,
 }
 
+/// Why a face cannot be meshed.
+enum Failure {
+    /// It has a shape that is not supported.
+    Shape(&'static str),
+    Other(MeshError),
+}
+
+impl From<&'static str> for Failure {
+    fn from(reason: &'static str) -> Self {
+        Failure::Shape(reason)
+    }
+}
+
+impl From<MeshError> for Failure {
+    fn from(error: MeshError) -> Self {
+        Failure::Other(error)
+    }
+}
+
+/// A part of an edge between two vertices.
+struct Segment {
+    edge: usize,
+    middle: Point,
+    /// The parameter of the curve at the middle.
+    parameter: f64,
+    length: f64,
+}
+
 /// Limits the size of elements on a curved surface.
 #[derive(Clone)]
 struct CurvatureLimit {
@@ -302,6 +330,21 @@ fn sphere_chart(center: Point, radius: f64, loops: &[Vec<Point>]) -> Option<Char
     chart(best?.1)
 }
 
+/// Complains about edges whose length is lost in the rounding of their positions.
+fn check_edges(solid: &Solid) -> Result<(), MeshError> {
+    const SHORTEST: f64 = 1e-13;
+    let least = SHORTEST * solid.diagonal();
+    for edge in &solid.edges {
+        let [a, b] = edge.vertices.map(|vertex| solid.vertices[vertex]);
+        if edge.vertices[0] != edge.vertices[1] && distance(a, b) <= least {
+            let [x, y, z] = a;
+            let message = format!("points of an edge coincide at ({x:.4e}, {y:.4e}, {z:.4e})");
+            return Err(MeshError::InvalidSolid(message));
+        }
+    }
+    Ok(())
+}
+
 impl SurfaceMesh {
     /// Pairs of edges in `repeated` get the same division, with the second one
     /// in the opposite direction if the flag is set. Faces with the names in `copied` get the
@@ -313,6 +356,7 @@ impl SurfaceMesh {
         options: &MeshOptions,
         wishes: &Wishes,
     ) -> Result<Self, MeshError> {
+        check_edges(solid)?;
         let solid_faces = &solid.faces;
         let prepared = prepare(solid).map_err(MeshError::InvalidSolid)?;
         let (solid, copies, twins) = find_copies(prepared, solid, copied);
@@ -363,7 +407,7 @@ impl SurfaceMesh {
         }
         for (edge, limits) in solid.edges.iter().zip(edge_limits) {
             let size = edge.mesh_size.unwrap_or(f64::INFINITY).min(options.size);
-            mesh.add_edge(&edge.curve, edge.vertices, size, limits, options);
+            mesh.add_edge(&edge.curve, edge.vertices, size, limits, options)?;
         }
         for &(pair, opposite) in repeated {
             let find = |edge| mesh.origins.iter().position(|&origin| origin == Some(edge));
@@ -375,7 +419,7 @@ impl SurfaceMesh {
             mesh.repeat(first, second, false);
         }
         mesh.separate_edges();
-        mesh.grade_edges(options.max_angle);
+        mesh.grade_edges(options.max_angle)?;
         mesh.minimum_length = 1e-3
             * mesh
                 .segments()
@@ -393,9 +437,12 @@ impl SurfaceMesh {
             }
             let name = &solid_faces[part.faces[0]].name;
             mesh.add_face(part, limit, own, options)
-                .map_err(|reason| MeshError::Face {
-                    face: name.clone(),
-                    reason: reason.to_owned(),
+                .map_err(|failure| match failure {
+                    Failure::Shape(reason) => MeshError::Face {
+                        face: name.clone(),
+                        reason: reason.to_owned(),
+                    },
+                    Failure::Other(error) => error,
                 })?;
         }
         mesh.recover_segments()?;
@@ -462,7 +509,7 @@ impl SurfaceMesh {
         size: f64,
         limits: Vec<CurvatureLimit>,
         options: &MeshOptions,
-    ) {
+    ) -> Result<(), MeshError> {
         let mut edge = EdgeMesh {
             curve: curve.clone(),
             limits,
@@ -485,7 +532,11 @@ impl SurfaceMesh {
             }
         };
         let size = size.min(average);
-        let count = (curve.length() / size).ceil().max(1.0) as usize;
+        let count = (curve.length() / size).ceil().max(1.0);
+        if count + self.points.len() as f64 > self.wishes.limit as f64 {
+            return Err(MeshError::TooLarge);
+        }
+        let count = count as usize;
         let count = if start == end { count.max(4) } else { count };
         let mut parameters = vec![0.0];
         let mut vertices = vec![start];
@@ -503,6 +554,7 @@ impl SurfaceMesh {
         edge.parameters = parameters;
         edge.vertices = vertices;
         self.edges.push(edge);
+        Ok(())
     }
 
     /// Gives two edges and all that have their divisions the same one, now and later.
@@ -609,44 +661,69 @@ impl SurfaceMesh {
         self.sizes.set_sources(sources);
     }
 
-    /// Subdivides edges near places with small elements.
-    fn grade_edges(&mut self, max_angle: f64) {
+    /// Subdivides edges where they bend and near places with small elements.
+    fn grade_edges(&mut self, max_angle: f64) -> Result<(), MeshError> {
+        self.divide_long(|mesh, segment| segment.length > 1.5 * mesh.limit(segment, max_angle))?;
+        // The sizes do not follow the parts made here. Otherwise, each would ask for even
+        // smaller ones around it, without an end where sizes hardly grow.
+        self.follow_edges();
+        self.divide_long(|mesh, segment| {
+            let size = mesh.sizes.at(segment.middle);
+            segment.length > 1.5 * size.min(mesh.limit(segment, max_angle))
+        })?;
+        self.follow_edges();
+        Ok(())
+    }
+
+    /// Lets the sizes grow from those of the edges.
+    ///
+    /// Parts of an edge that was divided because of these sizes keep them, although they
+    /// are shorter.
+    fn follow_edges(&mut self) {
+        let is_first = self.sizes.is_uniform();
+        let segments = self.segments().map(|(a, b)| {
+            let [a, b] = [a, b].map(|v| self.points[v]);
+            let point = scale(add(a, b), 0.5);
+            let known = if is_first { 0.0 } else { self.sizes.at(point) };
+            SizeSource {
+                point,
+                // Edges below the smallest size do not need short ones around them.
+                size: distance(a, b).max(self.wishes.floor).max(known),
+                reach: 0.0,
+            }
+        });
+        let small = segments.filter(|source| source.size < 0.95 * self.sizes.maximum);
+        let sources = small.chain(self.wishes.sources.iter().copied()).collect();
+        self.sizes.set_sources(sources);
+    }
+
+    /// Divides segments, together with their twins, until none is too long.
+    fn divide_long(
+        &mut self,
+        is_too_long: impl Fn(&Self, &Segment) -> bool,
+    ) -> Result<(), MeshError> {
+        let is_long = |mesh: &Self, edge: usize, index: usize| {
+            let current = &mesh.edges[edge];
+            let [a, b] = [0, 1].map(|i| mesh.points[current.vertices[index + i]]);
+            let segment = Segment {
+                edge,
+                middle: scale(add(a, b), 0.5),
+                parameter: (current.parameters[index] + current.parameters[index + 1]) / 2.0,
+                length: distance(a, b),
+            };
+            is_too_long(mesh, &segment)
+        };
         loop {
-            let sources = self
-                .segments()
-                .map(|(a, b)| {
-                    let [a, b] = [a, b].map(|v| self.points[v]);
-                    let middle = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
-                    SizeSource {
-                        point: middle,
-                        // Edges below the smallest size do not need short ones around them.
-                        size: distance(a, b).max(self.wishes.floor),
-                        reach: 0.0,
-                    }
-                })
-                .filter(|source| source.size < 0.95 * self.sizes.maximum)
-                .chain(self.wishes.sources.iter().copied())
-                .collect();
-            self.sizes.set_sources(sources);
             let mut changed = false;
             for edge in 0..self.edges.len() {
                 if self.edges[edge].twins.iter().any(|&(twin, _)| twin < edge) {
                     continue;
                 }
-                let is_long = |edge: usize, segment: usize| {
-                    let current = &self.edges[edge];
-                    let [a, b] = [0, 1].map(|i| self.points[current.vertices[segment + i]]);
-                    let middle = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
-                    let t = (current.parameters[segment] + current.parameters[segment + 1]) / 2.0;
-                    let length = distance(a, b);
-                    length > 1.5 * self.sizes.at(middle)
-                        || length > 1.5 * current.limit(t, max_angle)
-                };
                 let long: Vec<usize> = (0..self.edges[edge].vertices.len() - 1)
                     .rev()
                     .filter(|&segment| {
                         let mut twins = self.twins(edge, segment).into_iter();
-                        is_long(edge, segment) || twins.any(|(e, s, _)| is_long(e, s))
+                        is_long(self, edge, segment) || twins.any(|(e, s, _)| is_long(self, e, s))
                     })
                     .collect();
                 for segment in long {
@@ -655,9 +732,17 @@ impl SurfaceMesh {
                 }
             }
             if !changed {
-                return;
+                return Ok(());
+            }
+            if self.points.len() > self.wishes.limit {
+                return Err(MeshError::TooLarge);
             }
         }
+    }
+
+    /// The length that the bends at a segment allow.
+    fn limit(&self, segment: &Segment, max_angle: f64) -> f64 {
+        self.edges[segment.edge].limit(segment.parameter, max_angle)
     }
 
     /// Adds a vertex near the middle of a segment, and of its twins if there are any.
@@ -909,7 +994,7 @@ impl SurfaceMesh {
         limit: CurvatureLimit,
         copies: Vec<(&PartCopy, Vec<usize>)>,
         options: &MeshOptions,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Failure> {
         let (chart, mut outline) = self.outline(part)?;
         let mut loops = std::mem::take(&mut outline.loops);
         let rings = std::mem::take(&mut outline.rings);
@@ -917,14 +1002,14 @@ impl SurfaceMesh {
             [] => {}
             [(first, first_turns), (second, second_turns)] => {
                 if first_turns[0] == 0.0 || second_turns[0] == 0.0 {
-                    return Err("boundary with turns in two directions");
+                    return Err("boundary with turns in two directions".into());
                 }
                 let mut paths = [first.clone(), second.clone()];
                 if let Some(period) = chart.periods()[1] {
                     // The face lies to the left of its boundary, so it extends
                     // upwards from the ring that runs in positive direction.
                     if first_turns[0] == second_turns[0] {
-                        return Err("inconsistent boundary orientation");
+                        return Err("inconsistent boundary orientation".into());
                     }
                     if first_turns[0] < 0.0 {
                         paths.reverse();
@@ -939,9 +1024,9 @@ impl SurfaceMesh {
                         outline.charts[v][1] += shift;
                     }
                 }
-                loops.push(self.cut_open(&mut outline, &chart, &paths, options, limit.clone()));
+                loops.push(self.cut_open(&mut outline, &chart, &paths, options, limit.clone())?);
             }
-            _ => return Err("boundary without finite enclosed area"),
+            _ => return Err("boundary without finite enclosed area".into()),
         }
 
         let polygon = |outline: &Outline, path: &[usize]| -> Vec<Point2> {
@@ -1044,7 +1129,7 @@ impl SurfaceMesh {
         rings: &[Vec<usize>; 2],
         options: &MeshOptions,
         limit: CurvatureLimit,
-    ) -> Vec<usize> {
+    ) -> Result<Vec<usize>, MeshError> {
         let period = chart.periods()[0].expect("only closed surfaces have rings");
         let first = rings[0].clone();
         let mut second = rings[1].clone();
@@ -1069,7 +1154,7 @@ impl SurfaceMesh {
             end: outline.charts[b],
         };
         let ends = [outline.vertices[a], outline.vertices[b]];
-        self.add_edge(&curve, ends, options.size, vec![limit], options);
+        self.add_edge(&curve, ends, options.size, vec![limit], options)?;
         let edge = self.edges.len() - 1;
         let mut sides = Vec::new();
         for (start, end) in [(a, b), (a_end, b_end)] {
@@ -1097,7 +1182,7 @@ impl SurfaceMesh {
         path.extend(&sides[1][1..]);
         path.extend(second.iter().rev().skip(1));
         path.extend(sides[0][1..sides[0].len() - 1].iter().rev());
-        path
+        Ok(path)
     }
 
     /// Divides a segment and updates all faces that contain it.

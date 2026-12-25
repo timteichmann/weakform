@@ -102,8 +102,13 @@ impl SizeField {
         index
     }
 
+    /// Whether nothing asks for smaller sizes.
+    pub fn is_uniform(&self) -> bool {
+        self.groups.is_empty()
+    }
+
     pub fn at(&self, point: Point) -> f64 {
-        match self.groups.is_empty() {
+        match self.is_uniform() {
             true => self.maximum,
             false => self.search(0, point, self.maximum),
         }

@@ -1372,9 +1372,42 @@ fn mistakes_in_sketches_are_errors() {
         "l = line a, b, c, a\nd = domain m",
         "l = spline a, b",
         "l = line a, b, c, a\nd = domain l; l",
+        "l = circle 0, 0, 1e-200\nd = domain l",
+        "l = circle 1, 0, 1e-12\nd = domain l",
+        "e = point 0, 1e-300\nl = line a, b, c, e, a\nd = domain l",
+        "l = line a, b, c, a\nd = domain l\n[mesh]\nsize = 1e-7",
     ] {
         assert!(model(&format!("{points}{rest}")).is_err(), "{rest}");
     }
+}
+
+#[test]
+fn an_axis_may_have_rounding_errors() {
+    let results = solve(
+        "
+        [geometry]
+        axisymmetric
+        [sketch]
+        a = point 0.3 - 0.1 - 0.2, 0
+        b = point 1, 0
+        c = point 1, 0.2
+        d = point 0.1 + 0.2 - 0.3, 0.2
+        rim = line b, c
+        rest = line c, d, a, b
+        disc = domain rim, rest
+        [mesh]
+        size = 0.1
+        [material.metal]
+        conductivity = 2
+        [heat]
+        source = 8
+        [heat.rim]
+        temperature = 0
+        [results]
+        middle = at(0, 0.1): T",
+    );
+    // The source times the square of the radius over four times the conductivity.
+    check(&results, "middle", 1.0, 0.01);
 }
 
 #[test]

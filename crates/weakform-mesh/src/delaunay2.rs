@@ -20,6 +20,8 @@ struct Triangle {
     neighbors: [usize; 3],
     inside: bool,
     alive: bool,
+    /// The last search for a cavity that selected the triangle.
+    search: usize,
 }
 
 /// The first three points are the corners of a triangle that encloses all others.
@@ -28,6 +30,8 @@ pub(crate) struct Delaunay2 {
     triangles: Vec<Triangle>,
     free: Vec<usize>,
     recent: usize,
+    /// The number of searches for cavities so far.
+    search: usize,
     /// Edges that insertions must not remove, with sorted end points.
     pub walls: HashSet<[usize; 2]>,
 }
@@ -52,9 +56,11 @@ impl Delaunay2 {
                 neighbors: [NONE; 3],
                 inside: false,
                 alive: true,
+                search: 0,
             }],
             free: Vec::new(),
             recent: 0,
+            search: 0,
             walls: HashSet::new(),
         }
     }
@@ -117,6 +123,8 @@ impl Delaunay2 {
         let start = self.locate(point)?;
         let inside = self.triangles[start].inside;
         let mut cavity = vec![start];
+        self.search += 1;
+        self.triangles[start].search = self.search;
         let stretched = |[u, v]: Point2| {
             let [a, b, c] = metric;
             [a * u + b * v, c * v]
@@ -129,11 +137,13 @@ impl Delaunay2 {
             for i in 0..3 {
                 let edge = [1, 2].map(|k| triangle.vertices[(i + k) % 3]);
                 let neighbor = triangle.neighbors[i];
-                let conflict = neighbor != NONE && !self.walls.contains(&sorted2(edge)) && {
+                let is_free = neighbor != NONE && !self.is_selected(neighbor);
+                let conflict = is_free && !self.walls.contains(&sorted2(edge)) && {
                     let [a, b, c] = self.corners(neighbor).map(stretched);
-                    !cavity.contains(&neighbor) && in_circle(a, b, c, center) > 0.0
+                    in_circle(a, b, c, center) > 0.0
                 };
                 if conflict {
+                    self.triangles[neighbor].search = self.search;
                     cavity.push(neighbor);
                 }
             }
@@ -149,14 +159,14 @@ impl Delaunay2 {
             if is_uniform || hidden == start {
                 return None;
             }
-            cavity = self.connected(&cavity, start, hidden);
+            cavity = self.connected(start, hidden);
             rim = self.rim(&cavity);
         }
         let rim: Vec<([usize; 2], usize)> = rim
             .into_iter()
             .map(|(edge, neighbor, _)| (edge, neighbor))
             .collect();
-        if self.loses_wall(&cavity, &rim) {
+        if self.loses_wall(&cavity) {
             return None;
         }
 
@@ -175,6 +185,7 @@ impl Delaunay2 {
                 neighbors: [NONE, NONE, neighbor],
                 inside,
                 alive: true,
+                search: 0,
             };
             let index = match self.free.pop() {
                 Some(index) => {
@@ -206,14 +217,19 @@ impl Delaunay2 {
         Some((vertex, created))
     }
 
-    /// Edges around a set of triangles, with the triangles outside and inside.
+    /// Whether a triangle belongs to the current cavity.
+    fn is_selected(&self, triangle: usize) -> bool {
+        self.triangles[triangle].search == self.search
+    }
+
+    /// Edges around the cavity, with the triangles outside and inside.
     fn rim(&self, cavity: &[usize]) -> Vec<([usize; 2], usize, usize)> {
         let mut rim = Vec::new();
         for &index in cavity {
             let triangle = self.triangles[index];
             for i in 0..3 {
                 let neighbor = triangle.neighbors[i];
-                if neighbor == NONE || !cavity.contains(&neighbor) {
+                if neighbor == NONE || !self.is_selected(neighbor) {
                     let edge = [1, 2].map(|k| triangle.vertices[(i + k) % 3]);
                     rim.push((edge, neighbor, index));
                 }
@@ -222,15 +238,20 @@ impl Delaunay2 {
         rim
     }
 
-    /// The part of a set of triangles that is still connected to `start`
-    /// without the triangle `removed`.
-    fn connected(&self, cavity: &[usize], start: usize, removed: usize) -> Vec<usize> {
+    /// Reduces the cavity to the part that is still connected to `start` without the
+    /// triangle `removed`.
+    fn connected(&mut self, start: usize, removed: usize) -> Vec<usize> {
+        let previous = self.search;
+        self.search += 1;
+        self.triangles[start].search = self.search;
         let mut result = vec![start];
         let mut next = 0;
         while next < result.len() {
             for neighbor in self.triangles[result[next]].neighbors {
-                if neighbor != removed && cavity.contains(&neighbor) && !result.contains(&neighbor)
+                if ![NONE, removed].contains(&neighbor)
+                    && self.triangles[neighbor].search == previous
                 {
+                    self.triangles[neighbor].search = self.search;
                     result.push(neighbor);
                 }
             }
@@ -240,12 +261,17 @@ impl Delaunay2 {
     }
 
     /// Whether removing the cavity would remove a wall that lies inside it.
-    fn loses_wall(&self, cavity: &[usize], rim: &[([usize; 2], usize)]) -> bool {
+    fn loses_wall(&self, cavity: &[usize]) -> bool {
         cavity.iter().any(|&t| {
-            let v = self.triangles[t].vertices;
+            let Triangle {
+                vertices: v,
+                neighbors,
+                ..
+            } = self.triangles[t];
             (0..3).any(|i| {
                 let edge = sorted2([v[(i + 1) % 3], v[(i + 2) % 3]]);
-                self.walls.contains(&edge) && !rim.iter().any(|&(other, _)| sorted2(other) == edge)
+                let is_inner = neighbors[i] != NONE && self.is_selected(neighbors[i]);
+                is_inner && self.walls.contains(&edge)
             })
         })
     }

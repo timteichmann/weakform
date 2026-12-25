@@ -200,6 +200,23 @@ mod tests {
     }
 
     #[test]
+    fn sizes_may_hardly_grow() {
+        let mut sketch = Sketch::default();
+        let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let sides = sketch.polygon(&square, &["south", "east", "north", "west"]);
+        sketch.refine(sides[0], 0.02);
+        sketch.domain("plate", &[&sides]);
+        let options = MeshOptions {
+            growth: 1e-9,
+            ..MeshOptions::with_size(0.2)
+        };
+        let count = mesh_sketch(&sketch, &options).unwrap().cell_count() as f64;
+        // About as many equilateral triangles as with this size everywhere.
+        let wanted = 4.0 / 3_f64.sqrt() / (0.02 * 0.02);
+        assert!((0.5..2.0).contains(&(count / wanted)), "{count}");
+    }
+
+    #[test]
     fn thin_regions_between_two_edges_remain() {
         // A flat arc above a line between the same points, both shorter than a cell.
         let mut sketch = Sketch::default();

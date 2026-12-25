@@ -6,9 +6,9 @@ use std::path::Path;
 use weakform_dxf::{Selection, read_chains, read_dxf};
 use weakform_geometry::{Sketch, Solid};
 use weakform_mesh::{
-    BoundaryId, BoundaryLayers, Layer, LooseSurface, Mesh, MeshError, MeshOptions, Shape, box_mesh,
-    extrude, interval_mesh, mesh_automatically, mesh_periodic_solid, mesh_sketch, rectangle_mesh,
-    revolve,
+    BoundaryId, BoundaryLayers, Layer, LooseSurface, MOST_CELLS, Mesh, MeshError, MeshOptions,
+    Shape, box_mesh, extrude, interval_mesh, mesh_automatically, mesh_periodic_solid, mesh_sketch,
+    rectangle_mesh, revolve,
 };
 use weakform_msh::read_msh;
 
@@ -475,6 +475,11 @@ fn mesh_options(
     Ok(options)
 }
 
+/// Whether areas and volumes of something with a length remain finite and nonzero.
+fn is_representable(length: f64) -> bool {
+    (1e-60..1e60).contains(&length)
+}
+
 /// Turns the mesh of a sketch into one of a solid.
 fn sweep(
     base: Mesh,
@@ -487,6 +492,14 @@ fn sweep(
     let divisions = |entry: Option<&Entry>, default: f64| match entry {
         Some(entry) => entry.count(names),
         None => Ok((default - 1e-9).ceil().max(across) as usize),
+    };
+    // Each triangle becomes three tetrahedra in every division.
+    let check = |count: usize| match 3.0 * base.cell_count() as f64 * count as f64 {
+        cells if cells > MOST_CELLS as f64 => {
+            let error = MeshError::TooLarge;
+            Err(ModelError::new(geometry.line, error.to_string()))
+        }
+        _ => Ok(()),
     };
     let layers: Vec<&Section> = document.subsections("layer").collect();
     let number = geometry.get("divisions");
@@ -511,6 +524,7 @@ fn sweep(
         if angle / count as f64 > 2.2 {
             return Err(entry.error("Number of divisions too low"));
         }
+        check(count)?;
         return Ok(revolve(&base, angle, count));
     }
     let same = || base.domain_names().iter().cloned().map(Some);
@@ -531,6 +545,7 @@ fn sweep(
             divisions: divisions(number, thickness / options.size)?,
             domains: same().collect(),
         };
+        check(layer.divisions)?;
         return Ok(extrude(&base, &[layer]));
     }
     let layers = layers.into_iter().map(|section| {
@@ -576,6 +591,7 @@ fn sweep(
         })
     });
     let layers = layers.collect::<Result<Vec<_>, _>>()?;
+    check(layers.iter().map(|layer| layer.divisions).sum())?;
     Ok(extrude(&base, &layers))
 }
 
@@ -595,6 +611,9 @@ fn structured_mesh(
     let (low, high) = limits.split_at(dimension);
     if low.iter().zip(high).any(|(a, b)| a >= b) {
         return Err(entry.error("Minimum corner required before maximum corner"));
+    }
+    if low.iter().zip(high).any(|(a, b)| !is_representable(b - a)) {
+        return Err(entry.error("Size out of range"));
     }
     let divisions = options.and_then(|options| options.get("divisions"));
     let grid: Vec<Vec<f64>> = match divisions {
@@ -617,7 +636,8 @@ fn structured_mesh(
         None => fitting_grid(low, high, options, document, names, notes)?,
     };
     let counts: Vec<usize> = grid.iter().map(|positions| positions.len() - 1).collect();
-    if counts.iter().map(|&n| n as f64).product::<f64>() > 1e8 {
+    let share = [1.0, 2.0, 6.0][dimension - 1];
+    if share * counts.iter().map(|&n| n as f64).product::<f64>() > MOST_CELLS as f64 {
         let place = divisions.unwrap_or(entry);
         return Err(place.error("Mesh too large"));
     }
@@ -807,7 +827,10 @@ impl Drawing {
         };
         let [c, a, b] = [center, start, end].map(|p| self.position(p));
         let radius = |p: [f64; 2]| (p[0] - c[0]).hypot(p[1] - c[1]);
-        if start == end || radius(a) == 0.0 || (radius(a) - radius(b)).abs() >= 1e-9 * radius(a) {
+        if start == end
+            || !is_representable(radius(a))
+            || (radius(a) - radius(b)).abs() >= 1e-9 * radius(a)
+        {
             let message =
                 "Arc start and end must be different points at equal distance from the center";
             return Err(entry.error(message));
@@ -1037,6 +1060,10 @@ fn build_sketch(
                 let values = numbers(3)?;
                 if values[2] <= 0.0 {
                     return Err(entry.error("Positive radius required"));
+                }
+                let is_exact = |x: f64| ((x + values[2] - x) / values[2] - 1.0).abs() < 1e-9;
+                if !is_representable(values[2]) || !is_exact(values[0]) {
+                    return Err(entry.error("Radius out of range"));
                 }
                 let edge = drawing
                     .sketch

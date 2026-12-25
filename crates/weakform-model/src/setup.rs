@@ -291,7 +291,7 @@ impl<'a> Setup<'a> {
         };
         let mut given = read_parameters(document, overrides, axisymmetric.is_some())?;
         let mut mesh_notes = Vec::new();
-        let mesh = match refined {
+        let mut mesh = match refined {
             Some(mesh) => mesh,
             None => build_mesh(document, &given, directory, &mut mesh_notes)?,
         };
@@ -300,6 +300,9 @@ impl<'a> Setup<'a> {
             if mesh.dimension() != 2 {
                 return Err(entry.error("Rectangle or sketch required"));
             }
+            let radii = mesh.vertices().iter().map(|vertex| vertex[0]);
+            let largest = radii.fold(0.0, f64::max);
+            mesh.flatten(0, 1e-9 * largest);
             if mesh.vertices().iter().any(|v| v[0] < 0.0) {
                 return Err(entry.error("Radius r ≥ 0 required"));
             }

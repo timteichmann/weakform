@@ -13,8 +13,11 @@ use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, s
 
 use crate::contour::{Group, Piece};
 use crate::metric::Metric;
+use crate::remesh::count_cells;
 use crate::surface::SurfaceMesh;
-use crate::{FACE_VERTICES, Mesh, MeshError, MeshOptions, NONE, Wishes, quality, signed_volume};
+use crate::{
+    FACE_VERTICES, MOST_CELLS, Mesh, MeshError, MeshOptions, NONE, Wishes, quality, signed_volume,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct LooseTriangle {
@@ -282,6 +285,9 @@ impl LooseSurface {
         let metric = Metric::uniform(options.size, 3);
         let mut metrics = vec![metric; mesh.vertices().len()];
         mesh.limit_metrics(&mut metrics, options.growth);
+        if count_cells(&mesh, &metrics) > MOST_CELLS as f64 {
+            return Err(MeshError::TooLarge);
+        }
         Ok(mesh.remeshed_with(&metrics, turn))
     }
 
