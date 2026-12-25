@@ -492,11 +492,10 @@ impl<'a> Remesher<'a> {
                     continue;
                 }
                 own.sort_unstable();
-                if let Some(&group) = self.facets.get(&own) {
-                    if !change.old_facets.contains(&(own, group)) {
+                if let Some(&group) = self.facets.get(&own)
+                    && !change.old_facets.contains(&(own, group)) {
                         change.old_facets.push((own, group));
                     }
-                }
             }
             if self.dimension < 3 || self.curves.is_empty() {
                 continue;
@@ -506,11 +505,10 @@ impl<'a> Remesher<'a> {
                 if !selected.iter().all(|v| edge.contains(v)) {
                     continue;
                 }
-                if let Some(&curve) = self.curves.get(&edge) {
-                    if !change.old_curves.contains(&(edge, curve)) {
+                if let Some(&curve) = self.curves.get(&edge)
+                    && !change.old_curves.contains(&(edge, curve)) {
                         change.old_curves.push((edge, curve));
                     }
-                }
             }
         }
         let replace = |old: &[(Key, usize)], known: &HashMap<Key, usize>| {
@@ -721,7 +719,7 @@ impl<'a> Remesher<'a> {
         let place = self.places[vertex];
         match place {
             Place::Corner => return false,
-            Place::Curve(_) if self.curves.get(&key(&[vertex, target])).is_none() => return false,
+            Place::Curve(_) if !self.curves.contains_key(&key(&[vertex, target])) => return false,
             Place::Face(_) if self.places[target] == Place::Inside => return false,
             _ => {}
         }

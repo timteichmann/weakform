@@ -174,8 +174,9 @@ impl VolumeFlow {
     ///
     /// Volumes in which the fluid rests, such as those at walls, have neighbors on one side
     /// only and cannot tell an extreme from a change that continues. They take the value from
-    /// upstream, unless `diffusivity` evens out differences anyway. So little passes them
-    /// that this hardly smears anything.
+    /// upstream. So little passes them that this hardly smears anything.
+    ///
+    /// Only what the diffusion by `diffusivity` does not even out already is added.
     pub fn carry(
         &self,
         problem: &mut Problem,
@@ -209,7 +210,8 @@ impl VolumeFlow {
         let rests = (1.0 - here.min(&there) / (here.max(&there) + TINY)).pow(REST);
         let flux = self.resting_flux.abs();
         let even = 2.0 * between(diffusivity) / between(capacity) / cell_size();
-        let spreading = (STRENGTH * &flux * extreme).max(&(flux * rests - delayed(&even)));
+        let excess = &flux * (STRENGTH * extreme).max(&rests) - delayed(&even);
+        let spreading = excess.max(&Expr::constant(0.0));
         problem.add_term(
             Region::VolumeFaces(self.domain),
             field.value_slot(0),
