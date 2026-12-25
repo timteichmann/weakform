@@ -378,6 +378,8 @@ impl Problem {
         /// Steps in which the changes should become smaller. Otherwise, the steps may go
         /// around the solution forever, which only an attempt to find it can end.
         const STEPS_FOR_PROGRESS: usize = 10;
+        /// The same for an attempt that is only worth trying.
+        const STEPS_BEFORE_ATTEMPT: usize = 4;
         /// Length from which steps are counted, as changes grow along with shorter ones.
         const LONG_STEP: f64 = 1e3;
         /// Changes compared to the smallest ones so far that count as progress.
@@ -493,11 +495,15 @@ impl Problem {
                 continue;
             }
             let is_stuck = steps_without_progress >= STEPS_FOR_PROGRESS;
-            let is_close = is_stuck || step >= next_attempt && change <= small_change;
+            let is_small = change <= small_change;
+            let is_likely = is_small || steps_without_progress >= STEPS_BEFORE_ATTEMPT;
+            let is_close = is_stuck || step >= next_attempt && is_likely;
             if is_close {
                 next_attempt = 16.0 * step;
-                small_change *= NEXT_CHANGE;
-                steps_without_progress = 0;
+                if is_small || is_stuck {
+                    small_change *= NEXT_CHANGE;
+                    steps_without_progress = 0;
+                }
             }
             next.rates.fill(0.0);
             next.time_step = state.time_step;

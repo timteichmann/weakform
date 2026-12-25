@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 
+use weakform_kernels::add_scaled;
 use weakform_linalg::{
     Analysis, BlockIlu0, CsrMatrix, GmresOptions, Inner, Multigrid, MultigridOptions, Nested,
     Operator, Overlay, Phase, Preconditioner, Schwarz, SparseLu, TwoLevel, dot, gmres, norm, timed,
@@ -59,7 +60,7 @@ const ROUNDED_DIAGONAL: f64 = 1e-6;
 /// entries of the row, are what remains of fluxes that cancel.
 const CANCELLED_DIAGONAL: f64 = 1e-6;
 /// Largest ratio of two steps with the same factors, above which new ones are faster.
-const SLOW_CONVERGENCE: f64 = 0.5;
+const SLOW_CONVERGENCE: f64 = 0.8;
 /// Accuracy of linear systems that are solved with an earlier Jacobian by iteration. The
 /// steps after it correct for the rest.
 const REUSED_TOLERANCE: f64 = 1e-3;
@@ -73,7 +74,7 @@ const MOST_FOR_REMOTE: usize = 60;
 /// Largest number of entries of remote couplings that factors may include.
 const DENSE_VALUES: usize = 20_000_000;
 /// Largest number of steps with the same factors.
-const LARGEST_REUSE: usize = 12;
+const LARGEST_REUSE: usize = 20;
 /// Largest relative change of the time step for which old factors may still be useful.
 const SIMILAR_RATES: f64 = 0.4;
 /// Steps below this fraction of the solution are accepted if they do not become shorter in
@@ -374,6 +375,99 @@ struct Known {
     /// The next step.
     step: Option<Vec<f64>>,
     residual: Option<Residual>,
+    /// The step before, if all of it was taken.
+    taken: Option<Vec<f64>>,
+}
+
+/// Improves steps with old factors by what the last ones have changed.
+///
+/// This is Anderson's acceleration of fixed point iterations: the combination of earlier states is
+/// found that would have the smallest next step if the equations were linear.
+#[derive(Default)]
+struct Mixing {
+    /// Changes of the state and of the step that followed. The latter are orthonormal.
+    pairs: Vec<(Vec<f64>, Vec<f64>)>,
+    /// The last step, and the change of the state that was made instead.
+    last: Option<(Vec<f64>, Vec<f64>)>,
+}
+
+impl Mixing {
+    /// Replaces a step by a better one.
+    fn improve(&mut self, step: &mut Vec<f64>) {
+        /// Changes that depend on earlier ones up to this fraction say nothing new.
+        const LEAST_NEW: f64 = 1e-6;
+        let original = step.clone();
+        if let Some((last, mut moved)) = self.last.take() {
+            let mut change: Vec<f64> = step.iter().zip(&last).map(|(a, b)| a - b).collect();
+            let whole = norm(&change);
+            // The second pass removes the rounding errors of the first.
+            for _ in 0..2 {
+                for (other_moved, other) in &self.pairs {
+                    let part = dot(&change, other);
+                    add_scaled(&mut change, -part, other);
+                    add_scaled(&mut moved, -part, other_moved);
+                }
+            }
+            let size = norm(&change);
+            if size > LEAST_NEW * whole {
+                for values in [&mut change, &mut moved] {
+                    values.iter_mut().for_each(|value| *value /= size);
+                }
+                self.pairs.push((moved, change));
+            }
+        }
+        for (moved, change) in &self.pairs {
+            let part = dot(&original, change);
+            add_scaled(step, -part, change);
+            add_scaled(step, -part, moved);
+        }
+        self.last = Some((original, step.clone()));
+    }
+}
+
+/// Improves steps with a new Jacobian each time, which leaves out how some coefficients
+/// change. These steps are those of a fixed point iteration as well.
+#[derive(Default)]
+struct Delays {
+    mixing: Mixing,
+    /// The first scale, in which all steps are compared.
+    scale: Vec<f64>,
+    /// The state at the last step.
+    state: Vec<f64>,
+}
+
+impl Delays {
+    /// Replaces a step from a state by a better one. It has its own scale.
+    fn improve(&mut self, step: &mut [f64], scale: &[f64], state: &[f64]) {
+        const MOST_PAIRS: usize = 8;
+        if self.scale.is_empty() {
+            self.scale = scale.to_vec();
+        }
+        let ratios = scale
+            .iter()
+            .zip(&self.scale)
+            .map(|(own, first)| own / first);
+        let mut common: Vec<f64> = step
+            .iter()
+            .zip(ratios.clone())
+            .map(|(x, r)| x * r)
+            .collect();
+        if let Some((_, moved)) = &mut self.mixing.last {
+            let changes = state.iter().zip(&self.state).map(|(new, old)| new - old);
+            *moved = changes
+                .zip(&self.scale)
+                .map(|(x, first)| x / first)
+                .collect();
+        }
+        if self.mixing.pairs.len() >= MOST_PAIRS {
+            self.mixing.pairs.clear();
+        }
+        self.mixing.improve(&mut common);
+        self.state = state.to_vec();
+        for ((step, common), ratio) in step.iter_mut().zip(common).zip(ratios) {
+            *step = common / ratio;
+        }
+    }
 }
 
 /// Looks for the best fraction of a step.
@@ -767,6 +861,7 @@ impl Problem {
         // Size of the shortest step so far relative to the solution, and the iterations since.
         let mut closest = f64::INFINITY;
         let mut without_progress = 0;
+        let mut delays = Delays::default();
         for iteration in 0.. {
             if options
                 .signal
@@ -1070,6 +1165,9 @@ impl Problem {
             }
             // Of a step that is mostly rounding errors, only the size matters.
             let is_reliable = outcome.relative_residual <= 1e-4;
+            if is_guided && is_constrained {
+                delays.improve(&mut step, &scale, &old);
+            }
             let is_limited = self.limit_changes(&mut step, &scale);
             if self.loses_bodies(&step, &scale) {
                 return Err(Error::NotConverged {
@@ -1206,6 +1304,7 @@ impl Problem {
                     last: Some(last),
                     step: (is_exact && damping == 1.0).then_some(next_step),
                     residual: (damping == 1.0).then(|| residual.numbers()),
+                    taken: (damping == 1.0 && !is_limited).then_some(step),
                 };
                 match self.reuse_factors(system, state, rates, options, known)? {
                     Reuse::Converged(report) => {
@@ -1259,7 +1358,12 @@ impl Problem {
             mut last,
             step: mut known_step,
             residual,
+            taken,
         } = known;
+        let mut mixing = Mixing {
+            last: taken.map(|step| (step.clone(), step)),
+            ..Mixing::default()
+        };
         let mut residual = residual
             .unwrap_or_else(|| self.residual(system, state, &rates.factors, &factors.fixed));
         for iteration in 0.. {
@@ -1287,6 +1391,7 @@ impl Problem {
                 *state = start;
                 return Ok(Reuse::Failed);
             }
+            mixing.improve(&mut step);
             let is_slow = last.is_some_and(|last| current > SLOW_CONVERGENCE * last)
                 || self.limit_changes(&mut step, &factors.scale);
             if is_worse || is_slow || iteration == LARGEST_REUSE {
@@ -1794,5 +1899,37 @@ mod tests {
         for (a, b) in parts.iter().zip(&whole) {
             assert!((a - b).abs() < 1e-12 * norm(&parts), "{a} {b}");
         }
+    }
+
+    #[test]
+    fn earlier_steps_improve_the_next_ones() {
+        // Each unknown approaches the solution by another factor, up to 0.9 per step.
+        let size = 30;
+        let factor = |i: usize| 0.9 - 0.1 * (i % 6) as f64;
+        let solution = |i: usize| (i as f64).sin();
+        let count = |is_mixed: bool, scale_of: &dyn Fn(usize) -> f64| {
+            let mut state = vec![0.0; size];
+            let mut delays = Delays::default();
+            for iteration in 0..1000 {
+                // The scale of the steps changes each time.
+                let scale: Vec<f64> = (0..size).map(|i| 1.0 + scale_of(iteration + i)).collect();
+                let step = (0..size).map(|i| (1.0 - factor(i)) * (solution(i) - state[i]));
+                let mut step: Vec<f64> = step.zip(&scale).map(|(x, scale)| x / scale).collect();
+                if norm(&step) < 1e-10 {
+                    return iteration;
+                }
+                if is_mixed {
+                    delays.improve(&mut step, &scale, &state);
+                }
+                for ((value, step), scale) in state.iter_mut().zip(&step).zip(&scale) {
+                    *value += step * scale;
+                }
+            }
+            1000
+        };
+        assert!(count(false, &|_| 0.0) > 100);
+        // As many different factors as there are, and a last step.
+        assert!(count(true, &|_| 0.0) <= 8);
+        assert!(count(true, &|i| 0.5 * (i % 3) as f64) <= 8);
     }
 }
