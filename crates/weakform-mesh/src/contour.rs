@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use weakform_geometry::vector::{Point, add, cross, dot, norm, scale, sub, unit};
 
+use crate::repeat::root;
 use crate::{Mesh, NONE, facet_vertices};
 
 /// A side with three corners, or two with [`NONE`] as the last one.
@@ -486,12 +487,4 @@ fn curvatures(
     }
     result.retain(|_, (curvature, _)| *curvature > 0.0);
     result
-}
-
-fn root(parents: &mut [usize], mut index: usize) -> usize {
-    while parents[index] != index {
-        parents[index] = parents[parents[index]];
-        index = parents[index];
-    }
-    index
 }

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use weakform_geometry::vector::{add, dot, norm, scale, sub, unit};
 
-use crate::repeat::unite;
+use crate::repeat::{root, unite};
 use crate::{BoundaryId, DomainId, Mesh, MeshError, NONE, Point, facet_vertices, signed_volume};
 
 /// Describes layers of flat cells that resolve steep changes next to walls.
@@ -787,14 +787,6 @@ fn is_odd(order: &[usize]) -> bool {
         before.filter(|&&other| other > order[i]).count()
     });
     inversions.sum::<usize>() % 2 == 1
-}
-
-fn root(groups: &mut [usize], mut member: usize) -> usize {
-    while groups[member] != member {
-        groups[member] = groups[groups[member]];
-        member = groups[member];
-    }
-    member
 }
 
 /// Adds a direction to orthogonal ones unless it nearly depends on them.

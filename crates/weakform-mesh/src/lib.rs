@@ -608,7 +608,7 @@ impl Mesh {
     /// # Panics
     /// If a cell is curved or the movement inverts one.
     pub fn with_positions(mut self, position: impl Fn(Point) -> Point) -> Self {
-        assert!((0..self.cell_count()).all(|cell| self.cell_bend(cell) == 0.0));
+        assert!(!self.is_curved(), "curved cells do not keep their shape");
         for vertex in &mut self.vertices {
             *vertex = position(*vertex);
         }
@@ -661,6 +661,15 @@ mod tests {
         let euler = (mesh.vertices().len() + faces) as i64
             - (mesh.edges().len() + mesh.cell_count()) as i64;
         assert_eq!(euler, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "curved")]
+    fn curved_cells_cannot_change_their_positions() {
+        let mut mesh = rectangle_mesh([0.0; 2], [1.0; 2], [1, 1]);
+        mesh.bend_edges(&HashMap::from([(mesh.edges()[0], [0.5, -0.1, 0.0])]));
+        assert!(mesh.is_curved());
+        let _ = mesh.with_positions(|[x, y, z]| [3.0 * x, y, z]);
     }
 
     #[test]

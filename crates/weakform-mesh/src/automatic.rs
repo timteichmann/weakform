@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, sub};
 use weakform_geometry::{Sketch, Solid};
 
+use crate::repeat::root;
 use crate::{
     BoundaryId, DomainId, Mesh, MeshError, MeshOptions, SizeSource, Wishes, facet_vertices,
     mesh_sketch_with, mesh_solid_with,
@@ -402,15 +403,6 @@ impl Wall {
             }
         }
     }
-}
-
-/// Finds the first member of a set of connected vertices.
-fn root(parents: &mut [usize], mut vertex: usize) -> usize {
-    while parents[vertex] != vertex {
-        parents[vertex] = parents[parents[vertex]];
-        vertex = parents[vertex];
-    }
-    vertex
 }
 
 /// All facets of the walls of each domain with their dimensions.

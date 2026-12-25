@@ -61,6 +61,16 @@ pub fn match_points(first: &[(Point, usize)], second: &[(Point, usize)]) -> Opti
     first.iter().map(partner).collect()
 }
 
+/// The representative of all numbers that are connected with one.
+pub(crate) fn root(representatives: &mut [usize], mut index: usize) -> usize {
+    while representatives[index] != index {
+        // Later searches take half the steps.
+        representatives[index] = representatives[representatives[index]];
+        index = representatives[index];
+    }
+    index
+}
+
 /// The smallest number of all that are connected with each one.
 pub fn unite(representatives: &mut [usize], pairs: impl IntoIterator<Item = [usize; 2]>) {
     unite_first(representatives, pairs);
@@ -69,16 +79,8 @@ pub fn unite(representatives: &mut [usize], pairs: impl IntoIterator<Item = [usi
 
 /// Connects numbers, of which some then only refer to their representatives indirectly.
 fn unite_first(representatives: &mut [usize], pairs: impl IntoIterator<Item = [usize; 2]>) {
-    let find = |representatives: &mut [usize], mut index: usize| {
-        while representatives[index] != index {
-            // Later searches take half the steps.
-            representatives[index] = representatives[representatives[index]];
-            index = representatives[index];
-        }
-        index
-    };
     for pair in pairs {
-        let [a, b] = pair.map(|index| find(representatives, index));
+        let [a, b] = pair.map(|index| root(representatives, index));
         representatives[a.max(b)] = a.min(b);
     }
 }

@@ -227,9 +227,13 @@ impl Mesh {
             let mut is_changed = false;
             for (part, &parent) in parts.iter().zip(parents) {
                 let volume = |points: [Point; 4]| signed_volume(points);
-                let points = self.complete_corners(part.vertices.map(|v| vertex(vertices, v)));
+                let whole = self.cell_points(parent);
+                let mut points = part.vertices.map(|v| vertex(vertices, v));
+                for unused in self.dimension + 1..4 {
+                    points[unused] = add(points[0], sub(whole[unused], whole[0]));
+                }
                 let reference = self.complete_corners(part.corners);
-                let expected = 6.0 * volume(reference) * volume(self.cell_points(parent));
+                let expected = 6.0 * volume(reference) * volume(whole);
                 if volume(points) >= LOWEST_VOLUME * expected {
                     continue;
                 }
@@ -253,7 +257,7 @@ impl Mesh {
         }
     }
 
-    /// Adds corners at a distance of one to form tetrahedra, like [`Mesh::cell_points`].
+    /// Adds corners at a distance of one to those in reference coordinates to form tetrahedra.
     fn complete_corners(&self, mut corners: [Point; 4]) -> [Point; 4] {
         for axis in self.dimension..3 {
             corners[axis + 1] = corners[0];
@@ -275,7 +279,7 @@ impl Mesh {
             }
             2 => {
                 let cells = cells().map(|[a, b, c, _]| [a, b, c]).collect();
-                Mesh::new(vertices, cells, names, classify)
+                Mesh::in_space(self.axes, vertices, cells, names, classify)
             }
             _ => Mesh::new(vertices, cells().collect(), names, classify),
         };
@@ -461,6 +465,16 @@ mod tests {
         let mesh = towards_corner(mesh, 8);
         assert!(lowest(&mesh) > 0.3 * before, "{} {before}", lowest(&mesh));
         assert!(mesh.cell_count() < 20_000, "{}", mesh.cell_count());
+    }
+
+    #[test]
+    fn surfaces_in_space_are_refined() {
+        let solid = box_mesh([1.0, 0.9, 0.8], [2, 1, 2]);
+        let sides = ["x_max", "y_min"].map(|name| solid.boundary(name).unwrap());
+        let surface = solid.surface(&sides);
+        let refined = surface.refined(&[0, 5]).mesh;
+        assert!(refined.is_surface() && refined.cell_count() > surface.cell_count());
+        check(&surface, &refined);
     }
 
     #[test]

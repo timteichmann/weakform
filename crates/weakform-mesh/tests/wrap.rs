@@ -125,3 +125,11 @@ fn surfaces_without_names_get_some() {
     let normal = flat(loose.triangles[0].corners);
     assert!(dot(normal, normal) > 0.99 && distance(normal, [0.0; 3]) > 0.9);
 }
+
+#[test]
+fn tiny_widths_are_errors() {
+    let triangle = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0]];
+    let surface = LooseSurface::from_triangles(&[triangle]);
+    let result = surface.wrapped(1e-20, &MeshOptions::with_size(0.1));
+    assert!(matches!(result, Err(MeshError::TooLarge)));
+}

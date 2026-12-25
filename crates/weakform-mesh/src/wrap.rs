@@ -401,7 +401,8 @@ impl Wrap {
         // Some way around the shape has to be free. The odd shift avoids points on planes.
         let origin = [0.5, 0.47, 0.53].map(|x| 3.0 + x);
         let origin: Point = std::array::from_fn(|i| low[i] - origin[i] * width);
-        let counts = std::array::from_fn(|i| ((high[i] - low[i]) / width) as usize + 9);
+        let counts = std::array::from_fn(|i| ((high[i] - low[i]) / width) as usize)
+            .map(|count| count.saturating_add(9));
         let lattice = Lattice {
             origin,
             width,
@@ -650,17 +651,10 @@ impl Body {
         let mut volumes: HashMap<usize, f64> = HashMap::new();
         let volume = |cell: &[usize; 4]| signed_volume(cell.map(|v| points[v]));
         cells.retain(|cell| volume(cell) > 1e-9 * width.powi(3));
-        let mut root = |mut v: usize| {
-            while parents[v] != v {
-                parents[v] = parents[parents[v]];
-                v = parents[v];
-            }
-            v
-        };
         for cell in &cells {
-            *volumes.entry(root(cell[0])).or_default() += volume(cell);
+            *volumes.entry(parents[cell[0]]).or_default() += volume(cell);
         }
-        cells.retain(|cell| volumes[&root(cell[0])] > 8.0 * width.powi(3));
+        cells.retain(|cell| volumes[&parents[cell[0]]] > 8.0 * width.powi(3));
         if cells.is_empty() {
             return Err(MeshError::Open);
         }
@@ -854,14 +848,10 @@ impl Body {
         crate::repeat::unite(&mut parents, pairs);
         let mut numbers: HashMap<usize, usize> = HashMap::new();
         for (index, side) in sides.iter().enumerate() {
-            let mut root = index;
-            while parents[root] != root {
-                root = parents[root];
-            }
             let next = numbers.len();
             let mut key = *side;
             key.sort_unstable();
-            known.insert(key, *numbers.entry(root).or_insert(next));
+            known.insert(key, *numbers.entry(parents[index]).or_insert(next));
         }
         (1..=numbers.len()).map(|n| format!("face_{n}")).collect()
     }

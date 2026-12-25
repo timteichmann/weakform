@@ -159,7 +159,7 @@ pub fn metric_of_cell(points: &[Point; 4], dimension: usize) -> Metric {
     // The matrix that maps a regular simplex to the cell.
     let sides = [1, 2, 3].map(|i| sub(points[i], points[0]));
     let root = f64::sqrt;
-    // Inverse of the matrix with the sides of a regular simplex as columns.
+    // The matrix with the sides of a regular simplex as columns.
     let regular: [Point; 3] = if dimension == 3 {
         [
             [1.0, 0.5, 0.5],
