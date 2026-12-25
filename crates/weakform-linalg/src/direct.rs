@@ -126,6 +126,10 @@ pub struct Analysis(Arc<Symbolic>);
 struct Symbolic {
     /// A number that differs between matrices with different entries.
     fingerprint: u64,
+    /// Unknowns that are eliminated late, see [`weak_diagonal`].
+    weak: Vec<bool>,
+    /// Number of values in the factors when this order was found.
+    first_count: usize,
     /// Original index of each position of the elimination order.
     order: Vec<usize>,
     fronts: Vec<FrontStructure>,
@@ -180,21 +184,37 @@ fn fingerprint(matrix: &CsrMatrix, weak: &[bool]) -> u64 {
 
 impl Analysis {
     /// Analyzes a matrix, or returns `known` if it fits.
+    ///
+    /// Otherwise, its order of elimination may still suit a matrix with a few other entries.
     pub fn new(matrix: &CsrMatrix, known: Option<&Analysis>) -> Self {
+        /// Additional values in the factors that are worth less than a new order.
+        const MORE_VALUES: f64 = 1.1;
         let weak = weak_diagonal(matrix);
         let fingerprint = fingerprint(matrix, &weak);
-        match known.filter(|known| known.0.fingerprint == fingerprint) {
-            Some(known) => known.clone(),
-            None => Analysis(Arc::new(Symbolic::new(matrix, &weak, fingerprint))),
+        let known = known.map(|known| &known.0);
+        if let Some(known) = known.filter(|known| known.fingerprint == fingerprint) {
+            return Analysis(known.clone());
         }
+        let graph = Graph::new(matrix);
+        if let Some(known) = known.filter(|known| known.weak == weak) {
+            let mut symbolic = Symbolic::new(matrix, &graph, known.order.clone());
+            if symbolic.value_count() as f64 <= MORE_VALUES * known.first_count as f64 {
+                symbolic.fingerprint = fingerprint;
+                symbolic.first_count = known.first_count;
+                symbolic.weak = weak;
+                return Analysis(Arc::new(symbolic));
+            }
+        }
+        let mut symbolic = Symbolic::new(matrix, &graph, nested_dissection(&graph, &weak));
+        symbolic.fingerprint = fingerprint;
+        symbolic.first_count = symbolic.value_count();
+        symbolic.weak = weak;
+        Analysis(Arc::new(symbolic))
     }
 
     /// Number of values that the factors will have at least.
     pub fn value_count(&self) -> usize {
-        let fronts = self.0.fronts.iter();
-        fronts
-            .map(|(_, pivots, rest)| pivots * (pivots + 2 * rest.len()))
-            .sum()
+        self.0.value_count()
     }
 
     /// Memory for the factors in bytes, with what is needed on the way to them.
@@ -211,11 +231,10 @@ impl Analysis {
 }
 
 impl Symbolic {
-    fn new(matrix: &CsrMatrix, weak: &[bool], fingerprint: u64) -> Self {
+    /// The structure for a given order.
+    fn new(matrix: &CsrMatrix, graph: &Graph, order: Vec<usize>) -> Self {
         let size = matrix.size();
-        let graph = Graph::new(matrix);
-        let order = nested_dissection(&graph, weak);
-        let (order, parents) = postorder(&graph, order);
+        let (order, parents) = postorder(graph, order);
         let mut positions = vec![0u32; size];
         for (position, &vertex) in order.iter().enumerate() {
             positions[vertex] = position as u32;
@@ -314,7 +333,9 @@ impl Symbolic {
             }
         }
         Symbolic {
-            fingerprint,
+            fingerprint: 0,
+            weak: Vec::new(),
+            first_count: 0,
             order,
             fronts,
             parents,
@@ -327,6 +348,13 @@ impl Symbolic {
 }
 
 impl Symbolic {
+    fn value_count(&self) -> usize {
+        let fronts = self.fronts.iter();
+        fronts
+            .map(|(_, pivots, rest)| pivots * (pivots + 2 * rest.len()))
+            .sum()
+    }
+
     /// Numbers of the fronts outside of the subtrees, sorted by their distance to these.
     fn levels(&self) -> Vec<Vec<usize>> {
         let mut heights = vec![0; self.fronts.len()];

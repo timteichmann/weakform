@@ -7,7 +7,7 @@ use std::sync::PoisonError;
 
 use weakform_kernels::{for_each_chunk, thread_count, vectorized};
 use weakform_linalg::{CsrMatrix, RowBlock};
-use weakform_symbolic::{LANES, Lanes, Part, Slot, Symbol};
+use weakform_symbolic::{LANES, Lanes, Part, Program, Slot, Symbol};
 
 use crate::assembly::{
     Kernel, Layout, LocalMap, Location, Piece, Remote, Residual, Rules, Side, uses_neighbors,
@@ -97,15 +97,22 @@ pub(crate) struct Coupling {
     pub blocks: Vec<Block>,
 }
 
-/// A kernel with everything that is the same for all pieces.
-pub(crate) struct Plan<'a> {
-    pub kernel: &'a Kernel,
+/// Everything that is the same for all points at which a program is evaluated.
+pub(crate) struct Points<'a> {
+    pub program: &'a Program,
+    pub output_count: usize,
     pub rules: &'a Rules,
     pub layout: Layout,
     pub state: &'a State,
     pub is_boundary: bool,
     pub bases: Vec<Basis>,
     pub inputs: Vec<Input>,
+}
+
+/// A kernel with everything that is the same for all pieces.
+pub(crate) struct Plan<'a> {
+    pub kernel: &'a Kernel,
+    pub points: Points<'a>,
     /// Unknowns and basis of each test function.
     pub tests: Vec<(Unknowns, usize)>,
     pub couplings: Vec<Coupling>,
@@ -123,6 +130,8 @@ pub(crate) struct Worker {
     pub outputs: Vec<Lanes>,
     pub bases: Vec<Values>,
     pub weights: Vec<f64>,
+    /// The circumference at each point for axial symmetry, otherwise one.
+    pub circumferences: Vec<f64>,
     pub sides: Vec<(Side, Option<Side>)>,
     /// Unknowns of each piece and of its neighbor.
     pub rows: Vec<u32>,
@@ -151,40 +160,23 @@ impl Problem {
         }
     }
 
-    fn plan<'a>(
+    /// Prepares the evaluation of a program with a number of results.
+    pub(crate) fn points<'a>(
         &self,
-        kernel: &'a Kernel,
+        (program, output_count): (&'a Program, usize),
+        rules: &'a Rules,
         state: &'a State,
-        rate_factors: &[f64],
-        with_matrix: bool,
-    ) -> Plan<'a> {
+        is_boundary: bool,
+    ) -> Points<'a> {
         let layout = self.layout();
         let mut bases: Vec<Basis> = Vec::new();
-        let mut basis_of = |slot: Slot, neighbor: bool| {
-            let element = self.fields[slot.field.0].element;
-            let basis = Basis {
-                neighbor,
-                element,
-                axis: match slot.part {
-                    Part::Value | Part::Rate => None,
-                    Part::Derivative(axis) | Part::DerivativeRate(axis) => Some(axis),
-                    Part::Ahead | Part::AheadRate => unreachable!("only between control volumes"),
-                },
-                component: if element.is_edge() { slot.component } else { 0 },
-            };
-            let known = bases.iter().position(|&other| other == basis);
-            known.unwrap_or_else(|| {
-                bases.push(basis);
-                bases.len() - 1
-            })
-        };
         let mut field = |slot: Slot, neighbor: bool| Input::Field {
-            basis: basis_of(slot, neighbor),
+            basis: self.basis_of(&mut bases, slot, neighbor),
             unknowns: self.unknowns(&layout, slot.field.0, slot.component),
             is_rate: slot.part.is_rate(),
             neighbor,
         };
-        let symbols = kernel.program.symbols().iter();
+        let symbols = program.symbols().iter();
         let inputs = symbols.map(|symbol| match *symbol {
             Symbol::Coordinate(axis) => Input::Coordinate(axis),
             Symbol::Normal(axis) => Input::Normal(axis),
@@ -206,11 +198,57 @@ impl Problem {
             Symbol::Exchange(_) => unreachable!("only control volumes have faces"),
         });
         let inputs = inputs.collect();
+        Points {
+            program,
+            output_count,
+            rules,
+            layout,
+            state,
+            is_boundary,
+            bases,
+            inputs,
+        }
+    }
+
+    /// The index of the basis of a slot, which is added if it is new.
+    fn basis_of(&self, bases: &mut Vec<Basis>, slot: Slot, neighbor: bool) -> usize {
+        let element = self.fields[slot.field.0].element;
+        let basis = Basis {
+            neighbor,
+            element,
+            axis: match slot.part {
+                Part::Value | Part::Rate => None,
+                Part::Derivative(axis) | Part::DerivativeRate(axis) => Some(axis),
+                Part::Ahead | Part::AheadRate => unreachable!("only between control volumes"),
+            },
+            component: if element.is_edge() { slot.component } else { 0 },
+        };
+        let known = bases.iter().position(|&other| other == basis);
+        known.unwrap_or_else(|| {
+            bases.push(basis);
+            bases.len() - 1
+        })
+    }
+
+    fn plan<'a>(
+        &self,
+        kernel: &'a Kernel,
+        state: &'a State,
+        rate_factors: &[f64],
+        with_matrix: bool,
+    ) -> Plan<'a> {
+        let rules = (kernel.rules).get_or_init(|| self.assembly_rules(kernel.region));
+        let is_boundary = kernel.region.is_on_boundary();
+        let program = (&kernel.program, kernel.output_count());
+        let mut points = self.points(program, rules, state, is_boundary);
+        let Points { layout, bases, .. } = &mut points;
+        let layout = &*layout;
+        let mut basis_of = |slot: Slot, neighbor: bool| self.basis_of(bases, slot, neighbor);
         let tests: Vec<(Unknowns, usize)> = kernel
             .tests
             .iter()
             .map(|&test| {
-                let unknowns = self.unknowns(&layout, test.field.0, test.component);
+                let unknowns = self.unknowns(layout, test.field.0, test.component);
                 (unknowns, basis_of(test, false))
             })
             .collect();
@@ -223,8 +261,8 @@ impl Problem {
         };
         for (index, &(test, trial)) in jacobian.iter().enumerate() {
             let test_slot = kernel.tests[test];
-            let rows = self.unknowns(&layout, test_slot.field.0, 0);
-            let columns = self.unknowns(&layout, trial.slot.field.0, 0);
+            let rows = self.unknowns(layout, test_slot.field.0, 0);
+            let columns = self.unknowns(layout, trial.slot.field.0, 0);
             let is_same =
                 |c: &Coupling| (c.neighbor, c.rows, c.columns) == (trial.neighbor, rows, columns);
             let place = couplings.iter().position(is_same).unwrap_or_else(|| {
@@ -273,12 +311,7 @@ impl Problem {
         }
         Plan {
             kernel,
-            rules: (kernel.rules).get_or_init(|| self.assembly_rules(kernel.region)),
-            layout,
-            state,
-            is_boundary: kernel.region.is_on_boundary(),
-            bases,
-            inputs,
+            points,
             tests,
             couplings,
             voids: self.voids(),
@@ -326,7 +359,7 @@ impl Problem {
                 Region::Meeting(index, side) => {
                     let own = meetings
                         .entry(index)
-                        .or_insert_with(|| self.meeting_pieces(index, state, plan.rules));
+                        .or_insert_with(|| self.meeting_pieces(index, state, plan.points.rules));
                     if side == 0 {
                         own
                     } else {
@@ -342,7 +375,7 @@ impl Problem {
             let segments = if is_parallel { SEGMENTS } else { 1 };
             workers.resize_with(segments.max(workers.len()), Worker::default);
             let segment = pieces.len().div_ceil(segments).max(1);
-            let part = BATCH_VALUES / SEGMENTS / (plan.entries + 2 * plan.layout.size);
+            let part = BATCH_VALUES / SEGMENTS / (plan.entries + 2 * plan.points.layout.size);
             let part = part.clamp(1, 32) * GROUP;
             let blocks = if is_parallel { 4 * thread_count() } else { 1 };
             let rows = size.div_ceil(blocks).max(1);
@@ -395,7 +428,7 @@ impl Worker {
         self.neighbor_rows.clear();
         self.residuals.clear();
         self.residuals
-            .resize(pieces.len() * plan.layout.size, [0.0; 2]);
+            .resize(pieces.len() * plan.points.layout.size, [0.0; 2]);
         self.matrix.clear();
         self.matrix.resize(pieces.len() * plan.entries, 0.0);
         for (index, group) in pieces.chunks(GROUP).enumerate() {
@@ -406,13 +439,17 @@ impl Worker {
         }
     }
 
-    fn process_group(&mut self, problem: &Problem, plan: &Plan, group: &[Piece], first: usize) {
-        let symbols = plan.inputs.len();
+    /// Evaluates a program at all points of some pieces, at most [`GROUP`]. Returns the number
+    /// of points up to the end of each piece.
+    fn evaluate(&mut self, problem: &Problem, points: &Points, group: &[Piece]) -> [usize; GROUP] {
+        let symbols = points.inputs.len();
         self.weights.clear();
+        self.circumferences.clear();
         self.bases.clear();
         self.inputs.clear();
         self.sides.clear();
-        // Number of points up to the end of each piece.
+        let is_metric = |input: &Input| matches!(input, Input::CellMetric(..));
+        let has_metric = points.inputs.iter().any(is_metric);
         let mut ends = [0; GROUP];
         for (piece, end) in group.iter().zip(&mut ends) {
             let sides = (
@@ -422,17 +459,17 @@ impl Worker {
             let gather = |side: &Side, source: &[f64]| -> Vec<f64> {
                 side.dofs.iter().map(|&dof| source[dof]).collect()
             };
-            let state = plan.state;
+            let state = points.state;
             let own = [&state.values, &state.rates].map(|source| gather(&sides.0, source));
             let other = sides.1.as_ref();
             let other =
                 other.map(|side| [&state.values, &state.rates].map(|source| gather(side, source)));
-            self.rows.extend(sides.0.dofs.iter().map(|&dof| dof as u32));
-            if let Some(neighbor) = &sides.1 {
-                let rows = neighbor.dofs.iter().map(|&dof| dof as u32);
-                self.neighbor_rows.extend(rows);
-            }
             let shapes = (&sides.0.shape, sides.1.as_ref().map(|side| &side.shape));
+            let metric = if has_metric {
+                shapes.0.metric()
+            } else {
+                Default::default()
+            };
             let is_in = |domain| problem.mesh.cell_domain(piece.cell).0 == domain;
             let visit = |weight: f64,
                          location: &Location,
@@ -440,16 +477,18 @@ impl Worker {
                          other_map: Option<&LocalMap>| {
                 let maps = [Some((own_map, piece.cell)), other_map.zip(piece.neighbor)];
                 let bases = self.bases.len();
-                add_bases(problem, plan, maps, &mut self.bases);
+                add_bases(problem, points, maps, &mut self.bases);
                 let bases = &self.bases[bases..];
                 let point = self.weights.len();
                 self.weights.push(weight);
+                let circumference = problem.circumference(location.position);
+                self.circumferences.push(circumference);
                 if point.is_multiple_of(LANES) {
                     self.inputs
                         .resize(self.inputs.len() + symbols, [0.0; LANES]);
                 }
                 let lanes = &mut self.inputs[point / LANES * symbols..];
-                for (input, lanes) in plan.inputs.iter().zip(lanes) {
+                for (input, lanes) in points.inputs.iter().zip(lanes) {
                     lanes[point % LANES] = match *input {
                         Input::Coordinate(axis) => location.position[axis],
                         Input::Normal(axis) => location.normal[axis],
@@ -460,7 +499,7 @@ impl Worker {
                         Input::CellBend => location.cell_bend,
                         Input::CellAxis(index, axis) => location.cell_axes[index][axis],
                         Input::CornerSlope(axis, other) => location.corner_slopes[axis][other],
-                        Input::CellMetric(row, column) => shapes.0.metric()[row][column],
+                        Input::CellMetric(row, column) => metric[row][column],
                         Input::Domain(index) => f64::from(u8::from(is_in(index))),
                         Input::Constant(value) => value,
                         Input::Field {
@@ -485,7 +524,7 @@ impl Worker {
                     };
                 }
             };
-            problem.visit_geometry(piece, plan.is_boundary, plan.rules, shapes, visit);
+            problem.visit_geometry(piece, points.is_boundary, points.rules, shapes, visit);
             *end = self.weights.len();
             self.sides.push(sides);
         }
@@ -498,24 +537,66 @@ impl Worker {
                 lanes[rest..].fill(last);
             }
         }
-        let program = &plan.kernel.program;
-        let outputs = plan.kernel.output_count();
+        let outputs = points.output_count;
         let blocks = self.weights.len().div_ceil(LANES);
         self.outputs.resize(blocks * outputs, [0.0; LANES]);
         for block in 0..blocks {
-            program.evaluate_lanes(
+            points.program.evaluate_lanes(
                 &self.inputs[block * symbols..][..symbols],
                 &mut self.registers,
                 &mut self.outputs[block * outputs..][..outputs],
             );
         }
+        ends
+    }
+
+    /// Integrates all results of a program over some pieces, at most [`GROUP`]. `add` gets the
+    /// piece with its own side, the integrals and the volume of its reference section.
+    pub(crate) fn integrate(
+        &mut self,
+        problem: &Problem,
+        points: &Points,
+        group: &[Piece],
+        mut add: impl FnMut(&Piece, &Side, &[f64], f64),
+    ) {
+        let ends = self.evaluate(problem, points, group);
+        let outputs = points.output_count;
+        let mut totals = vec![0.0; outputs];
+        let mut point = 0;
+        for ((piece, &end), (side, _)) in group.iter().zip(&ends).zip(&self.sides) {
+            totals.fill(0.0);
+            let mut volume = 0.0;
+            for point in point..end {
+                let weight = self.weights[point];
+                let values = Results::new(&self.outputs[point / LANES * outputs..], point % LANES);
+                for (index, total) in totals.iter_mut().enumerate() {
+                    *total += weight * values.get(index);
+                }
+                volume += weight / self.circumferences[point];
+            }
+            add(piece, side, &totals, volume);
+            point = end;
+        }
+    }
+
+    fn process_group(&mut self, problem: &Problem, plan: &Plan, group: &[Piece], first: usize) {
+        let ends = self.evaluate(problem, &plan.points, group);
+        for (side, neighbor) in &self.sides {
+            self.rows.extend(side.dofs.iter().map(|&dof| dof as u32));
+            if let Some(neighbor) = neighbor {
+                let rows = neighbor.dofs.iter().map(|&dof| dof as u32);
+                self.neighbor_rows.extend(rows);
+            }
+        }
+        let outputs = plan.points.output_count;
+        let count = plan.points.bases.len();
         let mut point = 0;
         for (index, &end) in ends[..group.len()].iter().enumerate() {
-            let size = plan.layout.size;
+            let size = plan.points.layout.size;
             let residual = &mut self.residuals[(first + index) * size..][..size];
             let matrix = &mut self.matrix[(first + index) * plan.entries..][..plan.entries];
             for point in point..end {
-                let bases = &self.bases[point * plan.bases.len()..][..plan.bases.len()];
+                let bases = &self.bases[point * count..][..count];
                 let values = Results::new(&self.outputs[point / LANES * outputs..], point % LANES);
                 accumulate(plan, self.weights[point], &values, bases, residual, matrix);
             }
@@ -534,7 +615,7 @@ impl Worker {
 
     /// Adds what belongs to rows beginning with `first`.
     fn add_residual(&self, plan: &Plan, first: usize, totals: &mut [[f64; 2]]) {
-        let size = plan.layout.size;
+        let size = plan.points.layout.size;
         let pieces = self.rows.chunks_exact(size);
         for (rows, residual) in pieces.zip(self.residuals.chunks_exact(size)) {
             for (&row, [value, magnitude]) in rows.iter().zip(residual) {
@@ -548,7 +629,7 @@ impl Worker {
     }
 
     fn add_matrix(&self, plan: &Plan, target: &mut RowBlock) {
-        let size = plan.layout.size;
+        let size = plan.points.layout.size;
         let range = target.rows();
         let mut places = [0; MAX_FUNCTIONS];
         for (index, values) in self.matrix.chunks_exact(plan.entries).enumerate() {
@@ -630,13 +711,13 @@ impl<'a> Results<'a> {
 /// Computes all basis functions that a kernel needs at a point.
 fn add_bases(
     problem: &Problem,
-    plan: &Plan,
+    points: &Points,
     maps: [Option<(&LocalMap, usize)>; 2],
     results: &mut Vec<Values>,
 ) {
     // Elements on edges need all derivatives at once.
     let mut physical = [None, None];
-    for basis in &plan.bases {
+    for basis in &points.bases {
         let side = usize::from(basis.neighbor);
         let (map, cell) = maps[side].expect("checked when the program was compiled");
         let mut values = [0.0; MAX_FUNCTIONS];

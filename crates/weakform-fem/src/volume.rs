@@ -128,24 +128,28 @@ impl CellPlan {
     /// Returns `None` if basis functions depend on more than their position.
     pub fn new(plan: &Plan) -> Option<Self> {
         if !plan.kernel.region.is_cells()
-            || plan.bases.iter().any(|b| b.neighbor || b.element.is_edge())
+            || plan
+                .points
+                .bases
+                .iter()
+                .any(|b| b.neighbor || b.element.is_edge())
         {
             return None;
         }
         let mut elements: Vec<Element> = Vec::new();
-        for basis in &plan.bases {
+        for basis in &plan.points.bases {
             if !elements.contains(&basis.element) {
                 elements.push(basis.element);
             }
         }
         let element_of = |basis: usize| {
-            let element = plan.bases[basis].element;
+            let element = plan.points.bases[basis].element;
             elements.iter().position(|&other| other == element)
         };
         let element_of = |basis: usize| element_of(basis).expect("collected above");
         let part_of = |basis: &Basis| basis.axis.map_or(0, |axis| axis + 1);
         let mut sources: Vec<Source> = Vec::new();
-        let inputs = plan.inputs.iter().map(|input| match *input {
+        let inputs = plan.points.inputs.iter().map(|input| match *input {
             Input::Coordinate(axis) => CellInput::Coordinate(axis),
             Input::Normal(axis) => CellInput::Normal(axis),
             Input::Offset(_) | Input::SecondNormal(_) => {
@@ -175,13 +179,13 @@ impl CellPlan {
                     sources.push(source);
                     sources.len() - 1
                 });
-                CellInput::Source(index, part_of(&plan.bases[basis]))
+                CellInput::Source(index, part_of(&plan.points.bases[basis]))
             }
         });
         let inputs = inputs.collect();
         let mut tests: Vec<Test> = Vec::new();
         for (output, &(unknowns, basis)) in plan.tests.iter().enumerate() {
-            let part = (part_of(&plan.bases[basis]), output);
+            let part = (part_of(&plan.points.bases[basis]), output);
             match tests.iter_mut().find(|test| test.unknowns == unknowns) {
                 Some(test) => test.outputs.push(part),
                 None => tests.push(Test {
@@ -198,8 +202,8 @@ impl CellPlan {
                 for (test, trials) in &block.parts {
                     for trial in trials {
                         coefficients.push((
-                            part_of(&plan.bases[*test]),
-                            part_of(&plan.bases[trial.basis]),
+                            part_of(&plan.points.bases[*test]),
+                            part_of(&plan.points.bases[trial.basis]),
                             trial.output,
                             trial.factor,
                         ));
@@ -215,8 +219,13 @@ impl CellPlan {
                 });
             }
         }
-        let straight = Tabulated::new(&plan.rules.straight[0], &elements);
-        let curved = plan.rules.curved.first().map_or(&[][..], |points| points);
+        let straight = Tabulated::new(&plan.points.rules.straight[0], &elements);
+        let curved = plan
+            .points
+            .rules
+            .curved
+            .first()
+            .map_or(&[][..], |points| points);
         let mut result = CellPlan {
             elements: elements.len(),
             products: Vec::new(),
@@ -313,9 +322,9 @@ impl Worker {
             sources.clear();
             sources.extend(cells.sources.iter().map(|source| {
                 let state = if source.is_rate {
-                    &plan.state.rates
+                    &plan.points.state.rates
                 } else {
-                    &plan.state.values
+                    &plan.points.state.values
                 };
                 gather(state, &buffers.dofs, source.unknowns)
             }));
@@ -389,10 +398,10 @@ impl Worker {
             }
         }
         let blocks = buffers.weights.len().div_ceil(LANES);
-        let outputs = plan.kernel.output_count();
+        let outputs = plan.points.output_count;
         self.outputs.resize(blocks * outputs, [0.0; LANES]);
         for block in 0..blocks {
-            plan.kernel.program.evaluate_lanes(
+            plan.points.program.evaluate_lanes(
                 &self.inputs[block * symbols..][..symbols],
                 &mut self.registers,
                 &mut self.outputs[block * outputs..][..outputs],
@@ -400,7 +409,7 @@ impl Worker {
         }
         let mut start = 0;
         for (index, &(end, is_curved)) in ends[..group.len()].iter().enumerate() {
-            let size = plan.layout.size;
+            let size = plan.points.layout.size;
             let values = CellValues {
                 outputs: &self.outputs,
                 count: outputs,

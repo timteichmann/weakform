@@ -11,7 +11,7 @@ use weakform_mesh::{BoundaryId, Mesh, Point, facet_vertices};
 use weakform_symbolic::{Expr, Graph, NodeId, Part, Program, Slot, Symbol};
 
 use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES, Table, Tables, reference_nodes};
-use crate::batch::Worker;
+use crate::batch::{GROUP, Worker};
 use crate::control::ControlVolumes;
 use crate::meeting::Meetings;
 use crate::problem::{Coordinates, Term};
@@ -1199,7 +1199,7 @@ impl Problem {
     }
 
     /// The length of the circle through a point, or 1 without an axis.
-    fn circumference(&self, position: Point) -> f64 {
+    pub(crate) fn circumference(&self, position: Point) -> f64 {
         match self.coordinates {
             Coordinates::Cartesian => 1.0,
             Coordinates::Axisymmetric => std::f64::consts::TAU * position[0],
@@ -1356,39 +1356,26 @@ impl Problem {
         cells: &[u32],
         measure: impl Fn(&Side, Point) -> [f64; 6] + Sync,
     ) -> Vec<[f64; 6]> {
-        let layout = self.layout();
         let rules = self.assembly_rules(Region::Volume);
+        let points = self.points((program, 3), &rules, state, false);
         let parts = map(cells.len().div_ceil(PART), |index| {
-            let (mut inputs, mut registers) = (Vec::new(), Vec::new());
-            let evaluate = |&cell: &u32| {
-                let piece = Piece {
-                    cell: cell as usize,
-                    facet: None,
-                    neighbor: None,
-                    touch: None,
-                };
-                let mut side = self.side(piece.cell);
-                let mut total = [0.0; 3];
-                let mut volume = 0.0;
-                self.visit_points(
-                    &piece,
-                    false,
-                    &rules,
-                    &mut side,
-                    &mut None,
-                    |weight, location, side, _| {
-                        let sides = (side, None);
-                        self.gather_inputs(program, &layout, location, sides, state, &mut inputs);
-                        let mut values = [0.0; 3];
-                        program.evaluate(&inputs, &mut registers, &mut values);
-                        (0..3).for_each(|i| total[i] += weight * values[i]);
-                        volume += weight / self.circumference(location.position);
-                    },
-                );
-                measure(&side, total.map(|total| total / volume))
+            let piece = |&cell: &u32| Piece {
+                cell: cell as usize,
+                facet: None,
+                neighbor: None,
+                touch: None,
             };
             let cells = cells[index * PART..].iter().take(PART);
-            cells.map(evaluate).collect::<Vec<_>>()
+            let pieces: Vec<Piece> = cells.map(piece).collect();
+            let mut means = Vec::with_capacity(pieces.len());
+            let mut worker = Worker::default();
+            for group in pieces.chunks(GROUP) {
+                worker.integrate(self, &points, group, |_, side, totals, volume| {
+                    let mean = std::array::from_fn(|axis| totals[axis] / volume);
+                    means.push(measure(side, mean));
+                });
+            }
+            means
         });
         parts.concat()
     }
@@ -1402,34 +1389,20 @@ impl Problem {
         degree: usize,
     ) -> Result<Vec<(usize, f64)>, Error> {
         let program = self.compile_single(integrand, region)?;
-        let layout = self.layout();
-        let points = self.rules(region, degree, 2 * degree + self.mesh.dimension());
-        let is_boundary = region.is_on_boundary();
-        let pieces = self.pieces(region, uses_neighbors(&program), Some((state, &points)));
+        let rules = self.rules(region, degree, 2 * degree + self.mesh.dimension());
+        let pieces = self.pieces(region, uses_neighbors(&program), Some((state, &rules)));
+        let points = self.points((&program, 1), &rules, state, region.is_on_boundary());
         let parts = map(pieces.len().div_ceil(PART), |index| {
-            let (mut inputs, mut registers) = (Vec::new(), Vec::new());
-            let integrate = |piece: &Piece| {
-                let mut total = 0.0;
-                let mut side = self.side(piece.cell);
-                let mut neighbor = piece.neighbor.map(|cell| self.side(cell));
-                self.visit_points(
-                    piece,
-                    is_boundary,
-                    &points,
-                    &mut side,
-                    &mut neighbor,
-                    |weight, location, side, neighbor| {
-                        let sides = (side, neighbor);
-                        self.gather_inputs(&program, &layout, location, sides, state, &mut inputs);
-                        let mut value = [0.0];
-                        program.evaluate(&inputs, &mut registers, &mut value);
-                        total += weight * value[0];
-                    },
-                );
-                (piece.cell, total)
-            };
-            let pieces = pieces[index * PART..].iter().take(PART);
-            pieces.map(integrate).collect::<Vec<_>>()
+            let pieces = &pieces[index * PART..];
+            let pieces = &pieces[..PART.min(pieces.len())];
+            let mut values = Vec::with_capacity(pieces.len());
+            let mut worker = Worker::default();
+            for group in pieces.chunks(GROUP) {
+                worker.integrate(self, &points, group, |piece, _, totals, _| {
+                    values.push((piece.cell, totals[0]));
+                });
+            }
+            values
         });
         Ok(parts.concat())
     }
