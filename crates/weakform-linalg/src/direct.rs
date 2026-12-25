@@ -1,12 +1,12 @@
 //! Sparse direct solver.
 
 use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use weakform_kernels::{dot, for_each_chunk, help_while, map, run, thread_count};
+use weakform_kernels::{add_scaled, dot, for_each_chunk, help_while, map, run, thread_count};
 
-use crate::dense::{Pivoting, factorize};
+use crate::dense::{BLOCK, Pivoting, factorize, factorize_symmetric};
 use crate::ordering::{Graph, nested_dissection};
 use crate::{CsrMatrix, Preconditioner};
 
@@ -15,6 +15,9 @@ use crate::{CsrMatrix, Preconditioner};
 /// Unknowns without a usable pivot are eliminated later than planned. Pivots
 /// that are still too small in the end are counted, and their unknowns become zero; use the
 /// factorization as a preconditioner to correct for that and for rounding errors.
+///
+/// Matrices that are symmetric, apart from the signs of rows, are factorized as `L D Lᵀ` with
+/// half of the memory and work, unless that needs unsuitable pivots.
 pub struct SparseLu {
     analysis: Analysis,
     /// Fronts of each subtree, with positions that are numbers within the subtree.
@@ -73,6 +76,114 @@ impl Scales {
     }
 }
 
+impl Scales {
+    /// The same factors for rows and columns, but the rows get these signs.
+    fn symmetric(matrix: &CsrMatrix, signs: &[f64]) -> Self {
+        const ROUNDS: usize = 3;
+        let size = matrix.size();
+        let mut columns = vec![1.0; size];
+        for _ in 0..ROUNDS {
+            let sizes = largest_in_rows(matrix, &columns);
+            for (scale, size) in columns.iter_mut().zip(sizes) {
+                *scale *= rounded_inverse(size.sqrt());
+            }
+        }
+        let rows = columns.iter().zip(signs).map(|(scale, sign)| scale * sign);
+        Scales {
+            rows: rows.collect(),
+            columns,
+        }
+    }
+}
+
+/// The largest magnitude in each row of a matrix, which is scaled on both sides.
+fn largest_in_rows(matrix: &CsrMatrix, scales: &[f64]) -> Vec<f64> {
+    let largest = |row: usize, columns: &[u32], values: &[f64]| {
+        let entries = columns.iter().zip(values);
+        let sizes = entries.map(|(&column, value)| value.abs() * scales[column as usize]);
+        scales[row] * sizes.fold(0.0, f64::max)
+    };
+    matrix.map_rows(largest)
+}
+
+/// Differences between opposite entries that are only rounding errors, compared to the
+/// largest entries of their rows.
+const ROUNDED_ASYMMETRY: f64 = 1e-11;
+
+/// The signs of rows with which a matrix is symmetric, if there are any. `known` are signs
+/// that may be right already.
+fn find_signs(
+    matrix: &CsrMatrix,
+    transposed: &Columns,
+    known: Option<&Arc<Vec<f64>>>,
+) -> Option<Arc<Vec<f64>>> {
+    let size = matrix.size();
+    let sizes: Vec<f64> = largest_in_rows(matrix, &vec![1.0; size]);
+    // Calls `check` with opposite entries until it returns false.
+    let compare = |row: usize, check: &mut dyn FnMut(usize, f64, f64) -> bool| {
+        let (columns, values) = matrix.row(row);
+        let mut others = transposed.column(row).iter().peekable();
+        let is_same = columns.iter().zip(values).all(|(&column, &value)| {
+            // Entries without an opposite one.
+            while let Some((_, entry)) = others.next_if(|other| other.0 < column) {
+                if matrix.values()[*entry as usize] != 0.0 {
+                    return false;
+                }
+            }
+            let other = others.next_if(|other| other.0 == column);
+            let other = other.map_or(0.0, |&(_, entry)| matrix.values()[entry as usize]);
+            check(column as usize, value, other)
+        });
+        is_same && others.all(|&(_, entry)| matrix.values()[entry as usize] == 0.0)
+    };
+    let limit = |row: usize, column: usize| ROUNDED_ASYMMETRY * (sizes[row] * sizes[column]).sqrt();
+    let holds = |is_same: &(dyn Fn(usize, usize, f64, f64) -> bool + Sync)| {
+        let part = size.div_ceil(8 * thread_count()).max(1);
+        let is_failed = AtomicBool::new(false);
+        let parts = map(size.div_ceil(part), |index| {
+            let mut rows = index * part..((index + 1) * part).min(size);
+            let holds = rows.all(|row| {
+                !is_failed.load(Ordering::Relaxed)
+                    && compare(row, &mut |column, a, b| is_same(row, column, a, b))
+            });
+            is_failed.fetch_or(!holds, Ordering::Relaxed);
+        });
+        drop(parts);
+        !is_failed.into_inner()
+    };
+    let suits = |signs: &[f64]| {
+        holds(&|row, column, a, b| (signs[row] * a - signs[column] * b).abs() <= limit(row, column))
+    };
+    let first = known.cloned().unwrap_or_else(|| Arc::new(vec![1.0; size]));
+    if suits(&first) {
+        return Some(first);
+    }
+    if !holds(&|row, column, a, b| (a.abs() - b.abs()).abs() <= limit(row, column)) {
+        return None;
+    }
+    // The sign of one row determines those of all rows that are connected to it.
+    let mut signs = vec![0.0; size];
+    let mut waiting = Vec::new();
+    for start in 0..size {
+        if signs[start] != 0.0 {
+            continue;
+        }
+        signs[start] = 1.0;
+        waiting.push(start);
+        while let Some(row) = waiting.pop() {
+            let sign: f64 = signs[row];
+            compare(row, &mut |column, a, b| {
+                if signs[column] == 0.0 && a.abs().min(b.abs()) > limit(row, column) {
+                    signs[column] = sign * (a * b).signum();
+                    waiting.push(column);
+                }
+                true
+            });
+        }
+    }
+    suits(&signs).then(|| Arc::new(signs))
+}
+
 /// The power of two that is closest to the inverse of a number, which does not cause
 /// rounding errors.
 fn rounded_inverse(value: f64) -> f64 {
@@ -101,6 +212,9 @@ struct Front {
     /// Remaining rows over the pivot columns.
     lower: Vec<f64>,
     exchanges: Vec<usize>,
+    /// If set, `upper` contains `D Lᵀ` and there is no `lower`, as in
+    /// [`factorize_symmetric`].
+    is_symmetric: bool,
 }
 
 /// Factors of a part of the unknowns that is independent of others like it.
@@ -120,7 +234,11 @@ type FrontStructure = (usize, usize, Vec<u32>);
 /// This takes a considerable part of the time, so it pays off to use it again for
 /// similar matrices.
 #[derive(Clone)]
-pub struct Analysis(Arc<Symbolic>);
+pub struct Analysis {
+    symbolic: Arc<Symbolic>,
+    /// The signs of rows that make the matrix symmetric.
+    signs: Option<Arc<Vec<f64>>>,
+}
 
 /// Structure of the elimination, independent of the values.
 struct Symbolic {
@@ -143,6 +261,8 @@ struct Symbolic {
     /// Consecutive fronts that are independent of the other subtrees, with sizes that
     /// suit the number of threads.
     subtrees: Vec<Range<usize>>,
+    /// Set if a factorization for symmetric matrices has failed.
+    needs_exchanges: AtomicBool,
 }
 
 const NONE: usize = usize::MAX;
@@ -191,9 +311,18 @@ impl Analysis {
         const MORE_VALUES: f64 = 1.1;
         let weak = weak_diagonal(matrix);
         let fingerprint = fingerprint(matrix, &weak);
-        let known = known.map(|known| &known.0);
+        let signs = known.and_then(|known| known.signs.as_ref());
+        let with_signs = |symbolic: Arc<Symbolic>| {
+            let may_be = !symbolic.needs_exchanges.load(Ordering::Relaxed);
+            let signs = may_be.then(|| find_signs(matrix, &symbolic.transposed, signs));
+            Analysis {
+                symbolic,
+                signs: signs.flatten(),
+            }
+        };
+        let known = known.map(|known| &known.symbolic);
         if let Some(known) = known.filter(|known| known.fingerprint == fingerprint) {
-            return Analysis(known.clone());
+            return with_signs(known.clone());
         }
         let graph = Graph::new(matrix);
         if let Some(known) = known.filter(|known| known.weak == weak) {
@@ -202,32 +331,41 @@ impl Analysis {
                 symbolic.fingerprint = fingerprint;
                 symbolic.first_count = known.first_count;
                 symbolic.weak = weak;
-                return Analysis(Arc::new(symbolic));
+                let needs_exchanges = known.needs_exchanges.load(Ordering::Relaxed);
+                symbolic.needs_exchanges = needs_exchanges.into();
+                return with_signs(Arc::new(symbolic));
             }
         }
         let mut symbolic = Symbolic::new(matrix, &graph, nested_dissection(&graph, &weak));
         symbolic.fingerprint = fingerprint;
         symbolic.first_count = symbolic.value_count();
         symbolic.weak = weak;
-        Analysis(Arc::new(symbolic))
+        with_signs(Arc::new(symbolic))
     }
 
     /// Number of values that the factors will have at least.
     pub fn value_count(&self) -> usize {
-        self.0.value_count()
+        match self.signs {
+            Some(_) => self.symbolic.symmetric_value_count(),
+            None => self.symbolic.value_count(),
+        }
     }
 
     /// Memory for the factors in bytes, with what is needed on the way to them.
     pub fn memory(&self) -> f64 {
-        /// Parts that wait for others, compared to the factors.
-        const WAITING: f64 = 0.3;
-        (1.0 + WAITING) * 8.0 * self.value_count() as f64
+        memory(self.value_count())
     }
 
     /// Whether there is enough memory for the factors, as far as this is known.
     pub fn has_room(&self) -> bool {
         crate::available_memory().is_none_or(|available| self.memory() < available)
     }
+}
+
+fn memory(value_count: usize) -> f64 {
+    /// Parts that wait for others, compared to the factors.
+    const WAITING: f64 = 0.3;
+    (1.0 + WAITING) * 8.0 * value_count as f64
 }
 
 impl Symbolic {
@@ -343,6 +481,7 @@ impl Symbolic {
             positions,
             transposed: transpose_structure(matrix),
             subtrees,
+            needs_exchanges: false.into(),
         }
     }
 }
@@ -352,6 +491,13 @@ impl Symbolic {
         let fronts = self.fronts.iter();
         fronts
             .map(|(_, pivots, rest)| pivots * (pivots + 2 * rest.len()))
+            .sum()
+    }
+
+    fn symmetric_value_count(&self) -> usize {
+        let fronts = self.fronts.iter();
+        fronts
+            .map(|(_, pivots, rest)| pivots * (pivots + rest.len()))
             .sum()
     }
 
@@ -469,6 +615,7 @@ struct Contribution {
     positions: Vec<u32>,
     /// The number of positions, at the start, that should have been eliminated.
     delayed: usize,
+    /// All rows, or the part of each row from the diagonal on if the matrix is symmetric.
     values: Vec<f64>,
 }
 
@@ -488,11 +635,18 @@ struct Factorization<'a> {
     smallest: f64,
     contributions: Vec<Mutex<Option<Contribution>>>,
     replaced: AtomicUsize,
+    is_symmetric: bool,
+    /// Whether the elimination of a symmetric matrix goes on with unsuitable pivots.
+    must_replace: bool,
+    has_failed: AtomicBool,
 }
 
 impl Factorization<'_> {
     /// Eliminates the unknowns of one front.
     fn process(&self, index: usize, workspace: &mut Workspace, parallel: bool) -> Front {
+        if self.has_failed.load(Ordering::Relaxed) {
+            return Front::default();
+        }
         let symbolic = self.symbolic;
         let (first, pivots, rest) = &symbolic.fronts[index];
         let (first, pivots) = (*first, *pivots);
@@ -539,6 +693,9 @@ impl Factorization<'_> {
                         value * scale * self.scales.columns[column as usize];
                 }
             }
+            if self.is_symmetric {
+                continue;
+            }
             // Entries in the same column but in rows that are eliminated later.
             let scale = self.scales.columns[vertex];
             for &(row, entry) in symbolic.transposed.column(vertex) {
@@ -550,6 +707,11 @@ impl Factorization<'_> {
                         * self.scales.rows[row as usize];
                 }
             }
+        }
+        if self.is_symmetric {
+            add_symmetric_contributions(front, width, &received, local, parallel);
+            drop(received);
+            return self.eliminate_symmetric(index, front, columns, parallel);
         }
         add_contributions(front, width, &received, local, parallel);
         drop(received);
@@ -601,6 +763,49 @@ impl Factorization<'_> {
             upper,
             lower,
             exchanges: result.exchanges,
+            is_symmetric: false,
+        }
+    }
+
+    /// The same for a symmetric matrix, whose front has been filled.
+    fn eliminate_symmetric(
+        &self,
+        index: usize,
+        front: &mut [f64],
+        columns: Vec<u32>,
+        parallel: bool,
+    ) -> Front {
+        let (_, pivots, rest) = &self.symbolic.fronts[index];
+        let (pivots, width) = (*pivots, columns.len());
+        let limits = (self.smallest, self.must_replace);
+        let Some(replaced) = factorize_symmetric(front, width, pivots, limits, parallel) else {
+            self.has_failed.store(true, Ordering::Relaxed);
+            return Front::default();
+        };
+        self.replaced.fetch_add(replaced, Ordering::Relaxed);
+        if !rest.is_empty() {
+            let count = rest.len();
+            let mut values = Vec::with_capacity(count * (count + 1) / 2);
+            for (i, row) in front[pivots * width..].chunks_exact(width).enumerate() {
+                values.extend_from_slice(&row[pivots + i..]);
+            }
+            let contribution = Contribution {
+                positions: rest.clone(),
+                delayed: 0,
+                values,
+            };
+            *self.contributions[index]
+                .lock()
+                .expect("no thread panics while holding the lock") = Some(contribution);
+        }
+        Front {
+            pivots,
+            sources: columns[..pivots].to_vec(),
+            columns,
+            upper: front[..pivots * width].to_vec(),
+            lower: Vec::new(),
+            exchanges: Vec::new(),
+            is_symmetric: true,
         }
     }
 
@@ -609,6 +814,13 @@ impl Factorization<'_> {
             .clone()
             .map(|index| self.process(index, workspace, false))
             .collect();
+        if self.has_failed.load(Ordering::Relaxed) {
+            return Subtree {
+                fronts: Vec::new(),
+                positions: 0..0,
+                outer: Vec::new(),
+            };
+        }
         let structures = &self.symbolic.fronts;
         let (last, pivots, _) = &structures[range.end - 1];
         let positions = structures[range.start].0..last + pivots;
@@ -671,6 +883,46 @@ fn add_contributions(
     }
 }
 
+/// The same for a symmetric matrix, of which only the part above the diagonal is stored.
+fn add_symmetric_contributions(
+    front: &mut [f64],
+    width: usize,
+    received: &[Contribution],
+    local: &[u32],
+    parallel: bool,
+) {
+    let places: Vec<Vec<u32>> = received
+        .iter()
+        .map(|c| c.positions.iter().map(|&p| local[p as usize]).collect())
+        .collect();
+    let add = |first: usize, rows: &mut [f64]| {
+        let end = first + rows.len() / width;
+        for (contribution, places) in received.iter().zip(&places) {
+            // The places increase, since both fronts are sorted.
+            let count = places.len();
+            let start = places.partition_point(|&place| (place as usize) < first);
+            for i in start..count {
+                let row = places[i] as usize;
+                if row >= end {
+                    break;
+                }
+                let row = &mut rows[(row - first) * width..][..width];
+                let before = i * (2 * count + 1 - i) / 2;
+                let values = &contribution.values[before..][..count - i];
+                for (&column, value) in places[i..].iter().zip(values) {
+                    row[column as usize] += value;
+                }
+            }
+        }
+    };
+    if parallel {
+        let rows = width.div_ceil(4 * thread_count());
+        for_each_chunk(front, rows * width, |index, part| add(index * rows, part));
+    } else {
+        add(0, front);
+    }
+}
+
 impl SparseLu {
     pub fn new(matrix: &CsrMatrix) -> Self {
         Self::with_analysis(matrix, &Analysis::new(matrix, None))
@@ -678,25 +930,61 @@ impl SparseLu {
 
     /// Factorizes a matrix that has been analyzed.
     pub fn with_analysis(matrix: &CsrMatrix, analysis: &Analysis) -> Self {
-        let symbolic = &*analysis.0;
+        let symbolic = &*analysis.symbolic;
+        if let Some(signs) = &analysis.signs
+            && !symbolic.needs_exchanges.load(Ordering::Relaxed)
+        {
+            let scales = || Scales::symmetric(matrix, signs);
+            if let Some(factors) = Self::with_scales(matrix, analysis, scales(), Some(false)) {
+                return factors;
+            }
+            symbolic.needs_exchanges.store(true, Ordering::Relaxed);
+            // Without enough memory for exchanges, replaced pivots are better than nothing.
+            let needed = memory(symbolic.value_count());
+            if crate::available_memory().is_some_and(|available| needed > available)
+                && let Some(factors) = Self::with_scales(matrix, analysis, scales(), Some(true))
+            {
+                return factors;
+            }
+        }
+        let scales = Scales::new(matrix, &symbolic.transposed);
+        let factors = Self::with_scales(matrix, analysis, scales, None);
+        factors.expect("only symmetric matrices are given up")
+    }
+
+    /// `symmetric` is set if the scaled matrix is symmetric, and tells whether unsuitable pivots
+    /// are replaced. Otherwise, there is no result with such pivots.
+    fn with_scales(
+        matrix: &CsrMatrix,
+        analysis: &Analysis,
+        scales: Scales,
+        symmetric: Option<bool>,
+    ) -> Option<Self> {
+        let symbolic = &*analysis.symbolic;
         let count = symbolic.fronts.len();
         let factorization = Factorization {
             matrix,
             symbolic,
-            scales: Scales::new(matrix, &symbolic.transposed),
+            scales,
             smallest: f64::EPSILON.sqrt(),
             contributions: (0..count).map(|_| Mutex::new(None)).collect(),
             replaced: AtomicUsize::new(0),
+            is_symmetric: symmetric.is_some(),
+            must_replace: symmetric.unwrap_or(false),
+            has_failed: AtomicBool::new(false),
         };
         let (subtrees, top) = factorization.process_all();
-        SparseLu {
+        if factorization.has_failed.into_inner() {
+            return None;
+        }
+        Some(SparseLu {
             levels: symbolic.levels(),
             subtrees,
             top,
             replaced_pivots: factorization.replaced.into_inner(),
             scales: factorization.scales,
             analysis: analysis.clone(),
-        }
+        })
     }
 
     /// Number of pivots that were too small and had to be replaced.
@@ -848,6 +1136,10 @@ impl Front {
         let (n, width) = (self.pivots, self.columns.len());
         work.clear();
         work.extend(self.sources.iter().map(|&p| y[p as usize]));
+        if self.is_symmetric {
+            self.solve_symmetric_lower(work, parallel);
+            return;
+        }
         for (k, &other) in self.exchanges.iter().enumerate() {
             work.swap(k, other);
         }
@@ -877,6 +1169,37 @@ impl Front {
             first: 0,
         };
         rows.subtract_product(&known[..n], updates, parallel);
+    }
+
+    /// The columns of `L` are rows of `D Lᵀ`, apart from the pivots.
+    fn solve_symmetric_lower(&self, work: &mut Vec<f64>, parallel: bool) {
+        let (n, width) = (self.pivots, self.columns.len());
+        work.resize(width, 0.0);
+        for start in (0..n).step_by(BLOCK) {
+            let end = (start + BLOCK).min(n);
+            for i in start + 1..end {
+                let row = &self.upper[i * width + start..][..i - start];
+                work[i] -= dot(row, &work[start..i]);
+            }
+            let (known, updates) = work.split_at_mut(end);
+            let rows = self.upper[start * width..end * width].chunks_exact(width);
+            let factors = known[start..].iter().zip(rows).enumerate();
+            let factors = factors.map(|(k, (value, row))| (value / row[start + k], &row[end..]));
+            let factors: Vec<(f64, &[f64])> = factors.collect();
+            let subtract = |first: usize, target: &mut [f64]| {
+                for (factor, row) in &factors {
+                    add_scaled(target, -factor, &row[first..][..target.len()]);
+                }
+            };
+            if parallel && (end - start) * updates.len() > PARALLEL_ENTRIES {
+                let part = updates.len().div_ceil(2 * thread_count());
+                for_each_chunk(updates, part, |index, target| {
+                    subtract(index * part, target)
+                });
+            } else {
+                subtract(0, updates);
+            }
+        }
     }
 
     /// Stores what [`Self::solve_lower`] has found.
@@ -959,7 +1282,7 @@ impl SparseLu {
 
 impl Preconditioner for SparseLu {
     fn apply(&self, x: &mut [f64]) {
-        let order = &self.analysis.0.order;
+        let order = &self.analysis.symbolic.order;
         let Scales { rows, columns } = &self.scales;
         let mut y: Vec<f64> = order.iter().map(|&i| x[i] * rows[i]).collect();
         let mut solutions = map(self.subtrees.len(), |index| {
@@ -1135,6 +1458,64 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn symmetric_matrices_need_half_of_the_memory() {
+        // Oscillations of a grid with losses: real and imaginary parts take turns, and only
+        // other signs of every second row make the matrix symmetric.
+        let n = 40;
+        let mut entries = Vec::new();
+        for i in 0..n * n {
+            let mut add = |i: usize, j: usize, real: f64, imaginary: f64| {
+                entries.push((2 * i, 2 * j, real));
+                entries.push((2 * i, 2 * j + 1, -imaginary));
+                entries.push((2 * i + 1, 2 * j, imaginary));
+                entries.push((2 * i + 1, 2 * j + 1, real));
+            };
+            // The values on the diagonal are positive and negative.
+            add(i, i, if i % 5 == 0 { -3.0 } else { 4.2 }, 0.7);
+            for (step, is_inside) in [(1, i % n > 0), (n, i >= n)] {
+                if is_inside {
+                    add(i, i - step, -1.0, 0.1);
+                    add(i - step, i, -1.0, 0.1);
+                }
+            }
+        }
+        let symmetric = matrix(2 * n * n, entries.clone());
+        let factors = SparseLu::new(&symmetric);
+        assert!(factors.top[0].is_symmetric);
+        assert_eq!(factors.replaced_pivots(), 0);
+        let error = relative_error(&symmetric);
+        assert!(error < 1e-11, "{error:e}");
+        // A small difference between two opposite entries is no rounding error.
+        let mut others = entries.iter_mut();
+        let other = others.find(|entry| entry.0 == 2 * n * n - 2 && entry.1 < entry.0);
+        other.expect("there is an entry").2 += 1e-6;
+        let other = SparseLu::new(&matrix(2 * n * n, entries));
+        assert!(!other.top[0].is_symmetric);
+        assert!((factors.entry_count() as f64) < 0.7 * other.entry_count() as f64);
+    }
+
+    #[test]
+    fn symmetric_matrices_without_suitable_pivots_are_solved() {
+        // Nothing is on the diagonal of a chain with strong and weak couplings.
+        let n = 600;
+        let mut entries: Vec<_> = (0..n).map(|i| (i, i, 0.0)).collect();
+        for i in 1..n {
+            let value = if i % 2 == 1 { 1.0 } else { 0.3 };
+            entries.push((i, i - 1, value));
+            entries.push((i - 1, i, value));
+        }
+        let matrix = matrix(n, entries);
+        let analysis = Analysis::new(&matrix, None);
+        assert!(analysis.signs.is_some());
+        let factors = SparseLu::with_analysis(&matrix, &analysis);
+        assert_eq!(factors.replaced_pivots(), 0);
+        // It is not tried again.
+        assert!(Analysis::new(&matrix, Some(&analysis)).signs.is_none());
+        let error = relative_error(&matrix);
+        assert!(error < 1e-10, "{error:e}");
+    }
+
     /// Darcy flow on a grid: fluxes through edges with one constraint per cell.
     ///
     /// The fluxes come first, those through vertical edges before the others.
@@ -1231,7 +1612,7 @@ pub(crate) mod tests {
             let start = std::time::Instant::now();
             let known = Analysis::new(&matrix, None);
             let analysis = start.elapsed();
-            let symbolic = &known.0;
+            let symbolic = &known.symbolic;
             let largest = symbolic.fronts.iter().map(|f| f.1 + f.2.len()).max();
             let operations = |(_, pivots, rest): &FrontStructure| {
                 let (p, w) = (*pivots as f64, (pivots + rest.len()) as f64);

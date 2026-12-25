@@ -1,9 +1,12 @@
 //! Factorization of dense matrices stored by rows.
 
-use weakform_kernels::{Left, Right, for_each_chunk, subtract_product, thread_count};
+use weakform_kernels::{
+    Left, Right, add_scaled, for_each_chunk, subtract_product, subtract_symmetric_product,
+    thread_count,
+};
 
 /// Number of pivots eliminated before the rest of the matrix is updated.
-const BLOCK: usize = 96;
+pub(crate) const BLOCK: usize = 96;
 /// Number of pivots eliminated before the rest of a block is updated.
 const PANEL: usize = 16;
 /// Updates with fewer multiplications than this run on the calling thread.
@@ -151,6 +154,122 @@ pub(crate) fn factorize(
     result
 }
 
+/// Partially factorizes a symmetric matrix in place, of which only the diagonal and the part
+/// above it are given. The first unknowns are eliminated one after another.
+///
+/// The rows of the pivots contain `D Lᵀ` in `L D Lᵀ` then, where `D` is the diagonal. Next to
+/// the diagonal, each block of [`BLOCK`] pivots also has its part of `L` below the diagonal.
+///
+/// Returns the number of pivots that had to be replaced, or `None` if there is an unsuitable
+/// one and `must_replace` is not set.
+pub(crate) fn factorize_symmetric(
+    matrix: &mut [f64],
+    size: usize,
+    pivots: usize,
+    (smallest, must_replace): (f64, bool),
+    parallel: bool,
+) -> Option<usize> {
+    let mut replaced = 0;
+    let mut lower: Vec<f64> = Vec::new();
+    for start in (0..pivots).step_by(BLOCK) {
+        let end = (start + BLOCK).min(pivots);
+        let count = end - start;
+        for row in start..end {
+            for column in start..row {
+                matrix[row * size + column] = matrix[column * size + row];
+            }
+        }
+        for k in start..end {
+            let (above, below) = matrix.split_at_mut((k + 1) * size);
+            let own = &mut above[k * size..][start..end];
+            let place = k - start;
+            let largest = largest_magnitude(&own[place + 1..]);
+            let pivot = own[place];
+            let is_usable = pivot.abs() >= smallest && pivot.abs() >= PIVOT_RATIO * largest;
+            if !is_usable {
+                if !must_replace {
+                    return None;
+                }
+                if pivot.abs() < smallest || pivot.is_nan() {
+                    own[place] = if pivot.abs() > ROUNDING {
+                        smallest.copysign(pivot)
+                    } else {
+                        DROPPED
+                    };
+                    replaced += 1;
+                }
+            }
+            let inverse = 1.0 / own[place];
+            let rest = &own[place + 1..];
+            for row in below.chunks_exact_mut(size).take(end - k - 1) {
+                let row = &mut row[start..end];
+                let factor = row[place] * inverse;
+                row[place] = factor;
+                if factor != 0.0 {
+                    add_scaled(&mut row[place + 1..], -factor, rest);
+                }
+            }
+        }
+        let rows = size - end;
+        if rows == 0 {
+            break;
+        }
+        let parallel = parallel && rows * rows * count > PARALLEL_WORK;
+        let (first, rest) = (start * size, end * size);
+        let right = Right::solved(
+            &matrix[first + start..rest],
+            &matrix[first + end..rest],
+            size,
+            rows,
+            parallel,
+        );
+        let copy = |row: usize, target: &mut [f64]| right.copy_row(row, &mut target[end..]);
+        let targets = matrix[first..rest].chunks_exact_mut(size);
+        targets
+            .enumerate()
+            .for_each(|(row, target)| copy(row, target));
+        // The rows of `L` below these pivots.
+        let upper = &matrix[first..rest];
+        let inverses: Vec<f64> = (0..count)
+            .map(|k| 1.0 / upper[k * size + start + k])
+            .collect();
+        lower.clear();
+        lower.resize(rows * count, 0.0);
+        let transpose = |first: usize, rows: &mut [f64]| {
+            for (k, (row, inverse)) in upper.chunks_exact(size).zip(&inverses).enumerate() {
+                let places = rows[k..].iter_mut().step_by(count);
+                for (place, value) in places.zip(&row[end + first..]) {
+                    *place = value * inverse;
+                }
+            }
+        };
+        let part = if parallel {
+            rows.div_ceil(3 * thread_count())
+        } else {
+            rows
+        };
+        for_each_chunk(&mut lower, part * count, |index, rows| {
+            transpose(index * part, rows);
+        });
+        if !must_replace && largest_magnitude(&lower) > 1.0 / PIVOT_RATIO {
+            return None;
+        }
+        let left = Left::new(&lower, count, count, parallel);
+        let target = &mut matrix[rest + end..];
+        if parallel {
+            // Rows further down take less time, so there are more parts.
+            let part = rows.div_ceil(6 * thread_count());
+            let part = part.next_multiple_of(left.granularity());
+            for_each_chunk(target, part * size, |index, target| {
+                subtract_symmetric_product(target, size, &left, &right, index * part);
+            });
+        } else {
+            subtract_symmetric_product(target, size, &left, &right, 0);
+        }
+    }
+    Some(replaced)
+}
+
 fn exchange_rows(matrix: &mut [f64], size: usize, row: usize, other: usize) {
     if row != other {
         let (top, bottom) = matrix.split_at_mut(other * size);
@@ -250,7 +369,7 @@ fn factorize_panel(
         for column in right.chunks_exact_mut(rows) {
             let (head, rest) = column.split_at_mut(k + 1);
             if head[k] != 0.0 {
-                weakform_kernels::add_scaled(rest, -head[k], factors);
+                add_scaled(rest, -head[k], factors);
             }
         }
     }

@@ -192,6 +192,28 @@ pub fn subtract_product(
     right: &Right,
     first: usize,
 ) {
+    subtract(target, stride, (left, right), first, false);
+}
+
+/// The same for a square product of which only the diagonal and the part above it matter.
+/// Some of the values below are changed as well.
+pub fn subtract_symmetric_product(
+    target: &mut [f64],
+    stride: usize,
+    left: &Left,
+    right: &Right,
+    first: usize,
+) {
+    subtract(target, stride, (left, right), first, true);
+}
+
+fn subtract(
+    target: &mut [f64],
+    stride: usize,
+    (left, right): (&Left, &Right),
+    first: usize,
+    is_upper: bool,
+) {
     let (inner, columns) = (left.inner, right.columns);
     let (height, width) = tile(left.level);
     if columns == 0 || inner == 0 || target.is_empty() {
@@ -211,6 +233,10 @@ pub fn subtract_product(
             let column = panel * width;
             let count = width.min(columns - column);
             for row in (block_start..block_end).step_by(height) {
+                if is_upper && first + row >= column + count {
+                    // The tiles further down are below the diagonal as well.
+                    break;
+                }
                 let a = &left.values[(first + row) * inner..][..height * inner];
                 let is_whole = count == width && row + height <= rows;
                 if is_whole {
