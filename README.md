@@ -54,14 +54,15 @@ Early development. Implemented so far:
 - Sketches of planar geometry with several domains, and solids that are extruded in
   layers or turned from them
 - Triangular and tetrahedral meshing, graded towards small features, with thin layers at
-  walls and curved
-  cells along round surfaces
+  walls and curved cells along round surfaces
 - Sizes of cells and layers at walls that follow from the geometry and the physics by themselves
 - Refinement until a chosen result is as accurate as wanted
 - Refinement of the mesh where the estimated error is large, also in time: the mesh
   follows fronts, shocks and moving sources
 - Physics in weak form, with exact Jacobians derived automatically, including
   those of couplings
+- Finite elements, and finite volumes for heat and substances that flows carry, which are
+  suggested where they are likely to be better
 - Newton's method with a direct sparse solver and preconditioned GMRES
 - Time integration with steps that adapt to the error
 - Images of the results as PNG files, graphs over time, along lines and over
