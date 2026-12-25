@@ -331,6 +331,8 @@ fn circumsphere([a, b, c, d]: [Point; 4]) -> (Point, f64) {
 }
 
 /// Adds points inside the solid until its tetrahedra are small and well shaped.
+///
+/// They are the centers of the spheres around bad cells.
 fn fill(volume: &mut Delaunay3, surface: &SurfaceMesh, wishes: &Wishes) -> Result<(), MeshError> {
     let size = |point: Point, cell: usize, volume: &Delaunay3| {
         let ceiling = wishes.bodies.get(volume.body(cell)).copied();

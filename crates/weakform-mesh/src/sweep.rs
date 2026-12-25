@@ -1,4 +1,6 @@
 //! Meshes of solids that result from moving a planar mesh.
+//!
+//! The order of the vertices tells how prisms are divided into tetrahedra.
 
 use std::collections::HashMap;
 

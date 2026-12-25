@@ -1,4 +1,6 @@
 //! Structured meshes of simple shapes.
+//!
+//! Boxes are divided into six tetrahedra along their diagonals.
 
 use crate::{Mesh, Point};
 

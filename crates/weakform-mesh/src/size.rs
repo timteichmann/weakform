@@ -147,6 +147,8 @@ impl SizeField {
 }
 
 /// A reproducible pseudorandom number between -0.5 and 0.5.
+///
+/// The mixing function of the generator SplitMix.
 pub(crate) fn noise(index: usize) -> f64 {
     let mut x = (index as u64)
         .wrapping_add(1)

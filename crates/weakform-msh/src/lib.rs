@@ -2,6 +2,8 @@
 //!
 //! Physical groups of volumes, or of surfaces in planar meshes, become domains, and
 //! those one dimension below become boundaries.
+//!
+//! The format is that of the mesh generator Gmsh, described in its manual.
 
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;

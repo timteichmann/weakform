@@ -1,4 +1,7 @@
 //! Incremental Delaunay triangulation in the plane.
+//!
+//! A new point replaces all triangles whose circles contain it, with circles that are measured on
+//! the surface.
 
 use std::collections::{HashMap, HashSet};
 

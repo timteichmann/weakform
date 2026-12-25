@@ -1,4 +1,6 @@
 //! Incremental Delaunay tetrahedralization.
+//!
+//! A new point replaces all cells whose spheres contain it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -73,6 +75,7 @@ pub(crate) fn sorted3(mut face: [usize; 3]) -> [usize; 3] {
 /// Along a surface, the first points would be connected with long cells that all others
 /// change again. So a few points from everywhere come first and then more and more, each
 /// time along a path through space on which neighbors follow each other.
+/// The rounds are those of a biased randomized insertion order, the path is the curve of Morton.
 fn insertion_order(points: &[Point]) -> Vec<usize> {
     const MOST_ROUNDS: i32 = 20;
     let bound = |start: f64, choose: fn(f64, f64) -> f64| -> Point {
@@ -161,6 +164,8 @@ impl Delaunay3 {
     }
 
     /// Finds the cell around a point on a way that begins at the cell `current`.
+    ///
+    /// This is a walk through faces that the point is beyond of.
     ///
     /// Returns `None` if the point is outside or behind a wall.
     fn locate(&self, mut current: usize, point: Point) -> Option<usize> {

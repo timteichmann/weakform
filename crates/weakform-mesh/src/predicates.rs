@@ -2,6 +2,9 @@
 //!
 //! Each test is first evaluated with ordinary arithmetic. Only if rounding
 //! could have changed the sign, it is repeated with exact arithmetic.
+//!
+//! Exact numbers are expansions of floating point numbers. The bounds for the rounding errors are
+//! simpler and more generous thanusual.
 
 use weakform_geometry::vector::Point;
 

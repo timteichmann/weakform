@@ -1,4 +1,7 @@
 //! Curves and surfaces made of rational polynomials (NURBS).
+//!
+//! The basis functions follow from their recurrence, derivatives of rational functions and closest
+//! points as usual.
 
 use crate::Frame;
 use crate::vector::{Point, add, distance, dot, norm, scale, sub};
@@ -301,6 +304,8 @@ pub struct SurfacePoint {
 
 impl SurfacePoint {
     /// The smallest radius of curvature.
+    ///
+    /// From the mean and the Gaussian curvature.
     pub fn curvature_radius(&self) -> f64 {
         let [a, b] = self.first;
         let normal = crate::vector::cross(a, b);

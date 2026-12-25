@@ -11,6 +11,7 @@ use crate::{Frame, Surface};
 ///
 /// Except for [`Chart::Patch`], they preserve angles: small shapes on the
 /// surface look the same in the chart except for their size.
+/// Those of cylinders, cones and spheres are the classical conformal maps.
 #[derive(Clone, Debug)]
 pub enum Chart {
     Plane(Frame),

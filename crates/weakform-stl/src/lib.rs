@@ -2,6 +2,8 @@
 //!
 //! Triangles in a common plane become one face. Faces that meet at a small angle
 //! get the same name, since they usually approximate a single curved surface.
+//!
+//! The format has no official standard.
 
 mod parser;
 
@@ -462,6 +464,8 @@ impl Triangulation {
 
     /// The volume in a closed surface, or how much of the view from a point it fills:
     /// 4π from inside and 0 from outside.
+    ///
+    /// The sum of the solid angles of triangles.
     fn solid_angle_or_volume(&self, faces: &[Plane], shell: usize, view: Option<Point>) -> f64 {
         let mut total = 0.0;
         for face in faces.iter().filter(|face| face.shell == shell) {

@@ -4,6 +4,8 @@
 //! an edge, are replaced by cells that connect a point with the sides of this cavity. With
 //! a new point, this divides an edge. With one that exists, it removes a vertex or connects
 //! others. Sides on boundaries, and edges between these, change by the same rule.
+//!
+//! Edges shall have a length of 1 in a metric. Metrics are interpolated by their logarithms.
 
 use std::collections::HashMap;
 

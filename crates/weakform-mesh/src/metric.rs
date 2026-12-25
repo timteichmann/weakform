@@ -3,6 +3,8 @@
 //! A metric is a symmetric matrix `M` in which edges `e` of the wanted length satisfy
 //! `e M e = 1`. Cells that are long along a layer and thin across it are regular in the
 //! metric of that layer.
+//!
+//! Such metrics are common in mesh adaptation.
 
 use weakform_geometry::vector::{Point, dot, scale};
 
@@ -42,6 +44,8 @@ impl Metric {
     }
 
     /// Eigenvalues with their directions.
+    ///
+    /// By the rotations of Jacobi.
     pub fn eigen(&self) -> [(f64, Point); 3] {
         let mut a = self.matrix();
         let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -115,6 +119,8 @@ impl Metric {
     }
 
     /// The largest sizes that both metrics allow in all directions.
+    ///
+    /// Both matrices are diagonal in a common basis.
     pub fn intersect(&self, other: &Metric) -> Self {
         // In the space where the first metric is the identity.
         let to = self.map(|value| value.sqrt().recip());
@@ -132,6 +138,8 @@ impl Metric {
     }
 
     /// The metric at a distance `way` from a place with this one, if sizes grow by a rate.
+    ///
+    /// All sizes grow by the same factor.
     pub fn grown(&self, way: Point, rate: f64) -> Self {
         self.scaled((1.0 + rate * self.length(way)).powi(-2))
     }

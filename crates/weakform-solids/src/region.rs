@@ -92,6 +92,8 @@ struct Drawing {
 }
 
 /// A chart of a sphere that is projected from a place without curves.
+///
+/// Places are spread by a Fibonacci lattice.
 fn sphere_chart(frame: &Frame, radius: f64, curves: &[&Curve]) -> Chart {
     const SAMPLES: u32 = 200;
     let points: Vec<Point> = curves

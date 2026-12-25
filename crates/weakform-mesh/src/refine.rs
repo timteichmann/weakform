@@ -115,8 +115,9 @@ impl Mesh {
     /// Divides cells into parts of about half the size.
     ///
     /// Neighbors are divided as well where it is needed for a conforming mesh of good
-    /// quality. Cells are always halved at their longest edges, so repeated refinement
-    /// does not produce ever sharper angles. Curved surfaces keep exactly their shape.
+    /// quality. Cells are always halved at their longest edges, so that repeated refinement does
+    /// not produce ever sharper angles. This is proven for triangles and only observed for
+    /// tetrahedra. Curved surfaces keep exactly their shape.
     pub fn refined(&self, cells: &[usize]) -> Refinement {
         let classes = self.edge_classes();
         let ranks = self.edge_ranks(&classes);

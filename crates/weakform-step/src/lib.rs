@@ -3,6 +3,8 @@
 //! Supported are solids and assemblies of them, bounded by planes, cylinders, cones, spheres,
 //! tori, spline surfaces and swept curves, with lines, circles, ellipses and
 //! splines as edges. Everything else is reported as an error.
+//!
+//! The meaning of the entities is that of the standard.
 
 mod assembly;
 mod parser;

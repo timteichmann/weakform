@@ -1,4 +1,8 @@
 //! Unions, differences and intersections of solids.
+//!
+//! Faces are divided where they intersect, and each part is kept or left out according to the
+//! solids at its sides. The number of crossings of a ray with the boundary tells whether a solid
+//! contains a point.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 

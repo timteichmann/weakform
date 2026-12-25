@@ -1,4 +1,4 @@
-//! Syntax of the exchange structure (ISO 10303-21).
+//! Syntax of the exchange structure.
 
 use std::collections::HashMap;
 

@@ -1,4 +1,6 @@
 //! Improvement of the shape of tetrahedra.
+//!
+//! Edges are removed, faces are replaced by edges and vertices are moved.
 
 use std::collections::{HashMap, HashSet};
 
@@ -8,6 +10,8 @@ use crate::delaunay3::sorted3;
 use crate::{EDGE_VERTICES, FACE_VERTICES, signed_volume};
 
 /// Shape quality of a tetrahedron: 1 if it is regular, 0 if flat, negative if inverted.
+///
+/// Its volume relative to the cube of the root mean square of its edges.
 pub fn quality(corners: [Point; 4]) -> f64 {
     let squares: f64 = EDGE_VERTICES
         .iter()

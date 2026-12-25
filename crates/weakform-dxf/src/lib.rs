@@ -2,6 +2,8 @@
 //!
 //! The curves of a drawing need not be connected in any particular order. They are
 //! divided where they meet, and the regions between them become the domains of a sketch.
+//!
+//! The format has no official standard, only the documentation of its vendor.
 
 mod parser;
 mod regions;

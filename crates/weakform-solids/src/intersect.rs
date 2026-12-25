@@ -184,6 +184,8 @@ impl Pair<'_> {
     }
 
     /// Follows the intersection from a point on it, in both directions.
+    ///
+    /// This is a marching method along the cross product of the normals.
     pub fn trace(&self, seed: Point) -> Option<Curve> {
         let start = self.correct(seed, None)?;
         if distance(start, seed) > 10.0 * self.tolerance {

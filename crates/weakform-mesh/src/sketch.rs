@@ -136,6 +136,8 @@ fn try_mesh_sketch(
 }
 
 /// Moves inner vertices towards the middle of their neighbors where that is safe.
+///
+/// This is Laplacian smoothing with a limit for the worst triangle.
 fn smooth(mesh: &mut Mesh) {
     let mut around: Vec<Vec<[usize; 3]>> = vec![Vec::new(); mesh.vertices().len()];
     for cell in 0..mesh.cell_count() {

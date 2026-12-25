@@ -3,6 +3,8 @@
 //! A lattice covers the shape. Its points outside are found by flooding, which does not pass
 //! through narrow gaps. The cells of the lattice are cut at the surface, whose points then
 //! move to the original faces and the edges between them.
+//!
+//! Points near a cut move there first.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -702,6 +704,8 @@ impl Body {
 
     /// Moves points of the surface to where the planes of the original triangles meet that
     /// are next to the sides around them. All points stay close to the middle of these.
+    ///
+    /// This minimizes the squared distances from the planes.
     fn fit(&mut self, group: &Group, faces: &[Group]) {
         /// How much the middle counts, compared to the planes.
         const MIDDLE: f64 = 1e-3;

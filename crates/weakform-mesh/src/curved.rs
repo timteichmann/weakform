@@ -3,6 +3,9 @@
 //! Every edge may be bent into a parabola. Cells and facets with bent edges are
 //! images of straight ones under a quadratic map, so they follow round parts much
 //! more closely than flat facets do.
+//!
+//! These are the isoparametric cells of second order. Their validity is only checked at some
+//! points, not proven by bounds.
 
 use std::collections::HashMap;
 
@@ -20,6 +23,8 @@ const LOWEST_COMPRESSION: f64 = 0.2;
 const STRAIGHT: f64 = 1e-9;
 
 /// A rule for triangles that is exact for polynomials of degree 5.
+///
+/// The usual table, here in closed form.
 fn triangle_rule() -> [([f64; 3], f64); 7] {
     let root = 15.0_f64.sqrt();
     let third = 1.0 / 3.0;

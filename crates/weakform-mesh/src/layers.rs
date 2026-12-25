@@ -1,4 +1,7 @@
 //! Thin layers of cells along walls.
+//!
+//! Prisms grow from the triangles of walls and are divided into tetrahedra by the order of their
+//! vertices. The existing mesh makes room for them like a net of springs.
 
 use std::collections::HashMap;
 
@@ -540,6 +543,8 @@ impl<'a> Builder<'a> {
 
 impl Fan {
     /// How the vertex moves for layers of height 1, unless there is no direction for it.
+    ///
+    /// It is the most normal direction.
     fn movement(&self) -> Option<Point> {
         const STEPS: usize = 200;
         let allowed: Vec<Point> = self
@@ -692,6 +697,8 @@ impl Room {
     }
 
     /// Lets the vertices inside follow those at the walls, by conjugate gradients.
+    ///
+    /// The stiffness of each vertex is the preconditioner.
     fn spread(&self, movement: &mut [Point]) {
         const TOLERANCE: f64 = 1e-3;
         const LIMIT: usize = 2000;

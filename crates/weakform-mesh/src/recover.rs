@@ -3,6 +3,9 @@
 //! Where surfaces almost touch, for instance next to a tangential contact, new points would
 //! only lead to ever smaller elements until all triangles are part of a Delaunay mesh.
 //! There, local changes of the connections find a mesh without further points.
+//!
+//! Edges and faces are recovered by flips. Removing an edge triangulates the ring around it by
+//! dynamic programming, here with the fewest crossings.
 
 use std::collections::{HashMap, HashSet};
 

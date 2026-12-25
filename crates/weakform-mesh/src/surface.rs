@@ -1,4 +1,7 @@
 //! Triangulation of the boundary of a solid.
+//!
+//! Faces are triangulated in charts with the metric of the surface. Refinement at the centers of
+//! circles divides segments of the boundary whose diametral circle would contain the new point.
 
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
@@ -250,6 +253,7 @@ fn is_between(point: Point, a: Point, b: Point) -> bool {
 /// A projection of a sphere from a point far away from the face within the loops.
 ///
 /// The loops run counterclockwise around the face as seen from outside.
+/// The points to choose from are spread by a Fibonacci lattice.
 fn sphere_chart(center: Point, radius: f64, loops: &[Vec<Point>]) -> Option<Chart> {
     const SAMPLES: u32 = 300;
     let chart = |pole: Point| {

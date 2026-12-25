@@ -1,4 +1,6 @@
 //! Distances from boundaries.
+//!
+//! A tree of boxes halves the facets at their median.
 
 use crate::{BoundaryId, Mesh, Point, facet_vertices};
 use weakform_geometry::vector::{add, cross, dot, norm, scale, sub};
