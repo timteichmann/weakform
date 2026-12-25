@@ -52,7 +52,7 @@ pub fn read_optimization(
         let message = "[sweep] and [optimization] are mutually exclusive";
         return Err(ModelError::new(sweep.line, message));
     }
-    let given = read_parameters(&document, overrides, false)?;
+    let given = read_parameters(&document, overrides)?;
     let mut names = Vec::new();
     let mut outputs: Vec<(String, usize)> = Vec::new();
     let mut output = |entry: &Entry| {

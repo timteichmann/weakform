@@ -311,7 +311,7 @@ impl RunCommand {
             .solve(&text, directory, &[], None)?;
             return Ok(());
         }
-        let sweep = read_sweep(&text).map_err(|e| in_file(&e))?;
+        let sweep = read_sweep(&text, &self.overrides).map_err(|e| in_file(&e))?;
         let Some((parameter, values)) = sweep else {
             self.solve(&text, directory, &[], None)?;
             return Ok(());

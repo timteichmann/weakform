@@ -63,7 +63,7 @@ use refinement::{Convergence, Errors, Refinement, Target, read_goal, read_refine
 pub use results::OscillatingResult;
 use results::{Quantity, read_results};
 pub use setup::parameter_values;
-use setup::{Check, ContactCheck, Setup, axis_names, check_name};
+use setup::{Check, ContactCheck, Setup, axis_names, check_name, read_parameters};
 use suggestions::FlowChoice;
 pub use suggestions::Suggestion;
 use weakform_mesh::Mesh;
@@ -1233,8 +1233,12 @@ pub fn plain_results(
 /// The parameter that a model varies, with its values.
 ///
 /// The model is meant to be solved for one value after another, each time
-/// starting from the previous solution.
-pub fn read_sweep(text: &str) -> Result<Option<(String, Vec<f64>)>, ModelError> {
+/// starting from the previous solution. The values can use the parameters as they
+/// are without the sweep, also the varied one.
+pub fn read_sweep(
+    text: &str,
+    overrides: &[(String, f64)],
+) -> Result<Option<(String, Vec<f64>)>, ModelError> {
     let document = Document::parse(text)?;
     let Some(section) = document.section("sweep") else {
         return Ok(None);
@@ -1248,6 +1252,7 @@ pub fn read_sweep(text: &str) -> Result<Option<(String, Vec<f64>)>, ModelError> 
         }
     };
     let count = formula::split_list(&entry.value).len();
-    let values = entry.numbers(&Names::new(), count)?;
+    let given = read_parameters(&document, overrides)?;
+    let values = entry.numbers(&given, count)?;
     Ok(Some((entry.key.clone(), values)))
 }

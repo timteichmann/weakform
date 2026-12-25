@@ -410,7 +410,7 @@ fn parameters_can_be_changed() {
 fn natural_frequencies_and_sweeps() {
     let text = "
         [parameters]
-        load = 0
+        load = 13/2
         [geometry]
         rectangle = 0, 0, 1, 0.04
         [mesh]
@@ -428,9 +428,9 @@ fn natural_frequencies_and_sweeps() {
         [study]
         modes = 2
         [sweep]
-        load = 0, 13/2, 20
+        load = 0, load, 20
         ";
-    let (name, values) = weakform_model::read_sweep(text).unwrap().unwrap();
+    let (name, values) = weakform_model::read_sweep(text, &[]).unwrap().unwrap();
     assert_eq!((name.as_str(), values.len()), ("load", 3));
     let frequencies = values.iter().map(|&load| {
         let overrides = [(name.clone(), load)];
@@ -8489,4 +8489,30 @@ fn forces_balance_in_a_partly_open_press_fit() {
     ));
     let load = find(&results, "load");
     check(&results, "hold", -load, 1e-6);
+}
+
+#[test]
+fn parameters_of_axisymmetric_models_use_the_radius() {
+    let head = "
+        [parameters]
+        flow = 2
+        profile = flow*(1 - r^2)
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        axisymmetric
+        ";
+    let sweep = format!("{head}[sweep]\nflow = flow, 2*flow");
+    let (_, values) = weakform_model::read_sweep(&sweep, &[]).unwrap().unwrap();
+    assert_eq!(values, [2.0, 4.0]);
+    let given = [("flow".to_owned(), 3.0)];
+    let (_, values) = weakform_model::read_sweep(&sweep, &given).unwrap().unwrap();
+    assert_eq!(values, [3.0, 6.0]);
+    let text = format!(
+        "{head}[optimization]\nminimize = loss\n[optimization.variables]\nflow = 1, 2*flow"
+    );
+    assert!(
+        weakform_model::read_optimization(&text, &[])
+            .unwrap()
+            .is_some()
+    );
 }

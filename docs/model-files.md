@@ -1209,7 +1209,8 @@ Natural frequencies are found for `[solid]`, also with piezoelectric materials,
 `[sound]` or `[waves]`, but not for
 several of them together.
 
-`[sweep]` solves the model for several values of a parameter: `load = 0, 5, 10`.
+`[sweep]` solves the model for several values of a parameter: `load = 0, 5, 10`. The
+values can use parameters as given in `[parameters]`: `load = load/2, load, 2*load`.
 Each stationary solution starts from the previous one, so a sweep also helps if a
 strongly nonlinear model does not converge at once.
 

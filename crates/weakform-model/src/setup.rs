@@ -209,7 +209,6 @@ pub(crate) fn axis_names(is_axisymmetric: bool) -> &'static [&'static str] {
 pub(crate) fn read_parameters(
     document: &Document,
     overrides: &[(String, f64)],
-    is_axisymmetric: bool,
 ) -> Result<Names, ModelError> {
     let mut given = Names::new();
     let study = document.section("study");
@@ -219,6 +218,8 @@ pub(crate) fn read_parameters(
     } else {
         given.insert("t".to_owned(), time());
     }
+    let geometry = document.section("geometry");
+    let is_axisymmetric = geometry.is_some_and(|section| section.get("axisymmetric").is_some());
     for (axis, name) in axis_names(is_axisymmetric).iter().enumerate() {
         given.insert((*name).to_owned(), Expr::coordinate(axis));
     }
@@ -289,7 +290,7 @@ impl<'a> Setup<'a> {
             }
             None => None,
         };
-        let mut given = read_parameters(document, overrides, axisymmetric.is_some())?;
+        let mut given = read_parameters(document, overrides)?;
         let mut mesh_notes = Vec::new();
         let mut mesh = match refined {
             Some(mesh) => mesh,

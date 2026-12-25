@@ -565,7 +565,6 @@ pub fn unite(patches: &[Patch], areas: &[f64], kinds: &[usize], largest: usize) 
 
 /// The view of each united patch on each other one, including its images, times its area.
 ///
-
 /// `images` must form a group, starting with [`Image::SAME`]. `obstacles` block the view
 /// in addition to the patches, unless they are transparent. The result has one row for
 /// each united patch and is symmetric.

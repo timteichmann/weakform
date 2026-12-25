@@ -1119,7 +1119,7 @@ mod tests {
         let text = "[parameters]\nh = 0.3\n[geometry]\nbox = -1, 0, 1, 1, 1, 2\n\
              [mesh]\nsize = 0.4\n[domains]\nchip = 0, 0, 1, 0.1, h, 1.1";
         let document = Document::parse(text).unwrap();
-        let names = crate::setup::read_parameters(&document, &[], false).unwrap();
+        let names = crate::setup::read_parameters(&document, &[]).unwrap();
         let mesh = build_mesh(&document, &names, Path::new(""), &mut Vec::new()).unwrap();
         // 3 + 1 + 3, 1 + 2 and 1 + 3 blocks with 6 cells each
         assert_eq!(mesh.cell_count(), 6 * 7 * 3 * 4);
