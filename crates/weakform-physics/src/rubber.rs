@@ -70,7 +70,8 @@ pub fn rubber_deviator(energy: &RubberEnergy, strain: &Tensor) -> Tensor {
 }
 
 /// Factors of the unit tensor, a tensor without trace and its square in the exponential
-/// of the tensor. Its third power is `half` times itself plus `determinant`.
+/// of the tensor, by scaling and squaring. Its third power is `half` times itself plus
+/// `determinant`.
 fn exponential(half: &Expr, determinant: &Expr) -> [Expr; 3] {
     /// The series is that of a part of the tensor, whose exponential is then squared
     /// so many times. With these, results are exact to 1e-7 for sevenfold lengths.

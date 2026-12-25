@@ -21,7 +21,7 @@ pub(crate) fn own_transport(problem: &Problem, velocity: Field, component: usize
     sum(along) + restraint(problem, velocity, component)
 }
 
-/// Keeps steps towards a stationary solution from going too far.
+/// Keeps steps towards a stationary solution from going too far, by an own method.
 ///
 /// A flow that is carried along by its own former velocity overshoots where it slows down
 /// or speeds up within a short distance. The part that this leaves out is `R = δu · ∇u`. With
@@ -61,9 +61,8 @@ pub fn flow_stress(
 /// Adds incompressible flow, described by the Navier-Stokes equations.
 ///
 /// The velocity should be quadratic and the pressure linear, which gives a
-/// stable discretization. Boundaries without a constraint are open and free of
-/// stress. If the velocity is prescribed everywhere, the pressure must be fixed
-/// at one point.
+/// stable discretization. Boundaries without a constraint are open and free of stress. If the
+/// velocity is prescribed everywhere, the pressure must be fixed at one point.
 pub fn add_incompressible_flow(
     problem: &mut Problem,
     region: Region,
@@ -114,7 +113,8 @@ pub fn add_advection(
 ///
 /// This is needed where a cell is too large for diffusion to smooth the field
 /// within it. The added term penalizes kinks between cells. It vanishes for smooth
-/// solutions, so the results are as accurate as without it.
+/// solutions, so the results are as accurate as without it. Its strength was chosen by own
+/// experiments.
 ///
 /// `capacity` is the factor in front of the transport: the density for the
 /// velocity itself, and the density times the heat capacity for a temperature.

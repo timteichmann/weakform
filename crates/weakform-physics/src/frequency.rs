@@ -1,4 +1,6 @@
 //! Turbulence described by its energy and its frequency.
+//!
+//! The unknown is a logarithm of the frequency. It includes the distance from the wall.
 
 use std::sync::{Arc, LazyLock};
 

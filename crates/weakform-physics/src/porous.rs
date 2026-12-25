@@ -53,8 +53,9 @@ pub fn add_consolidation(
 ///
 /// `side` is the boundary seen from the free flow. `resistance` is the viscosity
 /// divided by the square root of the permeability, the friction that Beavers and
-/// Joseph found for flow along the surface of a porous material. `density` is 1 unless the
-/// balance in the pores is that of the mass. `motion` is the velocity of the material.
+/// Joseph found for flow along the surface of a porous material, in the form of Saffman and with a
+/// coefficient of 1. `density` is 1 unless the balance in the pores is that of the mass. `motion`
+/// is the velocity of the material.
 pub fn add_seepage_contact(
     problem: &mut Problem,
     side: Region,

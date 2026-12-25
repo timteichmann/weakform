@@ -45,7 +45,7 @@ pub fn add_convection(
     add_heat_source(problem, region, temperature, &inflow);
 }
 
-/// Stefan-Boltzmann constant in W/(m² K⁴).
+/// Stefan-Boltzmann constant in W/(m² K⁴) (CODATA).
 pub const STEFAN_BOLTZMANN: f64 = 5.670_374_419e-8;
 
 /// Adds thermal radiation between a boundary and distant surroundings.

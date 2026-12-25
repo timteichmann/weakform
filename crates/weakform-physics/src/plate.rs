@@ -12,7 +12,7 @@ use crate::operators::{Tensor, add_flux};
 /// too stiff.
 const DIRECT_SHEAR: f64 = 1.0;
 
-/// How much stiffer the supports of an edge are than a cell of the plate.
+/// How much stiffer the supports of an edge are than a cell of the plate. Own value.
 const EDGE_STIFFNESS: f64 = 1e4;
 
 /// The unknowns of a plate or beam in Mindlin's and Timoshenko's theory.

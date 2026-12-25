@@ -3,7 +3,7 @@ use weakform_symbolic::{Expr, sum};
 
 use crate::operators::add_flux;
 
-/// Permittivity of vacuum in F/m.
+/// Permittivity of vacuum in F/m (CODATA).
 pub const VACUUM_PERMITTIVITY: f64 = 8.854_187_818_8e-12;
 
 /// The electric field, minus the gradient of the potential.

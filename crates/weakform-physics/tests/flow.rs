@@ -66,6 +66,7 @@ fn kovasznay_errors(n: usize) -> [f64; 2] {
     ]
 }
 
+/// The exact solution of Kovasznay.
 #[test]
 fn flow_behind_grid_converges() {
     let [coarse, fine] = [10, 20].map(kovasznay_errors);
@@ -192,7 +193,7 @@ fn drag_and_lift_of_cylinder_match_benchmark() {
     assert!((lift / 0.010618948146 - 1.0).abs() < 2e-2, "{lift}");
 }
 
-/// Natural convection in a cavity heated from the side (de Vahl Davis).
+/// Natural convection in a cavity heated from the side.
 #[test]
 fn natural_convection_matches_benchmark() {
     let prandtl = 0.71;
@@ -330,8 +331,8 @@ fn stabilization_confines_thin_layers() {
     assert!(coarse < 2e-3 && fine < coarse / 6.0);
 }
 
-/// Flow in a cavity with a moving lid at a Reynolds number of 5000, a common benchmark, on a mesh
-/// that is too coarse without stabilization.
+/// Flow in a cavity with a moving lid at a Reynolds number of 5000, on a mesh that is too coarse
+/// without stabilization.
 #[test]
 fn fast_flow_in_cavity_matches_benchmark() {
     // Finer towards the walls.

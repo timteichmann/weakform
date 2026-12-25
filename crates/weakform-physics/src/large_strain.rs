@@ -152,8 +152,8 @@ impl Deformation {
 
     /// Stress in rubber that hardly changes its volume, per initial area.
     ///
-    /// `tension` is the mean stress that keeps the
-    /// volume, see [`add_volume_constraint`](Self::add_volume_constraint).
+    /// The energy depends on the stretch without the change of volume. `tension` is the mean stress
+    /// that keeps the volume, see [`add_volume_constraint`](Self::add_volume_constraint).
     pub fn rubber_stress(
         &self,
         energy: &RubberEnergy,
@@ -289,9 +289,9 @@ impl Deformation {
     /// The logarithmic strain, which vanishes if the material only turns.
     ///
     /// Successive strains add up, and its trace is the logarithm of the change of volume.
-    /// Laws for small strains hold up to large ones with it. The logarithm is an integral
-    /// that is replaced by a sum of so many `terms`. With 6 of them, stresses change by
-    /// 0.003 % because of this if lengths double, and by 0.3 % if they triple.
+    /// Laws for small strains hold up to large ones with it. The logarithm is an integral that is
+    /// replaced by a sum of so many `terms`. With 6 of them, stresses change by 0.003 % because of
+    /// this if lengths double, and by 0.3 % if they triple.
     pub fn logarithmic_strain(&self, terms: usize) -> Tensor {
         let strain = self.strain();
         let points = gauss_points(terms).into_iter();

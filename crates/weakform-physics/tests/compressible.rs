@@ -78,7 +78,7 @@ fn moving_vortex_converges_with_second_order() {
     assert!(rate > 1.7, "{rate}");
 }
 
-/// Mean error of the density in a shock tube (Sod) with a known solution.
+/// Mean error of the density in a shock tube with a known solution.
 fn shock_tube_error(n: usize) -> f64 {
     let (mut problem, flow) = create(interval_mesh(0.0, 1.0, n), Element::Constant);
     add_compressible_storage(&mut problem, &GasRegions::everywhere(), flow);

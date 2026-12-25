@@ -438,7 +438,8 @@ fn view_from(from: &Patch, to: &Patch, obstacles: &Obstacles, seed: u64) -> f64 
         .sum()
 }
 
-/// The view between two segments, which is exact as long as nothing is in between.
+/// The view between two segments by crossed strings, which is exact as long as nothing is in
+/// between.
 fn view_of_segments(from: &Patch, to: &Patch, obstacles: &Obstacles) -> f64 {
     let a = clip(&from.corners, to.corners[0], to.normal);
     let b = clip(&to.corners, from.corners[0], from.normal);

@@ -146,7 +146,7 @@ pub fn add_contact_heating(
 ///
 /// The method of Nitsche requires no additional unknowns: the pressure between
 /// the bodies is their stress, corrected by a stiff spring that only acts on what
-/// remains of an overlap.
+/// remains of an overlap. The stiffness of both sides determines their weight in the stress.
 pub struct Contact<'a> {
     pub interface: &'a Interface,
     pub displacement: Field,

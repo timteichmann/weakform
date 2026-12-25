@@ -3,7 +3,7 @@
 use weakform_fem::{Field, Problem, Region, cell_size};
 use weakform_symbolic::Expr;
 
-use crate::compressible::{Gas, GasRegions, MeshMotion, through};
+use crate::compressible::{Gas, GasRegions, MeshMotion, PENALTY, through};
 
 /// A substance in a gas, given by its concentration on the same elements as the gas.
 ///
@@ -114,7 +114,7 @@ impl Substance<'_> {
         let density = 0.5 * (&inside.density + &outside.density);
         let jump = density * (&inside.fraction - &outside.fraction);
         let mean = 0.5 * (&inside.spreading + &outside.spreading);
-        let flux = diffusivity * (mean + STRENGTH / cell_size() * jump);
+        let flux = diffusivity * (mean + PENALTY / cell_size() * jump);
         for &region in &place.facets {
             problem.add_term(region, self.concentration.value_slot(0), flux.clone());
         }
@@ -148,13 +148,10 @@ impl Substance<'_> {
     ) {
         let jump = self.concentration.value(0) - concentration;
         let spreading = self.inside().spreading;
-        let flux = diffusivity * (spreading + 2.0 * STRENGTH / cell_size() * jump);
+        let flux = diffusivity * (spreading + 2.0 * PENALTY / cell_size() * jump);
         problem.add_term(region, self.concentration.value_slot(0), flux);
     }
 }
-
-/// Penalty for jumps, large enough for linear elements in any dimension.
-const STRENGTH: f64 = 20.0;
 
 /// Adds heat generated in a gas, per volume and time.
 pub fn add_gas_heating(

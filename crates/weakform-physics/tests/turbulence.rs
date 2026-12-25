@@ -308,8 +308,8 @@ fn plate(
 
 #[test]
 fn friction_of_a_plate_matches_reference() {
-    // Computed by others with the same model on fine meshes, at a Reynolds number of
-    // 4.85 million for the position.
+    // Computed by others with the same model on fine meshes for the flat plate of ref.
+    // NasaTurbulence2026, at a Reynolds number of 4.85 million for the position.
     let (position, expected) = (0.97, 0.002_71);
     for (has_volumes, first) in [(false, 1e-5), (false, 1e-3), (true, 1e-5), (true, 1e-3)] {
         let positions = [0.5, position];

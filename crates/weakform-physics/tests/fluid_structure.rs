@@ -66,7 +66,7 @@ fn couple(
     }
 }
 
-/// An elastic beam behind a cylinder in a channel (case FSI1 of Turek and Hron).
+/// An elastic beam behind a cylinder in a channel (case FSI1 of ref. Turek2006).
 #[test]
 fn beam_behind_cylinder_matches_benchmark() {
     let (length, height, radius) = (2.5, 0.41, 0.05);

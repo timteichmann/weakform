@@ -139,6 +139,7 @@ fn kovasznay_errors(method: Method, n: usize, aspect: usize) -> [f64; 2] {
     ]
 }
 
+/// The exact solution of Kovasznay.
 #[test]
 fn flow_behind_grid_converges() {
     for method in Method::ALL {
@@ -302,7 +303,7 @@ fn drag_and_lift_of_cylinder_match_benchmark() {
     }
 }
 
-/// Natural convection in a cavity heated from the side (de Vahl Davis).
+/// Natural convection in a cavity heated from the side.
 #[test]
 fn natural_convection_matches_benchmark() {
     let prandtl = 0.71;

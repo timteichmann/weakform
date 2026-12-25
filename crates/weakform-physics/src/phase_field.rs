@@ -9,9 +9,9 @@ use crate::operators::{add_flux, divergence};
 
 /// An interface between two fluids, described by the fraction of the first one.
 ///
-/// The fraction changes from 0 to 1 within a layer of finite thickness, by the
-/// equation of Cahn and Hilliard. The interface can therefore break up, merge and
-/// move along walls. The fraction and the potential need the same element.
+/// The fraction changes from 0 to 1 within a layer of finite thickness, by the equation of
+/// Cahn and Hilliard. The interface can therefore break up, merge and move along walls. The
+/// fraction and the potential need the same element.
 #[derive(Clone, Debug)]
 pub struct PhaseField {
     pub fraction: Field,

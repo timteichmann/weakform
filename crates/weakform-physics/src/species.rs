@@ -3,10 +3,10 @@
 use weakform_fem::{Field, Problem};
 use weakform_symbolic::Expr;
 
-/// Charge of a mole of electrons in C/mol.
+/// Charge of a mole of electrons in C/mol (CODATA).
 pub const FARADAY: f64 = 96_485.332_12;
 
-/// Gas constant in J/(mol K).
+/// Gas constant in J/(mol K) (CODATA).
 pub const GAS_CONSTANT: f64 = 8.314_462_618;
 
 /// The amount that diffusion moves through a unit area per time.

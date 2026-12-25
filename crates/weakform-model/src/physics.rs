@@ -39,9 +39,10 @@ use crate::waves::{add_waves, create_waves};
 const INCOMING_INTENSITY: f64 = 0.02;
 /// Viscosity in the turbulence model of a fluid that enters, compared to its own.
 const INCOMING_TURBULENCE: f64 = 3.0;
+/// Turbulence spreads heat a little faster than momentum.
 const TURBULENT_PRANDTL_NUMBER: f64 = 0.9;
 /// Transport through a cell compared to diffusion above which a solution with
-/// sharp changes may oscillate visibly.
+/// sharp changes may oscillate visibly. Own estimate.
 const LARGEST_TRANSPORT_RATIO: f64 = 50.0;
 
 /// A physics that is part of the model, with its unknowns.
@@ -1636,6 +1637,7 @@ fn read_rubber(
     domain: DomainId,
     is_large: bool,
 ) -> Result<Option<Rubber>, ModelError> {
+    // The materials of Mooney, Rivlin and Yeoh.
     let laws: [(&str, &[[i32; 2]]); 2] = [
         ("mooney_rivlin", &[[1, 0], [0, 1]]),
         ("yeoh", &[[1, 0], [2, 0], [3, 0]]),
@@ -3367,7 +3369,8 @@ fn add_gauge_terms(
     gauge: Field,
 ) {
     // Around holes and in models that repeat themselves, there are potentials without a
-    // flux density that nothing else determines. This is too weak to change any others.
+    // flux density that nothing else determines. This is too weak to change any others, by
+    // an own value.
     const HOLD: f64 = 1e-8;
     let hold = HOLD / (VACUUM_PERMEABILITY * problem.mesh_length().powi(2));
     for axis in 0..3 {

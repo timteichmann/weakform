@@ -6,7 +6,7 @@ use weakform_symbolic::{Expr, sum};
 use crate::operators::{Tensor, add_tensor_flux};
 
 /// The stress of an electric field with its displacement, or of a magnetic field
-/// with its flux density.
+/// with its flux density, after Maxwell.
 ///
 /// Its divergence is the force per volume. That on a body follows from the stress
 /// around it, whatever the body consists of.

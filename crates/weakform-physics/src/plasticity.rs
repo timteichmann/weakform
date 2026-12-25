@@ -87,6 +87,8 @@ pub fn stress_without(
 
 /// Plastic deformation and creep, which depend on the equivalent stress of von Mises.
 ///
+/// The conditions of plastic flow are a single equation that is not smooth.
+///
 /// For strains of any size, use the logarithmic strain, see
 /// [`Deformation::logarithmic_strain`](crate::Deformation::logarithmic_strain).
 ///
@@ -182,7 +184,8 @@ impl Plasticity {
     }
 }
 
-/// A part of the stiffness that fades with time, as in plastics and rubber.
+/// A part of the stiffness that fades with time, as in plastics and rubber: one of the terms
+/// of a generalized Maxwell model or Prony series.
 #[derive(Clone, Copy, Debug)]
 pub struct Relaxation {
     /// Independent components of the strain that this part has adapted to.

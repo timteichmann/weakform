@@ -12,6 +12,7 @@ use crate::operators::add_flux;
 use crate::volumes::TINY;
 
 // Constants of the model of Spalart and Allmaras.
+// Constants of the model with one equation.
 pub(crate) const KARMAN: f64 = 0.41;
 const PRODUCTION: f64 = 0.1355;
 const DIFFUSION: f64 = 2.0 / 3.0;
@@ -23,9 +24,11 @@ const RECOVERY: f64 = 0.2;
 /// How turbulence is described on average.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurbulenceModel {
-    /// One equation for the viscosity, after Spalart and Allmaras.
+    /// One equation for the viscosity, after Spalart and Allmaras, without the terms for transition
+    /// and valid for negative values.
     Viscosity,
-    /// The energy and its dissipation. Next to walls, a frequency replaces the latter.
+    /// The energy and its dissipation. Next to walls, a frequency replaces the latter. This is
+    /// the baseline model of Menter.
     Dissipation,
     /// Like `Dissipation`, with a limit for the shear stress where a flow slows down,
     /// after Menter.
@@ -601,8 +604,8 @@ fn damping(ratio: &Expr) -> Expr {
 /// The distance from a wall in units of the viscous layer, `y u* / ν`.
 ///
 /// `reynolds` is formed with the velocity at this distance. The velocity in units of
-/// the friction velocity `u*` follows the profile of Reichardt, with constants that fit
-/// the turbulence model to 3 % at all distances.
+/// the friction velocity `u*` follows the profile of Reichardt, with own constants that fit the
+/// turbulence model to 3 % at all distances.
 fn wall_units(reynolds: &Expr) -> Expr {
     const LAYER: f64 = 7.35;
     const OUTER: f64 = 8.0;

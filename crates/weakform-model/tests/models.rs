@@ -3955,7 +3955,7 @@ fn volumes_describe_flow_that_bends_a_flap() {
         on_cylinder = reaction(cylinder): vx
         ",
     );
-    // From the benchmark of Turek and Hron
+    // From the case FSI1 of ref. Turek2006.
     check(&results, "tip_x", 2.27e-5, 0.03);
     check(&results, "tip_y", 8.21e-4, 0.1);
     let force = -find(&results, "on_flap") - find(&results, "on_cylinder");

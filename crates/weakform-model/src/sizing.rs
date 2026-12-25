@@ -422,7 +422,8 @@ impl<'a> Reader<'a> {
         if reynolds.is_nan() || reynolds < 1e4 {
             return None;
         }
-        // Friction and thickness of the layer at a plate, by power laws.
+        // Friction and thickness of the layer at a plate, by power laws. The friction only needs to
+        // be roughly right.
         let friction = speed * (0.026 / reynolds.powf(1.0 / 7.0) / 2.0).sqrt();
         let y_plus = match self.dimension {
             2 => self.accuracy.choose([30.0, 1.0, 0.5]),

@@ -662,7 +662,7 @@ impl MovingDomain {
 }
 
 /// Resistance against differences of the velocity at the surface of a fluid, compared to its
-/// viscosity and the size of the cells.
+/// viscosity and the size of the cells. Own value.
 const RESISTANCE: f64 = 1e4;
 
 /// Keeps a fluid from flowing through a surface along which it can move freely.

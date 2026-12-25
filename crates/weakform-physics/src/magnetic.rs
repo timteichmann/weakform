@@ -3,15 +3,16 @@ use std::f64::consts::PI;
 use weakform_fem::{Coordinates, Element, Field, Problem, Region};
 use weakform_symbolic::{Expr, sum};
 
-/// Permeability of vacuum in H/m.
+/// Permeability of vacuum in H/m, by its definition until 2019. The measured value differs by
+/// less than 1e-9 of it (CODATA).
 pub const VACUUM_PERMEABILITY: f64 = 4e-7 * PI;
 
 /// The magnetic flux density, the curl of a vector potential.
 ///
-/// In three dimensions the potential is a vector field on edge elements. In
-/// planar and axisymmetric problems it is a single component perpendicular to
-/// the plane, and the result has two components in the plane. In one dimension, both
-/// the potential and the flux density are perpendicular to the axis and to each other.
+/// In three dimensions the potential is a vector field on edge elements. In planar and axisymmetric
+/// problems it is a single component perpendicular to the plane, and the result has two components
+/// in the plane. In one dimension, both the potential and the flux density are perpendicular to the
+/// axis and to each other.
 pub fn flux_density(problem: &Problem, potential: Field) -> Vec<Expr> {
     let a = potential;
     if a.components() == 3 {

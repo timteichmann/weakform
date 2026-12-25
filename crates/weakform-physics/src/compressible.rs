@@ -313,6 +313,7 @@ pub fn add_compressible_flow(problem: &mut Problem, place: &GasRegions, flow: Fi
 /// The slopes within a cell are flattened in proportion to the jumps of the pressure at
 /// its facets, down to a constant value at strong shocks. In smooth flow, the jumps are
 /// much smaller than the slopes and change next to nothing. All quantities are conserved.
+/// This is an own method.
 pub fn add_shock_capturing(problem: &mut Problem, place: &GasRegions, flow: Field, gas: &Gas) {
     check(problem, flow);
     let strength = gas.shock_strength(flow, place.motion.as_ref());
@@ -399,8 +400,9 @@ pub fn add_compressible_boundary(
     flux
 }
 
-/// Strength of the penalty for jumps, large enough for linear elements in any dimension.
-const PENALTY: f64 = 20.0;
+/// Strength of the penalty for jumps, large enough for linear elements in any dimension. Own
+/// value.
+pub(crate) const PENALTY: f64 = 20.0;
 
 /// Friction and heat conduction in a gas.
 struct Viscous {
@@ -519,6 +521,8 @@ impl Viscous {
 }
 
 /// Adds friction and heat conduction, completing the Navier-Stokes equations.
+///
+/// Jumps between cells are penalized without the symmetric term.
 ///
 /// The flow must use linear discontinuous elements. Boundaries added with
 /// [`add_compressible_boundary`] are free of friction and thermally insulated. Walls along

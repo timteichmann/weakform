@@ -11,7 +11,8 @@ use crate::physics::{
 };
 use crate::setup::{Check, Setup};
 
-/// Cells per thickness of the interface that are necessary for a smooth motion.
+/// Cells per thickness of the interface that are necessary for a smooth motion, by own
+/// experiments.
 const CELLS_PER_INTERFACE: f64 = 1.5;
 
 pub(crate) struct Phases<'a> {
@@ -65,7 +66,8 @@ pub(crate) fn add_phases(
     let phase = PhaseField {
         fraction: active.field,
         potential: phases.potential,
-        // A potential as large as that of the interface moves it at the given speed.
+        // A potential as large as that of the interface moves it at the given speed. This
+        // is an own estimate.
         mobility: speed * thickness.pow(2.0) / (10.0 * &surface_tension),
         surface_tension,
         thickness: thickness.clone(),
