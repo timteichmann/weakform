@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use weakform_geometry::vector::{Point, add, distance, dot, scale, unit};
 use weakform_geometry::{Body, Curve, Edge, Face, Solid, Surface};
 
-use crate::curves::{Bounds, closest, crossings, portion};
+use crate::curves::{Bounds, closest, crossings};
 use crate::intersect::{Pair, Piercing, lies_on, pierce};
 use crate::join::Joiner;
 use crate::parallel::parallel;
@@ -527,7 +527,7 @@ impl Cutter<'_> {
             }
             for ends in stops.windows(2) {
                 let ((from, start), (to, end)) = (ends[0], ends[1]);
-                let piece = portion(curve, from, to);
+                let piece = curve.part(from, to);
                 if piece.length() <= 10.0 * tolerance {
                     continue;
                 }

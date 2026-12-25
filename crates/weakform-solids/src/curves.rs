@@ -155,39 +155,3 @@ pub(crate) fn crossings(a: &Curve, b: &Curve, tolerance: f64) -> Vec<[f64; 2]> {
     }
     found
 }
-
-/// The part of a curve between two parameters.
-pub(crate) fn portion(curve: &Curve, from: f64, to: f64) -> Curve {
-    match curve {
-        Curve::Line { .. } => Curve::Line {
-            start: curve.point(from),
-            end: curve.point(to),
-        },
-        Curve::Arc {
-            center,
-            x,
-            y,
-            start_angle,
-            sweep,
-        } => Curve::Arc {
-            center: *center,
-            x: *x,
-            y: *y,
-            start_angle: start_angle + from * sweep,
-            sweep: (to - from) * sweep,
-        },
-        Curve::OnSurface { chart, start, end } => {
-            let at = |t: f64| [0, 1].map(|i| start[i] * (1.0 - t) + end[i] * t);
-            Curve::OnSurface {
-                chart: chart.clone(),
-                start: at(from),
-                end: at(to),
-            }
-        }
-        Curve::Spline { curve, start, end } => Curve::Spline {
-            curve: curve.clone(),
-            start: start + from * (end - start),
-            end: start + to * (end - start),
-        },
-    }
-}

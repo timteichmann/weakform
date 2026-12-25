@@ -71,7 +71,7 @@ pub fn read_step_faces(text: &[u8]) -> Result<Solid> {
         unit: 1.0,
         angle_unit: 1.0,
         extent: 1.0,
-        placement: assembly::IDENTITY,
+        placement: Frame::identity(),
         solid: Solid::default(),
         vertices: HashMap::new(),
         edges: HashMap::new(),
@@ -460,8 +460,7 @@ impl<'a> Reader<'a> {
     /// The direction given by an instance, after the placement of the solid.
     fn read_direction(&self, id: u64) -> Result<Point> {
         let direction = self.typed_entity(id, "DIRECTION")?.point(1)?;
-        let origin = self.placement.origin;
-        Ok(sub(self.placement.global(direction), origin))
+        Ok(self.placement.direction(direction))
     }
 
     fn read_face(&mut self, id: u64, default_name: &str) -> Result<Face> {

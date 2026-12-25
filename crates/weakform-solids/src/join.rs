@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale};
 use weakform_geometry::{Edge, EdgeUse, Surface};
 
-use crate::curves::{Bounds, closest, crossings, portion, samples};
+use crate::curves::{Bounds, closest, crossings, samples};
 use crate::prepare::{Part, Prepared};
 use crate::region::{Region, divide};
 
@@ -165,7 +165,7 @@ impl Joiner {
                     curve: if inner.len() == 2 {
                         edge.curve.clone()
                     } else {
-                        portion(&edge.curve, from, to)
+                        edge.curve.part(from, to)
                     },
                     vertices: [start, end],
                     mesh_size: edge.mesh_size,

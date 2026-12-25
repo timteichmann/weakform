@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use weakform_geometry::vector::distance;
 use weakform_geometry::{Curve, Edge, Surface};
 
-use crate::curves::{Bounds, crossings, portion};
+use crate::curves::{Bounds, crossings};
 use crate::join::Joiner;
 use crate::prepare::{Part, Prepared};
 use crate::region::{Place, Region, divide};
@@ -112,7 +112,7 @@ fn add_curves(
         }
         for ends in stops.windows(2) {
             let ((from, start), (to, end)) = (ends[0], ends[1]);
-            let piece = portion(curve, from, to);
+            let piece = curve.part(from, to);
             if region.locate(piece.point(0.5)) == Place::Inside {
                 joiner.inner[index].insert(joiner.edges.len());
                 joiner.edges.push(Edge {

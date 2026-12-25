@@ -3,17 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use weakform_geometry::Frame;
-use weakform_geometry::vector::sub;
 
 use crate::parser::Value;
 use crate::{Entity, Reader, Result, invalid};
-
-pub(crate) const IDENTITY: Frame = Frame {
-    origin: [0.0; 3],
-    x: [1.0, 0.0, 0.0],
-    y: [0.0, 1.0, 0.0],
-    z: [0.0, 0.0, 1.0],
-};
 
 /// Deeper assemblies are assumed to contain themselves.
 const MAX_DEPTH: usize = 50;
@@ -27,27 +19,14 @@ pub(crate) struct Instance {
     pub placement: Frame,
 }
 
-/// Movement that applies `first` and then `second`.
-fn combine(second: &Frame, first: &Frame) -> Frame {
-    let turn = |direction| sub(second.global(direction), second.origin);
-    Frame {
-        origin: second.global(first.origin),
-        x: turn(first.x),
-        y: turn(first.y),
-        z: turn(first.z),
-    }
-}
-
 /// The movement that takes one frame to another.
 fn movement(from: &Frame, to: &Frame) -> Frame {
-    let image = |point| to.global(from.local(point));
-    let origin = image([0.0; 3]);
-    let axis = |direction| sub(image(direction), origin);
+    let axis = |i: usize| to.direction([from.x[i], from.y[i], from.z[i]]);
     Frame {
-        origin,
-        x: axis(IDENTITY.x),
-        y: axis(IDENTITY.y),
-        z: axis(IDENTITY.z),
+        origin: to.global(from.local([0.0; 3])),
+        x: axis(0),
+        y: axis(1),
+        z: axis(2),
     }
 }
 
@@ -153,7 +132,7 @@ pub(crate) fn instances(reader: &Reader<'_>, solids: &[u64]) -> Result<Vec<Insta
         };
         let mut places = Vec::new();
         match owners.get(&solid) {
-            None => places.push((IDENTITY, None)),
+            None => places.push((Frame::identity(), None)),
             Some(shapes_with_solid) => {
                 for &shape in shapes_with_solid {
                     let name = products
@@ -161,7 +140,7 @@ pub(crate) fn instances(reader: &Reader<'_>, solids: &[u64]) -> Result<Vec<Insta
                         .iter()
                         .find(|(id, _)| shapes.find(*id) == shape);
                     let mut found = Vec::new();
-                    collect(&parents, shape, IDENTITY, 0, &mut found)?;
+                    collect(&parents, shape, Frame::identity(), 0, &mut found)?;
                     let name = name.map(|(_, name)| name.clone());
                     places.extend(found.into_iter().map(|place| (place, name.clone())));
                 }
@@ -195,7 +174,7 @@ fn collect(
         None => found.push(placement),
         Some(parents_of_shape) => {
             for (parent, movement) in parents_of_shape {
-                let placement = combine(movement, &placement);
+                let placement = movement.place(&placement);
                 collect(parents, *parent, placement, depth + 1, found)?;
             }
         }
