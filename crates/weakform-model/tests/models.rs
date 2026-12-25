@@ -2597,6 +2597,7 @@ fn a_sponge_is_squeezed() {
         displacement = 0, free
         [study]
         end = 1
+        tolerance = 1e-4
         [results]
         pressure = at(0, 0.1): pp
         ",

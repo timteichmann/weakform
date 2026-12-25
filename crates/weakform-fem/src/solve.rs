@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use weakform_linalg::{
     Analysis, BlockIlu0, CsrMatrix, GmresOptions, Inner, Multigrid, MultigridOptions, Nested,
-    Operator, Overlay, Phase, Preconditioner, Schwarz, SparseLu, TwoLevel, gmres, norm, timed,
+    Operator, Overlay, Phase, Preconditioner, Schwarz, SparseLu, TwoLevel, dot, gmres, norm, timed,
 };
 use weakform_symbolic::Symbol;
 
@@ -83,6 +83,8 @@ const SMALLEST_DAMPING: f64 = 1.0 / 64.0;
 const FAR_OFF: f64 = 4.0;
 /// How often a step is shortened to find a small range in which the equations hold.
 const MOST_TRIALS: usize = 12;
+/// Force along a step that may point back at its end, compared to that at its start.
+const LARGEST_REVERSAL: f64 = 0.5;
 /// Fraction below which a step is much shortened.
 const LARGE_DAMPING: f64 = 0.2;
 
@@ -331,6 +333,71 @@ impl Jacobian<'_> {
     }
 }
 
+/// What is known already where steps with old factors begin.
+#[derive(Default)]
+struct Known {
+    /// Size of the step before with the same factors.
+    last: Option<f64>,
+    /// The next step.
+    step: Option<Vec<f64>>,
+    residual: Option<Residual>,
+}
+
+/// Looks for the best fraction of a step.
+///
+/// Equations that change abruptly, such as those of friction, may only hold in a small
+/// range. It lies between a part of the step after which the next one goes on and another one
+/// after which it turns back.
+struct Search {
+    /// Both ends of the range, with the part of the force along the step that is left there.
+    range: [(f64, f64); 2],
+    /// The end that has moved last.
+    moved: Option<usize>,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Search {
+            range: [(0.0, 1.0), (f64::INFINITY, 0.0)],
+            moved: None,
+        }
+    }
+}
+
+impl Search {
+    /// Whether the range has an end after which the next step turns back.
+    fn has_turned(&self) -> bool {
+        self.range[1].0.is_finite()
+    }
+
+    fn is_narrow(&self) -> bool {
+        const NARROW: f64 = 0.02;
+        self.has_turned() && self.range[1].0 - self.range[0].0 <= NARROW * self.range[1].0
+    }
+
+    /// The fraction to try after another one with a part of the force that is left.
+    fn next(&mut self, tried: f64, rest: f64) -> f64 {
+        if !rest.is_finite() {
+            return tried / 2.0;
+        }
+        let side = usize::from(rest <= 0.0);
+        self.range[side] = (tried, rest);
+        // An end that stays loses weight, so that it moves as well at some time
+        // (the Illinois variant of the regula falsi).
+        if self.moved.replace(side) == Some(side) {
+            self.range[1 - side].1 /= 2.0;
+        }
+        let [(low, positive), (high, negative)] = self.range;
+        if !self.has_turned() {
+            return tried / 2.0;
+        }
+        /// Smallest part of the range that is left out.
+        const MARGIN: f64 = 0.1;
+        let part = positive / (positive - negative);
+        low + (high - low) * part.clamp(MARGIN, 1.0 - MARGIN)
+    }
+}
+
 /// How steps with old factors ended.
 enum Reuse {
     Converged(SolveReport),
@@ -345,6 +412,9 @@ pub(crate) struct RateFormula {
     /// For each field.
     pub factors: Vec<f64>,
     pub history: Vec<f64>,
+    /// Error of each field that does not matter in this step, as a root mean square. Empty
+    /// if only the residual tells when a solution is good enough.
+    pub accepted: Vec<f64>,
 }
 
 impl RateFormula {
@@ -407,6 +477,7 @@ impl Problem {
         let rates = RateFormula {
             factors: self.no_rates(),
             history: vec![0.0; self.dof_count()],
+            accepted: Vec::new(),
         };
         self.newton(&mut system, state, &rates, options)
     }
@@ -579,7 +650,7 @@ impl Problem {
         if system.factors.as_ref().is_some_and(|f| f.is_similar(rates)) {
             let start = state.clone();
             state.values.clone_from(&target.values);
-            match self.reuse_factors(system, state, rates, options, None)? {
+            match self.reuse_factors(system, state, rates, options, Known::default())? {
                 Reuse::Converged(report) => return Ok(report),
                 Reuse::Slow => {}
                 Reuse::Failed => *state = start,
@@ -848,6 +919,14 @@ impl Problem {
             let preconditioner = solver.preconditioner();
             // Iterations also correct for rounding errors of the direct solver.
             let is_exact = is_direct && system.remote.is_empty();
+            // The step of the preconditioner alone, which is the start of the iterations if
+            // it should be right already.
+            let mut start = rhs.clone();
+            timed(Phase::Solution, || preconditioner.apply(&mut start));
+            let current = norm(&start);
+            if is_exact && current.is_finite() {
+                step = start;
+            }
             let linear = if is_exact {
                 GmresOptions {
                     max_iterations: 60,
@@ -929,64 +1008,68 @@ impl Problem {
             let is_reliable = outcome.relative_residual <= 1e-4;
             let is_limited = self.limit_changes(&mut step, &scale);
             last_step = relative_step(&step, position, is_reliable && !is_limited);
-            // Size of the step that the preconditioner alone would take, and whether it
-            // goes on in the direction of this one.
-            let approximate_step = |mut rhs: Vec<f64>| {
-                timed(Phase::Solution, || preconditioner.apply(&mut rhs));
-                let along: f64 = rhs.iter().zip(&step).map(|(a, b)| a * b).sum();
-                (norm(&rhs), along > 0.0)
-            };
-            let (current, _) = approximate_step(rhs);
-            // Equations that change abruptly, such as those of friction, may only hold in a
-            // small range. It lies between a part of the step after which the next one goes
-            // on and another one after which it turns back.
-            let mut range = [0.0, f64::INFINITY];
+            // The forces of a symmetric Jacobian belong to an energy. Its slope along the step
+            // tells where it is lowest, which also leads to solutions that are far away.
+            let has_energy = is_constrained
+                && system.remote.is_empty()
+                && matrix.is_symmetric(0..matrix.size(), ROUNDED_ASYMMETRY);
+            let slope = dot(&rhs, &step);
+            let has_energy = has_energy && slope > 0.0;
+            let mut search = Search::default();
             let mut best: Option<(f64, f64)> = None;
             let mut is_far_off = false;
             let mut trials = 0;
-            let remaining = loop {
+            let next_step = loop {
                 advance(state, &old, &step, &scale, damping);
                 rates.update(self, state);
                 residual = self.residual(system, state, &rates.factors, &fixed);
+                let mut next_step = right_hand_side(&residual, 1.0 - damping);
+                let is_last = trials >= MOST_TRIALS;
+                trials += 1;
+                if has_energy && !is_last {
+                    let rest = dot(&next_step, &step) / slope;
+                    if rest < -LARGEST_REVERSAL {
+                        damping = search.next(damping, rest);
+                        continue;
+                    }
+                    if (-LARGEST_REVERSAL..=1.0).contains(&rest) {
+                        timed(Phase::Solution, || preconditioner.apply(&mut next_step));
+                        break next_step;
+                    }
+                }
                 // The next step with the same Jacobian shows whether this one
                 // comes closer to the solution, independent of any scaling (the natural
                 // monotonicity test).
-                let (next, goes_on) = approximate_step(right_hand_side(&residual, 1.0 - damping));
+                timed(Phase::Solution, || preconditioner.apply(&mut next_step));
+                let next = norm(&next_step);
+                let rest = dot(&next_step, &step) / dot(&step, &step);
                 let is_negligible = current <= 1e-8 * position;
                 // A limited step may come closer by less.
                 let progress = if is_limited { 0.0 } else { damping / 4.0 };
                 let is_closer = is_negligible || next <= (1.0 - progress) * current;
-                let is_last = trials >= MOST_TRIALS;
-                if is_last || is_closer && (range[1].is_infinite() || next <= current / 2.0) {
-                    break next;
+                if is_last || is_closer && (!search.has_turned() || next <= current / 2.0) {
+                    break next_step;
                 }
                 if is_closer && best.is_none_or(|(smallest, _)| next < smallest) {
                     best = Some((next, damping));
                 }
-                trials += 1;
-                if next.is_finite() {
-                    range[usize::from(!goes_on)] = damping;
-                    if goes_on {
-                        is_far_off = next > FAR_OFF * current;
-                    }
+                if rest > 0.0 {
+                    is_far_off = next > FAR_OFF * current;
                 }
-                damping = if next.is_finite() && range[1].is_finite() {
-                    (range[0] + range[1]) / 2.0
-                } else {
-                    damping / 2.0
-                };
-                let is_lost = range[1].is_infinite() && damping < SMALLEST_DAMPING;
-                if is_lost || trials == MOST_TRIALS {
+                damping = search.next(damping, rest);
+                let is_lost = !search.has_turned() && damping < SMALLEST_DAMPING;
+                if is_lost || trials == MOST_TRIALS || search.is_narrow() {
                     trials = MOST_TRIALS;
                     // The end of the range is better than the closest point if equations change
                     // in many places, where others would keep the steps short.
-                    damping = if range[0] > 0.0 && !is_lost && !is_far_off {
-                        range[0]
+                    damping = if search.range[0].0 > 0.0 && !is_lost && !is_far_off {
+                        search.range[0].0
                     } else {
                         best.map_or(SMALLEST_DAMPING, |(_, damping)| damping)
                     };
                 }
             };
+            let remaining = norm(&next_step);
             if damping == 1.0 {
                 // Without rounding errors, so that the gap vanishes exactly. This
                 // includes unknowns without an equation, which must not drift.
@@ -1041,7 +1124,13 @@ impl Problem {
                     rates: rates.factors.clone(),
                     tolerance: options.linear.tolerance.max(REUSED_TOLERANCE),
                 });
-                match self.reuse_factors(system, state, rates, options, Some(last))? {
+                // Only a whole step leaves nothing of the gap in the equations.
+                let known = Known {
+                    last: Some(last),
+                    step: (is_exact && damping == 1.0).then_some(next_step),
+                    residual: (damping == 1.0).then(|| residual.numbers()),
+                };
+                match self.reuse_factors(system, state, rates, options, known)? {
                     Reuse::Converged(report) => {
                         return Ok(SolveReport {
                             newton_iterations: iteration + 1,
@@ -1077,20 +1166,25 @@ impl Problem {
     /// Improves a state with the factors of an earlier Jacobian as long as this converges
     /// quickly (simplified Newton steps). Prescribed values must be in place.
     ///
-    /// `last` is the size of the step before with the same factors.
     fn reuse_factors(
         &self,
         system: &System,
         state: &mut State,
         rates: &RateFormula,
         options: &SolveOptions,
-        mut last: Option<f64>,
+        known: Known,
     ) -> Result<Reuse, Error> {
         let factors = system.factors.as_ref().expect("checked by the caller");
         let mut peaks = vec![0.0; self.fields.len()];
         let start = state.clone();
         rates.update(self, state);
-        let mut residual = self.residual(system, state, &rates.factors, &factors.fixed);
+        let Known {
+            mut last,
+            step: mut known_step,
+            residual,
+        } = known;
+        let mut residual = residual
+            .unwrap_or_else(|| self.residual(system, state, &rates.factors, &factors.fixed));
         for iteration in 0.. {
             let (_, size) = self.worst_field(&residual, &factors.cancelling, &mut peaks);
             if size <= options.tolerance {
@@ -1101,7 +1195,8 @@ impl Problem {
                     fluctuation: None,
                 }));
             }
-            let Some(mut step) = factors.step(system, &residual) else {
+            let step = known_step.take();
+            let Some(mut step) = step.or_else(|| factors.step(system, &residual)) else {
                 return Ok(Reuse::Slow);
             };
             let current = norm(&step);
@@ -1115,13 +1210,37 @@ impl Problem {
             if is_worse || is_slow || iteration == LARGEST_REUSE {
                 return Ok(Reuse::Slow);
             }
+            // Further steps would become shorter by this factor each time.
+            let convergence = last.map_or(SLOW_CONVERGENCE, |last| current / last);
+            let rest = convergence / (1.0 - convergence);
             last = Some(current);
             let old = state.values.clone();
             advance(state, &old, &step, &factors.scale, 1.0);
             rates.update(self, state);
+            if self.is_accepted(&step, &factors.scale, rest, &rates.accepted) {
+                return Ok(Reuse::Converged(SolveReport {
+                    newton_iterations: 0,
+                    linear_iterations: 0,
+                    residual: size,
+                    fluctuation: None,
+                }));
+            }
             residual = self.residual(system, state, &rates.factors, &factors.fixed);
         }
         unreachable!("the iteration only ends by returning")
+    }
+
+    /// Whether this fraction of a scaled step does not matter for any field.
+    fn is_accepted(&self, step: &[f64], scale: &[f64], fraction: f64, accepted: &[f64]) -> bool {
+        let mut fields = self.fields.iter().zip(accepted);
+        !accepted.is_empty()
+            && fields.all(|(field, accepted)| {
+                let range = self.dof_range(field);
+                let count = range.len() as f64;
+                let changes = step[range.clone()].iter().zip(&scale[range]);
+                let sum: f64 = changes.map(|(step, scale)| (step * scale).powi(2)).sum();
+                fraction * (sum / count.max(1.0)).sqrt() <= *accepted
+            })
     }
 
     /// Shortens a scaled step where fields must not change that much at once.
@@ -1455,10 +1574,31 @@ pub(crate) fn eliminate(matrix: &mut CsrMatrix, fixed: &[bool]) {
 
 #[cfg(test)]
 mod tests {
-    use weakform_mesh::{DomainId, box_mesh};
+    use weakform_mesh::{BoundaryId, DomainId, box_mesh, interval_mesh};
     use weakform_symbolic::Expr;
 
     use super::*;
+
+    #[test]
+    fn strong_saturation_is_no_obstacle() {
+        // Whole steps go much too far, as the material hardens by a factor of 1e6.
+        let mut problem = Problem::new(interval_mesh(0.0, 1.0, 40));
+        let u = problem.add_field("u", 1, Element::Quadratic);
+        let everywhere = Region::Domain(DomainId(0));
+        let gradient = u.derivative(0, 0);
+        let flux = &gradient * (1.0 + 1e6 * gradient.pow(8.0));
+        problem.add_term(everywhere, u.derivative_slot(0, 0), flux);
+        problem.add_term(everywhere, u.value_slot(0), Expr::from(-1000.0));
+        problem.constrain(u, 0, BoundaryId(0), 0.0);
+        let mut state = problem.zero_state();
+        let report = problem.solve(&mut state, &SolveOptions::default());
+        let report = report.unwrap();
+        assert!(report.newton_iterations <= 15, "{report:?}");
+        // The flux at the fixed end balances the whole source.
+        let slope = (1e3_f64 / 1e6).powf(1.0 / 9.0);
+        let end = state.values.iter().copied().fold(0.0, f64::max);
+        assert!((end / (0.9 * slope) - 1.0).abs() < 1e-3, "{end}");
+    }
 
     #[test]
     fn a_complete_jacobian_gives_the_same_products() {

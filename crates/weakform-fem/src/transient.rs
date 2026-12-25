@@ -96,6 +96,10 @@ impl Evolution {
 /// that always grow is 1 + √2.
 const LARGEST_GROWTH: f64 = 2.0;
 
+/// Errors of the iterations compared to those of a step in time, below which they do not
+/// matter. Common values are 0.01 to 0.1.
+const NEGLIGIBLE: f64 = 0.01;
+
 impl Problem {
     /// Integrates the system in time with implicit steps of second order.
     ///
@@ -173,7 +177,18 @@ impl Problem {
                     }
                 }
             }
-            let rates = self.rate_formula(previous, current);
+            let mut rates = self.rate_formula(previous, current);
+            if let Some(tolerance) = options.tolerance {
+                // Pressures and other fields without a rate may have been much larger once.
+                let sizes = self.field_sizes(&next.values).into_iter().zip(&*largest);
+                let sizes = sizes.enumerate().map(|(field, (size, largest))| {
+                    match dynamic.contains(&field) {
+                        true => size.max(*largest),
+                        false => size,
+                    }
+                });
+                rates.accepted = sizes.map(|size| NEGLIGIBLE * tolerance * size).collect();
+            }
             let mut outcome = self.newton(&mut system, &mut next, &rates, &options.nonlinear);
             if options.tolerance.is_none()
                 && count > 1
@@ -538,7 +553,11 @@ impl Problem {
                 }
             }
         }
-        RateFormula { factors, history }
+        RateFormula {
+            factors,
+            history,
+            accepted: Vec::new(),
+        }
     }
 
     /// Indices of the fields that determine the length of the steps.

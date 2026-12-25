@@ -7,12 +7,38 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// Number of times a thread looks for work before it sleeps.
-const PATIENCE: usize = 500;
-/// Longest sleep of a thread that waits for something else than work.
-const NAP: Duration = Duration::from_micros(200);
+/// How long a thread looks for work before it sleeps. Calculations consist of many short
+/// jobs, and to wake a thread up can take longer than its part of one.
+const PATIENCE: Duration = Duration::from_micros(100);
+/// Sleep of a thread that waits for something else than work.
+const NAP: Duration = Duration::from_micros(50);
+
+/// Waits a moment at a time, first without giving up the processor.
+struct Wait {
+    turns: u32,
+    start: Option<Instant>,
+}
+
+impl Wait {
+    fn new() -> Self {
+        Wait {
+            turns: 0,
+            start: None,
+        }
+    }
+
+    /// Returns whether it has taken long already.
+    fn turn(&mut self) -> bool {
+        /// Turns between looks at the clock.
+        const TURNS: u32 = 32;
+        self.turns += 1;
+        std::hint::spin_loop();
+        self.turns.is_multiple_of(TURNS)
+            && self.start.get_or_insert_with(Instant::now).elapsed() > PATIENCE
+    }
+}
 
 /// Work that is divided into numbered tasks.
 struct Job {
@@ -32,7 +58,7 @@ unsafe impl Sync for Job {}
 
 impl Job {
     /// Runs one task if there is one left.
-    fn help(&self) -> bool {
+    fn help(&self, pool: &Pool) -> bool {
         // The check first keeps the counter from overflowing.
         if self.next.load(Ordering::Relaxed) >= self.count {
             return false;
@@ -40,6 +66,10 @@ impl Job {
         let index = self.next.fetch_add(1, Ordering::Relaxed);
         if index >= self.count {
             return false;
+        }
+        if index + 1 == self.count {
+            // Threads without work do not have to look at this job any more.
+            pool.remove(self);
         }
         // SAFETY: This task is not finished, so `run` has not returned yet and still
         // borrows the function.
@@ -58,10 +88,12 @@ impl Job {
 }
 
 struct Pool {
-    /// Jobs that may have tasks left, the latest at the end.
+    /// Jobs with tasks left, the latest at the end.
     jobs: Mutex<Vec<Arc<Job>>>,
     /// Number of `jobs`, which can be read without the lock.
     count: AtomicUsize,
+    /// Number of threads that sleep, which only changes with the lock.
+    sleeping: AtomicUsize,
     added: Condvar,
 }
 
@@ -82,6 +114,7 @@ fn pool() -> &'static Pool {
     let pool = POOL.get_or_init(|| Pool {
         jobs: Mutex::new(Vec::new()),
         count: AtomicUsize::new(0),
+        sleeping: AtomicUsize::new(0),
         added: Condvar::new(),
     });
     STARTED.get_or_init(|| {
@@ -96,41 +129,56 @@ fn pool() -> &'static Pool {
 }
 
 impl Pool {
+    fn add(&self, job: &Arc<Job>) {
+        let mut jobs = lock(&self.jobs);
+        jobs.push(job.clone());
+        self.count.store(jobs.len(), Ordering::Release);
+        let sleeping = self.sleeping.load(Ordering::Relaxed);
+        drop(jobs);
+        // The calling thread takes one of the tasks.
+        let helpers = job.count - 1;
+        if helpers >= sleeping {
+            if sleeping > 0 {
+                self.added.notify_all();
+            }
+        } else {
+            (0..helpers).for_each(|_| self.added.notify_one());
+        }
+    }
+
+    fn remove(&self, job: &Job) {
+        let mut jobs = lock(&self.jobs);
+        jobs.retain(|other| !std::ptr::eq(&**other, job));
+        self.count.store(jobs.len(), Ordering::Release);
+    }
+
     fn find(&self) -> Option<Arc<Job>> {
-        if self.count.load(Ordering::Relaxed) == 0 {
+        if self.count.load(Ordering::Acquire) == 0 {
             return None;
         }
         // Nested jobs come last. Others wait for them, so they are the most urgent.
-        let jobs = lock(&self.jobs);
-        let has_tasks = |job: &&Arc<Job>| job.next.load(Ordering::Relaxed) < job.count;
-        jobs.iter().rev().find(has_tasks).cloned()
+        lock(&self.jobs).last().cloned()
     }
 
     fn serve(&self) {
         loop {
-            let mut idle = 0;
-            while idle < PATIENCE {
-                match self.find() {
-                    Some(job) => {
-                        while job.help() {}
-                        idle = 0;
-                    }
-                    None => {
-                        idle += 1;
-                        std::hint::spin_loop();
-                    }
+            let mut wait = Wait::new();
+            loop {
+                if let Some(job) = self.find() {
+                    while job.help(self) {}
+                    wait = Wait::new();
+                } else if wait.turn() {
+                    break;
                 }
             }
-            let jobs = lock(&self.jobs);
-            if jobs.is_empty() {
-                drop(
-                    self.added
-                        .wait(jobs)
-                        .unwrap_or_else(PoisonError::into_inner),
-                );
-            } else {
-                // All tasks are taken, but nested ones may follow.
-                drop(self.added.wait_timeout(jobs, NAP));
+            let mut jobs = lock(&self.jobs);
+            while jobs.is_empty() {
+                self.sleeping.fetch_add(1, Ordering::Relaxed);
+                jobs = self
+                    .added
+                    .wait(jobs)
+                    .unwrap_or_else(PoisonError::into_inner);
+                self.sleeping.fetch_sub(1, Ordering::Relaxed);
             }
         }
     }
@@ -159,26 +207,13 @@ pub fn run(count: usize, work: &(dyn Fn(usize) + Sync)) {
         panic: Mutex::new(None),
     });
     let pool = pool();
-    {
-        let mut jobs = lock(&pool.jobs);
-        jobs.push(job.clone());
-        pool.count.store(jobs.len(), Ordering::Relaxed);
-    }
-    pool.added.notify_all();
-    while job.help() {}
-    let mut attempts = 0;
+    pool.add(&job);
+    while job.help(pool) {}
+    let mut wait = Wait::new();
     while !job.is_finished() {
-        attempts += 1;
-        if attempts < PATIENCE {
-            std::hint::spin_loop();
-        } else {
+        if wait.turn() {
             thread::yield_now();
         }
-    }
-    {
-        let mut jobs = lock(&pool.jobs);
-        jobs.retain(|other| !Arc::ptr_eq(other, &job));
-        pool.count.store(jobs.len(), Ordering::Relaxed);
     }
     let panic = lock(&job.panic).take();
     if let Some(panic) = panic {
@@ -191,18 +226,12 @@ pub fn run(count: usize, work: &(dyn Fn(usize) + Sync)) {
 /// This is meant for tasks that have to wait for the results of others.
 pub fn help_while(condition: impl Fn() -> bool) {
     let pool = pool();
-    let mut idle = 0;
+    let mut wait = Wait::new();
     while condition() {
-        let helped = pool.find().is_some_and(|job| job.help());
-        if helped {
-            idle = 0;
-            continue;
-        }
-        idle += 1;
-        if idle < PATIENCE {
-            std::hint::spin_loop();
-        } else {
-            thread::sleep(NAP / 4);
+        if pool.find().is_some_and(|job| job.help(pool)) {
+            wait = Wait::new();
+        } else if wait.turn() {
+            thread::sleep(NAP);
         }
     }
 }

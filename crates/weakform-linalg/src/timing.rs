@@ -26,6 +26,9 @@ const PHASES: [Phase; 4] = [
 /// Nanoseconds spent in each phase since the start of the program.
 static TIMES: [AtomicU64; PHASES.len()] = [const { AtomicU64::new(0) }; PHASES.len()];
 
+/// How often each phase has run since the start of the program.
+static COUNTS: [AtomicU64; PHASES.len()] = [const { AtomicU64::new(0) }; PHASES.len()];
+
 /// Runs `work` and adds its duration to a phase.
 ///
 /// Phases should not be nested, or the time counts for both.
@@ -34,13 +37,15 @@ pub fn timed<T>(phase: Phase, work: impl FnOnce() -> T) -> T {
     let result = work();
     let nanoseconds = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
     TIMES[phase as usize].fetch_add(nanoseconds, Ordering::Relaxed);
+    COUNTS[phase as usize].fetch_add(1, Ordering::Relaxed);
     result
 }
 
-/// The time spent in each phase since the start of the program.
-pub fn phase_times() -> [(Phase, Duration); PHASES.len()] {
+/// The time spent in each phase since the start of the program, and how often it has run.
+pub fn phase_times() -> [(Phase, Duration, u64); PHASES.len()] {
     PHASES.map(|phase| {
         let time = TIMES[phase as usize].load(Ordering::Relaxed);
-        (phase, Duration::from_nanos(time))
+        let count = COUNTS[phase as usize].load(Ordering::Relaxed);
+        (phase, Duration::from_nanos(time), count)
     })
 }

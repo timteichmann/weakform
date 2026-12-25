@@ -21,6 +21,9 @@ pub struct SparseLu {
     subtrees: Vec<Subtree>,
     /// The other fronts, which are close to the root.
     top: Vec<Front>,
+    /// Numbers of the fronts in `top` that do not depend on each other, from those next to
+    /// the subtrees up to the root.
+    levels: Vec<Vec<usize>>,
     replaced_pivots: usize,
     scales: Scales,
 }
@@ -36,34 +39,53 @@ struct Scales {
 }
 
 impl Scales {
-    fn new(matrix: &CsrMatrix) -> Self {
+    fn new(matrix: &CsrMatrix, transposed: &Columns) -> Self {
         const ROUNDS: usize = 3;
         let size = matrix.size();
         let mut scales = Scales {
             rows: vec![1.0; size],
             columns: vec![1.0; size],
         };
-        // Powers of two do not cause rounding errors.
-        let inverse = |largest: f64| match largest > 0.0 && largest.is_finite() {
-            true => 2.0_f64.powi(-(largest.log2().round().max(-1000.0) as i32)),
-            false => 1.0,
-        };
+        let is_parallel = matrix.entry_count() > PARALLEL_SCALES;
+        let tasks = if is_parallel { 4 * thread_count() } else { 1 };
+        let length = size.div_ceil(tasks).max(1);
         for _ in 0..ROUNDS {
-            let mut largest = vec![0.0_f64; size];
-            for row in 0..size {
-                let (columns, values) = matrix.row(row);
-                let entries = columns.iter().zip(values);
-                let sizes = entries.map(|(&j, value)| value.abs() * scales.columns[j as usize]);
-                scales.rows[row] = inverse(sizes.fold(0.0, f64::max));
-                for (&column, value) in columns.iter().zip(values) {
-                    let largest = &mut largest[column as usize];
-                    *largest = largest.max(value.abs() * scales.rows[row]);
+            let Scales { rows, columns } = &mut scales;
+            for_each_chunk(rows, length, |index, part| {
+                for (offset, scale) in part.iter_mut().enumerate() {
+                    let (others, values) = matrix.row(index * length + offset);
+                    let entries = others.iter().zip(values);
+                    let sizes = entries.map(|(&j, value)| value.abs() * columns[j as usize]);
+                    *scale = rounded_inverse(sizes.fold(0.0, f64::max));
                 }
-            }
-            scales.columns = largest.into_iter().map(inverse).collect();
+            });
+            for_each_chunk(columns, length, |index, part| {
+                for (offset, scale) in part.iter_mut().enumerate() {
+                    let entries = transposed.column(index * length + offset).iter();
+                    let sizes = entries.map(|&(i, entry)| {
+                        matrix.values()[entry as usize].abs() * rows[i as usize]
+                    });
+                    *scale = rounded_inverse(sizes.fold(0.0, f64::max));
+                }
+            });
         }
         scales
     }
+}
+
+/// The power of two that is closest to the inverse of a number, which does not cause
+/// rounding errors.
+fn rounded_inverse(value: f64) -> f64 {
+    const MANTISSA_BITS: u32 = f64::MANTISSA_DIGITS - 1;
+    const ZERO_EXPONENT: i64 = 1023;
+    const LARGEST: i64 = 1000;
+    if !(value > 0.0 && value.is_finite()) {
+        return 1.0;
+    }
+    // The exponent of a number is the logarithm rounded down.
+    let exponent = |value: f64| (value.to_bits() >> MANTISSA_BITS) as i64 - ZERO_EXPONENT;
+    let nearest = exponent(value * std::f64::consts::SQRT_2).clamp(-LARGEST, LARGEST);
+    f64::from_bits(((ZERO_EXPONENT - nearest) as u64) << MANTISSA_BITS)
 }
 
 /// The factorized part of a dense matrix that eliminates a few unknowns at once.
@@ -109,6 +131,11 @@ struct Symbolic {
     fronts: Vec<FrontStructure>,
     /// The front that uses the result of each front.
     parents: Vec<Option<usize>>,
+    /// The fronts whose results each front uses.
+    children: Vec<Vec<usize>>,
+    /// Position of each unknown in the order of elimination.
+    positions: Vec<u32>,
+    transposed: Columns,
     /// Consecutive fronts that are independent of the other subtrees, with sizes that
     /// suit the number of threads.
     subtrees: Vec<Range<usize>>,
@@ -122,10 +149,12 @@ const MERGE_FRACTION: f64 = 0.15;
 const SUBTREE_FRACTION: f64 = 0.15;
 /// Smaller matrices are factorized by a single thread.
 const PARALLEL_SIZE: usize = 1000;
+/// Matrices with fewer entries are scaled by a single thread.
+const PARALLEL_SCALES: usize = 50_000;
 /// Fronts with more columns than this are assembled by several threads.
 const PARALLEL_WIDTH: usize = 400;
 /// Solutions with fronts with more entries than this use several threads.
-const PARALLEL_ENTRIES: usize = 60_000;
+const PARALLEL_ENTRIES: usize = 20_000;
 /// Fronts with fewer pivots than this are merged more eagerly.
 const SMALL_FRONT: usize = 16;
 
@@ -267,13 +296,45 @@ impl Symbolic {
             .map(|(_, _, rest)| rest.first().map(|&next| front_of[next as usize]))
             .collect();
         let subtrees = divide(&fronts, &parents, size);
+        let mut children = vec![Vec::new(); fronts.len()];
+        for (index, parent) in parents.iter().enumerate() {
+            if let Some(parent) = parent {
+                children[*parent].push(index);
+            }
+        }
         Symbolic {
             fingerprint,
             order,
             fronts,
             parents,
+            children,
+            positions,
+            transposed: transpose_structure(matrix),
             subtrees,
         }
+    }
+}
+
+impl Symbolic {
+    /// Numbers of the fronts outside of the subtrees, sorted by their distance to these.
+    fn levels(&self) -> Vec<Vec<usize>> {
+        let mut heights = vec![0; self.fronts.len()];
+        let mut is_inside = vec![false; self.fronts.len()];
+        for range in &self.subtrees {
+            is_inside[range.clone()].fill(true);
+        }
+        let mut levels: Vec<Vec<usize>> = Vec::new();
+        let top = (0..self.fronts.len()).filter(|&index| !is_inside[index]);
+        for (number, index) in top.enumerate() {
+            let children = self.children[index].iter();
+            let own = children.map(|&child| heights[child]).max().unwrap_or(0);
+            heights[index] = own + 1;
+            if levels.len() == own {
+                levels.push(Vec::new());
+            }
+            levels[own].push(number);
+        }
+        levels
     }
 }
 
@@ -383,13 +444,9 @@ struct Workspace {
 struct Factorization<'a> {
     matrix: &'a CsrMatrix,
     symbolic: &'a Symbolic,
-    transposed: Columns,
-    /// Position of each unknown in the order of elimination.
-    positions: Vec<u32>,
     scales: Scales,
     /// Pivots have to be at least this large.
     smallest: f64,
-    children: Vec<Vec<usize>>,
     contributions: Vec<Mutex<Option<Contribution>>>,
     replaced: AtomicUsize,
 }
@@ -400,7 +457,7 @@ impl Factorization<'_> {
         let symbolic = self.symbolic;
         let (first, pivots, rest) = &symbolic.fronts[index];
         let (first, pivots) = (*first, *pivots);
-        let received: Vec<Contribution> = self.children[index]
+        let received: Vec<Contribution> = symbolic.children[index]
             .iter()
             .map(|&child| {
                 self.contributions[child]
@@ -437,7 +494,7 @@ impl Factorization<'_> {
             let (columns, values) = self.matrix.row(vertex);
             let scale = self.scales.rows[vertex];
             for (&column, &value) in columns.iter().zip(values) {
-                let position = self.positions[column as usize] as usize;
+                let position = symbolic.positions[column as usize] as usize;
                 if position >= first {
                     front[i * width + local[position] as usize] +=
                         value * scale * self.scales.columns[column as usize];
@@ -445,11 +502,13 @@ impl Factorization<'_> {
             }
             // Entries in the same column but in rows that are eliminated later.
             let scale = self.scales.columns[vertex];
-            for &(row, entry) in self.transposed.column(vertex) {
-                let position = self.positions[row as usize] as usize;
+            for &(row, entry) in symbolic.transposed.column(vertex) {
+                let position = symbolic.positions[row as usize] as usize;
                 if position >= first + pivots {
-                    front[local[position] as usize * width + i] +=
-                        self.matrix.values()[entry] * scale * self.scales.rows[row as usize];
+                    front[local[position] as usize * width + i] += self.matrix.values()
+                        [entry as usize]
+                        * scale
+                        * self.scales.rows[row as usize];
                 }
             }
         }
@@ -581,31 +640,18 @@ impl SparseLu {
     /// Factorizes a matrix that has been analyzed.
     pub fn with_analysis(matrix: &CsrMatrix, analysis: &Analysis) -> Self {
         let symbolic = &*analysis.0;
-        let size = matrix.size();
-        let mut positions = vec![0u32; size];
-        for (position, &vertex) in symbolic.order.iter().enumerate() {
-            positions[vertex] = position as u32;
-        }
         let count = symbolic.fronts.len();
-        let mut children = vec![Vec::new(); count];
-        for (index, parent) in symbolic.parents.iter().enumerate() {
-            if let Some(parent) = parent {
-                children[*parent].push(index);
-            }
-        }
         let factorization = Factorization {
             matrix,
             symbolic,
-            transposed: transpose_structure(matrix),
-            positions,
-            scales: Scales::new(matrix),
+            scales: Scales::new(matrix, &symbolic.transposed),
             smallest: f64::EPSILON.sqrt(),
-            children,
             contributions: (0..count).map(|_| Mutex::new(None)).collect(),
             replaced: AtomicUsize::new(0),
         };
         let (subtrees, top) = factorization.process_all();
         SparseLu {
+            levels: symbolic.levels(),
             subtrees,
             top,
             replaced_pivots: factorization.replaced.into_inner(),
@@ -624,10 +670,7 @@ impl SparseLu {
     /// Number of stored values.
     pub fn entry_count(&self) -> usize {
         let fronts = self.subtrees.iter().flat_map(|subtree| &subtree.fronts);
-        fronts
-            .chain(&self.top)
-            .map(|front| front.upper.len() + front.lower.len())
-            .sum()
+        fronts.chain(&self.top).map(Front::entry_count).sum()
     }
 }
 
@@ -660,7 +703,7 @@ impl Factorization<'_> {
             number => symbolic.subtrees[number].end == index + 1,
         };
         // Results that each front near the root waits for.
-        let pending: Vec<AtomicUsize> = self
+        let pending: Vec<AtomicUsize> = symbolic
             .children
             .iter()
             .map(|children| AtomicUsize::new(children.len()))
@@ -670,7 +713,7 @@ impl Factorization<'_> {
         let fronts: Vec<Mutex<Option<Front>>> = top.iter().map(|_| Mutex::new(None)).collect();
         // Fronts that can be processed, or the last ones of subtrees.
         let ready = (0..subtree_of.len()).rev().filter(|&index| {
-            is_last(index) && (subtree_of[index] != NONE || self.children[index].is_empty())
+            is_last(index) && (subtree_of[index] != NONE || symbolic.children[index].is_empty())
         });
         let ready = Mutex::new(ready.collect::<Vec<usize>>());
         let waiting = AtomicUsize::new(ready.lock().expect("just created").len());
@@ -760,8 +803,9 @@ impl Rows<'_> {
 const SOLUTION_BLOCK: usize = 64;
 
 impl Front {
-    /// Solves for the pivots with `L` and updates the values that depend on them.
-    fn solve_lower(&self, y: &mut [f64], work: &mut Vec<f64>, parallel: bool) {
+    /// Solves for the pivots with `L`. The result has the values of all rows that may
+    /// contain pivots, followed by the updates of all rows that are not eliminated here.
+    fn solve_lower(&self, y: &[f64], work: &mut Vec<f64>, parallel: bool) {
         let (n, width) = (self.pivots, self.columns.len());
         work.clear();
         work.extend(self.sources.iter().map(|&p| y[p as usize]));
@@ -782,29 +826,34 @@ impl Front {
                 work[i] -= dot(row, &work[start..i]);
             }
         }
-        for (value, &position) in work.iter().zip(&self.columns) {
-            y[position as usize] = *value;
-        }
         if n == 0 || n == width {
             return;
         }
-        // The rest of the buffer collects the updates.
-        work.truncate(n);
-        work.resize(width, 0.0);
-        let (known, updates) = work.split_at_mut(n);
+        let candidates = self.sources.len();
+        work.resize(candidates + width - n, 0.0);
+        let (known, updates) = work.split_at_mut(candidates);
         let rows = Rows {
             values: &self.lower,
             stride: n,
             first: 0,
         };
-        rows.subtract_product(known, updates, parallel);
-        for (update, &position) in updates.iter().zip(&self.columns[n..]) {
+        rows.subtract_product(&known[..n], updates, parallel);
+    }
+
+    /// Stores what [`Self::solve_lower`] has found.
+    fn store_lower(&self, y: &mut [f64], work: &[f64]) {
+        let (known, updates) = work.split_at(self.sources.len());
+        for (value, &position) in known.iter().zip(&self.columns) {
+            y[position as usize] = *value;
+        }
+        for (update, &position) in updates.iter().zip(&self.columns[self.pivots..]) {
             y[position as usize] += update;
         }
     }
 
-    /// Solves for the pivots with `U`, when all values that they depend on are known.
-    fn solve_upper(&self, y: &mut [f64], work: &mut Vec<f64>, parallel: bool) {
+    /// Solves for the pivots with `U`, when all values that they depend on are known. They
+    /// are at the start of the result.
+    fn solve_upper(&self, y: &[f64], work: &mut Vec<f64>, parallel: bool) {
         let (n, width) = (self.pivots, self.columns.len());
         work.clear();
         work.extend(self.columns.iter().map(|&p| y[p as usize]));
@@ -825,8 +874,46 @@ impl Front {
             }
             end = start;
         }
-        for (value, &position) in work[..n].iter().zip(&self.columns) {
+    }
+
+    /// Stores what [`Self::solve_upper`] has found.
+    fn store_upper(&self, y: &mut [f64], work: &[f64]) {
+        for (value, &position) in work[..self.pivots].iter().zip(&self.columns) {
             y[position as usize] = *value;
+        }
+    }
+
+    fn entry_count(&self) -> usize {
+        self.upper.len() + self.lower.len()
+    }
+}
+
+impl SparseLu {
+    /// Solves for the fronts of a level, which do not depend on each other.
+    fn solve_level(
+        &self,
+        level: &[usize],
+        y: &mut [f64],
+        solve: impl Fn(&Front, &[f64], &mut Vec<f64>, bool) + Sync,
+        store: impl Fn(&Front, &mut [f64], &[f64]),
+    ) {
+        let entries = level.iter().map(|&index| self.top[index].entry_count());
+        if level.len() > 1 && entries.sum::<usize>() > PARALLEL_ENTRIES {
+            let values = &*y;
+            let results = map(level.len(), |number| {
+                let mut work = Vec::new();
+                solve(&self.top[level[number]], values, &mut work, true);
+                work
+            });
+            for (&index, work) in level.iter().zip(&results) {
+                store(&self.top[index], y, work);
+            }
+        } else {
+            let mut work = Vec::new();
+            for &index in level {
+                solve(&self.top[index], y, &mut work, true);
+                store(&self.top[index], y, &work);
+            }
         }
     }
 }
@@ -842,7 +929,8 @@ impl Preconditioner for SparseLu {
             values.resize(values.len() + subtree.outer.len(), 0.0);
             let mut work = Vec::new();
             for front in &subtree.fronts {
-                front.solve_lower(&mut values, &mut work, false);
+                front.solve_lower(&values, &mut work, false);
+                front.store_lower(&mut values, &work);
             }
             Mutex::new(values)
         });
@@ -854,12 +942,11 @@ impl Preconditioner for SparseLu {
                 y[position as usize] += update;
             }
         }
-        let mut work = Vec::new();
-        for front in &self.top {
-            front.solve_lower(&mut y, &mut work, true);
+        for level in &self.levels {
+            self.solve_level(level, &mut y, Front::solve_lower, Front::store_lower);
         }
-        for front in self.top.iter().rev() {
-            front.solve_upper(&mut y, &mut work, true);
+        for level in self.levels.iter().rev() {
+            self.solve_level(level, &mut y, Front::solve_upper, Front::store_upper);
         }
         run(self.subtrees.len(), &|index| {
             let subtree = &self.subtrees[index];
@@ -873,7 +960,8 @@ impl Preconditioner for SparseLu {
             }
             let mut work = Vec::new();
             for front in subtree.fronts.iter().rev() {
-                front.solve_upper(&mut values, &mut work, false);
+                front.solve_upper(&values, &mut work, false);
+                front.store_upper(&mut values, &work);
             }
         });
         for (subtree, values) in self.subtrees.iter().zip(solutions) {
@@ -890,11 +978,11 @@ impl Preconditioner for SparseLu {
 /// Row index and entry index of the entries of each column.
 struct Columns {
     starts: Vec<usize>,
-    entries: Vec<(u32, usize)>,
+    entries: Vec<(u32, u32)>,
 }
 
 impl Columns {
-    fn column(&self, column: usize) -> &[(u32, usize)] {
+    fn column(&self, column: usize) -> &[(u32, u32)] {
         &self.entries[self.starts[column]..self.starts[column + 1]]
     }
 }
@@ -913,7 +1001,7 @@ fn transpose_structure(matrix: &CsrMatrix) -> Columns {
     for row in 0..size {
         for entry in matrix.row_range(row) {
             let column = matrix.columns()[entry] as usize;
-            entries[next[column]] = (row as u32, entry);
+            entries[next[column]] = (row as u32, entry as u32);
             next[column] += 1;
         }
     }

@@ -416,6 +416,17 @@ pub(crate) struct Residual {
     pub remote: Vec<Box<dyn Remote>>,
 }
 
+impl Residual {
+    /// A copy without what belongs to a Jacobian.
+    pub fn numbers(&self) -> Residual {
+        Residual {
+            values: self.values.clone(),
+            magnitudes: self.magnitudes.clone(),
+            remote: Vec::new(),
+        }
+    }
+}
+
 /// A part of a Jacobian that couples distant unknowns.
 ///
 /// A matrix with its entries, and even more its factors, would be much larger, but the

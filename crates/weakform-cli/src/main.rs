@@ -460,8 +460,8 @@ impl RunCommand {
             report.newton_iterations
         );
         if self.timings {
-            for (phase, time) in phase_times() {
-                println!("  {phase:?}: {:.2} s", time.as_secs_f64());
+            for (phase, time, count) in phase_times() {
+                println!("  {phase:?}: {:.2} s ({count} times)", time.as_secs_f64());
             }
         }
         for (index, solution) in solutions.iter().enumerate() {
