@@ -8,6 +8,8 @@ pub enum Error {
     Factorization(ZeroPivot),
     /// The linear system has no solution, often because constraints are missing.
     Singular,
+    /// Bodies that may touch others move far away, as nothing holds them.
+    Unsupported,
     /// The nonlinear iteration did not reach its tolerance.
     NotConverged {
         iterations: usize,
@@ -32,6 +34,16 @@ pub enum Error {
     Eigenvalues(String),
 }
 
+impl Error {
+    /// Whether a solution may still be found from another start or with shorter steps.
+    pub fn is_failed_search(&self) -> bool {
+        matches!(
+            self,
+            Error::NotConverged { .. } | Error::Singular | Error::Unsupported
+        )
+    }
+}
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         const HINT: &str = "check boundary conditions for underconstrained fields";
@@ -53,6 +65,10 @@ impl std::fmt::Display for Error {
                 needed / 1e9
             ),
             Error::Singular => write!(f, "Singular linear system; {HINT}"),
+            Error::Unsupported => write!(
+                f,
+                "Body in contact without support in some direction; add friction, a symmetry condition or a support"
+            ),
             Error::NotConverged {
                 field, residual, ..
             } if !residual.is_finite() && !field.is_empty() => write!(

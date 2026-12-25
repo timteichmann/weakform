@@ -569,6 +569,8 @@ against the movement in a study in time, and otherwise as if all loads had grown
 steadily from zero. The name `contact_pressure` can be used on boundaries. Where solids
 slide by any distance or have `contact_with`, the `contact_conductance` of other physics
 applies to the same boundaries and only acts where the solids touch.
+A body needs something that holds it in each direction in which forces push it: a support,
+friction or a `symmetry`. Otherwise it would move away, which is an error.
 
 With `field_forces`, magnetic fields and those of `[electric]` with `kind = static` pull
 at the solid: at iron and magnets, at conductors with currents, at electrodes and at

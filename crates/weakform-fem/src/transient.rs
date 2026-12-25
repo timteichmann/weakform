@@ -3,7 +3,7 @@
 use weakform_linalg::GmresOptions;
 use weakform_symbolic::{Expr, Graph, Slot, Symbol};
 
-use crate::solve::{RateFormula, System};
+use crate::solve::{Delays, RateFormula, System};
 use crate::{Error, Problem, SolveOptions, SolveReport, State};
 
 #[derive(Clone, Copy, Debug)]
@@ -209,15 +209,13 @@ impl Problem {
             let mut outcome = self.newton(&mut system, &mut next, &rates, &options.nonlinear);
             if options.tolerance.is_none()
                 && count > 1
-                && matches!(outcome, Err(Error::NotConverged { .. } | Error::Singular))
+                && outcome.as_ref().is_err_and(Error::is_failed_search)
             {
                 // The length of the step is given, but not where the search starts.
                 next.values.clone_from(&previous[0].values);
                 outcome = self.newton(&mut system, &mut next, &rates, &options.nonlinear);
             }
-            if options.tolerance.is_none()
-                && matches!(outcome, Err(Error::NotConverged { .. } | Error::Singular))
-            {
+            if options.tolerance.is_none() && outcome.as_ref().is_err_and(Error::is_failed_search) {
                 next.values.clone_from(&previous[0].values);
                 let staged =
                     self.newton_in_stages(&mut system, &mut next, &rates, &options.nonlinear);
@@ -229,9 +227,7 @@ impl Problem {
             match outcome {
                 Ok(outcome) => report.newton_iterations += outcome.newton_iterations,
                 // A different step may help, but not with equations that have no solution.
-                Err(Error::NotConverged { .. } | Error::Singular)
-                    if options.tolerance.is_some() =>
-                {
+                Err(error) if error.is_failed_search() && options.tolerance.is_some() => {
                     report.rejected_steps += 1;
                     *step = current / 4.0;
                     if *step < 1e-12 * (options.end - start) {
@@ -239,7 +235,7 @@ impl Problem {
                     }
                     continue;
                 }
-                Err(error @ (Error::NotConverged { .. } | Error::Singular)) => {
+                Err(error) if error.is_failed_search() => {
                     let end = parts.map_or(now + current, |parts| parts.end);
                     let length = current / 2.0;
                     if length < SHORTEST_PART * *step {
@@ -345,7 +341,7 @@ impl Problem {
         match self.newton(&mut system, &mut next, &rates, &options.nonlinear) {
             Ok(outcome) => evolution.report.newton_iterations += outcome.newton_iterations,
             // The steps to come may still work without the correction.
-            Err(Error::NotConverged { .. } | Error::Singular) => return Ok(()),
+            Err(error) if error.is_failed_search() => return Ok(()),
             Err(error) => return Err(error),
         }
         let values = last.values.clone();
@@ -372,18 +368,26 @@ impl Problem {
     ) -> Result<SolveReport, Error> {
         const LARGEST_STEP_COUNT: usize = 300;
         /// Changes in a step below which the stationary solution should be close.
-        const SMALL_CHANGE: f64 = 0.02;
+        const SMALL_CHANGE: f64 = 0.03;
         /// How much closer the solution should be after an attempt to find it that failed.
         const NEXT_CHANGE: f64 = 0.3;
         /// Steps in which the changes should become smaller. Otherwise, the steps may go
         /// around the solution forever, which only an attempt to find it can end.
-        const STEPS_FOR_PROGRESS: usize = 10;
+        const STEPS_FOR_PROGRESS: usize = 20;
         /// The same for an attempt that is only worth trying.
         const STEPS_BEFORE_ATTEMPT: usize = 4;
         /// Length from which steps are counted, as changes grow along with shorter ones.
         const LONG_STEP: f64 = 1e3;
         /// Changes compared to the smallest ones so far that count as progress.
         const PROGRESS: f64 = 0.7;
+        /// Least number of steps after an attempt that failed. It doubles each time, as such an
+        /// attempt can take as long as many steps.
+        const STEPS_AFTER_ATTEMPT: usize = 2;
+        /// Accuracy of a step compared to the changes in the one before, within limits.
+        const RELATIVE_ACCURACY: f64 = 0.03;
+        const ACCURACIES: [f64; 2] = [1e-3, 0.03];
+        /// Growth of the changes after which earlier steps say nothing about the next ones.
+        const SUDDEN_GROWTH: f64 = 2.0;
         /// Iterations for a linear system, after which a shorter step is faster.
         const LARGEST_ITERATION_COUNT: usize = 150;
         /// Changes in a step compared to those allowed in an iteration.
@@ -393,12 +397,12 @@ impl Problem {
         const LOST_ATTEMPTS: usize = 2;
         /// Length of the steps in which it does so. Longer ones would skip changes.
         const FLUCTUATING_STEP: f64 = 100.0;
-        let coarse = SolveOptions {
+        let mut coarse = SolveOptions {
             tolerance: options.tolerance.max(1e-6),
             max_iterations: options.max_iterations.min(12),
             linear: GmresOptions {
                 max_iterations: options.linear.max_iterations.min(LARGEST_ITERATION_COUNT),
-                tolerance: options.linear.tolerance.max(0.03),
+                tolerance: options.linear.tolerance.max(ACCURACIES[1]),
                 ..options.linear
             },
             patience: Some(3),
@@ -416,8 +420,11 @@ impl Problem {
         // Grows slowly where longer steps have failed.
         let mut largest_step = f64::INFINITY;
         let mut last_error = None;
-        // Steps have to grow after an attempt to find the solution that failed.
+        // Steps have to grow after an attempt to find the solution that failed, and there
+        // have to be some of them.
         let mut next_attempt = 0.0;
+        let mut next_attempt_count = 0;
+        let mut steps_after_attempt = STEPS_AFTER_ATTEMPT;
         let mut small_change = SMALL_CHANGE;
         // Attempts become more thorough, because the steps alone were not sufficient.
         let mut patience = 1;
@@ -426,6 +433,8 @@ impl Problem {
         let mut lost_attempts = 0;
         let mut mean: Option<Mean> = None;
         let dynamic = self.dynamic_fields(true);
+        let mut delays = Delays::default();
+        let mut last_change = f64::INFINITY;
         for count in 0.. {
             if count >= LARGEST_STEP_COUNT && mean.as_ref().is_none_or(Mean::is_full) {
                 break;
@@ -444,7 +453,7 @@ impl Problem {
                         ..
                     },
                 ) if !residual.is_finite() => return Err(error),
-                Err(error @ (Error::NotConverged { .. } | Error::Singular)) => {
+                Err(error) if error.is_failed_search() => {
                     largest_step = step / 2.0;
                     step /= 8.0;
                     if step < 1e-30 {
@@ -497,9 +506,12 @@ impl Problem {
             let is_stuck = steps_without_progress >= STEPS_FOR_PROGRESS;
             let is_small = change <= small_change;
             let is_likely = is_small || steps_without_progress >= STEPS_BEFORE_ATTEMPT;
-            let is_close = is_stuck || step >= next_attempt && is_likely;
+            let is_due = step >= next_attempt && count >= next_attempt_count;
+            let is_close = is_stuck || is_due && is_likely;
             if is_close {
                 next_attempt = 16.0 * step;
+                next_attempt_count = count + steps_after_attempt;
+                steps_after_attempt *= 2;
                 if is_small || is_stuck {
                     small_change *= NEXT_CHANGE;
                     steps_without_progress = 0;
@@ -508,6 +520,27 @@ impl Problem {
             next.rates.fill(0.0);
             next.time_step = state.time_step;
             next.is_approaching = false;
+            // Long steps are those of a fixed point iteration.
+            if step >= LONG_STEP && !is_close {
+                if change > SUDDEN_GROWTH * last_change {
+                    delays = Delays::default();
+                }
+                let mut scale = vec![1.0; next.values.len()];
+                for (field, &size) in self.fields.iter().zip(&sizes) {
+                    if size > 0.0 {
+                        scale[self.dof_range(field)].fill(size);
+                    }
+                }
+                let changes = next.values.iter().zip(&state.values).zip(&scale);
+                let mut changes: Vec<f64> = changes.map(|((a, b), size)| (a - b) / size).collect();
+                delays.improve(&mut changes, &scale, &state.values);
+                for (i, change) in changes.into_iter().enumerate() {
+                    next.values[i] = state.values[i] + change * scale[i];
+                }
+            }
+            last_change = change;
+            let accuracy = (RELATIVE_ACCURACY * change).clamp(ACCURACIES[0], ACCURACIES[1]);
+            coarse.linear.tolerance = options.linear.tolerance.max(accuracy);
             *state = next;
             if step == largest_step {
                 largest_step *= if outcome.newton_iterations <= 4 {
@@ -526,6 +559,11 @@ impl Problem {
                 let mut last = state.clone();
                 let options = SolveOptions {
                     patience: Some(patience),
+                    // It may take as long as the steps so far.
+                    most_linear_iterations: match report.linear_iterations {
+                        0 => usize::MAX,
+                        count => count,
+                    },
                     // Exact linear systems can take as long as dozens of steps.
                     linear: GmresOptions {
                         max_iterations: options
@@ -546,7 +584,7 @@ impl Problem {
                     }
                     Err(error) => last_error = Some(error),
                 }
-                patience = patience.saturating_mul(4);
+                patience = patience.saturating_mul(2);
                 lost_attempts += usize::from(is_stuck);
                 if lost_attempts >= LOST_ATTEMPTS {
                     mean = Some(Mean::default());

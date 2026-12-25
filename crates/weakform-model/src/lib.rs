@@ -864,8 +864,9 @@ impl Simulation {
         };
         let first = state.clone();
         match stage.solve(state, &options) {
-            Err(Error::NotConverged { .. } | Error::Singular | Error::Memory { .. })
-                if self.can_approach =>
+            Err(error)
+                if self.can_approach
+                    && (error.is_failed_search() || matches!(error, Error::Memory { .. })) =>
             {
                 *state = first;
                 stage.solve_gradually(state, &self.solver)

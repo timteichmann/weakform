@@ -91,6 +91,9 @@ const MOST_TRIALS: usize = 12;
 const LARGEST_REVERSAL: f64 = 0.5;
 /// Fraction below which a step is much shortened.
 const LARGE_DAMPING: f64 = 0.2;
+/// Growth of a step that even a small part of the last one leads to, after which another way
+/// to the solution is better if there is one.
+const LOST: f64 = 1.5;
 
 /// Method for the linear systems.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,8 +119,11 @@ pub struct SolveOptions {
     /// which needs much less time than a new one.
     pub reuse: bool,
     /// Number of much shortened steps in a row after which the solution seems to be too far
-    /// away, if there is another way to find it.
+    /// away, if there is another way to find it. The same holds after about twice as many
+    /// steps that come no closer.
     pub patience: Option<usize>,
+    /// Iterations for all linear systems together, after which the same holds.
+    pub most_linear_iterations: usize,
     /// Ends when the next step would be smaller than this fraction of the first one, which
     /// suffices on the way to a solution. Zero to reach `tolerance`.
     pub roughness: f64,
@@ -134,6 +140,7 @@ impl Default for SolveOptions {
             linear: GmresOptions::default(),
             reuse: true,
             patience: None,
+            most_linear_iterations: usize::MAX,
             roughness: 0.0,
             signal: None,
         }
@@ -428,7 +435,7 @@ impl Mixing {
 /// Improves steps with a new Jacobian each time, which leaves out how some coefficients
 /// change. These steps are those of a fixed point iteration as well.
 #[derive(Default)]
-struct Delays {
+pub(crate) struct Delays {
     mixing: Mixing,
     /// The first scale, in which all steps are compared.
     scale: Vec<f64>,
@@ -438,8 +445,12 @@ struct Delays {
 
 impl Delays {
     /// Replaces a step from a state by a better one. It has its own scale.
-    fn improve(&mut self, step: &mut [f64], scale: &[f64], state: &[f64]) {
-        const MOST_PAIRS: usize = 8;
+    pub fn improve(&mut self, step: &mut [f64], scale: &[f64], state: &[f64]) {
+        /// Slow changes need a long memory.
+        const MOST_PAIRS: usize = 40;
+        /// Values that are kept, which take about 300 MB.
+        const MOST_VALUES: usize = 40_000_000;
+        let most_pairs = MOST_PAIRS.min(MOST_VALUES / (2 * step.len().max(1))).max(1);
         if self.scale.is_empty() {
             self.scale = scale.to_vec();
         }
@@ -459,7 +470,7 @@ impl Delays {
                 .map(|(x, first)| x / first)
                 .collect();
         }
-        if self.mixing.pairs.len() >= MOST_PAIRS {
+        if self.mixing.pairs.len() >= most_pairs {
             self.mixing.pairs.clear();
         }
         self.mixing.improve(&mut common);
@@ -706,7 +717,7 @@ impl Problem {
                         3.0
                     };
                 }
-                Err(error @ (Error::NotConverged { .. } | Error::Singular)) => {
+                Err(error) if error.is_failed_search() => {
                     last_error = error;
                     strength *= 5.0;
                 }
@@ -720,7 +731,7 @@ impl Problem {
                         report.newton_iterations += iterations;
                         return Ok(report);
                     }
-                    Err(error @ (Error::NotConverged { .. } | Error::Singular)) => {
+                    Err(error) if error.is_failed_search() => {
                         last_error = error;
                     }
                     Err(error) => return Err(error),
@@ -879,10 +890,11 @@ impl Problem {
                     fluctuation: None,
                 });
             }
-            let is_far = options
-                .patience
-                .is_some_and(|patience| shortened >= patience);
-            if iteration >= options.max_iterations || !size.is_finite() || is_far {
+            let is_far = options.patience.is_some_and(|patience| {
+                shortened >= patience || without_progress > 2 * patience + 1
+            });
+            let is_long = linear_iterations > options.most_linear_iterations;
+            if iteration >= options.max_iterations || !size.is_finite() || is_far || is_long {
                 return Err(Error::NotConverged {
                     iterations: iteration,
                     field,
@@ -1169,12 +1181,8 @@ impl Problem {
                 delays.improve(&mut step, &scale, &old);
             }
             let is_limited = self.limit_changes(&mut step, &scale);
-            if self.loses_bodies(&step, &scale) {
-                return Err(Error::NotConverged {
-                    iterations: iteration,
-                    field,
-                    residual: size,
-                });
+            if self.loses_bodies(state, &step, &scale) {
+                return Err(Error::Unsupported);
             }
             last_step = relative_step(&step, position, is_reliable && !is_limited);
             // The forces of a symmetric Jacobian belong to an energy. Its slope along the step
@@ -1259,6 +1267,13 @@ impl Problem {
             } else {
                 0
             };
+            if options.patience.is_some() && damping < LARGE_DAMPING && remaining > LOST * current {
+                return Err(Error::NotConverged {
+                    iterations: iteration + 1,
+                    field,
+                    residual: size,
+                });
+            }
             gap = gap_to_target(state, &fixed);
             let first = *first_step.get_or_insert(current);
             let is_constrained = gap.iter().all(|&gap| gap == 0.0);
@@ -1445,7 +1460,9 @@ impl Problem {
 
     /// Whether a scaled step moves bodies that may touch others by more than the size of the
     /// whole model. Nothing holds them then, and they would never return.
-    fn loses_bodies(&self, step: &[f64], scale: &[f64]) -> bool {
+    fn loses_bodies(&self, state: &State, step: &[f64], scale: &[f64]) -> bool {
+        /// Sizes of the model within which bodies stay, also if they roll or slide.
+        const LARGEST_WAY: f64 = 10.0;
         if self.meetings.is_empty() {
             return false;
         }
@@ -1460,7 +1477,10 @@ impl Problem {
         let size = (0..self.mesh.dimension()).map(extent).fold(0.0, f64::hypot);
         self.meetings.iter().any(|meeting| {
             let mut range = self.dof_range(self.data(meeting.displacement));
-            range.any(|dof| (step[dof] * scale[dof]).abs() > size)
+            range.any(|dof| {
+                let change = step[dof] * scale[dof];
+                change.abs() > size || (state.values[dof] + change).abs() > LARGEST_WAY * size
+            })
         })
     }
 

@@ -8865,3 +8865,57 @@ fn a_mode_moves_in_both_directions() {
     let [there, back] = [0.0, PI].map(|phase| height(phase) - rest);
     assert!(there.abs() > 0.02 && (there + back).abs() < 1e-9 * there.abs());
 }
+
+#[test]
+fn a_body_that_nothing_holds_is_an_error() {
+    let run = |side: &str, more: &str| {
+        let text = "
+        [geometry]
+        [sketch]
+        a = point -2, -0.5
+        b = point 2, -0.5
+        c = point 2, 0
+        d = point -2, 0
+        e = point -0.5, 0.01
+        f = point 0.5, 0.01
+        g = point 0.5, 1
+        h = point -0.5, 1
+        ground = line a, b
+        s1 = line b, c
+        floor = line c, d
+        s2 = line d, a
+        face = line e, f
+        s3 = line f, g
+        top = line g, h
+        s4 = line h, e
+        base = domain ground, s1, floor, s2
+        body = domain face, s3, top, s4
+        [mesh]
+        size = 0.5
+        [material.rubber]
+        youngs_modulus = 1e6
+        poisson_ratio = 0.3
+        [solid]
+        [solid.ground]
+        fixed
+        [solid.top]
+        force = SIDE, -1000
+        [solid.face]
+        contact_with = floor
+        [results]
+        movement = average(body): ux
+        "
+        .replace("SIDE", side)
+        .replace(
+            "contact_with = floor",
+            &format!("contact_with = floor{more}"),
+        );
+        let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        simulation.run(None, |_| ()).map(|_| ())
+    };
+    let message = run("100", "").unwrap_err().to_string();
+    assert!(message.contains("without support"), "{message}");
+    // Friction holds it, and nothing has to if no force acts in this direction.
+    run("100", "\n        friction = 0.5").unwrap();
+    run("0", "").unwrap();
+}
