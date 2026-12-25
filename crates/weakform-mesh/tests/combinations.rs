@@ -192,6 +192,30 @@ fn cones_with_openings() {
     }
 }
 
+/// A cone whose rim is cut off by a very short edge next to long ones.
+#[test]
+fn short_edges_next_to_long_ones() {
+    let peak = cone(
+        "a",
+        [0.14, 0.672, 0.578],
+        [0.1598, 0.2618, 1.271],
+        [0.745, 0.0],
+    )
+    .unwrap();
+    let post = cylinder("b", [-0.243, 0.346, 0.403], [1.0098, 0.2244, -0.71], 0.615).unwrap();
+    let whole = union("part", &[&peak, &post]).unwrap();
+    let common = intersection("part", &[&peak, &post]).unwrap();
+    let air = block("air", [-3.0; 3], [3.0; 3]).unwrap();
+    let sum = [whole, common].map(|part| {
+        let scene = together(&[&part, &air]).unwrap();
+        domain_volume(&mesh(&scene, 0.4), "part")
+    });
+    let square = |[x, y, z]: [f64; 3]| x * x + y * y + z * z;
+    let cone_volume = PI / 3.0 * 0.745 * 0.745 * square([0.1598, 0.2618, 1.271]).sqrt();
+    let post_volume = PI * 0.615 * 0.615 * square([1.0098, 0.2244, -0.71]).sqrt();
+    assert_close(sum[0] + sum[1], cone_volume + post_volume, 4e-3);
+}
+
 /// Surfaces that touch where the curves in which they intersect cross.
 #[test]
 fn tangent_surfaces_that_cross() {

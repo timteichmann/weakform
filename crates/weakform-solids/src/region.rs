@@ -740,17 +740,23 @@ impl Region {
         let tolerance = self.drawing.tolerance;
         // Close to the boundary, its exact shape matters.
         let mut nearest: Option<(f64, f64, usize)> = None;
+        // The distance to all lines that are too far away for this.
+        let mut others = f64::INFINITY;
         for (index, line) in self.drawing.lines.iter().enumerate() {
-            let is_near = line.points.windows(2).any(|ends| {
+            let (mut is_near, mut lowest) = (false, f64::INFINITY);
+            for ends in line.points.windows(2) {
+                let gap = segment_distance(point, ends[0], ends[1]);
                 let length = distance(ends[0], ends[1]);
-                segment_distance(point, ends[0], ends[1])
-                    <= 2.0 * tolerance + 4.0 * DEVIATION * length
-            });
+                is_near |= gap <= 2.0 * tolerance + 4.0 * DEVIATION * length;
+                lowest = lowest.min(gap);
+            }
             if is_near {
                 let (t, gap) = closest(&line.curve, point);
                 if nearest.is_none_or(|best| gap < best.1) {
                     nearest = Some((t, gap, index));
                 }
+            } else {
+                others = others.min(lowest);
             }
         }
         if let Some((t, gap, index)) = nearest {
@@ -761,7 +767,7 @@ impl Region {
             let (_, normal) = self.surface.signed_distance(point);
             let offset = sub(point, foot);
             let side = dot(cross(normal, slope), offset) / (norm(slope) * gap);
-            if t > 0.0 && t < 1.0 && side.abs() > 0.5 {
+            if t > 0.0 && t < 1.0 && side.abs() > 0.5 && gap < others {
                 let is_inside = self.sides[index][usize::from(side < 0.0)];
                 return if is_inside {
                     Place::Inside
