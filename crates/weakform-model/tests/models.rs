@@ -939,6 +939,13 @@ top = max: T";
         ("divisions", "division", 4, "Unknown or unused entry"),
         ("conductivity", "conductvity", 6, "Unknown property"),
         ("conductivity = 1", "conductivity = -1", 6, "≥ 0"),
+        ("divisions = 2, 2", "size = 1e-9", 4, "too large"),
+        (
+            "source = 1",
+            "source = 1\n[study]\nend = 1\nstep = 1e-15",
+            11,
+            "too small",
+        ),
         ("source = 1", "source = 1 +", 8, "Incomplete"),
         ("source = 1", "source = U", 8, "variable \"U\""),
         ("source = 1", "sauce = 1", 8, "sauce"),
@@ -1376,6 +1383,10 @@ fn mistakes_in_sketches_are_errors() {
         "l = circle 1, 0, 1e-12\nd = domain l",
         "e = point 0, 1e-300\nl = line a, b, c, e, a\nd = domain l",
         "l = line a, b, c, a\nd = domain l\n[mesh]\nsize = 1e-7",
+        "l = line a, b, c, a\nd = domain l\n[mesh]\nsize = 1\n[mesh.layers]\n\
+         boundaries = l\nfirst = 1e-200\ncount = 2",
+        "l = line a, b, c, a\nd = domain l\n[mesh]\nsize = 1\n[mesh.layers]\n\
+         boundaries = l\nfirst = 1e-9\ngrowth = 1\ncount = 100000000",
     ] {
         assert!(model(&format!("{points}{rest}")).is_err(), "{rest}");
     }

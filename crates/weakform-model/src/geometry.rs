@@ -684,12 +684,23 @@ fn fitting_grid(
         corners.sort_by(f64::total_cmp);
         corners.dedup_by(|a, b| (*a - *b).abs() < 1e-9 * diagonal);
     }
+    let count = |pair: &[f64], size: f64, across: f64| {
+        ((pair[1] - pair[0]) / size - 1e-9).ceil().max(across)
+    };
+    // Every block of the grid has one, two or six cells.
+    let cells = |size: f64, across: f64| {
+        let counts = corners.iter().map(|corners| {
+            let parts = corners.windows(2);
+            parts.map(|pair| count(pair, size, across)).sum::<f64>()
+        });
+        counts.product::<f64>() * [1.0, 2.0, 6.0][dimension - 1]
+    };
     let build = |size: f64, across: f64| -> Vec<Vec<f64>> {
         let grid = corners.iter().map(|corners| {
             let mut positions = vec![corners[0]];
             for pair in corners.windows(2) {
                 let length = pair[1] - pair[0];
-                let count = (length / size - 1e-9).ceil().clamp(across, 1e8);
+                let count = count(pair, size, across);
                 let position = |i: usize| pair[0] + length * i as f64 / count;
                 positions.extend((1..=count as usize).map(position));
             }
@@ -698,7 +709,11 @@ fn fitting_grid(
         grid.collect()
     };
     if let Some(entry) = options.and_then(|options| options.get("size")) {
-        return Ok(build(entry.positive(names)?, 1.0));
+        let size = entry.positive(names)?;
+        if cells(size, 1.0) > MOST_CELLS as f64 {
+            return Err(entry.error(MeshError::TooLarge));
+        }
+        return Ok(build(size, 1.0));
     }
     let accuracy = read_accuracy(document)?.unwrap_or(Accuracy::Normal);
     let mut domains = vec!["rest".to_owned()];
@@ -708,27 +723,20 @@ fn fitting_grid(
     let demands = Demands::new(document, names, &domains, dimension, accuracy);
     let mut size = accuracy.size(diagonal, dimension);
     if demands.ceiling() < size {
-        size = demands.ceiling();
+        size = demands.ceiling().max(1e-12 * diagonal);
         notes.push(format!("All domains: {size:.3e} m, wavelength"));
     }
-    // Every block of the grid has one, two or six cells.
-    let cells = |grid: &[Vec<f64>]| {
-        let counts = grid.iter().map(|positions| positions.len() - 1);
-        counts.map(|count| count as f64).product::<f64>() * [1.0, 2.0, 6.0][dimension - 1]
-    };
     let limit = accuracy.cells(dimension) as f64;
-    let mut grid = build(size, demands.across());
     let smallest = size;
-    while cells(&grid) > limit && size < diagonal {
+    while cells(size, demands.across()) > limit && size < diagonal {
         size *= 1.1;
-        grid = build(size, demands.across());
     }
     if size > smallest {
         notes.push(format!(
             "All domains: {size:.3e} m, limited by number of cells"
         ));
     }
-    Ok(grid)
+    Ok(build(size, demands.across()))
 }
 
 /// Assigns the cells of a structured mesh to the blocks in the section `[domains]`.

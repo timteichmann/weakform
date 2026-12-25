@@ -1150,7 +1150,12 @@ fn read_study(
             if let Some(tolerance) = section.get("tolerance") {
                 return Err(tolerance.error("Without effect for fixed \"step\""));
             }
-            TransientOptions::fixed(end, entry.positive(names)?)
+            let step = entry.positive(names)?;
+            // Beyond that, time would hardly advance because of rounding.
+            if step < 1e-12 * end {
+                return Err(entry.error("Step too small for \"end\""));
+            }
+            TransientOptions::fixed(end, step)
         }
         None => {
             let mut options = TransientOptions::until(end);

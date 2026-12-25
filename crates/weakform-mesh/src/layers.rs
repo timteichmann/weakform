@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use weakform_geometry::vector::{add, dot, norm, scale, sub, unit};
 
 use crate::repeat::{root, unite};
-use crate::{BoundaryId, DomainId, Mesh, MeshError, NONE, Point, facet_vertices, signed_volume};
+use crate::{
+    BoundaryId, DomainId, MOST_CELLS, Mesh, MeshError, NONE, Point, facet_vertices, signed_volume,
+};
 
 /// Describes layers of flat cells that resolve steep changes next to walls.
 #[derive(Clone, Debug)]
@@ -66,7 +68,21 @@ impl Mesh {
     /// a boundary without layers continues the wall. If the mesh repeats itself, the new one
     /// does as well.
     pub fn with_layers(&self, layers: &BoundaryLayers) -> Result<Mesh, MeshError> {
-        Builder::new(self, layers).build(&layers.heights)
+        // Thinner layers would vanish by rounding.
+        let coordinates = self.vertices().iter().flatten();
+        let largest = coordinates.fold(0.0, |largest: f64, x| largest.max(x.abs()));
+        let is_valid = |height: &f64| *height > 1e-12 * largest && height.is_finite();
+        if !layers.heights.iter().all(is_valid) {
+            return Err(MeshError::NoRoom);
+        }
+        let builder = Builder::new(self, layers);
+        // Each side of a layer becomes a quadrilateral or a prism.
+        let share = if self.dimension() == 3 { 3 } else { 2 };
+        let added = (share * builder.sides.len()).saturating_mul(layers.heights.len());
+        if self.cell_count() + added > MOST_CELLS {
+            return Err(MeshError::TooLarge);
+        }
+        builder.build(&layers.heights)
     }
 }
 

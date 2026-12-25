@@ -470,7 +470,7 @@ impl<'a> Reader<'a> {
             });
             let first = depth / self.accuracy.choose([1.0, 2.0, 4.0]);
             // The other cells are small enough already.
-            if inner.is_empty() || !depth.is_finite() || sum / f64::from(count) < 1.5 * first {
+            if inner.is_empty() || !depth.is_normal() || sum / f64::from(count) < 1.5 * first {
                 return None;
             }
             let reason = format!("{name}: {first:.3e} m at surface, skin depth {depth:.3e} m");
