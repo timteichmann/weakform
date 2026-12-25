@@ -280,6 +280,35 @@ fn adaptive_steps_control_the_error() {
 }
 
 #[test]
+fn steps_without_a_solution_are_divided() {
+    // Growth by T^2 leads from 1 to 1/(1 - t). The equation of a single step has no
+    // solution if it is longer than 0.25.
+    let mut problem = Problem::new(interval_mesh(0.0, 1.0, 2));
+    let t = problem.add_field("temperature", 1, Element::Quadratic);
+    add_heat_storage(&mut problem, Region::Volume, t, &1.0.into());
+    add_heat_source(&mut problem, Region::Volume, t, &t.value(0).pow(2.0));
+    let mut state = problem.zero_state();
+    problem.interpolate(&mut state, t, 0, &1.0.into()).unwrap();
+    let mut steps = Vec::new();
+    let options = TransientOptions::fixed(0.6, 0.3);
+    let report = problem
+        .solve_transient(&mut state, &options, |state| {
+            let value = problem.integrate(state, Region::Volume, &t.value(0), 2);
+            steps.push((state.time, value.unwrap()));
+        })
+        .unwrap();
+    // Only the ends of the given steps are results.
+    assert_eq!((report.steps, steps.len()), (2, 2));
+    assert!((steps[0].0 - 0.3).abs() < 1e-12 && (steps[1].0 - 0.6).abs() < 1e-12);
+    assert!(report.rejected_steps > 0);
+    // Two parts of 0.15, one of first and one of second order: u = c + a u^2.
+    let implicit = |c: f64, a: f64| (1.0 - (1.0 - 4.0 * a * c).sqrt()) / (2.0 * a);
+    let half = implicit(1.0, 0.15);
+    let expected = implicit((4.0 * half - 1.0) / 3.0, 0.1);
+    assert!((steps[0].1 / expected - 1.0).abs() < 1e-4, "{steps:?}");
+}
+
+#[test]
 fn bar_vibrates_with_its_natural_frequency() {
     // A bar fixed at one end oscillates in its first mode, period 4 L / c.
     let (e, density) = (4.0_f64, 1.0);

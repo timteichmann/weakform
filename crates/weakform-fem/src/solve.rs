@@ -1046,6 +1046,13 @@ impl Problem {
             // Of a step that is mostly rounding errors, only the size matters.
             let is_reliable = outcome.relative_residual <= 1e-4;
             let is_limited = self.limit_changes(&mut step, &scale);
+            if self.loses_bodies(&step, &scale) {
+                return Err(Error::NotConverged {
+                    iterations: iteration,
+                    field,
+                    residual: size,
+                });
+            }
             last_step = relative_step(&step, position, is_reliable && !is_limited);
             // The forces of a symmetric Jacobian belong to an energy. Its slope along the step
             // tells where it is lowest, which also leads to solutions that are far away.
@@ -1304,6 +1311,27 @@ impl Problem {
             }
         }
         is_limited
+    }
+
+    /// Whether a scaled step moves bodies that may touch others by more than the size of the
+    /// whole model. Nothing holds them then, and they would never return.
+    fn loses_bodies(&self, step: &[f64], scale: &[f64]) -> bool {
+        if self.meetings.is_empty() {
+            return false;
+        }
+        let vertices = self.mesh.vertices();
+        let extent = |axis: usize| {
+            let places = vertices.iter().map(|vertex| vertex[axis]);
+            let ends = places.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], x| {
+                [low.min(x), high.max(x)]
+            });
+            ends[1] - ends[0]
+        };
+        let size = (0..self.mesh.dimension()).map(extent).fold(0.0, f64::hypot);
+        self.meetings.iter().any(|meeting| {
+            let mut range = self.dof_range(self.data(meeting.displacement));
+            range.any(|dof| (step[dof] * scale[dof]).abs() > size)
+        })
     }
 
     /// Whether all unknowns belong to single cells.

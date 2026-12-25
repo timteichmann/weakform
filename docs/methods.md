@@ -26,7 +26,7 @@ Files without a directory are in that of the row above.
 | Sizes from second derivatives | `adapt.rs` | limits of ratios | `new_meshes_resolve_thin_layers_with_few_cells` |
 | Transfer between meshes | `refine.rs` | projection only where cells were refined | `solutions_are_transferred_exactly`, `fields_are_transferred_between_unrelated_meshes` |
 | Forces from the stress around a body | `assembly.rs` | - | `magnetic_fields_pull_at_wires`, `electric_fields_pull_at_electrodes` |
-| Contact between moving surfaces | `meeting.rs`, `weakform-physics/src/contact.rs` | same points for both sides, strength of the penalty | `forces_balance_in_a_partly_open_press_fit`, `a_ring_is_shrunk_onto_a_shaft` |
+| Contact between moving surfaces | `meeting.rs`, `weakform-physics/src/contact.rs` | same points for both sides, on the one with smaller facets | `forces_balance_in_a_partly_open_press_fit`, `a_ring_is_shrunk_onto_a_shaft`, `a_rubber_ring_rolls_between_plates` |
 | Direct solver | `weakform-linalg/src/direct.rs`, `dense.rs` | alternating scaling of rows and columns; unknowns without a pivot become zero | `solves_saddle_point_systems`, `unknowns_without_pivot_are_delayed`, `solves_systems_with_extreme_units` |
 | Order of elimination | `ordering.rs` | size of undivided parts | `order_is_a_permutation_even_if_disconnected` |
 | Separators of graphs | `separator.rs` | effort, largest part, order in which vertices are merged | `a_grid_is_divided_along_its_short_side` |

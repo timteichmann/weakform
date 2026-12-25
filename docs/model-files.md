@@ -1188,7 +1188,7 @@ Without `[study]`, or without `end`, the stationary state is computed.
 | Entry | Meaning |
 |---|---|
 | `end` | Time up to which the model is solved |
-| `step` | Constant time step |
+| `step` | Constant time step, divided only where the solver finds no solution |
 | `tolerance` | Error per step relative to the largest value of each unknown, 1e-3 |
 | `first_step`, `largest_step` | Limits of the time step, `end`/10000 and `end`/10 |
 | `iterations` | Largest number of Newton iterations, 25 |

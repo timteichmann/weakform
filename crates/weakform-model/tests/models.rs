@@ -7362,6 +7362,69 @@ fn imported_shapes_are_placed() {
 }
 
 #[test]
+fn a_rubber_ring_rolls_between_plates() {
+    // The ring is loose at first, and its facets are much smaller than those of the plates.
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        a = point -2, -0.5
+        b = point 2, -0.5
+        c = point 2, 0
+        d = point -2, 0
+        e = point -3, 2.01
+        f = point 1.5, 2.01
+        g = point 1.5, 2.5
+        h = point -3, 2.5
+        ground = line a, b
+        s1 = line b, c
+        floor = line c, d
+        s2 = line d, a
+        face = line e, f
+        s3 = line f, g
+        handle = line g, h
+        s4 = line h, e
+        surface = circle 0, 1.005, 1
+        base = domain ground, s1, floor, s2
+        lid = domain face, s3, handle, s4
+        ring = domain surface
+        [mesh]
+        size = 0.5
+        [mesh.curves]
+        surface = 0.09
+        [material.rubber]
+        domains = ring
+        mooney_rivlin = 0.6e6, 0.1e6
+        [material.metal]
+        domains = base, lid
+        youngs_modulus = 7e10
+        poisson_ratio = 0.33
+        [solid]
+        large_deformation
+        [solid.ground]
+        fixed
+        [solid.handle]
+        displacement = max(0, t - 0.4)/0.6, -0.3*min(1, t/0.4)
+        [solid.surface]
+        contact_with = floor, face
+        friction = 0.4
+        [study]
+        end = 1
+        step = 0.1
+        [results]
+        load = reaction(handle): uy
+        drag = reaction(handle): ux
+        movement = average(ring): ux
+        ",
+    );
+    let load = find(&results, "load");
+    check(&results, "load", -7.64e5, 3e-3);
+    assert!(find(&results, "drag").abs() < 1e-3 * load.abs());
+    // A ring that rolls without sliding moves half as far as the plate.
+    check(&results, "movement", 0.5, 1e-3);
+}
+
+#[test]
 fn coarse_contact_zones_are_reported() {
     let warnings = |size: f64| {
         let text = format!(

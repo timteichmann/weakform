@@ -282,9 +282,9 @@ fn on_facet(dimension: usize, facet: usize, place: [f64; 2]) -> Point {
 impl Problem {
     /// Lets the surfaces of two bodies meet wherever their displacement takes them.
     ///
-    /// Returns the number of the meeting for [`Region::Meeting`]. The smaller surface becomes
-    /// the first one, since the edge of the other one could lie between its quadrature points
-    /// otherwise. Each surface consists of regions of boundaries that belong to a single
+    /// Returns the number of the meeting for [`Region::Meeting`]. The surface with the smaller
+    /// facets becomes the first one. Otherwise, facets of the other one could get through
+    /// between its quadrature points, and edges would be found less exactly. Each surface consists of regions of boundaries that belong to a single
     /// domain. Points belong together along the current normal of the surface that they are
     /// seen from.
     ///
@@ -301,9 +301,9 @@ impl Problem {
             facets.collect()
         });
         let areas = [0, 1].map(|side| self.area(&sides[side]));
-        // The finer one describes the contact better if both are as large.
-        let is_similar = (areas[0] - areas[1]).abs() < 0.01 * areas[0];
-        if (is_similar && sides[0].len() < sides[1].len()) || (!is_similar && areas[0] > areas[1]) {
+        let sizes = [0, 1].map(|side| areas[side] / sides[side].len() as f64);
+        let is_similar = (sizes[0] - sizes[1]).abs() < 0.01 * sizes[0];
+        if (is_similar && areas[0] > areas[1]) || (!is_similar && sizes[0] > sizes[1]) {
             sides.swap(0, 1);
         }
         self.meetings.push(Meeting {

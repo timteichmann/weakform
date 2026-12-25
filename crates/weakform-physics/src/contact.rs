@@ -198,9 +198,10 @@ impl Contact<'_> {
     }
 
     pub fn add(&self, problem: &mut Problem) {
-        // Large enough for quadratic elements. Larger values change nothing but
-        // the accuracy of the linear solver.
-        const STIFFNESS: f64 = 60.0;
+        // About twice the bound for the stress of quadratic elements in steel. Much larger values
+        // are not more accurate, but push points that begin to touch so hard that solutions are
+        // difficult to find.
+        const STIFFNESS: f64 = 10.0;
         /// Friction starts smoothly below this fraction of the stiffness.
         const SMALL: f64 = 1e-12;
         let dimension = problem.dimension();

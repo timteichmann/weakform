@@ -67,7 +67,17 @@ pub struct Evolution {
     start: f64,
     /// The length of the next step.
     step: f64,
+    /// The rest of a step of given length that is taken in several parts.
+    parts: Option<Parts>,
     pub report: TransientReport,
+}
+
+/// A step of given length whose equations could only be solved in several shorter ones.
+#[derive(Clone, Copy, Debug)]
+struct Parts {
+    end: f64,
+    /// The length of the next part.
+    length: f64,
 }
 
 impl Evolution {
@@ -95,6 +105,9 @@ impl Evolution {
 /// Steps may grow by at most this factor, which keeps the method stable. The limit for steps
 /// that always grow is 1 + √2.
 const LARGEST_GROWTH: f64 = 2.0;
+
+/// Shortest parts of a step of given length.
+const SHORTEST_PART: f64 = 1.0 / 256.0;
 
 /// Errors of the iterations compared to those of a step in time, below which they do not
 /// matter. Common values are 0.01 to 0.1.
@@ -128,6 +141,7 @@ impl Problem {
             start: state.time,
             previous: vec![state],
             step: options.first_step,
+            parts: None,
             report: TransientReport::default(),
         }
     }
@@ -150,13 +164,16 @@ impl Problem {
                 largest,
                 start,
                 step,
+                parts,
                 report,
             } = evolution;
             let start = *start;
             let now = previous[0].time;
             let remaining = options.end - now;
             // Two similar steps at the end are better than a tiny last one.
-            let current = if *step >= remaining * (1.0 - 1e-9) {
+            let current = if let Some(parts) = parts {
+                parts.length
+            } else if *step >= remaining * (1.0 - 1e-9) {
                 remaining
             } else if options.tolerance.is_some() && 2.0 * *step > remaining {
                 remaining / 2.0
@@ -222,7 +239,29 @@ impl Problem {
                     }
                     continue;
                 }
+                Err(error @ (Error::NotConverged { .. } | Error::Singular)) => {
+                    let end = parts.map_or(now + current, |parts| parts.end);
+                    let length = current / 2.0;
+                    if length < SHORTEST_PART * *step {
+                        return Err(error);
+                    }
+                    report.rejected_steps += 1;
+                    *parts = Some(Parts { end, length });
+                    continue;
+                }
                 Err(error) => return Err(error),
+            }
+            if let Some(Parts { end, length }) = parts {
+                let rest = *end - next.time;
+                if rest > 0.5 * SHORTEST_PART * *step {
+                    // Two or more parts of this length remain, or one that ends with the step.
+                    *length = (2.0 * *length).min(rest);
+                    previous.insert(0, next);
+                    previous.truncate(3);
+                    continue;
+                }
+                next.time = *end;
+                *parts = None;
             }
             if let Some(tolerance) = options.tolerance
                 && previous.len() > 1
