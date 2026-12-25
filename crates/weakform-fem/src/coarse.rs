@@ -317,8 +317,10 @@ impl Problem {
 }
 
 impl Problem {
-    /// The unknowns of each cell, in compact parts with roughly `size` cells each. Only
-    /// for discontinuous fields.
+    /// The unknowns of each cell, in compact parts with roughly `size` cells each.
+    ///
+    /// This is meant for discontinuous fields. Others, whose values are known, share unknowns
+    /// between cells, of which the first one gets them.
     pub(crate) fn compact_cells(&self, size: usize) -> Vec<Vec<Vec<usize>>> {
         let count = self.mesh.cell_count();
         let positions: Vec<Point> = (0..count)
@@ -334,17 +336,26 @@ impl Problem {
         let mut cells: Vec<usize> = (0..count).collect();
         let mut parts = Vec::new();
         bisect(&mut cells, &positions, count.div_ceil(size), &mut parts);
-        let unknowns = |&cell: &usize| {
+        let mut is_free = vec![true; self.dof_count()];
+        let mut unknowns = |&cell: &usize| {
             let mut dofs = Vec::new();
             for field in &self.fields {
                 self.cell_dofs(field, cell, &mut dofs);
             }
+            dofs.retain(|&dof| std::mem::take(&mut is_free[dof]));
             dofs
         };
-        parts
-            .iter()
-            .map(|part| part.iter().map(unknowns).collect())
-            .collect()
+        let parts = parts.iter();
+        let mut blocks: Vec<Vec<Vec<usize>>> = parts
+            .map(|part| part.iter().map(&mut unknowns).collect())
+            .collect();
+        blocks
+            .iter_mut()
+            .for_each(|part| part.retain(|b| !b.is_empty()));
+        // Nodes without a cell
+        let rest = (0..is_free.len()).filter(|&dof| is_free[dof]);
+        blocks[0].extend(rest.map(|dof| vec![dof]));
+        blocks
     }
 }
 
@@ -376,4 +387,22 @@ pub(crate) fn bisect<'a>(
     let (left, right) = nodes.split_at_mut(middle);
     bisect(left, positions, count / 2, parts);
     bisect(right, positions, count - count / 2, parts);
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Element, Problem};
+    use weakform_mesh::box_mesh;
+
+    #[test]
+    fn every_unknown_belongs_to_one_block() {
+        let mut problem = Problem::new(box_mesh([1.0; 3], [3, 2, 2]));
+        problem.add_field("gas", 5, Element::Constant);
+        problem.add_field("given", 1, Element::Quadratic);
+        let parts = problem.compact_cells(20);
+        assert!(parts.len() > 1);
+        let mut unknowns: Vec<usize> = parts.into_iter().flatten().flatten().collect();
+        unknowns.sort_unstable();
+        assert!(unknowns.into_iter().eq(0..problem.dof_count()));
+    }
 }
