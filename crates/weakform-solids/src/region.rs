@@ -132,7 +132,7 @@ impl Drawing {
             Surface::Cone(cone) => poles.push(Pole {
                 point: cone.tip(),
                 axis: 0,
-                sign: 1.0,
+                sign: -1.0,
             }),
             Surface::Patch(patch) => {
                 let periods = patch.periods();
@@ -147,7 +147,7 @@ impl Drawing {
                         poles.push(Pole {
                             point: patch.at(position).point,
                             axis: 1 - axis,
-                            sign: if (axis == 1) == (end == 0) { 1.0 } else { -1.0 },
+                            sign: if (axis == 1) == (end == 0) { -1.0 } else { 1.0 },
                         });
                     }
                 }

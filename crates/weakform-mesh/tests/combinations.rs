@@ -104,6 +104,11 @@ fn round_shapes() {
     let cap = block("cap", [-2.0, -2.0, 1.0], [2.0, 2.0, 3.0]).unwrap();
     let needle = intersection("needle", &[&tip, &cap]).unwrap();
     assert_close(volume(&mesh(&needle, 0.2)), PI / 12.0, 1e-3);
+    // Planes at an angle of 60 degrees meet on the axis.
+    let side = block("side", [-3.0, 0.0, -1.0], [3.0; 3]).unwrap();
+    let turn = Frame::rotation([0.0, 0.0, 1.0], 2.0 * PI / 3.0).unwrap();
+    let slice = intersection("slice", &[&tip, &side, &side.placed(&turn)]).unwrap();
+    assert_close(volume(&mesh(&slice, 0.2)), PI / 9.0, 1e-3);
     let drilled = difference("drilled", &[&tip, &hole]).unwrap();
     let rest = intersection("rest", &[&tip, &hole]).unwrap();
     let sum = volume(&mesh(&drilled, 0.25)) + volume(&mesh(&rest, 0.15));

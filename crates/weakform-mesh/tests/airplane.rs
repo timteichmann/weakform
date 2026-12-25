@@ -213,9 +213,10 @@ fn airplane_in_air() {
     }
 }
 
-/// The faces of a half reach both ends of the body, where its surface shrinks to a point.
+/// The faces of the parts reach both ends of the body, where its surface shrinks to a point.
+/// Those of a quarter meet on the axis between them.
 #[test]
-fn half_of_a_round_body() {
+fn parts_of_a_round_body() {
     let body = fuselage(10.0, 0.6);
     let Surface::Patch(patch) = &body.faces[0].surface else {
         panic!("the body has a surface of revolution");
@@ -234,9 +235,25 @@ fn half_of_a_round_body() {
         PI / 3.0 * (b - a) * (r * r + r * s + s * s)
     });
     let whole: f64 = slices.sum();
+    // One or two planes along the axis, which also turn with the body.
+    let place = Frame::rotation([1.0, 2.0, -0.7], 0.9).unwrap();
+    let place = Frame {
+        origin: [3.0, -2.0, 5.0],
+        ..place
+    };
     let half = block("half", [-1.0, 0.0, -1.0], [11.0, 1.0, 1.0]).unwrap();
-    let part = intersection("part", &[&body, &half]).unwrap();
-    let mesh = mesh_solid(&part, &MeshOptions::with_size(0.6)).unwrap();
-    let volume = volume(&mesh);
-    assert!((volume / whole - 0.5).abs() < 1e-4, "{volume}");
+    let quarter = block("quarter", [-1.0, 0.0, 0.0], [11.0, 1.0, 1.0]).unwrap();
+    let turned = half.placed(&Frame::rotation([1.0, 0.0, 0.0], PI / 2.0).unwrap());
+    let placed = [&body, &half, &turned].map(|solid| solid.placed(&place));
+    let cases = [
+        (vec![&body, &half], 0.5),
+        (vec![&body, &quarter], 0.25),
+        (placed.iter().collect(), 0.25),
+    ];
+    for (solids, share) in cases {
+        let part = intersection("part", &solids).unwrap();
+        let mesh = mesh_solid(&part, &MeshOptions::with_size(0.6)).unwrap();
+        let volume = volume(&mesh);
+        assert!((volume / whole - share).abs() < 1e-4, "{volume}");
+    }
 }

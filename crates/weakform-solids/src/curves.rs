@@ -76,10 +76,10 @@ impl Bounds {
     pub fn of_curve(curve: &Curve, margin: f64) -> Self {
         let points = samples(curve);
         let steps = points.windows(2).map(|p| distance(p[0], p[1]));
-        // Curved pieces extend beyond their end points, but only by a small part.
+        // Pieces that turn by half a circle extend beyond their ends by half their distance.
         let bulge = match curve {
             Curve::Line { .. } => 0.0,
-            _ => 0.25 * steps.fold(0.0, f64::max),
+            _ => 0.5 * steps.fold(0.0, f64::max),
         };
         Bounds::new(points.iter(), margin + bulge)
     }
@@ -103,7 +103,7 @@ pub(crate) fn crossings(a: &Curve, b: &Curve, tolerance: f64) -> Vec<[f64; 2]> {
                 let points = [curve.point(t[0]), curve.point(t[1])];
                 let margin = match curve {
                     Curve::Line { .. } => tolerance,
-                    _ => tolerance + 0.25 * distance(points[0], points[1]),
+                    _ => tolerance + 0.5 * distance(points[0], points[1]),
                 };
                 (t[0], t[1], Bounds::new(points.iter(), margin))
             })

@@ -166,10 +166,12 @@ impl Surface {
                 (norm(offset) - minor, unit(offset).unwrap_or(direction))
             }
             Surface::Patch(patch) => {
-                let local = patch.at(patch.project(point, None));
-                let offset = sub(point, local.point);
-                let normal = unit(cross(local.first[0], local.first[1]));
-                let normal = normal.or_else(|| unit(offset)).unwrap_or([0.0, 0.0, 1.0]);
+                let position = patch.project(point, None);
+                let offset = sub(point, patch.at(position).point);
+                let normal = patch
+                    .normal(position)
+                    .or_else(|| unit(offset))
+                    .unwrap_or([0.0, 0.0, 1.0]);
                 (norm(offset).copysign(dot(offset, normal)), normal)
             }
         }

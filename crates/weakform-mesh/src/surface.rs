@@ -1263,10 +1263,20 @@ impl SurfaceMesh {
                 return Err(MeshError::NoTermination);
             }
             let middle = face.middle(vertices);
+            // Dividing segments that are much shorter already would not change the triangle.
+            let is_long = |&(edge, segment): &(usize, usize)| {
+                let ends = [0, 1].map(|i| self.edges[edge].vertices[segment + i]);
+                distance(self.points[ends[0]], self.points[ends[1]]) > 0.5 * shortest
+            };
+            let crossed = face.crossed_segment(middle, center);
             if let Some(segment) = face.encroached_segment(center) {
                 segments.insert(segment);
-            } else if let Some(segment) = face.crossed_segment(middle, center) {
+            } else if let Some(segment) = crossed.filter(is_long) {
                 segments.insert(segment);
+            } else if crossed.is_some() {
+                if self.insert_in_face(index, middle).is_none() {
+                    return Err(MeshError::NoTermination);
+                }
             } else if self.insert_in_face(index, center).is_none()
                 && self.insert_in_face(index, middle).is_none()
             {

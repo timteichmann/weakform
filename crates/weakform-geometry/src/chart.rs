@@ -615,6 +615,20 @@ mod tests {
         for end in ends {
             let position = chart.coordinates(end);
             assert!(distance(chart.point(position), end) < 1e-9 * size);
+            // The normal points out of the body along its axis.
+            let away = scale(
+                frame.z,
+                if end == ends[0] {
+                    -0.1 * size
+                } else {
+                    0.1 * size
+                },
+            );
+            let surface = crate::Surface::Patch(Arc::clone(&patch));
+            for side in [1.0, -1.0] {
+                let gap = surface.signed_distance(add(end, scale(away, side))).0;
+                assert!((gap - side * 0.1 * size).abs() < 1e-9 * size, "{gap}");
+            }
             assert!(chart.metric(position).iter().all(|x| x.is_finite()));
         }
         // Close to both ends, on all sides.

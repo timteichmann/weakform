@@ -288,6 +288,35 @@ impl Patch {
         local
     }
 
+    /// The normal at some coordinates. Where the surface shrinks to a point, it is the
+    /// average of those around.
+    pub(crate) fn normal(&self, position: [f64; 2]) -> Option<Point> {
+        /// Smallest change of the position with the coordinates, which is usually about 1.
+        const LEAST: f64 = 1e-9;
+        let [a, b] = self.at(position).first;
+        let lengths = [norm(a), norm(b)];
+        if lengths[0].min(lengths[1]) > LEAST {
+            return unit(cross(a, b));
+        }
+        let around = usize::from(lengths[1] < lengths[0]);
+        let limits = self.limits();
+        let [low, high] = limits[1 - around];
+        let step = 1e-4 * (high - low);
+        let sum = (0..8).fold([0.0; 3], |sum, i| {
+            let mut near = position;
+            near[around] =
+                limits[around][0] + (limits[around][1] - limits[around][0]) * f64::from(i) / 8.0;
+            near[1 - around] += if position[1 - around] < (low + high) / 2.0 {
+                step
+            } else {
+                -step
+            };
+            let [a, b] = self.at(near).first;
+            add(sum, unit(cross(a, b)).unwrap_or_default())
+        });
+        unit(sum)
+    }
+
     /// Distances after which the coordinates repeat.
     pub fn periods(&self) -> [Option<f64>; 2] {
         std::array::from_fn(|i| {
