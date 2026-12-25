@@ -126,9 +126,9 @@ pub fn gauge_element(potential: Element) -> Element {
     }
 }
 
-/// The real and imaginary part of a quantity that oscillates in time.
+/// The real and imaginary part of a potential that oscillates in time.
 ///
-/// The quantity is the real part of `(real + i imaginary) exp(i ω t)`.
+/// The potential is the real part of `(real + i imaginary) exp(i ω t)`.
 #[derive(Clone, Copy, Debug)]
 pub struct Harmonic {
     pub real: Field,
@@ -136,19 +136,6 @@ pub struct Harmonic {
 }
 
 impl Harmonic {
-    /// Adds a pair of fields for an oscillating quantity.
-    pub fn add_field(
-        problem: &mut Problem,
-        name: &str,
-        components: usize,
-        element: Element,
-    ) -> Self {
-        Harmonic {
-            real: problem.add_field(&format!("{name}_real"), components, element),
-            imaginary: problem.add_field(&format!("{name}_imaginary"), components, element),
-        }
-    }
-
     /// The square of the amplitude, summed over all components.
     pub fn squared_amplitude(&self) -> Expr {
         sum([self.real, self.imaginary]
@@ -156,39 +143,19 @@ impl Harmonic {
             .flat_map(|field| (0..field.components()).map(move |i| field.value(i).pow(2.0))))
     }
 
-    /// Adds `(real + i imaginary)` times the quantity to its own equation.
-    pub fn add_mass(&self, problem: &mut Problem, region: Region, real: &Expr, imaginary: &Expr) {
+    /// Adds the currents that the oscillation induces in a conductor.
+    pub fn add_eddy_currents(
+        &self,
+        problem: &mut Problem,
+        region: Region,
+        angular_frequency: f64,
+        conductivity: &Expr,
+    ) {
+        let factor = angular_frequency * conductivity;
         for i in 0..self.real.components() {
             let (a, b) = (self.real.value(i), self.imaginary.value(i));
-            let first = real * &a - imaginary * &b;
-            let second = real * &b + imaginary * &a;
-            problem.add_term(region, self.real.value_slot(i), first);
-            problem.add_term(region, self.imaginary.value_slot(i), second);
+            problem.add_term(region, self.real.value_slot(i), -&factor * b);
+            problem.add_term(region, self.imaginary.value_slot(i), &factor * a);
         }
     }
-}
-
-/// Adds an oscillating magnetic field with induced and displacement currents.
-///
-/// The potential is that of the electric field as well, which is minus its time
-/// derivative.
-pub fn add_harmonic_magnetic_field(
-    problem: &mut Problem,
-    region: Region,
-    potential: Harmonic,
-    angular_frequency: f64,
-    permeability: &Expr,
-    conductivity: &Expr,
-    permittivity: &Expr,
-) {
-    for part in [potential.real, potential.imaginary] {
-        let h: Vec<Expr> = flux_density(problem, part)
-            .iter()
-            .map(|b| b / permeability)
-            .collect();
-        add_magnetic_field(problem, region, part, &h);
-    }
-    let displacement = -angular_frequency * angular_frequency * permittivity;
-    let induced = angular_frequency * conductivity;
-    potential.add_mass(problem, region, &displacement, &induced);
 }

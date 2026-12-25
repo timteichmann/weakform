@@ -49,8 +49,8 @@ pub use elasticity::{
     add_mass, add_springs, add_viscous_stress, thermal_strain, von_mises,
 };
 pub use electric::{
-    VACUUM_PERMITTIVITY, add_charge, add_displacement_current, add_electric_currents,
-    add_electrostatics, electric_field, joule_heating,
+    VACUUM_PERMITTIVITY, add_charge, add_electric_currents, add_electrostatics, electric_field,
+    joule_heating,
 };
 pub use field_stress::{add_field_forces, add_outer_field_forces, field_stress};
 pub use film::{Film, add_film_conduction, tangential};
@@ -64,8 +64,8 @@ pub use heat::{
 };
 pub use large_strain::Deformation;
 pub use magnetic::{
-    Harmonic, VACUUM_PERMEABILITY, add_current, add_eddy_currents, add_gauge,
-    add_harmonic_magnetic_field, add_magnetic_field, curl, flux_density, gauge_element,
+    Harmonic, VACUUM_PERMEABILITY, add_current, add_eddy_currents, add_gauge, add_magnetic_field,
+    curl, flux_density, gauge_element,
 };
 pub use mixture::{Substance, add_gas_heating};
 pub use motion::{Motion, rate_of};

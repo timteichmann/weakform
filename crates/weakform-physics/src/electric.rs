@@ -40,26 +40,6 @@ fn add_conservation(problem: &mut Problem, region: Region, potential: Field, fac
     add_flux(problem, region, potential, 0, &flux);
 }
 
-/// Adds the displacement current of a changing electric field to a conductor.
-pub fn add_displacement_current(
-    problem: &mut Problem,
-    region: Region,
-    potential: Field,
-    potential_rate: Field,
-    permittivity: &Expr,
-) {
-    // The rate is a separate field because rates of derivatives are not available.
-    problem.add_term(
-        region,
-        potential_rate.value_slot(0),
-        potential_rate.value(0) - potential.rate(0),
-    );
-    let flux: Vec<Expr> = (0..problem.dimension())
-        .map(|axis| permittivity * potential_rate.derivative(0, axis))
-        .collect();
-    add_flux(problem, region, potential, 0, &flux);
-}
-
 /// Adds a source to a potential: charge per volume or surface in electrostatics,
 /// current per volume or surface for electric currents.
 pub fn add_charge(problem: &mut Problem, region: Region, potential: Field, density: &Expr) {

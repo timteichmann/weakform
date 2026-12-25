@@ -261,20 +261,6 @@ fn edge_elements_converge() {
     }
 }
 
-/// Relative error of the field against the decay in a conducting half space.
-fn skin_depth_error(problem: &Problem, state: &State, a: Harmonic, depth: f64) -> f64 {
-    let phase = Expr::coordinate(0) / depth;
-    let exact = [
-        (-&phase).exp() * phase.cos(),
-        -(-&phase).exp() * phase.sin(),
-    ];
-    let difference = [
-        a.real.value(0) - &exact[0],
-        a.imaginary.value(0) - &exact[1],
-    ];
-    norm(problem, state, &difference) / norm(problem, state, &exact)
-}
-
 #[test]
 fn oscillating_field_decays_with_skin_depth() {
     let (frequency, conductivity) = (50.0, 5.8e7);
@@ -282,25 +268,25 @@ fn oscillating_field_decays_with_skin_depth() {
     let depth = (2.0 / (omega * VACUUM_PERMEABILITY * conductivity)).sqrt();
     let mesh = rectangle_mesh([0.0; 2], [12.0 * depth, depth], [60, 5]);
     let mut problem = Problem::new(mesh);
-    let a = Harmonic::add_field(&mut problem, "potential", 1, Element::Quadratic);
-    add_harmonic_magnetic_field(
-        &mut problem,
-        Region::Volume,
-        a,
-        omega,
-        &VACUUM_PERMEABILITY.into(),
-        &conductivity.into(),
-        &VACUUM_PERMITTIVITY.into(),
-    );
+    let a = problem.add_field("potential", 1, Element::Quadratic);
+    let h: Vec<Expr> = flux_density(&problem, a)
+        .iter()
+        .map(|b| b / VACUUM_PERMEABILITY)
+        .collect();
+    add_magnetic_field(&mut problem, Region::Volume, a, &h);
+    add_eddy_currents(&mut problem, Region::Volume, a, &conductivity.into());
     let (near, far) = (boundary(&problem, "x_min"), boundary(&problem, "x_max"));
-    problem.constrain(a.real, 0, near, 1.0);
-    problem.constrain(a.imaginary, 0, near, 0.0);
-    for part in [a.real, a.imaginary] {
-        problem.constrain(part, 0, far, 0.0);
+    problem.constrain(a, 0, near, 1.0);
+    problem.constrain(a, 0, far, 0.0);
+    let solution = problem.solve_harmonic(omega).unwrap();
+    for angle in [0.0, PI / 2.0] {
+        let state = solution.at_phase(angle);
+        let phase = Expr::coordinate(0) / depth;
+        let exact = (-&phase).exp() * (angle - &phase).cos();
+        let size = norm(&problem, &state, std::slice::from_ref(&exact));
+        let error = norm(&problem, &state, &[a.value(0) - exact]) / size;
+        assert!(error < 1e-3, "{error}");
     }
-    let state = solve(&problem);
-    let error = skin_depth_error(&problem, &state, a, depth);
-    assert!(error < 1e-3, "{error}");
 }
 
 /// The same field, integrated in time until the oscillation is periodic.
@@ -338,34 +324,35 @@ fn wave_error(element: Element, n: usize) -> f64 {
     let (omega, length) = (2.0 * PI, 1.5);
     let mesh = box_mesh([length, 0.25, 0.25], [6 * n, n, n]);
     let mut problem = Problem::new(mesh);
-    let a = Harmonic::add_field(&mut problem, "potential", 3, element);
+    let [real, imaginary] = ["real", "imaginary"].map(|name| problem.add_field(name, 3, element));
+    let wave = Wave {
+        field: real,
+        imaginary: Some(imaginary),
+        angular_frequency: omega,
+    };
     let (one, zero): (Expr, Expr) = (1.0.into(), 0.0.into());
-    add_harmonic_magnetic_field(&mut problem, Region::Volume, a, omega, &one, &zero, &one);
+    let unity = Complex::from(one.clone());
+    let vacuum = [(); 3].map(|()| unity.clone());
+    wave.add_propagation(&mut problem, Region::Volume, &vacuum, &vacuum);
     // The field points along y and travels along x. Perfect conductors at y
     // and natural conditions at z do not disturb it.
     let ends = ["x_min", "x_max"].map(|name| boundary(&problem, name));
-    let wave = [zero.clone(), one.clone(), zero.clone()];
-    let nothing = [zero.clone(), zero.clone(), zero.clone()];
-    problem.constrain_tangential(a.real, ends[0], &wave);
-    problem.constrain_tangential(a.imaginary, ends[0], &nothing);
+    let entering = [zero.clone(), one, zero.clone()];
+    let nothing = [zero.clone(), zero.clone(), zero];
+    problem.constrain_tangential(real, ends[0], &entering);
+    problem.constrain_tangential(imaginary, ends[0], &nothing);
     for name in ["y_min", "y_max"] {
         let side = boundary(&problem, name);
-        problem.constrain_tangential(a.real, side, &nothing);
-        problem.constrain_tangential(a.imaginary, side, &nothing);
+        problem.constrain_tangential(real, side, &nothing);
+        problem.constrain_tangential(imaginary, side, &nothing);
     }
-    // Absorbing boundary: n × curl A = -i ω A.
-    a.add_mass(
-        &mut problem,
-        Region::Boundary(ends[1]),
-        &zero,
-        &omega.into(),
-    );
+    wave.add_admittance(&mut problem, Region::Boundary(ends[1]), &unity);
     let state = solve(&problem);
     let phase = omega * Expr::coordinate(0);
     let parts =
         |field: Field, exact: Expr| vec![field.value(0), field.value(1) - exact, field.value(2)];
-    let mut difference = parts(a.real, phase.cos());
-    difference.extend(parts(a.imaginary, -phase.sin()));
+    let mut difference = parts(real, phase.cos());
+    difference.extend(parts(imaginary, -phase.sin()));
     norm(&problem, &state, &difference) / (length * 0.0625).sqrt()
 }
 

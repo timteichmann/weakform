@@ -2567,10 +2567,9 @@ fn add_induction(
         real: field,
         imaginary: magnetic.parts[1].potential.field,
     };
-    let induced = angular_frequency * conductivity;
-    potential.add_mass(&mut setup.problem, region, &0.0.into(), &induced);
+    potential.add_eddy_currents(&mut setup.problem, region, angular_frequency, conductivity);
     // The mean of the square of an oscillation is half of that of its amplitude.
-    0.5 * angular_frequency * induced * potential.squared_amplitude()
+    0.5 * angular_frequency * angular_frequency * conductivity * potential.squared_amplitude()
 }
 
 fn add_magnetic_part(
