@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 
 use weakform_linalg::{
     Analysis, BlockIlu0, CsrMatrix, GmresOptions, Inner, Multigrid, MultigridOptions, Nested,
@@ -167,10 +167,9 @@ pub(crate) struct System {
     remote: Vec<Box<dyn Remote>>,
     /// Factors of an earlier Jacobian, which may still be close to the current one.
     factors: Option<Factors>,
-    analysis: Option<Analysis>,
     /// Whether the factors have to include the remote couplings.
     completes: Completes,
-    /// The same as `analysis` with the remote couplings.
+    /// How to factorize the matrix with the remote couplings.
     complete_analysis: Option<Analysis>,
     /// Whether there has been enough memory for factors before.
     has_room: bool,
@@ -444,7 +443,6 @@ impl System {
             completes: Completes::NotYet,
             complete_analysis: None,
             factors: None,
-            analysis: None,
             has_room: false,
             needs_direct: false,
             has_slow_corners: false,
@@ -480,6 +478,15 @@ impl Problem {
             accepted: Vec::new(),
         };
         self.newton(&mut system, state, &rates, options)
+    }
+
+    /// Finds out how to factorize a matrix, or remembers it.
+    fn analyze(&self, matrix: &CsrMatrix) -> Analysis {
+        timed(Phase::Analysis, || {
+            let mut last = self.analysis.lock().unwrap_or_else(PoisonError::into_inner);
+            let analysis = Analysis::new(matrix, last.as_ref());
+            last.insert(analysis).clone()
+        })
     }
 
     /// Factors for the rates of all fields if nothing changes in time.
@@ -765,24 +772,29 @@ impl Problem {
                     }
                 }
             }
-            for (row, size) in cancelling.iter_mut().enumerate() {
-                let (columns, values) = matrix.row(row);
-                if values.iter().all(|&value| value == 0.0) {
-                    // No equation refers to this unknown, for instance because
-                    // its field exists only in another domain.
-                    fixed[row] = true;
-                    inactive.push(row);
-                }
-                *size = [0.0; 2];
+            // The sizes of the terms for each row, or nothing without an equation.
+            let sizes = matrix.map_rows(|_, columns, values| {
+                let mut size = [0.0; 2];
                 for (&column, value) in columns.iter().zip(values) {
                     let column = column as usize;
                     let own = state.values[column].abs().max(reference[column]);
                     size[0] += value.abs() * (own + gap[column].abs());
                     size[1] += value.abs() * reference[column];
                 }
-                let diagonal = matrix.get(row, row).abs();
+                values.iter().any(|&value| value != 0.0).then_some(size)
+            });
+            let diagonal = matrix.diagonal();
+            for (row, size) in sizes.into_iter().enumerate() {
+                if size.is_none() {
+                    // No equation refers to this unknown, for instance because
+                    // its field exists only in another domain.
+                    fixed[row] = true;
+                    inactive.push(row);
+                }
+                cancelling[row] = size.unwrap_or_default();
+                let diagonal = diagonal[row].abs();
                 system.rounding[row] = if diagonal > 0.0 {
-                    ROUNDING * size[1] / diagonal
+                    ROUNDING * cancelling[row][1] / diagonal
                 } else {
                     0.0
                 };
@@ -835,16 +847,13 @@ impl Problem {
                 && !is_large
                 && (0..matrix.size()).any(|row| matrix.get(row, row) <= 0.0)
             {
-                let analysis = timed(Phase::Analysis, || {
-                    Analysis::new(matrix, system.analysis.as_ref())
-                });
+                let analysis = self.analyze(matrix);
                 let largest = if has_corners {
                     DIRECT_NESTED_VALUES
                 } else {
                     DIRECT_VALUES
                 };
                 is_direct = analysis.value_count() <= largest && analysis.has_room();
-                system.analysis = Some(analysis);
             }
             // Without a special solver, fields on edges need far too many iterations.
             let mut edges = None;
@@ -896,17 +905,14 @@ impl Problem {
             let solver = if let Some(factors) = complete {
                 Solver::Direct(factors)
             } else if is_direct {
-                let analysis = timed(Phase::Analysis, || {
-                    Analysis::new(matrix, system.analysis.as_ref())
-                });
+                let analysis = self.analyze(matrix);
                 // Later on, earlier factors make room for new ones.
                 if !std::mem::replace(&mut system.has_room, true) && !analysis.has_room() {
                     let needed = analysis.memory();
                     return Err(Error::Memory { needed });
                 }
-                let analysis = system.analysis.insert(analysis);
                 Solver::Direct(timed(Phase::Factorization, || {
-                    SparseLu::with_analysis(matrix, analysis)
+                    SparseLu::with_analysis(matrix, &analysis)
                 }))
             } else {
                 Solver::Iterative(timed(Phase::Factorization, || {
@@ -1406,7 +1412,8 @@ impl Problem {
     /// their largest entry after the scaling of the columns.
     pub(crate) fn scaling(&self, matrix: &CsrMatrix) -> Vec<f64> {
         let size = matrix.size();
-        let mut diagonal: Vec<f64> = (0..size).map(|row| matrix.get(row, row).abs()).collect();
+        let mut diagonal = matrix.diagonal();
+        diagonal.iter_mut().for_each(|value| *value = value.abs());
         // Fluxes through a discontinuous cell can cancel on the diagonal, such as those of
         // mass at an outlet. The other entries of the row show its true size, because
         // the parts of such a field have values of a similar size.
@@ -1486,11 +1493,12 @@ impl Problem {
 
     /// The name of a field whose equations contain something that is not a finite number.
     fn undefined_field(&self, matrix: &CsrMatrix) -> Option<String> {
-        let is_defined = |row: usize| matrix.row(row).1.iter().all(|value| value.is_finite());
+        let is_defined =
+            matrix.map_rows(|_, _, values| values.iter().all(|value| value.is_finite()));
         let field = self
             .fields
             .iter()
-            .find(|field| !self.dof_range(field).all(is_defined));
+            .find(|field| !self.dof_range(field).all(|row| is_defined[row]));
         field.map(|field| field.name.clone())
     }
 
@@ -1566,15 +1574,14 @@ pub(crate) fn factors(matrix: &CsrMatrix) -> Result<SparseLu, Error> {
 ///
 /// Dropping the columns is valid because fixed unknowns do not change in a step.
 pub(crate) fn eliminate(matrix: &mut CsrMatrix, fixed: &[bool]) {
-    for row in 0..matrix.size() {
-        let (columns, values) = matrix.row_mut(row);
+    matrix.for_each_row_mut(|row, columns, values| {
         for (&column, value) in columns.iter().zip(values) {
             let column = column as usize;
             if fixed[row] || fixed[column] {
                 *value = if row == column { 1.0 } else { 0.0 };
             }
         }
-    }
+    });
 }
 
 #[cfg(test)]

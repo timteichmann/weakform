@@ -160,28 +160,22 @@ const SMALL_FRONT: usize = 16;
 
 /// Unknowns without a usable diagonal entry, such as a pressure.
 fn weak_diagonal(matrix: &CsrMatrix) -> Vec<bool> {
-    let size = matrix.size();
-    let largest = (0..size)
-        .map(|row| matrix.get(row, row).abs())
-        .fold(0.0, f64::max);
-    (0..size)
-        .map(|row| matrix.get(row, row).abs() <= 1e-12 * largest)
-        .collect()
+    let diagonal = matrix.diagonal();
+    let sizes = || diagonal.iter().map(|value| value.abs());
+    let largest = sizes().fold(0.0, f64::max);
+    sizes().map(|size| size <= 1e-12 * largest).collect()
 }
 
 /// Combines the positions of all entries and the unknowns with a weak diagonal.
 fn fingerprint(matrix: &CsrMatrix, weak: &[bool]) -> u64 {
-    // The hash function of Fowler, Noll and Vo, for numbers instead of bytes.
-    const PRIME: u64 = 0x0100_0000_01b3;
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut include = |number: u64| hash = (hash ^ number).wrapping_mul(PRIME).rotate_left(23);
-    for (row, &weak) in weak.iter().enumerate() {
-        include(u64::from(weak) << 40 | matrix.row_range(row).len() as u64);
+    let mut fingerprint = matrix.fingerprint();
+    for weak in weak.chunks(u64::BITS as usize) {
+        let bits = weak
+            .iter()
+            .fold(0, |bits, &weak| bits << 1 | u64::from(weak));
+        fingerprint.include(bits);
     }
-    for &column in matrix.columns() {
-        include(u64::from(column));
-    }
-    hash
+    fingerprint.0
 }
 
 impl Analysis {

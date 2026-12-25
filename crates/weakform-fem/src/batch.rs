@@ -2,6 +2,9 @@
 //!
 //! Products of basis functions are computed once for the reference cell where possible.
 
+use std::collections::HashMap;
+use std::sync::PoisonError;
+
 use weakform_kernels::{for_each_chunk, thread_count, vectorized};
 use weakform_linalg::{CsrMatrix, RowBlock};
 use weakform_symbolic::{LANES, Lanes, Part, Slot, Symbol};
@@ -11,7 +14,7 @@ use crate::assembly::{
 };
 use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES};
 use crate::volume::{CellBuffers, CellPlan};
-use crate::{Problem, State};
+use crate::{Problem, Region, State};
 
 /// Number of parts of the mesh that are processed at the same time. It does not depend
 /// on the number of threads, and so neither does the result.
@@ -97,7 +100,7 @@ pub(crate) struct Coupling {
 /// A kernel with everything that is the same for all pieces.
 pub(crate) struct Plan<'a> {
     pub kernel: &'a Kernel,
-    pub rules: Rules,
+    pub rules: &'a Rules,
     pub layout: Layout,
     pub state: &'a State,
     pub is_boundary: bool,
@@ -128,6 +131,8 @@ pub(crate) struct Worker {
     pub residuals: Vec<[f64; 2]>,
     pub matrix: Vec<f64>,
     pub cells: CellBuffers,
+    /// Whether there are results for each block of rows.
+    pub blocks: Vec<bool>,
 }
 
 /// Length of rows of local matrices, which are extended to suit vector instructions.
@@ -268,7 +273,7 @@ impl Problem {
         }
         Plan {
             kernel,
-            rules: self.assembly_rules(kernel.region),
+            rules: (kernel.rules).get_or_init(|| self.assembly_rules(kernel.region)),
             layout,
             state,
             is_boundary: kernel.region.is_on_boundary(),
@@ -296,7 +301,13 @@ impl Problem {
         // The values with their magnitudes.
         let mut totals = vec![[0.0; 2]; size];
         let mut remote: Vec<Box<dyn Remote>> = Vec::new();
-        let mut workers: Vec<Worker> = Vec::new();
+        // Buffers from last time need no new memory.
+        let shared = kernels.first().map(|kernel| kernel.workers.clone());
+        let mut workers = shared.as_ref().map_or_else(Vec::new, |workers| {
+            std::mem::take(&mut *workers.lock().unwrap_or_else(PoisonError::into_inner))
+        });
+        // Where bodies meet, which is the same for the terms on both sides.
+        let mut meetings: HashMap<usize, Vec<Piece>> = HashMap::new();
         for kernel in kernels {
             if kernel.volumes.is_some() {
                 let matrix = matrix.as_deref_mut();
@@ -310,7 +321,21 @@ impl Problem {
             let plan = self.plan(kernel, state, rate_factors, matrix.is_some());
             let cells = CellPlan::new(&plan);
             let has_neighbors = uses_neighbors(&kernel.program);
-            let pieces = self.pieces(kernel.region, has_neighbors, Some((state, &plan.rules)));
+            let seen: Vec<Piece>;
+            let pieces = match kernel.region {
+                Region::Meeting(index, side) => {
+                    let own = meetings
+                        .entry(index)
+                        .or_insert_with(|| self.meeting_pieces(index, state, plan.rules));
+                    if side == 0 {
+                        own
+                    } else {
+                        seen = own.iter().map(Piece::seen_from_neighbor).collect();
+                        &seen
+                    }
+                }
+                region => (kernel.pieces).get_or_init(|| self.pieces(region, has_neighbors, None)),
+            };
             let is_parallel = pieces.len() >= PARALLEL_PIECES;
             // Threads work on distant parts of the mesh at the same time, so that their
             // results also belong to distant rows and can be added in parallel.
@@ -319,30 +344,34 @@ impl Problem {
             let segment = pieces.len().div_ceil(segments).max(1);
             let part = BATCH_VALUES / SEGMENTS / (plan.entries + 2 * plan.layout.size);
             let part = part.clamp(1, 32) * GROUP;
+            let blocks = if is_parallel { 4 * thread_count() } else { 1 };
+            let rows = size.div_ceil(blocks).max(1);
             for start in (0..segment).step_by(part) {
                 for_each_chunk(&mut workers[..segments], 1, |index, worker| {
                     let first = (index * segment + start).min(pieces.len());
                     let end = ((index + 1) * segment).min(pieces.len());
                     let pieces = &pieces[first..end.max(first).min(first + part)];
                     worker[0].process(self, (&plan, cells.as_ref()), pieces);
+                    worker[0].find_blocks(rows, blocks);
                 });
                 let workers = &workers[..segments];
-                let blocks = if is_parallel { 4 * thread_count() } else { 1 };
-                let rows = size.div_ceil(blocks).max(1);
                 for_each_chunk(&mut totals, rows, |index, totals| {
-                    for worker in workers {
+                    for worker in workers.iter().filter(|worker| worker.blocks[index]) {
                         worker.add_residual(&plan, index * rows, totals);
                     }
                 });
                 if let Some(matrix) = matrix.as_deref_mut().filter(|_| plan.entries > 0) {
                     let mut blocks = matrix.row_blocks(blocks);
-                    for_each_chunk(&mut blocks, 1, |_, block| {
-                        for worker in workers {
+                    for_each_chunk(&mut blocks, 1, |index, block| {
+                        for worker in workers.iter().filter(|worker| worker.blocks[index]) {
                             worker.add_matrix(&plan, &mut block[0]);
                         }
                     });
                 }
             }
+        }
+        if let Some(shared) = shared {
+            *shared.lock().unwrap_or_else(PoisonError::into_inner) = workers;
         }
         let mut residual = Residual {
             values: totals.iter().map(|total| total[0]).collect(),
@@ -456,7 +485,7 @@ impl Worker {
                     };
                 }
             };
-            problem.visit_geometry(piece, plan.is_boundary, &plan.rules, shapes, visit);
+            problem.visit_geometry(piece, plan.is_boundary, plan.rules, shapes, visit);
             *end = self.weights.len();
             self.sides.push(sides);
         }
@@ -491,6 +520,15 @@ impl Worker {
                 accumulate(plan, self.weights[point], &values, bases, residual, matrix);
             }
             point = end;
+        }
+    }
+
+    /// Notes which of the blocks with a number of `rows` the results belong to.
+    fn find_blocks(&mut self, rows: usize, count: usize) {
+        self.blocks.clear();
+        self.blocks.resize(count, false);
+        for &row in &self.rows {
+            self.blocks[row as usize / rows] = true;
         }
     }
 

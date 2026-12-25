@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Mutex;
 
 use weakform_geometry::vector::{cross, dot, sub};
+use weakform_linalg::Analysis;
 use weakform_mesh::{
     BoundaryFacet, BoundaryId, DomainId, Mesh, Point, facet_vertices, match_points, unite,
 };
@@ -93,6 +95,14 @@ impl Region {
             self,
             Region::Volume | Region::Domain(_) | Region::Volumes(_)
         )
+    }
+
+    /// The number of the meeting that the region is a side of.
+    pub(crate) fn meeting(&self) -> Option<usize> {
+        match *self {
+            Region::Meeting(index, _) => Some(index),
+            _ => None,
+        }
     }
 
     /// The domain whose control volumes or faces between them the region consists of.
@@ -337,6 +347,8 @@ pub struct Problem {
     pub(crate) extra_degree: Option<usize>,
     /// The shapes of facets on which fields live, by cell and facet.
     surface_shapes: HashMap<(usize, usize), SurfaceShape>,
+    /// How the last matrix was factorized, which often suits the next one.
+    pub(crate) analysis: Mutex<Option<Analysis>>,
 }
 
 impl Problem {
@@ -373,6 +385,7 @@ impl Problem {
             meetings: Vec::new(),
             extra_degree: None,
             surface_shapes: HashMap::new(),
+            analysis: Mutex::default(),
         }
     }
 
@@ -546,6 +559,7 @@ impl Problem {
             meetings: Vec::new(),
             extra_degree: self.extra_degree,
             surface_shapes: HashMap::new(),
+            analysis: Mutex::default(),
         };
         problem.number_unknowns();
         (problem, unknowns)
@@ -1224,6 +1238,7 @@ impl Problem {
             meetings: self.meetings.clone(),
             extra_degree: self.extra_degree,
             surface_shapes: self.surface_shapes.clone(),
+            analysis: Mutex::default(),
         }
     }
 

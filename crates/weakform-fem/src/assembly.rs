@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use weakform_geometry::vector::{cross, dot, sub};
 use weakform_kernels::map;
@@ -11,6 +11,7 @@ use weakform_mesh::{BoundaryId, Mesh, Point, facet_vertices};
 use weakform_symbolic::{Expr, Graph, NodeId, Part, Program, Slot, Symbol};
 
 use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES, Table, Tables, reference_nodes};
+use crate::batch::Worker;
 use crate::control::ControlVolumes;
 use crate::meeting::Meetings;
 use crate::problem::{Coordinates, Term};
@@ -37,6 +38,12 @@ pub(crate) struct Kernel {
     pub exchanges: Vec<(Slot, Program)>,
     /// Set if the region consists of control volumes or of the faces between them.
     pub volumes: Option<Arc<ControlVolumes>>,
+    /// Quadrature points, which are found when they are needed for the first time.
+    pub rules: OnceLock<Rules>,
+    /// The same for the cells or facets, unless they depend on the state.
+    pub pieces: OnceLock<Vec<Piece>>,
+    /// Buffers that all kernels of a problem share.
+    pub workers: Arc<Mutex<Vec<Worker>>>,
 }
 
 impl Kernel {
@@ -344,6 +351,22 @@ pub(crate) struct Piece {
     pub neighbor: Option<usize>,
     /// Given if the piece is the part of a facet that meets a cell of another body.
     pub touch: Option<Touch>,
+}
+
+impl Piece {
+    /// The same part of a facet for the cell of the other body.
+    pub fn seen_from_neighbor(&self) -> Piece {
+        let touch = self.touch.as_ref().map(|touch| Touch {
+            points: touch.points.clone(),
+            is_opposite: !touch.is_opposite,
+        });
+        Piece {
+            cell: self.neighbor.expect("something is on the other side"),
+            neighbor: Some(self.cell),
+            touch,
+            ..*self
+        }
+    }
 }
 
 /// A quadrature point of a facet and what it meets.
@@ -668,6 +691,7 @@ impl Problem {
                 regions.push(term.region);
             }
         }
+        let workers: Arc<Mutex<Vec<Worker>>> = Arc::default();
         regions
             .into_iter()
             .map(|region| {
@@ -746,6 +770,9 @@ impl Problem {
                     jacobian,
                     ahead,
                     volumes,
+                    rules: OnceLock::new(),
+                    pieces: OnceLock::new(),
+                    workers: workers.clone(),
                 })
             })
             .collect()
@@ -923,7 +950,11 @@ impl Problem {
         match region {
             Region::Meeting(index, side) => {
                 let (state, rules) = state.expect("the state tells where bodies meet");
-                self.meeting_pieces(index, side, state, rules)
+                let pieces = self.meeting_pieces(index, state, rules);
+                match side {
+                    0 => pieces,
+                    _ => pieces.iter().map(Piece::seen_from_neighbor).collect(),
+                }
             }
             Region::Volume => cells.map(whole).collect(),
             Region::Domain(domain) => cells

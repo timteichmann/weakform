@@ -380,13 +380,7 @@ impl Problem {
     }
 
     /// The points where two surfaces meet, as pieces of the first or second body.
-    pub(crate) fn meeting_pieces(
-        &self,
-        index: usize,
-        side: usize,
-        state: &State,
-        rules: &Rules,
-    ) -> Vec<Piece> {
+    pub(crate) fn meeting_pieces(&self, index: usize, state: &State, rules: &Rules) -> Vec<Piece> {
         /// Facets that a thread processes at a time.
         const PART: usize = 8;
         let meeting = &self.meetings[index];
@@ -450,13 +444,11 @@ impl Problem {
                 );
                 hits.sort_unstable_by_key(|(other, point)| (*other, point.index));
                 for hits in hits.chunk_by(|a, b| a.0 == b.0) {
-                    let cells = [cell, hits[0].0];
                     pieces.push(Piece {
-                        cell: cells[side],
-                        neighbor: Some(cells[1 - side]),
+                        neighbor: Some(hits[0].0),
                         touch: Some(Touch {
                             points: hits.iter().map(|&(_, hit)| hit).collect(),
-                            is_opposite: side == 1,
+                            is_opposite: false,
                         }),
                         ..piece
                     });
@@ -479,10 +471,12 @@ impl Problem {
     ) -> bool {
         let degree = self.quadrature_degree();
         let mut current: BTreeSet<[usize; 2]> = BTreeSet::new();
-        for &region in regions {
-            let rules = self.rules(region, degree, degree + 2);
-            for piece in self.pieces(region, true, Some((state, &rules))) {
-                current.extend(piece.neighbor.map(|other| [piece.cell, other]));
+        let meetings: BTreeSet<usize> = regions.iter().filter_map(Region::meeting).collect();
+        for index in meetings {
+            let rules = self.rules(Region::Meeting(index, 0), degree, degree + 2);
+            for piece in self.meeting_pieces(index, state, &rules) {
+                let other = piece.neighbor.expect("pieces meet something");
+                current.extend([[piece.cell, other], [other, piece.cell]]);
             }
         }
         let is_known = |[a, b]: &[usize; 2]| known.get(a).is_some_and(|others| others.contains(b));
