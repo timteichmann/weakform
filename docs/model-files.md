@@ -495,8 +495,9 @@ emissivity = 0.3
 | `domains = air` | The radiation passes through these domains instead of empty space |
 | `mirror_x = 0` | The space continues symmetrically beyond the plane `x = 0`; also for the other axes |
 
-Temperatures must be absolute. All facets of the mesh on these surfaces are coupled with
-each other, so a few thousand of them already need some time and memory.
+Temperatures must be absolute. The facets of the mesh on these surfaces are coupled with each
+other. If there are more than 4000, neighbors that face the same direction exchange heat
+together. More than about 30000, or less with mirror planes, are refused.
 
 Surfaces may move, with `large_deformation` in `[solid]` or with `[moving_mesh]`. What they
 see of each other and their areas then follow from their current places. This takes about as

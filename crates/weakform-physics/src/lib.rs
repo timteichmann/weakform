@@ -84,6 +84,8 @@ pub use sound::{add_sound, add_sound_absorption, add_sound_contact, add_sound_so
 pub use species::{FARADAY, GAS_CONSTANT, diffusive_flux, migration_flux};
 pub use stabilized::{LinearFlow, add_streamline_stabilization};
 pub use turbulence::{StartingLayer, Transported, Turbulence, TurbulenceModel, TurbulentWall};
-pub use view::{Absorption, Image, Patch, absorption, balance_views, filled_views, view_areas};
+pub use view::{
+    Absorption, Image, Patch, Union, absorption, balance_views, filled_views, unite, view_areas,
+};
 pub use volumes::VolumeFlow;
 pub use waves::{Complex, Memory, Pulse, Wave, absorbing_factors};

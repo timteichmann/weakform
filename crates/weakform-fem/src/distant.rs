@@ -16,7 +16,10 @@ pub struct DistantSource {
     pub field: Field,
     /// Cells with the index of their facet.
     pub facets: Vec<(usize, usize)>,
-    /// How they act on each other in the initial shape.
+    /// The number of the patch that each facet belongs to. The mean emission of a patch
+    /// counts for others, and what it receives is spread evenly.
+    pub patches: Vec<usize>,
+    /// How patches act on each other in the initial shape.
     pub exchange: Exchange,
     /// How this changes if they move.
     pub movement: Option<Movement>,
@@ -26,16 +29,16 @@ pub struct DistantSource {
     pub strengths: Vec<f64>,
 }
 
-/// How facets act on each other.
+/// How patches of facets act on each other.
 #[derive(Clone, Debug)]
 pub struct Exchange {
-    /// What a facet receives per area for what another one emits per area, row by row.
+    /// What a patch receives per area for what another one emits per area, row by row.
     pub factors: Vec<f64>,
-    /// What each facet receives per area in addition.
+    /// What each patch receives per area in addition.
     pub constant: Vec<f64>,
 }
 
-/// Computes how facets act on each other from the corners of all facets of a [`Movement`]
+/// Computes how patches act on each other from the corners of all facets of a [`Movement`]
 /// and the areas of those of the source, or tells why this is impossible.
 pub type Views = dyn Fn(&[Vec<Point>], &[f64]) -> Result<Exchange, String> + Send + Sync;
 
@@ -54,6 +57,7 @@ struct Current {
     corners: Vec<Vec<Point>>,
     /// For each facet of the source the areas that its quadrature points stand for.
     weights: Vec<Vec<f64>>,
+    /// The area of the patch of each facet.
     areas: Vec<f64>,
     exchange: Exchange,
 }
@@ -79,6 +83,22 @@ pub(crate) struct PreparedSource {
     current: Mutex<Arc<Current>>,
 }
 
+impl DistantSource {
+    /// The area of the patch of each facet for the areas of all facets.
+    fn patch_areas(&self, areas: &[f64]) -> Vec<f64> {
+        let mut sums = vec![0.0; self.exchange.constant.len()];
+        for (&patch, area) in self.patches.iter().zip(areas) {
+            sums[patch] += area;
+        }
+        self.patches.iter().map(|&patch| sums[patch]).collect()
+    }
+}
+
+/// The area of each facet for the weights of its points.
+fn total_areas(weights: &[Vec<f64>]) -> Vec<f64> {
+    weights.iter().map(|weights| weights.iter().sum()).collect()
+}
+
 impl PreparedSource {
     fn current(&self) -> Arc<Current> {
         Arc::clone(&self.current.lock().expect("nothing panics with it"))
@@ -91,11 +111,12 @@ impl Problem {
     /// # Panics
     /// If the field is not a single continuous one or the sizes do not match.
     pub fn add_distant_source(&mut self, source: DistantSource) {
-        let count = source.facets.len();
+        let count = source.exchange.constant.len();
         assert!(
             source.exchange.factors.len() == count * count
-                && source.exchange.constant.len() == count
-                && source.strengths.len() == count
+                && source.patches.iter().all(|&patch| patch < count)
+                && source.patches.len() == source.facets.len()
+                && source.strengths.len() == source.facets.len()
                 && source.field.components() == 1
                 && self.data(source.field).element.is_nodal()
         );
@@ -106,7 +127,7 @@ impl Problem {
                 Some(movement) => self.current_corners(movement, None),
                 None => Vec::new(),
             },
-            areas: weights.iter().map(|weights| weights.iter().sum()).collect(),
+            areas: source.patch_areas(&total_areas(&weights)),
             weights,
             exchange: source.exchange.clone(),
         };
@@ -121,8 +142,8 @@ impl Problem {
     /// that they stand for with axial symmetry.
     pub fn facet_areas(&self, field: Field, facets: &[(usize, usize)]) -> Vec<f64> {
         let facets = self.prepare_facets(field, facets);
-        let areas = facets.iter().map(|facet| facet.weights().iter().sum());
-        areas.collect()
+        let weights: Vec<Vec<f64>> = facets.iter().map(PreparedFacet::weights).collect();
+        total_areas(&weights)
     }
 
     /// Whether distant sources depend on the shape.
@@ -184,12 +205,12 @@ impl Problem {
                 continue;
             }
             let weights = self.current_weights(prepared, movement, state)?;
-            let areas: Vec<f64> = weights.iter().map(|weights| weights.iter().sum()).collect();
+            let areas = total_areas(&weights);
             let exchange = (movement.views)(&corners, &areas).map_err(Error::Exchange)?;
             *prepared.current.lock().expect("nothing panics with it") = Arc::new(Current {
                 corners,
                 weights,
-                areas,
+                areas: prepared.source.patch_areas(&areas),
                 exchange,
             });
             largest = Some(moved.max(largest.unwrap_or(0.0)));
@@ -287,13 +308,14 @@ impl Problem {
             let Exchange { factors, constant } = &current.exchange;
             let count = facets.len();
             let dofs = self.distant_dofs(prepared);
-            // The mean emission of each facet with its derivatives.
-            let mut emitted = Vec::with_capacity(count);
+            // The mean emission of each patch, and the derivatives for each facet.
+            let mut emitted = vec![0.0; constant.len()];
             let mut slopes: Vec<Vec<f64>> = Vec::with_capacity(count);
             // The integral of each function.
             let mut shares: Vec<Vec<f64>> = Vec::with_capacity(count);
             let parts = facets.iter().zip(&dofs).zip(&source.strengths);
-            for (((facet, dofs), strength), (weights, area)) in
+            let parts = parts.zip(&source.patches);
+            for ((((facet, dofs), strength), &patch), (weights, area)) in
                 parts.zip(current.weights.iter().zip(&current.areas))
             {
                 let mut total = 0.0;
@@ -318,18 +340,15 @@ impl Problem {
                         }
                     }
                 }
-                emitted.push(total);
+                emitted[patch] += total;
                 slopes.push(slope);
                 shares.push(share);
             }
-            for (i, dofs) in dofs.iter().enumerate() {
-                let row = &factors[i * count..(i + 1) * count];
-                let parts = row
-                    .iter()
-                    .zip(&emitted)
-                    .map(|(factor, value)| factor * value);
-                let received: f64 = constant[i] + parts.sum::<f64>();
-                for (&dof, share) in dofs.iter().zip(&shares[i]) {
+            let rows = factors.chunks_exact(emitted.len()).zip(constant);
+            let received: Vec<f64> = rows.map(|(row, c)| c + dot(row, &emitted)).collect();
+            for ((dofs, shares), &patch) in dofs.iter().zip(&shares).zip(&source.patches) {
+                let received = received[patch];
+                for (&dof, share) in dofs.iter().zip(shares) {
                     residual.values[dof] -= share * received;
                     residual.magnitudes[dof] += (share * received).abs();
                 }
@@ -337,6 +356,7 @@ impl Problem {
             if matrix.is_some() {
                 residual.remote.push(Box::new(Reception {
                     current,
+                    patches: source.patches.clone(),
                     dofs,
                     slopes,
                     shares,
@@ -349,9 +369,11 @@ impl Problem {
 /// How much what facets receive changes with the values at all of them.
 struct Reception {
     current: Arc<Current>,
+    /// The patch of each facet.
+    patches: Vec<usize>,
     /// Unknowns of the functions of each facet.
     dofs: Vec<Vec<usize>>,
-    /// Derivatives of the mean emission of each facet.
+    /// Derivatives of the mean emission of the patch of each facet.
     slopes: Vec<Vec<f64>>,
     /// The integral of each function.
     shares: Vec<Vec<f64>>,
@@ -374,18 +396,20 @@ impl Reception {
 impl Remote for Reception {
     fn add_entries(&self, rows: &mut [Vec<(u32, f64)>]) {
         let factors = &self.current.exchange.factors;
-        let count = self.dofs.len();
+        let count = self.current.exchange.constant.len();
         let (unknowns, places) = self.unknowns();
-        // Facets that receive something at each unknown.
+        // Patches that receive something at each unknown.
         let mut receivers: Vec<Vec<(usize, f64)>> = vec![Vec::new(); unknowns.len()];
-        for (i, (places, shares)) in places.iter().zip(&self.shares).enumerate() {
+        let facets = self.patches.iter().zip(places.iter().zip(&self.shares));
+        for (&i, (places, shares)) in facets {
             for (&place, &share) in places.iter().zip(shares) {
                 receivers[place].push((i, share));
             }
         }
         let entries = map(unknowns.len(), |place| {
             let mut row = vec![0.0; unknowns.len()];
-            for (j, (places, slopes)) in places.iter().zip(&self.slopes).enumerate() {
+            let facets = self.patches.iter().zip(places.iter().zip(&self.slopes));
+            for (&j, (places, slopes)) in facets {
                 let parts = receivers[place].iter();
                 let factor: f64 = parts.map(|(i, share)| share * factors[i * count + j]).sum();
                 for (&column, slope) in places.iter().zip(slopes) {
@@ -401,18 +425,18 @@ impl Remote for Reception {
     }
 
     fn add_product(&self, x: &[f64], y: &mut [f64]) {
-        let count = self.dofs.len();
-        let facets = self.dofs.iter().zip(&self.slopes);
-        let emitted = facets.map(|(dofs, slopes)| {
+        let count = self.current.exchange.constant.len();
+        let mut emitted = vec![0.0; count];
+        for ((dofs, slopes), &patch) in self.dofs.iter().zip(&self.slopes).zip(&self.patches) {
             let parts = dofs.iter().zip(slopes);
-            parts.map(|(&dof, slope)| slope * x[dof]).sum()
-        });
-        let emitted: Vec<f64> = emitted.collect();
+            emitted[patch] += parts.map(|(&dof, slope)| slope * x[dof]).sum::<f64>();
+        }
         let received = map(count, |i| {
             let factors = &self.current.exchange.factors;
             dot(&factors[i * count..(i + 1) * count], &emitted)
         });
-        for ((dofs, shares), received) in self.dofs.iter().zip(&self.shares).zip(received) {
+        for ((dofs, shares), &patch) in self.dofs.iter().zip(&self.shares).zip(&self.patches) {
+            let received = received[patch];
             for (&dof, share) in dofs.iter().zip(shares) {
                 y[dof] -= share * received;
             }
@@ -445,6 +469,7 @@ mod tests {
         problem.add_distant_source(DistantSource {
             field,
             facets,
+            patches: vec![0, 1],
             exchange: Exchange {
                 factors: vec![0.0, 0.5, 0.5, 0.0],
                 constant: vec![0.0; 2],

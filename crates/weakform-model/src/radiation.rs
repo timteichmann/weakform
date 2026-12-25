@@ -7,7 +7,8 @@ use weakform_fem::{BoundaryId, DistantSource, Exchange, Movement, Region};
 use weakform_geometry::vector::{Point, cross, dot, norm, scale, sub};
 use weakform_mesh::{BoundaryFacet, facet_vertices};
 use weakform_physics::{
-    Image, Patch, STEFAN_BOLTZMANN, absorption, balance_views, filled_views, view_areas,
+    Image, Patch, STEFAN_BOLTZMANN, Union, absorption, balance_views, filled_views, unite,
+    view_areas,
 };
 
 use crate::ModelError;
@@ -15,8 +16,11 @@ use crate::document::{Entry, Section};
 use crate::physics::{Active, StudyKind, boundaries};
 use crate::setup::{Setup, Target};
 
-/// Largest number of facets that exchange heat, since all of them are coupled.
-const LARGEST_COUNT: usize = 5000;
+/// Largest number of patches that exchange heat, since all of them are coupled. Each one
+/// consists of several facets if there are more.
+const MOST_PATCHES: usize = 4000;
+/// Largest number of views between facets, which are computed in one or two minutes.
+const MOST_VIEWS: usize = 1_000_000_000;
 /// Number of flat pieces that stand for a full circumference.
 const SECTORS: usize = 48;
 /// A closed space may miss this much of the view due to errors of the integration.
@@ -78,6 +82,8 @@ struct Space {
     is_axisymmetric: bool,
     /// For each patch 1 or -1, depending on which side radiates.
     sides: Vec<f64>,
+    union: Union,
+    /// For each united patch.
     emissivities: Vec<f64>,
     images: Vec<Image>,
     /// What black surroundings radiate per area. Without them, the space is closed.
@@ -100,10 +106,7 @@ impl Space {
         points
     }
 
-    /// What each patch absorbs of the radiation of the others. After their corners, those
-    /// of facets follow that only block the view.
-    fn exchange(&self, corners: &[Vec<Point>], areas: &[f64]) -> Result<Exchange, String> {
-        let count = self.sides.len();
+    fn patches(&self, corners: &[Vec<Point>]) -> Vec<Patch> {
         let patches = corners.iter().zip(&self.sides).map(|(corners, side)| {
             let normal = scale(perpendicular(corners), *side);
             Patch {
@@ -116,28 +119,41 @@ impl Space {
                 },
             }
         });
-        let patches: Vec<Patch> = patches.collect();
-        let obstacles = corners[count..].iter().map(|corners| self.outline(corners));
+        patches.collect()
+    }
+
+    /// What each united patch absorbs of the radiation of the others. After their corners,
+    /// those of facets follow that only block the view.
+    fn exchange(&self, corners: &[Vec<Point>], areas: &[f64]) -> Result<Exchange, String> {
+        let patches = self.patches(corners);
+        let obstacles = corners[patches.len()..]
+            .iter()
+            .map(|corners| self.outline(corners));
         let obstacles: Vec<Vec<Point>> = obstacles
             .filter(|corners| self.dimension == 2 || corners.len() > 2)
             .collect();
         let flat: Vec<f64> = patches.iter().map(Patch::area).collect();
-        let mut views = view_areas(self.dimension, &patches, &obstacles, &self.images);
+        let flat = self.union.sums(&flat);
+        let images = &self.images;
+        let mut views = view_areas(self.dimension, &patches, &self.union, &obstacles, images);
         if self.outside.is_none() {
             let filled = filled_views(&views, &flat);
             let gap = |i: usize| (filled[i] - 1.0).abs();
-            let worst = (0..count).max_by(|&a, &b| gap(a).total_cmp(&gap(b)));
+            let worst = (0..flat.len()).max_by(|&a, &b| gap(a).total_cmp(&gap(b)));
             if let Some(worst) = worst.filter(|&i| gap(i) > LARGEST_GAP) {
+                let filled = filled[worst];
+                let member = self.union.numbers.iter().position(|&i| i == worst);
+                let worst = member.unwrap_or(0);
                 let [x, y, z] = patches[worst].corners[0];
                 return Err(format!(
                     "Boundary \"{}\": view factor sum {:.0} % near ({x:.3e}, {y:.3e}, {z:.3e}); add missing surfaces or set \"surroundings\"",
                     self.names[worst],
-                    100.0 * filled[worst],
+                    100.0 * filled,
                 ));
             }
         }
         // Views are those of flat pieces. The exact areas make sure that all heat arrives.
-        let mut areas = areas.to_vec();
+        let mut areas = self.union.sums(areas);
         if self.is_axisymmetric {
             areas.iter_mut().for_each(|area| *area /= SECTORS as f64);
         }
@@ -197,6 +213,7 @@ fn add_exchange(
     let name = |facet: &BoundaryFacet| &mesh.boundary_names()[facet.boundary.0];
     let mut facets = Vec::new();
     let mut names = Vec::new();
+    let mut kinds = Vec::new();
     let mut outlines = Vec::new();
     let mut directions = Vec::new();
     let mut moving = Vec::new();
@@ -246,6 +263,7 @@ fn add_exchange(
         moving.push((cell, side, displacement));
         outlines.push(corners);
         names.push(name(facet).clone());
+        kinds.push(facet.boundary.0);
         let value = special.get(&facet.boundary).copied().or(general);
         let Some(value) = value else {
             return Err(ModelError::new(
@@ -257,15 +275,6 @@ fn add_exchange(
         emissivities.push(value);
     }
     let count = facets.len();
-    let largest = if setup.is_axisymmetric() {
-        LARGEST_COUNT / 4
-    } else {
-        LARGEST_COUNT
-    };
-    if count > largest {
-        let message = format!("{count} radiating facets, maximum {largest}; use a coarser mesh");
-        return Err(ModelError::new(surfaces.line, message));
-    }
     if dimension == 1 && count != 2 {
         let message = "1D radiation requires two boundaries";
         return Err(ModelError::new(surfaces.line, message));
@@ -323,22 +332,35 @@ fn add_exchange(
             .flat_map(|turn| images.iter().map(move |image| turn.after(image)))
             .collect();
     }
+    let largest = (MOST_VIEWS / images.len()).isqrt();
+    if count > largest {
+        let message = format!("{count} radiating facets, maximum {largest}; use a coarser mesh");
+        return Err(ModelError::new(surfaces.line, message));
+    }
     let areas = setup.problem.facet_areas(heat.field, &facets);
-    let space = Space {
+    let mut space = Space {
         dimension: space,
         is_axisymmetric: setup.is_axisymmetric(),
         sides: directions,
-        emissivities: emissivities.clone(),
+        union: Union::none(count),
+        emissivities: Vec::new(),
         images,
         outside: surroundings.map(|t| STEFAN_BOLTZMANN * t.powi(4)),
         names,
     };
+    let patches = space.patches(&outlines[..count]);
+    space.union = unite(&patches, &areas, &kinds, MOST_PATCHES);
+    space.emissivities = vec![0.0; space.union.count];
+    for (&patch, value) in space.union.numbers.iter().zip(&emissivities) {
+        space.emissivities[patch] = *value;
+    }
     let exchange = space.exchange(&outlines, &areas);
     let exchange = exchange.map_err(|message| ModelError::new(section.line, message))?;
     let is_moving = moving.iter().any(|(_, _, field)| field.is_some());
     setup.problem.add_distant_source(DistantSource {
         field: heat.field,
         facets,
+        patches: space.union.numbers.clone(),
         exchange,
         movement: is_moving.then(|| Movement {
             facets: moving,

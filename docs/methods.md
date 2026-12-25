@@ -53,7 +53,7 @@ Files without a directory are in that of the row above.
 | Directional and piezoelectric solids | `anisotropic.rs` | - | `materials_depend_on_the_direction`, `electric_fields_deform_ceramics` |
 | Plates and shells | `plate.rs`, `shell.rs` | factors for the shear stiffness | `thin_plates_bend_without_locking`, `a_ring_bends_however_thin_it_is`, `a_cap_agrees_with_a_solid` |
 | Melting | `heat.rs` | - | `ice_melts_from_a_warm_wall` |
-| Heat radiation | `view.rs` | choice of the rays | `squares_of_a_cube_see_known_parts`, `long_cylinders_see_each_other` |
+| Heat radiation | `view.rs` | choice of the rays, union of neighbors in large models | `squares_of_a_cube_see_known_parts`, `long_cylinders_see_each_other` |
 | Magnetic fields | `magnetic.rs`, `field_stress.rs` | strength of the condition for what nothing else determines | `magnetic_field_of_solenoid`, `oscillating_field_decays_with_skin_depth` |
 | Electromagnetic and acoustic waves | `waves.rs` | strength of the layers | `oblique_waves_are_not_reflected`, `layers_absorb_pulses_of_all_directions` |
 | Files with results | `weakform-fem/src/output.rs` | - | - |

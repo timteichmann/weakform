@@ -1,10 +1,10 @@
 //! How much surfaces see of each other.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
-use std::thread;
 
 use weakform_geometry::vector::{Point, add, cross, dot, norm, scale, sub};
-use weakform_linalg::{for_each_chunk, schur_complement, thread_count};
+use weakform_linalg::{for_each_chunk, schur_complement};
 
 /// A flat piece of a surface: a point, a segment, a triangle or a quadrilateral for one,
 /// two and three dimensions.
@@ -473,19 +473,110 @@ fn view_of_segments(from: &Patch, to: &Patch, obstacles: &Obstacles) -> f64 {
     }
 }
 
-/// The view of each patch on each other one, including its images, times its area.
+/// Patches that exchange radiation as a single one.
+#[derive(Clone, Debug)]
+pub struct Union {
+    /// The number of the united patch for each patch.
+    pub numbers: Vec<usize>,
+    /// Number of united patches.
+    pub count: usize,
+}
+
+impl Union {
+    /// Every patch stays alone.
+    pub fn none(count: usize) -> Self {
+        Union {
+            numbers: (0..count).collect(),
+            count,
+        }
+    }
+
+    /// The sum of values of all patches for each united one.
+    pub fn sums(&self, values: &[f64]) -> Vec<f64> {
+        let mut sums = vec![0.0; self.count];
+        for (&number, value) in self.numbers.iter().zip(values) {
+            sums[number] += value;
+        }
+        sums
+    }
+}
+
+/// Unites patches of the same kind until there are at most `largest`, or one for each kind
+/// and direction.
 ///
+/// The united ones have similar areas and contain neighbors that face the same side.
+pub fn unite(patches: &[Patch], areas: &[f64], kinds: &[usize], largest: usize) -> Union {
+    if patches.len() <= largest {
+        return Union::none(patches.len());
+    }
+    // Both sides of a thin wall must stay apart.
+    let side = |patch: &Patch| {
+        let sizes = patch.normal.map(f64::abs);
+        let axis = (0..3).max_by(|&a, &b| sizes[a].total_cmp(&sizes[b]));
+        axis.map(|axis| (axis, patch.normal[axis] > 0.0))
+    };
+    let mut groups: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+    for (index, (patch, kind)) in patches.iter().zip(kinds).enumerate() {
+        groups.entry((kind, side(patch))).or_default().push(index);
+    }
+    let total = |group: &[usize]| group.iter().map(|&i| areas[i]).sum::<f64>();
+    let mut parts: Vec<(f64, Vec<usize>)> = groups
+        .into_values()
+        .map(|group| (total(&group), group))
+        .collect();
+    let mut done = Vec::new();
+    // Halves the largest ones, all of a similar size at a time.
+    while !parts.is_empty() && parts.len() + done.len() < largest {
+        parts.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let room = largest - parts.len() - done.len();
+        let limit = parts[0].0 / 2.0;
+        let count = parts.iter().take(room).take_while(|part| part.0 >= limit);
+        for (_, mut group) in parts.drain(..count.count()).collect::<Vec<_>>() {
+            if group.len() == 1 {
+                done.push(group);
+                continue;
+            }
+            let centers = |axis: usize| group.iter().map(move |&i| patches[i].center()[axis]);
+            let width = |axis: usize| {
+                let ends = centers(axis).fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], x| {
+                    [a.min(x), b.max(x)]
+                });
+                ends[1] - ends[0]
+            };
+            let axis = (0..3).max_by(|&a, &b| width(a).total_cmp(&width(b)));
+            let axis = axis.unwrap_or(0);
+            let half = group.len() / 2;
+            let place = |i: usize| patches[i].center()[axis];
+            group.select_nth_unstable_by(half, |&a, &b| place(a).total_cmp(&place(b)));
+            let other = group.split_off(half);
+            parts.extend([group, other].map(|group| (total(&group), group)));
+        }
+    }
+    done.extend(parts.into_iter().map(|(_, group)| group));
+    let mut numbers = vec![0; patches.len()];
+    for (number, group) in done.iter().enumerate() {
+        group.iter().for_each(|&i| numbers[i] = number);
+    }
+    Union {
+        numbers,
+        count: done.len(),
+    }
+}
+
+/// The view of each united patch on each other one, including its images, times its area.
+///
+
 /// `images` must form a group, starting with [`Image::SAME`]. `obstacles` block the view
 /// in addition to the patches, unless they are transparent. The result has one row for
-/// each patch and is symmetric.
+/// each united patch and is symmetric.
 pub fn view_areas(
     dimension: usize,
     patches: &[Patch],
+    union: &Union,
     obstacles: &[Vec<Point>],
     images: &[Image],
 ) -> Vec<f64> {
     let count = patches.len();
-    let mut views = vec![0.0; count * count];
     let moved: Vec<Vec<Patch>> = images
         .iter()
         .map(|image| patches.iter().map(|patch| image.patch(patch)).collect())
@@ -516,28 +607,27 @@ pub fn view_areas(
         });
         parts.sum()
     };
-    let threads = thread_count();
-    let rows: Vec<Vec<(usize, Vec<f64>)>> = thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
-            .map(|first| {
-                let view = &view;
-                // Rows get shorter, so they are dealt out in turn.
-                scope.spawn(move || {
-                    let rows = (first..count).step_by(threads);
-                    rows.map(|row| (row, (row..count).map(|to| view(row, to)).collect()))
-                        .collect()
-                })
-            })
-            .collect();
-        let handles = handles.into_iter();
-        handles
-            .map(|handle| handle.join().expect("the geometry does not panic"))
-            .collect()
+    let size = union.count;
+    let mut groups = vec![Vec::new(); size];
+    for (patch, &number) in union.numbers.iter().enumerate() {
+        groups[number].push(patch);
+    }
+    let between = |row: usize, column: usize| -> f64 {
+        let pairs = groups[row].iter().flat_map(|&from| {
+            let others = groups[column].iter();
+            others.map(move |&to| (from.min(to), from.max(to)))
+        });
+        pairs.map(|(from, to)| view(from, to)).sum()
+    };
+    let mut views = vec![0.0; size * size];
+    for_each_chunk(&mut views, size, |row, values| {
+        for (column, value) in values.iter_mut().enumerate().skip(row) {
+            *value = between(row, column);
+        }
     });
-    for (row, values) in rows.into_iter().flatten() {
-        for (offset, value) in values.into_iter().enumerate() {
-            views[row * count + row + offset] = value;
-            views[(row + offset) * count + row] = value;
+    for row in 0..size {
+        for column in 0..row {
+            views[row * size + column] = views[column * size + row];
         }
     }
     views
@@ -685,12 +775,48 @@ mod tests {
         let mut patches = rectangle([0.0; 3], x, y, n);
         patches.extend(rectangle(z, y, x, n));
         patches.extend(rectangle([0.0; 3], y, z, n));
-        let views = view_areas(3, &patches, &[], &[Image::SAME]);
+        let views = view_areas(
+            3,
+            &patches,
+            &Union::none(patches.len()),
+            &[],
+            &[Image::SAME],
+        );
         let (count, side) = (patches.len(), 2 * n * n);
         let opposite = total(&views, count, 0..side, side..2 * side);
         assert!((opposite - 0.199_825).abs() < 2e-4, "{opposite}");
         let adjacent = total(&views, count, 0..side, 2 * side..3 * side);
         assert!((adjacent - 0.200_044).abs() < 1e-3, "{adjacent}");
+    }
+
+    #[test]
+    fn neighbors_unite_on_each_side_of_a_wall() {
+        let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        // Two walls with a thin one in between, of which both sides radiate.
+        let mut patches = rectangle([0.0; 3], x, y, 4);
+        patches.extend(rectangle([0.0, 0.0, 1.0], y, x, 4));
+        patches.extend(rectangle([0.0, 0.0, 0.5], y, x, 4));
+        patches.extend(rectangle([0.0, 0.0, 0.501], x, y, 4));
+        let areas: Vec<f64> = patches.iter().map(Patch::area).collect();
+        let union = unite(&patches, &areas, &vec![0; patches.len()], 16);
+        assert_eq!(union.count, 16);
+        for area in union.sums(&areas) {
+            assert!((area - 0.25).abs() < 1e-12, "{area}");
+        }
+        let upwards: Vec<f64> = patches.iter().map(|patch| patch.normal[2]).collect();
+        for sum in union.sums(&upwards) {
+            assert_eq!(sum.abs(), 8.0);
+        }
+        let single = Union::none(patches.len());
+        let single = view_areas(3, &patches, &single, &[], &[Image::SAME]);
+        let united = view_areas(3, &patches, &union, &[], &[Image::SAME]);
+        for (i, row) in united.chunks(16).enumerate() {
+            let is_member = |patch: usize| union.numbers[patch] == i;
+            let rows = single.chunks(patches.len()).enumerate();
+            let rows = rows.filter(|&(patch, _)| is_member(patch));
+            let expected: f64 = rows.map(|(_, row)| row.iter().sum::<f64>()).sum();
+            assert!((row.iter().sum::<f64>() - expected).abs() < 1e-12);
+        }
     }
 
     #[test]
@@ -704,7 +830,13 @@ mod tests {
             [1.0, 1.0, 0.5],
             [0.0, 1.0, 0.5],
         ];
-        let views = view_areas(3, &patches, &[half.to_vec()], &[Image::SAME]);
+        let views = view_areas(
+            3,
+            &patches,
+            &Union::none(patches.len()),
+            &[half.to_vec()],
+            &[Image::SAME],
+        );
         assert_eq!(total(&views, 64, 0..32, 32..64), 0.0);
         // A plate with a hole of half the width: the view from square to square through
         // it, compared with a fine sum.
@@ -713,7 +845,13 @@ mod tests {
             rectangle([0.75, 0.0, 0.5], [0.25, 0.0, 0.0], y, 1),
         ];
         let hole: Vec<Vec<Point>> = hole.into_iter().flatten().map(|p| p.corners).collect();
-        let views = view_areas(3, &patches, &hole, &[Image::SAME]);
+        let views = view_areas(
+            3,
+            &patches,
+            &Union::none(patches.len()),
+            &hole,
+            &[Image::SAME],
+        );
         let result = total(&views, 64, 0..32, 32..64);
         let n = 48;
         let mut expected = 0.0;
@@ -756,7 +894,7 @@ mod tests {
             })
             .collect();
         let images = [Image::SAME, Image::mirror(0, distance / 2.0)];
-        let views = view_areas(2, &patches, &[], &images);
+        let views = view_areas(2, &patches, &Union::none(patches.len()), &[], &images);
         let result: f64 = views.iter().sum();
         let ratio: f64 = distance / (2.0 * radius);
         let expected = 2.0 * radius * ((ratio * ratio - 1.0).sqrt() + (1.0 / ratio).asin() - ratio);
