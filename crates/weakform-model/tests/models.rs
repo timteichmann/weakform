@@ -936,6 +936,12 @@ top = max: T";
     assert!(Simulation::new(valid, Path::new(""), &[]).is_ok());
     for (old, new, line, message) in [
         ("[geometry]", "geometry", 1, "Section header"),
+        (
+            "[geometry]",
+            "[parameters]\nwidth = sqrt(1 - 2)\n[geometry]",
+            2,
+            "No finite value",
+        ),
         ("0, 0, 1, 1", "0, 0, 0, 1", 2, "Minimum corner"),
         ("0, 0, 1, 1", "0, 0, x, 1", 2, "Constant numbers"),
         ("2, 2", "2, 1.5", 4, "integers"),

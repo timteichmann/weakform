@@ -121,8 +121,13 @@ impl Entry {
     }
 }
 
-/// The value of an expression that does not depend on anything.
+/// The finite value of an expression that does not depend on anything.
 pub(crate) fn constant(expr: &Expr) -> Option<f64> {
+    independent_value(expr).filter(|value| value.is_finite())
+}
+
+/// The value of an expression that does not depend on anything, which may be no number.
+pub(crate) fn independent_value(expr: &Expr) -> Option<f64> {
     let mut graph = weakform_symbolic::Graph::default();
     let root = graph.insert(expr);
     let program = graph.compile(&[root]);
@@ -131,7 +136,7 @@ pub(crate) fn constant(expr: &Expr) -> Option<f64> {
     }
     let mut value = [0.0];
     program.evaluate(&[], &mut Vec::new(), &mut value);
-    Some(value[0]).filter(|value| value.is_finite())
+    Some(value[0])
 }
 
 impl Parser<'_> {

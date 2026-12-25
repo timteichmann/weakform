@@ -236,6 +236,10 @@ pub(crate) fn read_parameters(
                 Some((_, value)) => Expr::constant(*value),
                 None => entry.formula(&given)?,
             };
+            if crate::formula::independent_value(&value).is_some_and(|value| !value.is_finite()) {
+                let message = "No finite value; check for division by zero or invalid arguments";
+                return Err(entry.error(message));
+            }
             given.insert(entry.key.clone(), value);
         }
     }
