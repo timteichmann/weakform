@@ -46,8 +46,6 @@ fn solve(body: &Solid, size: f64, viscosity: f64, has_volumes: bool) -> (SolveRe
             &total,
             false,
         );
-        let carried = (velocity, Some(&flow));
-        turbulence.add_transport(&mut problem, region, carried, &density, &viscosity);
         flow.stores()
     } else {
         LinearFlow::add(
@@ -59,25 +57,24 @@ fn solve(body: &Solid, size: f64, viscosity: f64, has_volumes: bool) -> (SolveRe
             &total,
             false,
         );
-        let carried = (velocity, None);
-        let along: Vec<Expr> = (0..3).map(|i| velocity.value(i)).collect();
-        for part in turbulence.add_transport(&mut problem, region, carried, &density, &viscosity) {
-            let factors = (&density, &part.diffusivity);
-            let (field, excess) = (part.field, &part.excess);
-            add_streamline_stabilization(
-                &mut problem,
-                region,
-                (&along, &[]),
-                field,
-                factors,
-                excess,
-                false,
-            );
-        }
         region
     };
+    let along: Vec<Expr> = (0..3).map(|i| velocity.value(i)).collect();
+    for part in turbulence.add_transport(&mut problem, region, velocity, &density, &viscosity) {
+        let factors = (&density, &part.diffusivity);
+        let (field, excess) = (part.field, &part.excess);
+        add_streamline_stabilization(
+            &mut problem,
+            region,
+            (&along, &[]),
+            field,
+            factors,
+            excess,
+            false,
+        );
+    }
     add_momentum_storage(&mut problem, stores, velocity, &density);
-    turbulence.add_storage(&mut problem, (region, stores), &density, false);
+    turbulence.add_storage(&mut problem, region, &density, false);
     for &wall in &walls {
         let wall = TurbulentWall::at_rest(Region::Boundary(wall));
         let fields = (velocity, pressure);

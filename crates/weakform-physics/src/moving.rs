@@ -493,6 +493,8 @@ impl MovingDomain {
                 let vector = self.surface_vector(dimension, region, axis);
                 Some(vector / self.area_growth(dimension, region))
             }
+            // It refers to the initial area.
+            Symbol::Exchange(_) => Some(Expr::symbol(symbol) / self.area_growth(dimension, region)),
             // The way to a neighbor. What changes along it with a gradient stays the same.
             Symbol::Offset(axis) if axis < dimension => {
                 let change = displacement.neighbor(axis) - displacement.value(axis);

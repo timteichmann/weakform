@@ -196,6 +196,7 @@ impl Problem {
             Symbol::Domain(index) => Input::Domain(index),
             Symbol::Field(slot) => field(slot, false),
             Symbol::Neighbor(slot) => field(slot, true),
+            Symbol::Exchange(_) => unreachable!("only control volumes have faces"),
         });
         let inputs = inputs.collect();
         let tests: Vec<(Unknowns, usize)> = kernel
@@ -263,13 +264,9 @@ impl Problem {
                 },
             });
         }
-        let degree = self.quadrature_degree();
-        // With linear functions, this is enough for a pressure to balance its gradient exactly.
-        let is_linear = self.fields.iter().all(|f| f.element.degree() <= 1);
-        let bending = if is_linear { 1 } else { 2 };
         Plan {
             kernel,
-            rules: self.rules(kernel.region, degree, degree + bending),
+            rules: self.assembly_rules(kernel.region),
             layout,
             state,
             is_boundary: kernel.region.is_on_boundary(),

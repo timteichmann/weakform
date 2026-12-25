@@ -14,11 +14,10 @@ const REGION: Region = Region::Domain(DOMAIN);
 const VISCOSITY: f64 = 0.002;
 const DENSITY: f64 = 1.5;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Method {
     Quadratic,
     Linear,
-    Volumes,
 }
 
 fn slope(value: &Expr, axis: usize) -> Expr {
@@ -175,8 +174,6 @@ fn errors(method: Method, model: TurbulenceModel, strength: f64, n: usize) -> Ve
         DENSITY * carried(&exact.velocity, &exact.velocity[i]) + slope(&exact.pressure, i)
             - sum((0..2).map(|j| slope(&stress(i, j), j)))
     });
-    let mut volumes = None;
-    let mut linear = None;
     match method {
         Method::Quadratic => {
             add_incompressible_flow(&mut problem, REGION, u, p, &density, &total);
@@ -186,22 +183,13 @@ fn errors(method: Method, model: TurbulenceModel, strength: f64, n: usize) -> Ve
             let place = (REGION, &[][..]);
             let flow = LinearFlow::add(&mut problem, place, u, p, &density, &total, false);
             flow.add_force(&mut problem, REGION, &force);
-            linear = Some(flow);
-        }
-        Method::Volumes => {
-            let place = (DOMAIN, &[][..]);
-            let flow = VolumeFlow::add(&mut problem, place, u, p, &density, &total, false);
-
-            flow.add_force(&mut problem, REGION, &force);
-            volumes = Some(flow);
         }
     }
-    let flow = (u, volumes.as_ref());
-    let parts = turbulence.add_transport(&mut problem, REGION, flow, &density, &nu);
+    let parts = turbulence.add_transport(&mut problem, REGION, u, &density, &nu);
     for (field, source) in turbulence.unknowns().zip(&exact.sources) {
         let source = &density * source;
         add_source(&mut problem, REGION, field, &source);
-        if linear.is_some() {
+        if method != Method::Quadratic {
             let part = parts.iter().find(|part| part.field == field).unwrap();
             add_streamline_stabilization(
                 &mut problem,
@@ -246,7 +234,7 @@ fn errors(method: Method, model: TurbulenceModel, strength: f64, n: usize) -> Ve
 
 fn check(model: TurbulenceModel, strengths: &[f64], coarse: [usize; 3]) {
     for &strength in strengths {
-        let methods = [Method::Quadratic, Method::Linear, Method::Volumes];
+        let methods = [Method::Quadratic, Method::Linear];
         for (method, coarse) in methods.into_iter().zip(coarse) {
             let [before, after] = [coarse, 2 * coarse].map(|n| errors(method, model, strength, n));
             let orders: Vec<f64> = before

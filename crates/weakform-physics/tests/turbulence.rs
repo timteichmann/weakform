@@ -78,8 +78,8 @@ fn profile(model: TurbulenceModel, reynolds: f64, mesh: Mesh, distances: &[f64])
         &(&nu + eddy),
     );
     add_momentum_storage(&mut problem, region, velocity, &density);
-    turbulence.add_transport(&mut problem, region, (velocity, None), &density, &nu);
-    turbulence.add_storage(&mut problem, (region, region), &density, false);
+    turbulence.add_transport(&mut problem, region, velocity, &density, &nu);
+    turbulence.add_storage(&mut problem, region, &density, false);
     // With this force, the friction velocity is one.
     add_force(&mut problem, region, velocity, &[1.0.into(), 0.0.into()]);
     let id = |problem: &Problem, name: &str| problem.mesh().boundary(name).unwrap();
@@ -228,8 +228,6 @@ fn plate(
             &total,
             time,
         );
-        let carried = (velocity, Some(&flow));
-        turbulence.add_transport(&mut problem, region, carried, &density, &nu);
         flow.stores()
     } else {
         LinearFlow::add(
@@ -241,25 +239,24 @@ fn plate(
             &total,
             time,
         );
-        let along = [velocity.value(0), velocity.value(1)];
-        let flow = (velocity, None);
-        for part in turbulence.add_transport(&mut problem, region, flow, &density, &nu) {
-            let factors = (&density, &part.diffusivity);
-            let (field, excess) = (part.field, &part.excess);
-            add_streamline_stabilization(
-                &mut problem,
-                region,
-                (&along, &[]),
-                field,
-                factors,
-                excess,
-                time,
-            );
-        }
         region
     };
+    let along = [velocity.value(0), velocity.value(1)];
+    for part in turbulence.add_transport(&mut problem, region, velocity, &density, &nu) {
+        let factors = (&density, &part.diffusivity);
+        let (field, excess) = (part.field, &part.excess);
+        add_streamline_stabilization(
+            &mut problem,
+            region,
+            (&along, &[]),
+            field,
+            factors,
+            excess,
+            time,
+        );
+    }
     add_momentum_storage(&mut problem, stores, velocity, &density);
-    turbulence.add_storage(&mut problem, (region, stores), &density, false);
+    turbulence.add_storage(&mut problem, region, &density, false);
     let [wall, ahead, inlet, _, top] = names.map(|name| problem.mesh().boundary(name).unwrap());
     let fields = (velocity, pressure);
     turbulence.add_wall(

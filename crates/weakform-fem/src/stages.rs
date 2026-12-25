@@ -25,7 +25,9 @@ impl Problem {
             let own = self.terms.iter().filter(|term| term.test.field.0 == field);
             let own: Vec<_> = own.map(|term| graph.insert(&term.coefficient)).collect();
             for symbol in graph.compile(&own).symbols() {
-                if let Symbol::Field(slot) | Symbol::Neighbor(slot) = symbol {
+                if let Symbol::Field(slot) | Symbol::Neighbor(slot) | Symbol::Exchange(slot) =
+                    symbol
+                {
                     needs[slot.field.0] = true;
                 }
             }

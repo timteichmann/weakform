@@ -102,6 +102,9 @@ pub enum Symbol {
     Approach,
     /// 1 in the domain with this index and 0 elsewhere.
     Domain(usize),
+    /// What passes a face between control volumes per area according to the balance of a
+    /// field in the cells around it. Its derivatives are not known.
+    Exchange(Slot),
     /// 1 on the boundary with this index and 0 elsewhere.
     Boundary(usize),
 }

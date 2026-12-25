@@ -2888,18 +2888,10 @@ fn add_flow(
             viscosities.push((domain, kinematic.clone()));
             let is_moving = !mesh_motion.is_empty();
             let problem = &mut setup.problem;
-            let parts = turbulence.add_transport(
-                problem,
-                region,
-                (active.field, volumes.as_ref()),
-                &density,
-                &kinematic,
-            );
-            let stores = volumes.as_ref().map_or(region, VolumeFlow::stores);
-            turbulence.add_storage(problem, (region, stores), &density, is_moving);
-            if volumes.is_some() {
-                // The flow through their faces is stable by itself.
-            } else if is_linear {
+            let parts =
+                turbulence.add_transport(problem, region, active.field, &density, &kinematic);
+            turbulence.add_storage(problem, region, &density, is_moving);
+            if is_linear {
                 for part in parts {
                     add_streamline_stabilization(
                         problem,

@@ -327,6 +327,8 @@ pub struct Problem {
     pub(crate) coordinates: Coordinates,
     pub(crate) fields: Vec<FieldData>,
     pub(crate) terms: Vec<Term>,
+    /// The terms of all equations if these are only a part of them.
+    given_terms: Vec<Term>,
     pub(crate) constraints: Vec<Constraint>,
     pub(crate) distant: Vec<PreparedSource>,
     pub(crate) meetings: Vec<Meeting>,
@@ -363,6 +365,7 @@ impl Problem {
             coordinates,
             fields: Vec::new(),
             terms: Vec::new(),
+            given_terms: Vec::new(),
             constraints: Vec::new(),
             distant: Vec::new(),
             meetings: Vec::new(),
@@ -534,6 +537,7 @@ impl Problem {
             coordinates: self.coordinates,
             fields: fields.cloned().collect(),
             terms: self.terms.clone(),
+            given_terms: self.given_terms.clone(),
             constraints: Vec::new(),
             distant: Vec::new(),
             meetings: Vec::new(),
@@ -890,6 +894,21 @@ impl Problem {
         }
     }
 
+    /// What passes a face between control volumes per area, from the current side, because
+    /// of terms of the equation of a linear field.
+    ///
+    /// These are the terms with derivatives of the test function in the domain of the
+    /// volumes, whenever they are added. What leaves a volume through all its faces is
+    /// exactly what they contribute to the equation at its center. So fields that a flow
+    /// carries can follow the same balance of mass as the flow itself.
+    ///
+    /// On the way to a stationary solution, it is that at the beginning of the step.
+    /// Otherwise its derivatives are missing in the Jacobian, so it should be small.
+    pub fn exchange(&self, field: Field, component: usize) -> Expr {
+        assert_eq!(self.data(field).element, Element::Linear);
+        Expr::symbol(Symbol::Exchange(field.value_slot(component)))
+    }
+
     /// Adds the integral of `coefficient * test` over `region` to the residual.
     ///
     /// The solution makes the sum of all such integrals vanish for every test
@@ -1182,12 +1201,21 @@ impl Problem {
     }
 
     /// The same mesh and fields with other equations.
+    /// The terms of this problem and of those that it is a part of.
+    pub(crate) fn all_terms(&self) -> impl Iterator<Item = &Term> {
+        match self.given_terms.is_empty() {
+            true => self.terms.iter(),
+            false => self.given_terms.iter(),
+        }
+    }
+
     pub(crate) fn with_equations(&self, terms: Vec<Term>, constraints: Vec<Constraint>) -> Problem {
         Problem {
             mesh: self.mesh.clone(),
             coordinates: self.coordinates,
             fields: self.fields.clone(),
             terms,
+            given_terms: self.all_terms().cloned().collect(),
             constraints,
             distant: Vec::new(),
             meetings: self.meetings.clone(),

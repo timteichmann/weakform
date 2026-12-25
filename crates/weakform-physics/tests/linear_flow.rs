@@ -217,31 +217,46 @@ fn flat_cells_on_a_curved_wall_do_not_disturb_a_vortex() {
     }
 }
 
+/// Heat is carried from a hot wall to a cold one by a flow that no wall lets through.
 #[test]
-fn volumes_conserve_momentum() {
+fn volumes_conserve_what_they_carry() {
     let mut sketch = Sketch::default();
     let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-    let sides = sketch.polygon(&corners, &["wall"; 4]);
+    let sides = sketch.polygon(&corners, &["floor", "cold", "lid", "hot"]);
     sketch.domain("fluid", &[&sides]);
     let mesh = mesh_sketch(&sketch, &MeshOptions::with_size(0.1)).unwrap();
     let mut problem = Problem::new(mesh);
     let (u, p) = add_fields(&mut problem);
-    Method::Volumes.add_flow(&mut problem, (u, p), 1.0, 1e-3);
-    // A lid moves along the upper side. Nothing passes the walls.
+    let heat = problem.add_field("temperature", 1, Element::Linear);
+    let [density, viscosity, conductivity] = [1.0, 1e-3, 2e-3].map(Expr::constant);
+    let place = (DOMAIN, &[][..]);
+    let flow = VolumeFlow::add(&mut problem, place, u, p, &density, &viscosity, false);
     let [x, y] = [0, 1].map(Expr::coordinate);
-    let lid = 16.0 * (&x * (1.0 - &x)).pow(2.0) * y;
-    prescribe(&mut problem, u, "wall", &[lid, 0.0.into()]);
+    // Forces belong to the balance of mass as well.
+    flow.add_force(&mut problem, REGION, &[y, 0.1 * heat.value(0)]);
+    let lid = 16.0 * (&x * (1.0 - &x)).pow(2.0);
+    let zero = Expr::constant(0.0);
+    for name in ["cold", "hot", "floor"] {
+        prescribe(&mut problem, u, name, &[zero.clone(), zero.clone()]);
+    }
+    prescribe(&mut problem, u, "lid", &[lid, zero.clone()]);
     problem.constrain_point(p, 0, [0.0; 3], 0.0);
+    flow.carry(&mut problem, heat, &density, &1e-4.into());
+    add_heat_conduction(&mut problem, REGION, heat, &conductivity);
+    prescribe(&mut problem, heat, "cold", &[zero]);
+    prescribe(&mut problem, heat, "hot", &[Expr::constant(1.0)]);
     let mut state = problem.zero_state();
     let options = SolveOptions {
         tolerance: 1e-10,
         ..SolveOptions::default()
     };
     problem.solve_gradually(&mut state, &options).unwrap();
-    let wall = problem.mesh().boundary("wall").unwrap();
-    let force = [0, 1].map(|i| problem.reaction(&state, u, i, wall).unwrap());
-    println!("force of all walls {force:?}");
-    assert!(force.iter().all(|force| force.abs() < 1e-8), "{force:?}");
+    let [hot, cold] = ["hot", "cold"].map(|name| {
+        let wall = problem.mesh().boundary(name).unwrap();
+        problem.reaction(&state, heat, 0, wall).unwrap()
+    });
+    println!("heat of the walls {hot} {cold}");
+    assert!((hot + cold).abs() < 1e-7 * hot.abs(), "{hot} {cold}");
 }
 
 /// Laminar flow around a cylinder in a channel, a benchmark by Schäfer and Turek.

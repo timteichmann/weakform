@@ -4056,16 +4056,16 @@ fn volumes_and_elements_agree_about_a_wing() {
             inlet = line d, a
             air = domain floor, outlet, roof, inlet; top, bottom
             [mesh]
-            size = 0.4
-            growth = 0.25
+            size = 0.3
+            growth = 0.18
             [mesh.curves]
-            top = 0.015
-            bottom = 0.015
+            top = 0.01
+            bottom = 0.01
             [mesh.layers]
             boundaries = top, bottom
-            first = 0.01
+            first = 0.007
             growth = 1.4
-            count = 4
+            count = 6
             [material.air]
             density = 1
             viscosity = 1/reynolds
@@ -4560,7 +4560,7 @@ fn a_disc_turns_in_turbulent_air() {
             centre = line e, a
             air = domain disc, middle, side, top, centre
             [mesh]
-            size = 0.1
+            size = 0.05
             [mesh.layers]
             boundaries = disc, middle
             first = 0.0005

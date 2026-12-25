@@ -9,7 +9,7 @@ use crate::frequency::{
     add_frequency_transport, frequency, limited_viscosity, wall_distance, wall_turbulence,
 };
 use crate::operators::add_flux;
-use crate::volumes::{TINY, VolumeFlow};
+use crate::volumes::TINY;
 
 // Constants of the model of Spalart and Allmaras.
 pub(crate) const KARMAN: f64 = 0.41;
@@ -178,13 +178,13 @@ impl Turbulence {
     /// `viscosity` is the kinematic viscosity of the fluid. The equation is multiplied
     /// by `density`, which only changes its size.
     ///
-    /// If the flow is described by control volumes, `flow` takes care of the transport.
-    /// Otherwise, this returns what is needed to stabilize it.
+    /// Returns what is needed to stabilize the transport, also for a flow of control volumes.
+    /// Turbulence is generated and decays everywhere, so its balance does not matter as much.
     pub fn add_transport(
         &self,
         problem: &mut Problem,
         region: Region,
-        (velocity, flow): (Field, Option<&VolumeFlow>),
+        velocity: Field,
         density: &Expr,
         viscosity: &Expr,
     ) -> Vec<Transported> {
@@ -193,7 +193,7 @@ impl Turbulence {
             return add_frequency_transport(
                 problem,
                 region,
-                (velocity, self.swirl, flow),
+                (velocity, self.swirl),
                 fields,
                 (density, viscosity),
                 self.limits_stress(),
@@ -238,10 +238,7 @@ impl Turbulence {
         let recovery = DESTRUCTION * (&negative / &distance).pow(2.0)
             - RECOVERY * PRODUCTION * &vorticity * &negative;
         let source = source + recovery;
-        let transport = match flow {
-            Some(_) => Expr::constant(0.0),
-            None => material_rate(problem, velocity, self.strength, 0),
-        };
+        let transport = material_rate(problem, velocity, self.strength, 0);
         let excess = density * (transport - source);
         problem.add_term(region, slot, excess.clone());
         let cube = (&negative / viscosity).pow(3.0);
@@ -249,11 +246,6 @@ impl Turbulence {
         let diffusivity = density * (viscosity + spreading) / DIFFUSION;
         let flux: Vec<Expr> = slopes.iter().map(|slope| &diffusivity * slope).collect();
         add_flux(problem, region, self.strength, 0, &flux);
-        if let Some(flow) = flow {
-            let field = (self.strength, 0);
-            let negligible = 0.1 * (self.positive() + viscosity);
-            flow.add_transport(problem, field, density, &diffusivity, &negligible);
-        }
         vec![Transported {
             field: self.strength,
             excess: excess + density * self.strength.rate(0),
@@ -263,19 +255,18 @@ impl Turbulence {
 
     /// Adds the change of the turbulence with time.
     ///
-    /// `stores` is where the turbulence is stored, which are the volumes themselves for a
-    /// [`VolumeFlow`]. `is_moving` is whether the distance from walls changes, because they
+    /// `is_moving` is whether the distance from walls changes, because they
     /// move.
     pub fn add_storage(
         &self,
         problem: &mut Problem,
-        (region, stores): (Region, Region),
+        region: Region,
         density: &Expr,
         is_moving: bool,
     ) {
         for field in self.unknowns() {
             let slot = field.value_slot(0);
-            problem.add_term(stores, slot, density * field.rate(0));
+            problem.add_term(region, slot, density * field.rate(0));
             if is_moving && Some(field) == self.frequency {
                 // The field contains the logarithm of the distance.
                 let rate = self.distance.rate(0) / distance_from(self.distance);

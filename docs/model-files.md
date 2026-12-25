@@ -914,11 +914,11 @@ of the time and memory, but about half the size of the cells for the same accura
 flows through a gap that is a single linear cell wide, which `weakform run` warns of.
 
 `method = volumes` describes the flow by balances of small volumes around the points of
-the mesh instead. No mass, momentum, heat or substance is lost between them. It has the same
+the mesh instead. No mass, heat or substance is lost between them. It has the same
 number of unknowns as `order = 1`, and everything else can be coupled to it in the same way:
-heat, substances, turbulence, solids and meshes that move. The flow itself is about as
-accurate as with `order = 1`, or slightly less so. Temperatures and concentrations hardly
-exceed their real limits at sharp changes, which are a little wider instead.
+heat, substances, turbulence, solids and meshes that move. The flow itself is as accurate as
+with `order = 1`. Temperatures and concentrations hardly exceed their real limits at sharp
+changes, which are a little wider instead.
 
 Volumes suit concentrations and temperatures that change suddenly, and heat that turbulent
 flow carries through a volume. Quadratic elements describe the flow itself far better with

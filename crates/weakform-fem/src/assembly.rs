@@ -13,7 +13,7 @@ use weakform_symbolic::{Expr, Graph, NodeId, Part, Program, Slot, Symbol};
 use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES, Table, Tables, reference_nodes};
 use crate::control::{ControlVolumes, Extrapolation};
 use crate::meeting::Meetings;
-use crate::problem::Coordinates;
+use crate::problem::{Coordinates, Term};
 use crate::{Error, Field, Problem, Region, State, quadrature};
 
 /// Where the trial function of a Jacobian coefficient lives.
@@ -33,6 +33,8 @@ pub(crate) struct Kernel {
     pub jacobian: Vec<(usize, Trial)>,
     /// The same for [`Part::Ahead`], whose outputs follow those of the Jacobian.
     pub ahead: Vec<(usize, Trial)>,
+    /// For [`Symbol::Exchange`]: a flux in the cells, with one component per axis.
+    pub exchanges: Vec<(Slot, Program)>,
     /// Set if the region consists of control volumes or of the faces between them.
     pub volumes: Option<Arc<ControlVolumes>>,
 }
@@ -562,6 +564,7 @@ impl Problem {
             Symbol::Offset(axis) => location.offset[axis],
             Symbol::SecondNormal(axis) => location.second_normal[axis],
             Symbol::Boundary(_) => unreachable!("follows from the region"),
+            Symbol::Exchange(_) => unreachable!("only control volumes have faces"),
             Symbol::CellSize => location.cell_size,
             Symbol::SurfaceSize => location.surface_size,
             Symbol::CellBend => location.cell_bend,
@@ -607,6 +610,7 @@ impl Problem {
                     matches!(region, Region::VolumeFaces(_) | Region::Meeting(..))
                 }
                 Symbol::SecondNormal(_) => matches!(region, Region::Meeting(..)),
+                Symbol::Exchange(_) => matches!(region, Region::VolumeFaces(_)),
                 Symbol::Field(slot) | Symbol::Neighbor(slot)
                     if slot.part.is_ahead() && !matches!(region, Region::VolumeFaces(_)) =>
                 {
@@ -702,8 +706,13 @@ impl Problem {
                     Some(domain) => Some(Arc::new(self.control_volumes(domain, &tests, &used)?)),
                     None => None,
                 };
+                let exchanges = program.symbols().iter().filter_map(|symbol| match symbol {
+                    Symbol::Exchange(slot) => Some(self.exchange_program(region, *slot)),
+                    _ => None,
+                });
                 Ok(Kernel {
                     region,
+                    exchanges: exchanges.collect::<Result<_, _>>()?,
                     program,
                     tests,
                     jacobian,
@@ -712,6 +721,29 @@ impl Problem {
                 })
             })
             .collect()
+    }
+
+    /// Compiles what the terms with derivatives of a test function let pass in each cell.
+    fn exchange_program(&self, region: Region, slot: Slot) -> Result<(Slot, Program), Error> {
+        let domain = region.volumes_of().expect("checked with the symbols");
+        let mut graph = Graph::default();
+        let fluxes = (0..3).map(|axis| {
+            let test = Slot {
+                part: Part::Derivative(axis),
+                ..slot
+            };
+            let is_cause = |term: &&Term| {
+                let region = term.region;
+                term.test == test && (region == Region::Domain(domain) || region == Region::Volume)
+            };
+            let terms = self.all_terms().filter(is_cause);
+            let flux = terms.fold(Expr::constant(0.0), |sum, term| sum - &term.coefficient);
+            graph.insert(&flux)
+        });
+        let fluxes: Vec<NodeId> = fluxes.collect();
+        let program = graph.compile(&fluxes);
+        self.check_symbols(&program, Region::Domain(domain))?;
+        Ok((slot, program))
     }
 
     /// Creates a zero matrix with an entry for every coupling in the kernels.
@@ -950,6 +982,15 @@ impl Problem {
         reference
     }
 
+    /// The quadrature points for the terms of a region.
+    pub(crate) fn assembly_rules(&self, region: Region) -> Rules {
+        let degree = self.quadrature_degree();
+        // With linear functions, this is enough for a pressure to balance its gradient exactly.
+        let is_linear = self.fields.iter().all(|f| f.element.degree() <= 1);
+        let bending = if is_linear { 1 } else { 2 };
+        self.rules(region, degree, degree + bending)
+    }
+
     pub(crate) fn rules(&self, region: Region, degree: usize, curved_degree: usize) -> Rules {
         // The facets of the other body have edges anywhere between the points.
         let extra = match region {
@@ -1093,15 +1134,19 @@ impl Problem {
                 (normal, geometry.determinant * slope)
             }
         };
-        let circumference = match self.coordinates {
-            Coordinates::Cartesian => 1.0,
-            Coordinates::Axisymmetric => std::f64::consts::TAU * position[0],
-        };
         Mapped {
             position,
             geometry,
             normal,
-            weight: point.weight * measure * circumference,
+            weight: point.weight * measure * self.circumference(position),
+        }
+    }
+
+    /// The length of the circle through a point, or 1 without an axis.
+    fn circumference(&self, position: Point) -> f64 {
+        match self.coordinates {
+            Coordinates::Cartesian => 1.0,
+            Coordinates::Axisymmetric => std::f64::consts::TAU * position[0],
         }
     }
 
@@ -1244,6 +1289,52 @@ impl Problem {
     ) -> Result<f64, Error> {
         let parts = self.integrals(state, region, integrand, degree)?;
         Ok(parts.into_iter().map(|(_, value)| value).sum())
+    }
+
+    /// The means of up to three integrands in cells, multiplied by the circumference for axial
+    /// symmetry. They are taken at the same points as in the assembly.
+    pub(crate) fn cell_means(
+        &self,
+        state: &State,
+        program: &Program,
+        cells: &[u32],
+        measure: impl Fn(&Side, Point) -> [f64; 6] + Sync,
+    ) -> Vec<[f64; 6]> {
+        let layout = self.layout();
+        let rules = self.assembly_rules(Region::Volume);
+        let parts = map(cells.len().div_ceil(PART), |index| {
+            let (mut inputs, mut registers) = (Vec::new(), Vec::new());
+            let evaluate = |&cell: &u32| {
+                let piece = Piece {
+                    cell: cell as usize,
+                    facet: None,
+                    neighbor: None,
+                    touch: None,
+                };
+                let mut side = self.side(piece.cell);
+                let mut total = [0.0; 3];
+                let mut volume = 0.0;
+                self.visit_points(
+                    &piece,
+                    false,
+                    &rules,
+                    &mut side,
+                    &mut None,
+                    |weight, location, side, _| {
+                        let sides = (side, None);
+                        self.gather_inputs(program, &layout, location, sides, state, &mut inputs);
+                        let mut values = [0.0; 3];
+                        program.evaluate(&inputs, &mut registers, &mut values);
+                        (0..3).for_each(|i| total[i] += weight * values[i]);
+                        volume += weight / self.circumference(location.position);
+                    },
+                );
+                measure(&side, total.map(|total| total / volume))
+            };
+            let cells = cells[index * PART..].iter().take(PART);
+            cells.map(evaluate).collect::<Vec<_>>()
+        });
+        parts.concat()
     }
 
     /// The parts of an integral like that of [`Problem::integrate`], each with its cell.

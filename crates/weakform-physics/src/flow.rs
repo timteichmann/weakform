@@ -213,10 +213,10 @@ impl Swirl {
             }
             FlowMethod::Volumes(flow) => {
                 flow.add_force(problem, region, &[outwards, 0.0.into()]);
-                problem.add_term(flow.stores(), test, storage);
-                // Differences compared to the speed that need no limit.
-                let negligible = 0.1 * (value.pow(2.0) + TINY).sqrt();
-                flow.add_transport(problem, (self.field, 0), density, viscosity, &negligible);
+                let excess = transport + storage;
+                problem.add_term(region, test, excess.clone());
+                let excess = excess + turning;
+                flow.stabilize(problem, region, self.field, (density, viscosity), &excess);
             }
         }
     }

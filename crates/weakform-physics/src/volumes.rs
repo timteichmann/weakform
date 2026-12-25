@@ -1,17 +1,17 @@
 //! Flow described by balances of control volumes.
 //!
-//! Whatever leaves one volume enters its neighbor, so that mass and momentum are conserved
-//! exactly. The volumes surround the vertices of the mesh and share their unknowns with
-//! linear elements. Stresses, sources and everything that is coupled to the flow can
+//! Whatever leaves one volume enters its neighbor, so that mass and all that the flow carries
+//! are conserved exactly. The volumes surround the vertices of the mesh and share their unknowns
+//! with linear elements. Stresses, sources and everything that is coupled to the flow can
 //! therefore use the same terms as with elements, and all are solved together.
 //!
-//! The flow carries its own momentum according to the elements as well. Along curved walls
-//! with flat cells and in vortices, values at the faces between volumes are far less accurate.
+//! The flow and its turbulence follow the same equations as with elements, which are far more
+//! accurate than values at faces along curved walls with flat cells and in vortices. Elements
+//! conserve mass as well, if what passes the faces is taken from their own equations.
 
-use weakform_fem::{DomainId, Field, Problem, Region, delayed, offset};
+use weakform_fem::{DomainId, Field, Problem, Region, delayed};
 use weakform_symbolic::{Expr, Symbol, sum};
 
-use crate::elasticity::add_force;
 use crate::flow::{flow_stress, restraint};
 use crate::operators::{add_tensor_flux, divergence};
 use crate::stabilized::{Damping, Passing, delayed_relative};
@@ -20,7 +20,6 @@ use crate::stabilized::{Damping, Passing, delayed_relative};
 pub(crate) const TINY: f64 = 1e-60;
 
 /// Incompressible flow whose velocity and pressure are both linear between vertices.
-///
 pub struct VolumeFlow {
     domain: DomainId,
     velocity: Field,
@@ -51,7 +50,6 @@ impl VolumeFlow {
         is_transient: bool,
     ) -> Self {
         let region = Region::Domain(domain);
-        let faces = Region::VolumeFaces(domain);
         let axes = 0..problem.dimension();
         let stress = flow_stress(problem, velocity, pressure, viscosity);
         add_tensor_flux(problem, region, velocity, &stress);
@@ -63,24 +61,15 @@ impl VolumeFlow {
         // Only what passes the faces matters, which move along with the mesh.
         let face_motion: Vec<Expr> = motion.iter().map(between).collect();
         let along = delayed_relative(&mean, &face_motion);
-        let factors = [density, viscosity].map(between);
-        let passing = Passing::new(problem, &along, &factors[0], &factors[1], is_transient);
-        // The difference of the pressures without its smooth part. Without this, the
-        // pressure could alternate between neighbors unnoticed.
-        let slope = delayed(&((pressure.ahead(0) + pressure.neighbor_ahead(0)) / 2.0));
-        let difference = pressure.neighbor(0) - pressure.value(0);
-        let through = sum(axes.clone().map(|axis| offset(axis) * Expr::normal(axis)));
-        let square = sum(axes.clone().map(|axis| offset(axis).pow(2.0)));
-        let factor = &passing.time * through / square;
-        let leak = &factor * (&difference - &slope);
-        problem.add_term(faces, pressure.value_slot(0), leak);
-        let last_leak = factor * (delayed(&difference) - slope);
+        // Without the last part, the pressure could alternate between neighbors unnoticed. The
+        // cells know it from their own balances of momentum, also in flat cells along walls.
+        let leak = problem.exchange(pressure, 0);
         let through = |velocity: &[Expr]| {
             let velocity = velocity.iter().enumerate();
-            sum(velocity.map(|(axis, value)| value * Expr::normal(axis))) - &last_leak
+            sum(velocity.map(|(axis, value)| value * Expr::normal(axis))) - &leak
         };
 
-        let place = (velocity, motion);
+        let place = (velocity, pressure, motion);
         let flow = VolumeFlow {
             domain,
             velocity,
@@ -97,17 +86,11 @@ impl VolumeFlow {
                 sum((seen.iter().enumerate())
                     .map(|(axis, along)| along * velocity.derivative(i, axis)));
             problem.add_term(region, velocity.value_slot(i), density * slopes);
-            // What passes between two volumes only because of their pressures takes its
-            // momentum along.
-            let difference = velocity.neighbor(i) - velocity.value(i);
-            let carried = -&factors[0] * &last_leak * difference / 2.0;
-            problem.add_term(faces, velocity.value_slot(i), carried);
             let resistance = density * restraint(problem, velocity, i)
                 + flow.damping.passing.delay(&velocity.rate(i));
             problem.add_term(flow.stores(), velocity.value_slot(i), resistance);
         }
-        let excess = flow.damping.excess(problem, pressure);
-        flow.damping.add(problem, region, &excess);
+        flow.damping.add_flow(problem, region);
         flow
     }
 
@@ -117,9 +100,21 @@ impl VolumeFlow {
 
     /// Adds a force per volume.
     pub fn add_force(&self, problem: &mut Problem, region: Region, force: &[Expr]) {
-        add_force(problem, region, self.velocity, force);
-        let excess: Vec<Expr> = force.iter().map(|force| -force).collect();
-        self.damping.add(problem, region, &excess);
+        self.damping.add_force(problem, region, force);
+    }
+
+    /// Keeps a linear field that this flow carries along from oscillating, like
+    /// [`crate::add_streamline_stabilization`].
+    pub(crate) fn stabilize(
+        &self,
+        problem: &mut Problem,
+        region: Region,
+        field: Field,
+        factors: (&Expr, &Expr),
+        excess: &Expr,
+    ) {
+        self.damping
+            .stabilize(problem, region, field, factors, excess);
     }
 
     /// Where everything that the flow carries has to be stored.

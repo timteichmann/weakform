@@ -11,9 +11,9 @@ use std::sync::Arc;
 use weakform_kernels::{for_each_chunk, map, thread_count, vectorized};
 use weakform_linalg::CsrMatrix;
 use weakform_mesh::{DomainId, EDGE_VERTICES, Point};
-use weakform_symbolic::{LANES, Lanes, Part, Slot, Symbol};
+use weakform_symbolic::{LANES, Lanes, Part, Program, Slot, Symbol};
 
-use crate::assembly::{Kernel, Shape};
+use crate::assembly::{Kernel, Shape, Side};
 use crate::basis::Element;
 use crate::problem::Coordinates;
 use crate::{Error, Problem, Region, State};
@@ -45,6 +45,9 @@ pub(crate) struct ControlVolumes {
     /// Position of the first face of each volume.
     starts: Vec<usize>,
     faces: Vec<Face>,
+    cells: Vec<u32>,
+    /// For each edge of each cell, the faces that belong to it as seen from both ends.
+    edge_faces: Vec<[[u32; 2]; 6]>,
 }
 
 impl ControlVolumes {
@@ -64,11 +67,14 @@ impl ControlVolumes {
             metrics: Vec::new(),
             starts: Vec::new(),
             faces: Vec::new(),
+            cells: cells.clone().map(|cell| cell as u32).collect(),
+            edge_faces: Vec::new(),
         };
         // Both volumes, the way between them, the area and the slopes at both ends of each
-        // edge of a cell.
-        let mut parts: Vec<([u32; 2], Point, Point, Point)> = Vec::new();
-        for cell in cells {
+        // edge of a cell, with the place of the cell, the edge and the end.
+        type Origin = (u32, u8, u8);
+        let mut parts: Vec<([u32; 2], Point, Point, Point, Origin)> = Vec::new();
+        for (place, cell) in cells.enumerate() {
             let shape = Shape::new(mesh, cell);
             let (volume, slopes) = shape.volume_and_slopes();
             let metric = shape.metric();
@@ -97,7 +103,7 @@ impl ControlVolumes {
                     *total += share * value;
                 }
             }
-            for [a, b] in EDGE_VERTICES {
+            for (edge, [a, b]) in EDGE_VERTICES.into_iter().enumerate() {
                 if a.max(b) >= corners {
                     continue;
                 }
@@ -111,12 +117,20 @@ impl ControlVolumes {
                 let ends = [a, b].map(|corner| mesh.vertices()[mesh.cell_vertices(cell)[corner]]);
                 let offset: Point = std::array::from_fn(|i| ends[1][i] - ends[0][i]);
                 let back = |vector: Point| vector.map(|x| -x);
-                parts.push(([first, second], offset, area, along(b, shares[0])));
+                let origin = |end: u8| (place as u32, edge as u8, end);
+                parts.push((
+                    [first, second],
+                    offset,
+                    area,
+                    along(b, shares[0]),
+                    origin(0),
+                ));
                 parts.push((
                     [second, first],
                     back(offset),
                     back(area),
                     along(a, shares[1]),
+                    origin(1),
                 ));
             }
         }
@@ -124,11 +138,12 @@ impl ControlVolumes {
             metric.iter_mut().flatten().for_each(|value| *value /= size);
         }
         parts.sort_by_key(|part| part.0);
+        volumes.edge_faces = vec![[[0; 2]; 6]; volumes.cells.len()];
         volumes.starts = vec![0; volumes.sizes.len() + 1];
         let mut last = None;
         // The first face of the current pair.
         let mut first = 0;
-        for (pair, offset, area, slope) in parts {
+        for (pair, offset, area, slope, (place, edge, end)) in parts {
             if last != Some(pair) {
                 last = Some(pair);
                 first = volumes.faces.len();
@@ -150,6 +165,7 @@ impl ControlVolumes {
                     slope: [0.0; 3],
                 });
             }
+            volumes.edge_faces[place as usize][edge as usize][end as usize] = index as u32;
             let face = &mut volumes.faces[index];
             for i in 0..3 {
                 face.area[i] += area[i];
@@ -201,6 +217,8 @@ enum Input {
     Radius,
     Normal(usize),
     Offset(usize),
+    /// The place among the exchanges.
+    Exchange(usize),
     CellSize,
     CellMetric(usize, usize),
     Constant(f64),
@@ -291,6 +309,52 @@ impl Problem {
         Ok(ControlVolumes::new(self, domain, fields))
     }
 
+    /// What passes each face per area for each [`Symbol::Exchange`] of a kernel.
+    ///
+    /// The slopes of the test functions at both ends of an edge belong to the area between
+    /// their volumes in a cell. So the sums over all faces of a volume are the terms of the
+    /// equations.
+    fn exchanges(&self, kernel: &Kernel, volumes: &ControlVolumes, state: &State) -> Vec<Vec<f64>> {
+        if kernel.exchanges.is_empty() {
+            return Vec::new();
+        }
+        // That at the beginning of the step on the way to a stationary solution
+        let mut last = state.clone();
+        if state.is_approaching {
+            for (value, rate) in last.values.iter_mut().zip(&mut last.rates) {
+                *value -= state.time_step * std::mem::take(rate);
+            }
+        }
+        let corners = self.mesh.dimension() + 1;
+        let through_edges = |side: &Side, flux: Point| {
+            let (volume, slopes) = side.shape.volume_and_slopes();
+            EDGE_VERTICES.map(|[a, b]| {
+                if a.max(b) >= corners {
+                    return 0.0;
+                }
+                let area = std::array::from_fn(|i| slopes[b][i] - slopes[a][i]);
+                volume / corners as f64 * along(area, flux)
+            })
+        };
+        let exchange = |(_, program): &(Slot, Program)| {
+            let cells = self.cell_means(&last, program, &volumes.cells, through_edges);
+            let mut totals = vec![0.0; volumes.faces.len()];
+            for (amounts, faces) in cells.iter().zip(&volumes.edge_faces) {
+                for (amount, [here, there]) in amounts.iter().zip(faces) {
+                    if *amount != 0.0 {
+                        totals[*here as usize] += amount;
+                        totals[*there as usize] -= amount;
+                    }
+                }
+            }
+            for (total, face) in totals.iter_mut().zip(&volumes.faces) {
+                *total /= length(face.area).max(f64::MIN_POSITIVE);
+            }
+            totals
+        };
+        kernel.exchanges.iter().map(exchange).collect()
+    }
+
     /// Adds the balances of a kernel, like [`Problem::assemble`].
     pub(crate) fn assemble_volumes(
         &self,
@@ -348,6 +412,13 @@ impl Problem {
                     unreachable!("volumes do not meet or bend")
                 }
                 Symbol::Boundary(_) => unreachable!("follows from the region"),
+                Symbol::Exchange(slot) => {
+                    let place = kernel
+                        .exchanges
+                        .iter()
+                        .position(|(other, _)| *other == slot);
+                    Input::Exchange(place.expect("compiled with the kernel"))
+                }
                 Symbol::CellSize => Input::CellSize,
                 Symbol::CellMetric(row, column) => Input::CellMetric(row, column),
                 Symbol::Time => Input::Constant(state.time),
@@ -388,6 +459,7 @@ impl Problem {
             state,
             inputs,
             gradients: gradients.into_iter().map(|(_, values)| values).collect(),
+            exchanges: self.exchanges(kernel, volumes, state),
             entries,
             tests,
         };
@@ -591,6 +663,8 @@ struct Balance<'a> {
     state: &'a State,
     inputs: Vec<Input>,
     gradients: Vec<Vec<Point>>,
+    /// What passes each face per area, for each [`Symbol::Exchange`].
+    exchanges: Vec<Vec<f64>>,
     /// For the values in the volume and in its neighbor.
     entries: [Vec<Entry>; 2],
     /// Place of the field and component.
@@ -617,7 +691,7 @@ impl Balance<'_> {
             for index in own {
                 let face = has_faces.then(|| &volumes.faces[index]);
                 let lanes = &mut part.inputs[point / LANES * symbols..][..symbols];
-                self.gather(volume, face, lanes, point % LANES);
+                self.gather((volume, index), face, lanes, point % LANES);
                 point += 1;
             }
         }
@@ -690,7 +764,14 @@ impl Balance<'_> {
         }
     }
 
-    fn gather(&self, volume: usize, face: Option<&Face>, lanes: &mut [Lanes], lane: usize) {
+    /// `index` is that of the face if there is one.
+    fn gather(
+        &self,
+        (volume, index): (usize, usize),
+        face: Option<&Face>,
+        lanes: &mut [Lanes],
+        lane: usize,
+    ) {
         let volumes = self.volumes;
         let other = face.map_or(volume, |face| face.neighbor as usize);
         let area = face.map_or(1.0, |face| length(face.area));
@@ -709,6 +790,7 @@ impl Balance<'_> {
                     }
                     Input::Normal(axis) => face.map_or(f64::NAN, |face| face.area[axis] / area),
                     Input::Offset(axis) => offset[axis],
+                    Input::Exchange(place) => self.exchanges[place][index],
                     Input::CellSize if face.is_some() => length(offset),
                     Input::CellSize => volumes.sizes[volume].powf(1.0 / 3.0),
                     Input::CellMetric(row, column) => {
