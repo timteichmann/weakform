@@ -219,7 +219,7 @@ impl Parser<'_> {
                 Ok(Value::Unset)
             }
             Some(b'#') => self.reference().map(Value::Reference),
-            Some(b'\'') => self.text().map(Value::Text),
+            Some(b'\'') => self.text().map(|text| Value::Text(decoded(&text))),
             Some(b'(') => {
                 self.position += 1;
                 self.list(depth + 1).map(Value::List)
@@ -255,6 +255,58 @@ impl Parser<'_> {
     }
 }
 
+/// Replaces the directives for characters outside of ASCII. Unknown ones stay as they are.
+fn decoded(text: &str) -> String {
+    let mut result = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('\\') {
+        result += &rest[..start];
+        rest = &rest[start..];
+        let (part, length) = directive(rest).unwrap_or(("\\".to_owned(), 1));
+        result += &part;
+        rest = &rest[length..];
+    }
+    result + rest
+}
+
+/// The characters for which the directive at the start of a text stands, and its length.
+fn directive(text: &str) -> Option<(String, usize)> {
+    let character = |digits: &str| char::from_u32(u32::from_str_radix(digits, 16).ok()?);
+    if text.starts_with("\\\\") {
+        return Some(("\\".to_owned(), 2));
+    }
+    if let Some(rest) = text.strip_prefix("\\S\\") {
+        // The upper half of ISO 8859-1.
+        let code = rest.bytes().next().filter(u8::is_ascii)?;
+        return Some((char::from(code + 128).to_string(), 4));
+    }
+    if text.starts_with("\\X\\") {
+        return Some((character(text.get(3..5)?)?.to_string(), 5));
+    }
+    let width = match text.get(..4)? {
+        "\\X2\\" => 4,
+        "\\X4\\" => 8,
+        _ => return None,
+    };
+    let digits = &text[4..4 + text[4..].find("\\X0\\")?];
+    if !digits.is_ascii() {
+        return None;
+    }
+    let length = digits.len() + 8;
+    if width == 4 {
+        // Characters may consist of two units of UTF-16.
+        let units = (0..digits.len()).step_by(4);
+        let units = units.map(|i| u16::from_str_radix(digits.get(i..i + 4)?, 16).ok());
+        return Some((
+            String::from_utf16(&units.collect::<Option<Vec<_>>>()?).ok()?,
+            length,
+        ));
+    }
+    let characters = (0..digits.len()).step_by(8);
+    let characters = characters.map(|i| character(digits.get(i..i + 8)?));
+    Some((characters.collect::<Option<String>>()?, length))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,6 +334,14 @@ mod tests {
         );
         let names: Vec<_> = instances[&2].iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["X", "Y"]);
+    }
+
+    #[test]
+    fn characters_outside_of_ascii_are_decoded() {
+        let text = r"'K\X\FChl\X2\00F603B1\X0\ \S\d \X4\0001F600\X0\ a\\b \Q \X2\00'";
+        let instances = data(&format!("#1=A({text});")).unwrap();
+        let expected = Value::Text(r"Kühlöα ä 😀 a\b \Q \X2\00".to_owned());
+        assert_eq!(instances[&1][0].values, [expected]);
     }
 
     #[test]
