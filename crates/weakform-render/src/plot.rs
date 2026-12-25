@@ -6,7 +6,8 @@ use std::sync::OnceLock;
 use crate::Image;
 use crate::canvas::{Align, Canvas, Corner};
 use crate::color::{
-    Color, GRID, INK, SECONDARY_INK, SURFACE, Scale, labels, mix, ticks, visible_on,
+    Color, Coloring, GRID, INK, SECONDARY_INK, SURFACE, Scale, labels, mix, several, ticks,
+    visible_on,
 };
 use crate::text::{Face, text_width};
 
@@ -182,6 +183,22 @@ pub enum Placement {
     Free { center: [f64; 3], scale: f64 },
 }
 
+/// How values are shown, whatever they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    /// Limits of the colors. Those that are missing follow from the values.
+    pub range: [Option<f64>; 2],
+    pub coloring: Coloring,
+    /// Whether the cells of the mesh are drawn.
+    pub has_mesh: bool,
+    /// Whether there are lines along which the value is the same.
+    pub has_lines: bool,
+    /// Whether there are lines at round coordinates.
+    pub has_grid: bool,
+    /// Whether the places of the smallest and the largest value are marked.
+    pub has_extremes: bool,
+}
+
 /// Everything that a plot of a surface shows.
 #[derive(Clone, Debug)]
 pub struct Scene {
@@ -202,8 +219,11 @@ pub struct Scene {
     pub lines: Vec<[[f64; 3]; 2]>,
     /// Texts at positions on the surface.
     pub labels: Vec<([f64; 3], String)>,
-    /// Limits of the colors, or those of the values.
-    pub range: Option<[f64; 2]>,
+    pub look: Look,
+    /// Whether the shape is not the real one because displacements are exaggerated.
+    pub is_deformed: bool,
+    /// Places on the surface that are marked, with their texts.
+    pub pins: Vec<([f64; 3], String)>,
     /// Width and height in pixels.
     pub size: [usize; 2],
     /// Pixels per unit of the sizes of text and margins, for screens with small pixels.
@@ -211,8 +231,6 @@ pub struct Scene {
     /// Samples per pixel in each direction, for smooth edges.
     pub sampling: usize,
     pub style: Style,
-    /// Whether the cells of the mesh are drawn.
-    pub has_mesh: bool,
     pub normals: Normals,
 }
 
@@ -302,12 +320,13 @@ impl Default for Scene {
             marked: Vec::new(),
             lines: Vec::new(),
             labels: Vec::new(),
-            range: None,
+            look: Look::default(),
+            is_deformed: false,
+            pins: Vec::new(),
             size: [1200, 900],
             scale: 1.0,
             sampling: SAMPLING,
             style: Style::default(),
-            has_mesh: true,
             normals: Normals::default(),
         }
     }
@@ -320,7 +339,11 @@ impl Scene {
         let [width, height] = self.size.map(|size| size as f64 / self.scale);
         let is_plane = self.view == View::Plane;
         let title = if self.title.is_empty() { 0.0 } else { 50.0 };
-        let low = [MARGIN + if is_plane { 60.0 } else { 0.0 }, MARGIN + title];
+        // The numbers of a grid around a body need room.
+        let has_box = self.look.has_grid && !is_plane;
+        let space = if has_box { 44.0 } else { 0.0 };
+        let left = if is_plane { 60.0 } else { space };
+        let low = [MARGIN + left, MARGIN + title];
         // A single part needs no explanation of its color.
         let scale = if self.parts.len() == 1 {
             0.0
@@ -328,19 +351,45 @@ impl Scene {
             SCALE_WIDTH
         };
         let high = [
-            width - MARGIN - scale,
-            height - MARGIN - if is_plane { 40.0 } else { 0.0 },
+            width - MARGIN - scale - space,
+            height - MARGIN - if is_plane { 40.0 } else { 0.75 * space },
         ];
         [low, [0, 1].map(|i| high[i].max(low[i] + 1.0))]
+    }
+
+    /// Whether a grid is drawn around a body.
+    fn has_box(&self) -> bool {
+        self.look.has_grid && self.view != View::Plane
+    }
+
+    /// The smallest and the largest coordinate along each axis.
+    fn bounds(&self) -> [[f64; 2]; 3] {
+        let corners = || self.triangles.iter().flat_map(|t| t.corners);
+        [0, 1, 2].map(|axis| limits(corners().map(|p| p[axis])))
+    }
+
+    /// The colors of the values.
+    fn value_scale(&self) -> Scale {
+        let values = self.triangles.iter().flat_map(|t| t.values);
+        Scale::new(values, self.look.range, self.look.coloring)
     }
 
     fn projection(&self) -> Projection {
         let [right, up, front] = self.view.directions();
         let [frame_low, frame_high] = self.frame();
         let room = [0, 1].map(|i| frame_high[i] - frame_low[i]);
-        let corners = || self.triangles.iter().flat_map(|t| t.corners);
-        let [left, end] = limits(corners().map(|p| dot(p, right)));
-        let [bottom, top] = limits(corners().map(|p| dot(p, up)));
+        let corners: &mut dyn FnMut([f64; 3]) -> [f64; 2] = match self.has_box() {
+            true => {
+                let corners = box_corners(self.bounds());
+                &mut move |axis| limits(corners.iter().map(|p| dot(*p, axis)))
+            }
+            false => &mut |axis| {
+                let corners = self.triangles.iter().flat_map(|t| t.corners);
+                limits(corners.map(|p| dot(p, axis)))
+            },
+        };
+        let [left, end] = corners(right);
+        let [bottom, top] = corners(up);
         // The drawing is in the middle of the room.
         let (center, factor) = match self.placement {
             Placement::Fitting => {
@@ -382,10 +431,11 @@ impl Scene {
         ([projection.right, projection.up], projection.factor)
     }
 
-    /// The closest triangle at a place in the picture.
-    pub fn triangle_at(&self, [x, y]: [f64; 2]) -> Option<usize> {
+    /// The closest triangle at a place in the picture, with the part that each of its
+    /// corners has there.
+    pub fn triangle_at(&self, [x, y]: [f64; 2]) -> Option<(usize, [f64; 3])> {
         let projection = self.projection();
-        let mut closest: Option<(f64, usize)> = None;
+        let mut closest: Option<(f64, usize, [f64; 3])> = None;
         for (index, triangle) in self.triangles.iter().enumerate() {
             let [a, b, c] = triangle.corners.map(|corner| projection.pixel(corner));
             let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
@@ -399,11 +449,11 @@ impl Scene {
             let depths = triangle.corners.iter().zip(parts);
             let depth = depths.map(|(corner, part)| part * dot(*corner, projection.front));
             let depth = depth.sum();
-            if closest.is_none_or(|(known, _)| depth > known) {
-                closest = Some((depth, index));
+            if closest.is_none_or(|(known, ..)| depth > known) {
+                closest = Some((depth, index, parts));
             }
         }
-        closest.map(|(_, index)| index)
+        closest.map(|(_, index, parts)| (index, parts))
     }
 
     pub fn draw(&self) -> Image {
@@ -411,19 +461,11 @@ impl Scene {
         let [width, height] = self.size.map(|size| size as f64 / self.scale);
         let values = self.triangles.iter().flat_map(|t| t.values);
         let range = limits(values);
-        let scale = match self.range {
-            Some([low, high]) => Scale {
-                low,
-                high,
-                is_signed: low == -high,
-            },
-            None => Scale::covering(range[0], range[1]),
-        };
+        let scale = self.value_scale();
         let mut palette: Vec<Color> = if self.parts.is_empty() {
-            let step = (scale.high - scale.low) / (PALETTE - 1) as f64;
             let entries = 0..PALETTE;
             entries
-                .map(|i| scale.color(scale.low + i as f64 * step))
+                .map(|i| scale.color_at(i as f64 / (PALETTE - 1) as f64))
                 .collect()
         } else {
             (0..=PARTS.len())
@@ -452,12 +494,14 @@ impl Scene {
             position: project(triangle.corners[i]),
             depth: factor * dot(triangle.corners[i], front),
             value: if self.parts.is_empty() {
-                let position = (triangle.values[i] - scale.low) / (scale.high - scale.low);
-                position.clamp(0.0, 1.0) * (PALETTE - 1) as f64
+                scale.position(triangle.values[i]) * (PALETTE - 1) as f64
             } else {
                 triangle.values[i].min(PARTS.len() as f64)
             },
         };
+        if self.has_box() {
+            self.draw_box(&mut canvas, front, project);
+        }
         let normals = match is_plane {
             true => &[][..],
             false => self.normals.of(&self.triangles),
@@ -478,7 +522,7 @@ impl Scene {
         ];
         let styles = styles
             .iter()
-            .filter(|(kind, ..)| self.has_mesh || *kind != Side::Mesh);
+            .filter(|(kind, ..)| self.look.has_mesh || *kind != Side::Mesh);
         for &(kind, width, color) in styles {
             for triangle in &self.triangles {
                 for (i, _) in triangle
@@ -489,6 +533,21 @@ impl Scene {
                 {
                     let ends = [(i + 1) % 3, (i + 2) % 3].map(|i| corner(triangle, i));
                     canvas.hidden_line(ends, width, color, 3.0);
+                }
+            }
+        }
+        if self.look.has_lines && self.parts.is_empty() {
+            for level in scale.levels() {
+                let color = visible_on(scale.color(level));
+                for triangle in &self.triangles {
+                    if let Some([a, b]) = level_line(triangle, level) {
+                        let end = |position: [f64; 3]| Corner {
+                            position: project(position),
+                            depth: factor * dot(position, front),
+                            value: 0.0,
+                        };
+                        canvas.hidden_line([end(a), end(b)], 1.1, color, 3.0);
+                    }
                 }
             }
         }
@@ -517,7 +576,7 @@ impl Scene {
             });
             let [low, high] = [0, 1].map(|i| limits.map(|limits| limits[i]));
             if low[0] < high[0] && low[1] < high[1] {
-                let names = (&self.axes, &self.style);
+                let names = (&self.axes, &self.style, self.look.has_grid);
                 draw_axes(&mut canvas, [horizontal, vertical], low, high, names);
             }
         } else {
@@ -547,10 +606,148 @@ impl Scene {
                 canvas.label(text, at, 9.0, 4.0, [ink, surface]);
             }
         }
+        let extremes = match self.look.has_extremes && self.parts.is_empty() {
+            true => self.extremes(),
+            false => Vec::new(),
+        };
+        for (position, text) in extremes.iter().chain(&self.pins) {
+            let at = Corner {
+                position: project(*position),
+                depth: factor * dot(*position, front),
+                value: 0.0,
+            };
+            let is_inside =
+                |i: usize| (frame_low[i] - 1.0..frame_high[i] + 1.0).contains(&at.position[i]);
+            if (0..2).all(is_inside) {
+                canvas.pin(text, at, 9.0, 4.0, [ink, surface]);
+            }
+        }
         let title = [MARGIN, MARGIN + TITLE * self.style.text / 2.0];
         let (kind, height) = ((ink, Face::Strong), TITLE * self.style.text);
         canvas.write(&self.title, title, height, Align::Left, kind);
         canvas.finish()
+    }
+
+    /// The difference between the largest and the smallest value.
+    pub fn width(&self) -> f64 {
+        let [low, high] = limits(self.triangles.iter().flat_map(|t| t.values));
+        high - low
+    }
+
+    /// The places with the largest and the smallest value.
+    fn extremes(&self) -> Vec<([f64; 3], String)> {
+        let corners = self.triangles.iter();
+        let corners = corners.flat_map(|t| t.corners.into_iter().zip(t.values));
+        let mut found: [Option<([f64; 3], f64)>; 2] = [None; 2];
+        for (corner, value) in corners.filter(|(_, value)| value.is_finite()) {
+            if found[0].is_none_or(|(_, known)| value > known) {
+                found[0] = Some((corner, value));
+            }
+            if found[1].is_none_or(|(_, known)| value < known) {
+                found[1] = Some((corner, value));
+            }
+        }
+        let width = match found {
+            [Some((_, high)), Some((_, low))] => high - low,
+            _ => 0.0,
+        };
+        let names = ["max", "min"].into_iter().zip(found);
+        names
+            .filter_map(|(name, found)| {
+                let (corner, value) = found?;
+                Some((corner, format!("{name} {}", short_among(value, width))))
+            })
+            .collect()
+    }
+
+    /// Draws a grid with numbers behind a body, on the three sides of a box around it.
+    fn draw_box(
+        &self,
+        canvas: &mut Canvas,
+        front: [f64; 3],
+        project: impl Fn([f64; 3]) -> [f64; 2],
+    ) {
+        /// Axes that appear shorter have no numbers.
+        const SHORTEST: f64 = 40.0;
+        let bounds = self.bounds();
+        let size = bounds
+            .iter()
+            .fold(0.0, |a: f64, [low, high]| a.max(high - low));
+        if size <= 0.0 {
+            return;
+        }
+        // The sides that face the viewer from behind the body.
+        let behind = [0, 1, 2].map(|i| bounds[i][usize::from(front[i] < 0.0)]);
+        let before = [0, 1, 2].map(|i| bounds[i][usize::from(front[i] >= 0.0)]);
+        let length = |axis: usize| {
+            let [mut a, mut b] = [behind; 2];
+            [a[axis], b[axis]] = bounds[axis];
+            let [a, b] = [a, b].map(&project);
+            (b[0] - a[0]).hypot(b[1] - a[1])
+        };
+        let marks = [0, 1, 2].map(|axis| {
+            let count = ((length(axis) / 70.0) as usize).clamp(1, 8);
+            ticks(bounds[axis][0], bounds[axis][1], count)
+        });
+        let color = mix(self.style.ink, self.style.surface, 0.78);
+        for side in 0..3 {
+            for along in (0..3).filter(|along| *along != side) {
+                let across = 3 - side - along;
+                let ends = bounds[across].iter().chain(&marks[across]);
+                for &place in ends {
+                    let [mut a, mut b] = [behind; 2];
+                    (a[across], b[across]) = (place, place);
+                    [a[along], b[along]] = bounds[along];
+                    canvas.line([a, b].map(&project), 0.8, color);
+                }
+            }
+        }
+        let corners = box_corners(bounds).map(&project);
+        let center = [0, 1].map(|i| corners.iter().map(|c| c[i]).sum::<f64>() / 8.0);
+        for axis in (0..3).filter(|axis| length(*axis) >= SHORTEST) {
+            // Numbers stand at an edge of the outline, below or on the left of the body.
+            let [first, second] = [(axis + 1) % 3, (axis + 2) % 3];
+            let edges = [first, second].map(|other| {
+                let mut start = behind;
+                start[other] = before[other];
+                start
+            });
+            let middle = |mut edge: [f64; 3]| {
+                edge[axis] = (bounds[axis][0] + bounds[axis][1]) / 2.0;
+                project(edge)
+            };
+            let score = |edge: [f64; 3]| {
+                let [x, y] = middle(edge);
+                y - x
+            };
+            let edge = match score(edges[0]) >= score(edges[1]) {
+                true => edges[0],
+                false => edges[1],
+            };
+            let [x, y] = middle(edge);
+            let away = [x - center[0], y - center[1]];
+            // Only away from the edge, not along it.
+            let [mut a, mut b] = [edge; 2];
+            [a[axis], b[axis]] = bounds[axis];
+            let [a, b] = [a, b].map(&project);
+            let across = [b[1] - a[1], a[0] - b[0]];
+            let sign = (across[0] * away[0] + across[1] * away[1]).signum();
+            let size = across[0].hypot(across[1]).max(1e-9);
+            let away = across.map(|x| sign * x / size);
+            for (tick, label) in marks[axis].iter().zip(labels(&marks[axis])) {
+                let mut at = edge;
+                at[axis] = *tick;
+                let [x, y] = project(at);
+                let end = [x + 5.0 * away[0], y + 5.0 * away[1]];
+                canvas.line([[x, y], end], 1.0, self.style.soft);
+                let height = 0.9 * self.style.text;
+                // Wide numbers need more distance to the sides than up and down.
+                let half = text_width(&label, height, Face::Normal) / 2.0;
+                let distance = 9.0 + half * away[0].abs() + 5.0 * away[1].abs();
+                let place = [x + distance * away[0], y + distance * away[1]];
+                canvas.text(&label, place, height, Align::Center, self.style.soft);
+            }
+        }
     }
 
     /// How bright the corners of a triangle are. Those that face the viewer have exactly
@@ -622,35 +819,58 @@ impl Scene {
     }
 }
 
+/// The corners of a box between limits along each axis.
+fn box_corners(bounds: [[f64; 2]; 3]) -> [[f64; 3]; 8] {
+    std::array::from_fn(|corner| std::array::from_fn(|axis| bounds[axis][corner >> axis & 1]))
+}
+
+/// The line in a triangle along which the value is at a level.
+fn level_line(triangle: &Triangle, level: f64) -> Option<[[f64; 3]; 2]> {
+    let is_above = triangle.values.map(|value| value >= level);
+    let mut ends = (0..3).filter_map(|i| {
+        let j = (i + 1) % 3;
+        if is_above[i] == is_above[j] {
+            return None;
+        }
+        let [a, b] = [i, j].map(|i| triangle.values[i]);
+        let part = (level - a) / (b - a);
+        let [start, end] = [i, j].map(|i| triangle.corners[i]);
+        Some([0, 1, 2].map(|k| start[k] + part * (end[k] - start[k])))
+    });
+    let line = [ends.next()?, ends.next()?];
+    line.iter().flatten().all(|x| x.is_finite()).then_some(line)
+}
+
 /// Draws ticks and names below and to the left of a drawing.
 fn draw_axes(
     canvas: &mut Canvas,
     [horizontal, vertical]: [Axis; 2],
     low: [f64; 2],
     high: [f64; 2],
-    (names, style): (&[String; 3], &Style),
+    (names, style, has_grid): (&[String; 3], &Style, bool),
 ) {
     let soft = style.soft;
+    let grid = mix(style.ink, style.surface, 0.6);
     const GAP: f64 = 8.0;
     let (bottom, left) = (vertical.pixel(low[1]) + GAP, horizontal.pixel(low[0]) - GAP);
     let (right, top) = (horizontal.pixel(high[0]), vertical.pixel(high[1]));
     // Labels need room, which small drawings lack.
     let count = |length: f64, room: f64| ((length / room) as usize).clamp(1, 8);
-    // A single number does not tell the size.
-    let several = |low: f64, high: f64, count: usize| {
-        let mut choices = (count..count + 3).map(|count| ticks(low, high, count));
-        let found = choices.find(|marks| marks.len() > 1);
-        found.unwrap_or_else(|| ticks(low, high, count))
-    };
     let marks = several(low[0], high[0], count(right - left, 90.0));
     for (tick, label) in marks.iter().zip(labels(&marks)) {
         let x = horizontal.pixel(*tick);
+        if has_grid {
+            canvas.line([[x, bottom - GAP], [x, top]], 0.7, grid);
+        }
         canvas.line([[x, bottom], [x, bottom + 5.0]], 1.0, soft);
         canvas.text(&label, [x, bottom + 15.0], style.text, Align::Center, soft);
     }
     let marks = several(low[1], high[1], count(bottom - top, 45.0));
     for (tick, label) in marks.iter().zip(labels(&marks)) {
         let y = vertical.pixel(*tick);
+        if has_grid {
+            canvas.line([[left + GAP, y], [right, y]], 0.7, grid);
+        }
         canvas.line([[left - 5.0, y], [left, y]], 1.0, soft);
         canvas.text(&label, [left - 10.0, y], style.text, Align::Right, soft);
     }
@@ -686,18 +906,22 @@ fn draw_scale(
     let height = bottom - top;
     let steps = height.max(1.0) as usize;
     for step in 0..steps {
-        let fraction = (step as f64 + 0.5) / steps as f64;
-        let value = scale.high + (scale.low - scale.high) * fraction;
+        let position = 1.0 - (step as f64 + 0.5) / steps as f64;
         let y = top + step as f64;
-        canvas.rectangle([left, y], [left + WIDTH, y + 1.0], scale.color(value));
+        canvas.rectangle([left, y], [left + WIDTH, y + 1.0], scale.color_at(position));
     }
-    let marks = ticks(
-        scale.low,
-        scale.high,
-        ((height / 60.0) as usize).clamp(2, 8),
-    );
-    for (tick, label) in marks.iter().zip(labels(&marks)) {
-        let y = bottom - height * (tick - scale.low) / (scale.high - scale.low);
+    let marks = scale.marks(((height / 60.0) as usize).clamp(2, 8));
+    // Only equal distances between round numbers need the same number of digits.
+    let is_even = scale.coloring.bands.is_none() && !scale.coloring.is_logarithmic;
+    let names = match is_even {
+        true => labels(&marks),
+        false => {
+            let short = |mark: &f64| short_among(*mark, scale.high - scale.low);
+            marks.iter().map(short).collect()
+        }
+    };
+    for (tick, label) in marks.iter().zip(names) {
+        let y = bottom - height * scale.position(*tick);
         canvas.line(
             [[left + WIDTH, y], [left + WIDTH + 5.0, y]],
             1.0,
@@ -711,20 +935,11 @@ fn draw_scale(
             style.soft,
         );
     }
-    // Values that are zero except for rounding errors.
-    let largest = range[0].abs().max(range[1].abs());
-    let range = range.map(|value| {
-        if value.abs() < 1e-9 * largest {
-            0.0
-        } else {
-            value
-        }
-    });
     for (name, value, y) in [
         ("max", range[1], top - 14.0),
         ("min", range[0], bottom + 14.0),
     ] {
-        let text = format!("{name} {}", short(value));
+        let text = format!("{name} {}", short_among(value, range[1] - range[0]));
         canvas.text(&text, [left, y], style.text, Align::Left, style.ink);
     }
 }
@@ -762,15 +977,32 @@ fn part_color(index: usize, style: &Style) -> Color {
 }
 
 /// A number with four digits.
-fn short(value: f64) -> String {
-    let size = value.abs();
-    if size == 0.0 {
-        "0".to_owned()
-    } else if (1e-3..1e5).contains(&size) {
-        let digits = (3.0 - size.log10().floor()).max(0.0) as usize;
-        format!("{value:.digits$}")
+pub fn short(value: f64) -> String {
+    short_among(value, value)
+}
+
+/// A number with at least four digits, and as many as it takes to tell it from others if
+/// all of them are in a range with some width.
+pub fn short_among(value: f64, width: f64) -> String {
+    /// More digits are only rounding errors.
+    const MOST: f64 = 9.0;
+    let (size, width) = (value.abs(), width.abs());
+    if size <= 1e-9 * width || size == 0.0 {
+        return "0".to_owned();
+    }
+    let power = size.log10().floor();
+    let distance = if width > 0.0 {
+        power - width.log10().floor()
     } else {
-        format!("{value:.3e}")
+        0.0
+    };
+    let digits = (distance + 3.0).clamp(4.0, MOST);
+    if (1e-3..1e5).contains(&size) {
+        let decimals = (digits - 1.0 - power).max(0.0) as usize;
+        format!("{value:.decimals$}")
+    } else {
+        let decimals = digits as usize - 1;
+        format!("{value:.decimals$e}")
     }
 }
 
@@ -788,7 +1020,8 @@ pub struct Curves {
     pub title: String,
     pub series: Vec<Series>,
     pub axis: String,
-    pub range: Option<[f64; 2]>,
+    /// Limits of the values. Those that are missing follow from the values.
+    pub range: [Option<f64>; 2],
     /// Whether equal distances stand for equal ratios of the values.
     pub is_logarithmic: bool,
     pub size: [usize; 2],
@@ -797,32 +1030,53 @@ pub struct Curves {
     pub style: Style,
 }
 
+/// Where the parts of a plot of curves are.
+struct Layout {
+    /// The top left and the bottom right corner of the room for the curves.
+    frame: [[f64; 2]; 2],
+    axes: [Axis; 2],
+    /// Limits of the coordinate.
+    across: [f64; 2],
+    /// Positions on the vertical axis with their names.
+    marks: Vec<(f64, String)>,
+}
+
 impl Curves {
     /// As many as there are colors that can be told apart.
     pub const LARGEST_COUNT: usize = PARTS.len();
 
-    pub fn draw(&self) -> Image {
-        /// More names at the ends of curves would be in each other's way.
-        const LARGEST_NAMED: usize = 4;
-        let Style {
-            surface,
-            ink,
-            soft,
-            grid,
-            text,
-        } = self.style;
-        let [width, height] = self.size.map(|size| size as f64 / self.scale);
-        let mut canvas = Canvas::new(self.size, self.scale, SAMPLING, vec![surface], surface);
-        // Values are logarithms from here on if the axis is logarithmic.
-        let map = |value: f64| match self.is_logarithmic {
+    /// The value as it counts on the vertical axis.
+    fn height(&self, value: f64) -> f64 {
+        match self.is_logarithmic {
             true if value > 0.0 => value.log10(),
             true => f64::NAN,
             false => value,
-        };
+        }
+    }
+
+    /// Whether the names of the curves stand at their ends.
+    fn is_named(&self) -> bool {
+        /// More names would be in each other's way.
+        const LARGEST_NAMED: usize = 4;
+        (2..=LARGEST_NAMED).contains(&self.series.len())
+    }
+
+    /// Finds out where everything is in the picture.
+    fn layout(&self) -> Layout {
+        let text = self.style.text;
+        let [width, height] = self.size.map(|size| size as f64 / self.scale);
+        let map = |value: f64| self.height(value);
         let points = || self.series.iter().flat_map(|s| s.parts.iter().flatten());
-        let [left, right] = limits(points().map(|p| p[0]));
-        let range = self.range.map(|range| range.map(map));
-        let [low, high] = range.unwrap_or_else(|| limits(points().map(|p| map(p[1]))));
+        let across = limits(points().map(|p| p[0]));
+        let found = limits(points().map(|p| map(p[1])));
+        let chosen = self.range.map(|limit| limit.map(map));
+        let [low, high] = match chosen {
+            [Some(low), Some(high)] => [low, high],
+            // The other limit is that of the values.
+            [Some(low), None] => [low, found[1].max(low)],
+            [None, Some(high)] => [found[0].min(high), high],
+            [None, None] => found,
+        };
         let [low, high] = if self.is_logarithmic {
             // Whole powers of ten.
             let (low, high) = (low.floor(), high.ceil());
@@ -854,17 +1108,16 @@ impl Curves {
         };
         let from = MARGIN + widest(&mut names.iter()) + 12.0;
         let has_legend = self.series.len() > 1;
-        let is_named = has_legend && self.series.len() <= LARGEST_NAMED;
-        let room = if is_named {
+        let room = if self.is_named() {
             widest(&mut self.series.iter().map(|s| &s.name)) + 12.0
         } else {
             0.0
         };
         let to = width - 2.0 * MARGIN - room;
         let horizontal = Axis {
-            start: left,
+            start: across[0],
             origin: from,
-            factor: (to - from) / (right - left).max(1e-300),
+            factor: (to - from) / (across[1] - across[0]).max(1e-300),
         };
         let top = MARGIN + 40.0 + if has_legend { 24.0 } else { 0.0 };
         let bottom = height - MARGIN - 40.0;
@@ -873,10 +1126,65 @@ impl Curves {
             origin: bottom,
             factor: (top - bottom) / (high - low),
         };
-        for (tick, name) in marks.iter().zip(names) {
+        Layout {
+            frame: [[from, top], [to, bottom]],
+            axes: [horizontal, vertical],
+            across,
+            marks: marks.into_iter().zip(names).collect(),
+        }
+    }
+
+    /// The point of a curve that is closest to a place in the picture: the number of the
+    /// curve, the point and its place.
+    pub fn point_at(&self, [x, y]: [f64; 2]) -> Option<(usize, [f64; 2], [f64; 2])> {
+        let Layout {
+            frame: [low, high],
+            axes: [horizontal, vertical],
+            ..
+        } = self.layout();
+        let is_inside = |[x, y]: [f64; 2], reach: f64| {
+            (low[0] - reach..=high[0] + reach).contains(&x)
+                && (low[1] - reach..=high[1] + reach).contains(&y)
+        };
+        if !is_inside([x, y], 10.0) {
+            return None;
+        }
+        let points = self.series.iter().take(Self::LARGEST_COUNT).enumerate();
+        let points = points.flat_map(|(index, series)| {
+            let points = series.parts.iter().flatten();
+            points.map(move |point| (index, *point))
+        });
+        let places = points.map(|(index, point)| {
+            let height = vertical.pixel(self.height(point[1]));
+            (index, point, [horizontal.pixel(point[0]), height])
+        });
+        let distance = |place: [f64; 2]| (place[0] - x).hypot(place[1] - y);
+        places
+            .filter(|(.., place)| is_inside(*place, 1.0))
+            .min_by(|a, b| distance(a.2).total_cmp(&distance(b.2)))
+    }
+
+    pub fn draw(&self) -> Image {
+        let Style {
+            surface,
+            ink,
+            soft,
+            grid,
+            text,
+        } = self.style;
+        let mut canvas = Canvas::new(self.size, self.scale, SAMPLING, vec![surface], surface);
+        let Layout {
+            frame: [[from, top], [to, bottom]],
+            axes: [horizontal, vertical],
+            across: [left, right],
+            marks,
+        } = self.layout();
+        let has_legend = self.series.len() > 1;
+        let is_named = self.is_named();
+        for (tick, name) in &marks {
             let y = vertical.pixel(*tick);
             canvas.line([[from, y], [to, y]], 1.0, grid);
-            canvas.text(&name, [from - 10.0, y], text, Align::Right, soft);
+            canvas.text(name, [from - 10.0, y], text, Align::Right, soft);
         }
         let marks = ticks(left, right, 8);
         for (tick, name) in marks.iter().zip(labels(&marks)) {
@@ -890,7 +1198,8 @@ impl Curves {
             for part in &series.parts {
                 for pair in part.windows(2) {
                     let ends = [pair[0], pair[1]];
-                    let ends = ends.map(|[x, y]| [horizontal.pixel(x), vertical.pixel(map(y))]);
+                    let ends =
+                        ends.map(|[x, y]| [horizontal.pixel(x), vertical.pixel(self.height(y))]);
                     if !ends.iter().flatten().all(|value| value.is_finite()) {
                         continue;
                     }
@@ -1006,7 +1315,6 @@ mod tests {
             marked: Vec::new(),
             lines: Vec::new(),
             labels: Vec::new(),
-            range: None,
             size: [400, 300],
             scale: 1.0,
             sampling: SAMPLING,
@@ -1048,5 +1356,140 @@ mod tests {
         assert!((angle(normals[0][1]) - 0.2).abs() < 1e-9);
         assert_eq!(normals[0][1], normals[1][0]);
         assert!((angle(normals[1][1]) - 0.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn numbers_have_enough_digits() {
+        let texts = [
+            (349.943, 0.4),
+            (0.5, 1.0),
+            (1e-17, 1.0),
+            (1.234567e8, 1e4),
+            (0.0, 0.0),
+            (1.0, 1e-30),
+        ];
+        let texts = texts.map(|(value, width)| short_among(value, width));
+        let expected = ["349.943", "0.5000", "0", "1.234567e8", "0", "1.00000000"];
+        assert_eq!(texts, expected);
+    }
+
+    /// A square with the value of its first coordinate.
+    fn slope() -> Scene {
+        let corners = [
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+            [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        ];
+        let triangles = corners.map(|corners| Triangle {
+            corners,
+            values: corners.map(|corner| corner[0]),
+            sides: [Side::Mesh; 3],
+            tag: 0,
+        });
+        Scene {
+            triangles: triangles.to_vec(),
+            axes: ["x", "y", "z"].map(str::to_owned),
+            size: [400, 300],
+            ..Scene::default()
+        }
+    }
+
+    #[test]
+    fn values_are_found_and_connected() {
+        let scene = slope();
+        let place = scene.pixels()([0.3, 0.6, 0.0]);
+        let (triangle, parts) = scene.triangle_at(place).unwrap();
+        assert_eq!(triangle, 1);
+        let values = scene.triangles[triangle].values;
+        let value: f64 = values.iter().zip(parts).map(|(v, part)| v * part).sum();
+        assert!((value - 0.3).abs() < 1e-12);
+        assert!(scene.triangle_at([1.0, 1.0]).is_none());
+
+        let [start, end] = level_line(&scene.triangles[0], 0.25).unwrap();
+        assert!([start, end].iter().all(|end| (end[0] - 0.25).abs() < 1e-12));
+        assert!((start[1] - end[1]).abs() > 0.2);
+        assert!(level_line(&scene.triangles[0], 2.0).is_none());
+
+        let extremes = scene.extremes();
+        assert_eq!([extremes[0].0[0], extremes[1].0[0]], [1.0, 0.0]);
+        assert_eq!([&extremes[0].1, &extremes[1].1], ["max 1.000", "min 0"]);
+    }
+
+    /// Whatever is asked for, there is a picture.
+    #[test]
+    fn unusual_scenes_are_drawn() {
+        let mut scenes = vec![Scene::default(), slope(), slope(), slope()];
+        scenes[2].triangles[0].values = [f64::NAN; 3];
+        for triangle in &mut scenes[3].triangles {
+            triangle.values = [7.0; 3];
+        }
+        let look = Look {
+            has_mesh: true,
+            has_lines: true,
+            has_grid: true,
+            has_extremes: true,
+            ..Look::default()
+        };
+        let angles = |around, above| View::Angles { around, above };
+        for scene in &mut scenes {
+            for view in [View::Plane, angles(-35.0, 25.0), angles(0.0, 90.0)] {
+                scene.view = view;
+                for is_logarithmic in [false, true] {
+                    for range in [[None; 2], [Some(9.0), None], [Some(0.2), Some(0.4)]] {
+                        let coloring = Coloring {
+                            bands: Some(5),
+                            is_logarithmic,
+                            ..Coloring::default()
+                        };
+                        scene.look = Look {
+                            range,
+                            coloring,
+                            ..look
+                        };
+                        for size in [[5, 5], [150, 90], [300, 200]] {
+                            scene.size = size;
+                            assert_eq!(scene.draw().pixels.len(), size[0] * size[1]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn points_of_curves_are_found() {
+        let line = |factor: f64| Series {
+            name: factor.to_string(),
+            parts: vec![vec![
+                [0.0, 1.0],
+                [1.0, 1.0 + factor],
+                [2.0, 1.0 + 9.0 * factor],
+            ]],
+        };
+        let mut curves = Curves {
+            title: String::new(),
+            series: vec![line(1.0), line(11.0)],
+            axis: "x".to_owned(),
+            range: [None; 2],
+            is_logarithmic: false,
+            size: [400, 300],
+            scale: 1.0,
+            style: Style::default(),
+        };
+        for is_logarithmic in [false, true] {
+            curves.is_logarithmic = is_logarithmic;
+            let Layout { axes, .. } = curves.layout();
+            let place = [
+                axes[0].pixel(1.0) + 2.0,
+                axes[1].pixel(curves.height(12.0)) - 3.0,
+            ];
+            let (index, point, _) = curves.point_at(place).unwrap();
+            assert_eq!((index, point), (1, [1.0, 12.0]));
+        }
+        assert!(curves.point_at([1.0, 1.0]).is_none());
+        // What is beyond the limits is not visible.
+        curves.range = [None, Some(2.5)];
+        let Layout { axes, .. } = curves.layout();
+        let found = curves.point_at([axes[0].pixel(1.0), axes[1].pixel(0.35)]);
+        assert_eq!(found.unwrap().0, 0);
     }
 }

@@ -85,7 +85,7 @@ pub(crate) struct Graph {
     pub file: String,
     title: String,
     content: Content,
-    range: Option<[f64; 2]>,
+    range: [Option<f64>; 2],
     is_logarithmic: bool,
     size: [usize; 2],
 }
@@ -146,14 +146,11 @@ fn read_graph(
     };
     let range = section.get("range");
     let range = range.map(|entry| {
-        let values = entry.numbers(&setup.given, 2)?;
-        if values[0] >= values[1] {
-            return Err(entry.error("Minimum must be less than maximum"));
-        }
-        if is_logarithmic && values[0] <= 0.0 {
+        let limits = crate::plot::read_limits(setup, entry)?;
+        if is_logarithmic && limits.iter().flatten().any(|limit| *limit <= 0.0) {
             return Err(entry.error("\"logarithmic\" requires positive values"));
         }
-        Ok([values[0], values[1]])
+        Ok(limits)
     });
     Ok(Graph {
         file: crate::plot::read_file_name(section)?,
@@ -163,7 +160,7 @@ fn read_graph(
             None => section.path[1].replace('_', " "),
         },
         content,
-        range: range.transpose()?,
+        range: range.transpose()?.unwrap_or_default(),
         is_logarithmic,
         size: crate::plot::read_size(setup, section)?,
     })

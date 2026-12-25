@@ -442,6 +442,63 @@ impl Canvas {
         });
     }
 
+    /// Whether nothing in front of a point hides it.
+    fn is_visible(&mut self, at: Corner, tolerance: f64) -> bool {
+        self.flush();
+        let [column, row] = at.position;
+        // Positions are in units, of which each may have several pixels.
+        let unit = self.factor / self.sampling as f64;
+        let [width, height] = [self.width, self.height].map(|size| size as f64 / unit);
+        let is_outside = column < 0.0 || row < 0.0 || column >= width || row >= height;
+        if is_outside {
+            return false;
+        }
+        let [column, row] = [column, row].map(|x| (x * self.factor) as usize);
+        let Some(band) = self.bands.get_mut(row / self.rows) else {
+            return false;
+        };
+        let band = band.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let depth = band.depths.get((row - band.first) * band.width + column);
+        depth.is_some_and(|depth| f64::from(*depth) <= at.depth + tolerance)
+    }
+
+    /// Marks a point, with a text on a plate next to it. If something hides the point, it
+    /// is only a faint ring.
+    pub fn pin(
+        &mut self,
+        text: &str,
+        at: Corner,
+        height: f64,
+        tolerance: f64,
+        [color, plate]: [Color; 2],
+    ) {
+        let is_visible = self.is_visible(at, tolerance);
+        let [x, y] = at.position;
+        let color = if is_visible {
+            color
+        } else {
+            color::mix(color, plate, 0.5)
+        };
+        self.line([[x, y]; 2], 8.0, plate);
+        self.line([[x, y]; 2], 5.0, color);
+        if !is_visible {
+            self.line([[x, y]; 2], 3.0, plate);
+        }
+        let half = text_width(text, height, Face::Normal) / 2.0;
+        // Below the point if there is no room above it, and never beyond the sides.
+        let up = if y > 3.0 * height { -1.0 } else { 1.0 };
+        let last = self.width as f64 * self.sampling as f64 / self.factor - half - 6.0;
+        let middle = x.min(last).max(half + 6.0);
+        self.texts.push(Text {
+            content: text.to_owned(),
+            position: [middle - half, y + up * (height + 6.0)],
+            height,
+            color,
+            face: Face::Normal,
+            plate: Some(plate),
+        });
+    }
+
     /// Writes text on a plate, centered at a point, unless something hides it.
     pub fn label(
         &mut self,
@@ -451,20 +508,7 @@ impl Canvas {
         tolerance: f64,
         [color, plate]: [Color; 2],
     ) {
-        self.flush();
-        let [column, row] = at.position;
-        let is_outside =
-            column < 0.0 || row < 0.0 || column >= self.width as f64 || row >= self.height as f64;
-        if is_outside {
-            return;
-        }
-        let [column, row] = [column, row].map(|x| (x * self.factor) as usize);
-        let Some(band) = self.bands.get_mut(row / self.rows) else {
-            return;
-        };
-        let band = band.get_mut().unwrap_or_else(PoisonError::into_inner);
-        let depth = band.depths.get((row - band.first) * band.width + column);
-        if depth.is_none_or(|depth| f64::from(*depth) > at.depth + tolerance) {
+        if !self.is_visible(at, tolerance) {
             return;
         }
         let left = at.position[0] - text_width(text, height, Face::Normal) / 2.0;

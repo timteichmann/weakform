@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use weakform_fem::{Problem, Region, State};
 use weakform_mesh::{BoundaryId, DomainId, EDGE_VERTICES, Mesh, Point, facet_vertices};
 use weakform_render::{
-    Arrow, Curves, Image, Normals, Picture, Placement, SAMPLING, Scene, Series, Side, Style,
-    Triangle, View,
+    Arrow, Coloring, Curves, Image, Look, Map, Normals, Picture, Placement, SAMPLING, Scene,
+    Series, Side, Style, Triangle, View,
 };
 use weakform_symbolic::{Expr, Symbol, sum};
 
@@ -28,10 +28,24 @@ const DEFAULT_VIEW: View = View::Angles {
 };
 
 /// A plane that hides everything on one side of it.
-#[derive(Clone, Copy)]
-struct Cut {
-    axis: usize,
-    position: f64,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cut {
+    pub axis: usize,
+    pub position: f64,
+    /// Whether the side is hidden that the viewer would not see.
+    pub is_flipped: bool,
+}
+
+/// What to show of a solution besides the plots that a model asks for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Display<'a> {
+    /// The name of a quantity.
+    pub name: &'a str,
+    pub is_deformed: bool,
+    /// The factor of the displacement. Without it, a suitable one is chosen.
+    pub deformation: Option<f64>,
+    /// Only for bodies.
+    pub cut: Option<Cut>,
 }
 
 /// A boundary that is shown, with the regions in which its quantities are known.
@@ -53,10 +67,9 @@ pub(crate) struct Plot {
     domains: Vec<DomainId>,
     /// If there are any, nothing else is shown.
     faces: Vec<Face>,
-    show_mesh: bool,
+    look: Look,
     cut: Option<Cut>,
     view: View,
-    range: Option<[f64; 2]>,
     size: [usize; 2],
     axes: [String; 3],
 }
@@ -152,14 +165,7 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
             displacement,
         });
     }
-    let show_mesh = match section.get("mesh") {
-        Some(entry) => {
-            only_in(entry, &[2, 3])?;
-            entry.switch()?;
-            true
-        }
-        None => false,
-    };
+    let look = read_look(setup, section)?;
     let cut = match section.get("cut") {
         Some(entry) => {
             only_in(entry, &[3])?;
@@ -179,16 +185,6 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         None if dimension == 3 => DEFAULT_VIEW,
         None => View::Plane,
     };
-    let range = match section.get("range") {
-        Some(entry) => {
-            let values = entry.numbers(&setup.given, 2)?;
-            if values[0] >= values[1] {
-                return Err(entry.error("Minimum must be less than maximum"));
-            }
-            Some([values[0], values[1]])
-        }
-        None => None,
-    };
     let size = read_size(setup, section)?;
     let mut axes = [const { String::new() }; 3];
     for (name, axis) in axes.iter_mut().zip(setup.axes()) {
@@ -205,12 +201,94 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         deformation,
         domains: setup.active_domains(section)?,
         faces,
-        show_mesh,
+        look,
         cut,
         view,
-        range,
         size,
         axes,
+    })
+}
+
+/// A limit of values, or nothing for `auto`.
+pub(crate) fn read_limits(
+    setup: &Setup<'_>,
+    entry: &Entry,
+) -> Result<[Option<f64>; 2], ModelError> {
+    let parts = split_list(&entry.value);
+    let [low, high] = parts.as_slice() else {
+        return Err(entry.error("2 values required, separated by commas"));
+    };
+    let limit = |text: &str| -> Result<Option<f64>, ModelError> {
+        if text == "auto" {
+            return Ok(None);
+        }
+        let value = crate::formula::parse(text, &setup.given).map_err(|e| entry.error(e))?;
+        let value = crate::formula::constant(&value);
+        value
+            .map(Some)
+            .ok_or_else(|| entry.error("Number or \"auto\" required"))
+    };
+    let limits = [limit(low)?, limit(high)?];
+    if let [Some(low), Some(high)] = limits
+        && low >= high
+    {
+        return Err(entry.error("Minimum must be less than maximum"));
+    }
+    Ok(limits)
+}
+
+/// Reads how the values of a plot are shown.
+fn read_look(setup: &Setup<'_>, section: &Section) -> Result<Look, ModelError> {
+    let is_flat = setup.problem.dimension() == 1;
+    let find = |key: &str| match section.get(key) {
+        Some(entry) if is_flat => Err(entry.error("Only available for 2D or 3D models")),
+        entry => Ok(entry),
+    };
+    let switch = |key: &str| -> Result<bool, ModelError> {
+        let entry = find(key)?;
+        entry.map(Entry::switch).transpose()?;
+        Ok(entry.is_some())
+    };
+    let map = match find("colors")? {
+        Some(entry) => Map::named(&entry.value).ok_or_else(|| {
+            let names: Vec<&str> = Map::ALL.iter().map(|(name, _)| *name).collect();
+            entry.error(format!("Valid: {}", names.join(", ")))
+        })?,
+        None => Map::Automatic,
+    };
+    let bands = match find("bands")? {
+        Some(entry) => {
+            let count = entry.number(&setup.given)?;
+            if count.fract() != 0.0 || !(2.0..=100.0).contains(&count) {
+                return Err(entry.error("Integer from 2 to 100 required"));
+            }
+            Some(count as usize)
+        }
+        None => None,
+    };
+    let coloring = Coloring {
+        map,
+        bands,
+        is_reversed: switch("reversed")?,
+        is_logarithmic: switch("logarithmic")?,
+    };
+    let range = match section.get("range") {
+        Some(entry) => {
+            let range = read_limits(setup, entry)?;
+            if coloring.is_logarithmic && range.iter().flatten().any(|limit| *limit <= 0.0) {
+                return Err(entry.error("\"logarithmic\" requires positive values"));
+            }
+            range
+        }
+        None => [None; 2],
+    };
+    Ok(Look {
+        range,
+        coloring,
+        has_mesh: switch("mesh")?,
+        has_lines: switch("contours")?,
+        has_grid: switch("grid")?,
+        has_extremes: switch("extremes")?,
     })
 }
 
@@ -228,21 +306,31 @@ fn displacement(setup: &Setup<'_>, known: &Names) -> Option<Vec<Expr>> {
     Some(displacement)
 }
 
-/// Reads a plane such as `x = 0.1`, written as `x, 0.1`.
+/// Reads a plane such as `x = 0.1`, written as `x, 0.1`, or `x, 0.1, flipped` to keep the
+/// other side.
 fn read_cut(setup: &Setup<'_>, entry: &Entry) -> Result<Cut, ModelError> {
     let parts = split_list(&entry.value);
     let axis = parts
         .first()
         .and_then(|name| setup.axes().iter().position(|axis| axis == name));
-    let (Some(axis), [_, position]) = (axis, parts.as_slice()) else {
+    let (Some(axis), Some(position)) = (axis, parts.get(1)) else {
         return Err(entry.error("Axis and position required, e.g. \"x, 0.1\""));
+    };
+    let is_flipped = match &parts[2..] {
+        [] => false,
+        [word] if *word == "flipped" => true,
+        _ => return Err(entry.error("Only \"flipped\" possible after the position")),
     };
     let position = crate::formula::parse(position, &setup.given)
         .ok()
         .as_ref()
         .and_then(crate::formula::constant)
         .ok_or_else(|| entry.error("Numeric position required"))?;
-    Ok(Cut { axis, position })
+    Ok(Cut {
+        axis,
+        position,
+        is_flipped,
+    })
 }
 
 /// A point of the surface with what is shown there.
@@ -522,7 +610,7 @@ impl Plot {
                 }],
                 is_logarithmic: false,
                 axis: self.axes[0].clone(),
-                range: self.range,
+                range: self.look.range,
                 size: self.size,
                 scale: 1.0,
                 style: Style::default(),
@@ -544,12 +632,13 @@ impl Plot {
             marked: Vec::new(),
             lines: Vec::new(),
             labels: Vec::new(),
-            range: self.range,
+            look: self.look,
+            is_deformed: self.deformation.is_some(),
+            pins: Vec::new(),
             size: self.size,
             scale: 1.0,
             sampling: SAMPLING,
             style: Style::default(),
-            has_mesh: true,
             normals: Normals::default(),
         })
     }
@@ -626,20 +715,12 @@ impl Plot {
         Ok(self.scene(triangles, Vec::new(), 0.0))
     }
 
-    fn inner_side(&self) -> Side {
-        if self.show_mesh {
-            Side::Mesh
-        } else {
-            Side::Hidden
-        }
-    }
-
     fn add_plane(&self, nodes: &Nodes<'_>, domain: DomainId, triangles: &mut Vec<Triangle>) {
         let mesh = nodes.mesh;
         let parts = if mesh.cell_count() > 20_000 { 2 } else { 4 };
         for cell in cells_of(mesh, domain) {
             let sides = [0, 1, 2].map(|side| match mesh.neighbor(cell, side) {
-                Some(other) if mesh.cell_domain(other) == domain => self.inner_side(),
+                Some(other) if mesh.cell_domain(other) == domain => Side::Mesh,
                 _ => Side::Outline,
             });
             let own = nodes.of_cell(cell);
@@ -706,8 +787,10 @@ impl Plot {
                 [sin * level, -cos * level, rise][axis]
             }
         };
-        self.cut.map(|Cut { axis, position }| {
-            let sign = f64::signum(towards_viewer(axis));
+        self.cut.map(|cut| {
+            let Cut { axis, position, .. } = cut;
+            let side = if cut.is_flipped { -1.0 } else { 1.0 };
+            let sign = side * f64::signum(towards_viewer(axis));
             move |sample: &Sample| sign * (sample.origin[axis] - position)
         })
     }
@@ -739,7 +822,7 @@ impl Plot {
             let sides = [1, 2, 0].map(|i: usize| {
                 let faces = &meeting[&edges[i]];
                 if faces.iter().all(|face| *face == faces[0]) {
-                    self.inner_side()
+                    Side::Mesh
                 } else {
                     Side::Outline
                 }
@@ -801,14 +884,16 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
         deformation: None,
         domains: (0..mesh.domain_names().len()).map(DomainId).collect(),
         faces: Vec::new(),
-        show_mesh: true,
+        look: Look {
+            has_mesh: true,
+            ..Look::default()
+        },
         cut: None,
         view: if mesh.axes() == 3 {
             DEFAULT_VIEW
         } else {
             View::Plane
         },
-        range: None,
         size: [1600, 1100],
         axes: ["x", "y", "z"].map(str::to_owned),
     };
@@ -847,12 +932,13 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
         marked: Vec::new(),
         lines: Vec::new(),
         labels,
-        range: None,
+        look: plot.look,
+        is_deformed: false,
+        pins: Vec::new(),
         size: plot.size,
         scale: 1.0,
         sampling: SAMPLING,
         style: Style::default(),
-        has_mesh: true,
         normals: Normals::default(),
     }
 }
@@ -1128,11 +1214,22 @@ impl Quantities {
         all.map(|(name, _)| name.clone()).collect()
     }
 
+    /// The quantities that are only known on boundaries, with those.
+    pub fn places(&self) -> impl Iterator<Item = (&String, &[BoundaryId])> {
+        self.of_shell
+            .iter()
+            .map(|(name, _)| (name, &self.shell[..]))
+    }
+
     /// A plot of a quantity where it has values.
     pub fn plot(
         &self,
-        name: &str,
-        is_deformed: bool,
+        Display {
+            name,
+            is_deformed,
+            deformation,
+            cut,
+        }: Display<'_>,
         problem: &Problem,
         state: &State,
     ) -> Result<Option<Plot>, weakform_fem::Error> {
@@ -1176,17 +1273,16 @@ impl Quantities {
             title: name.to_owned(),
             color: color.clone(),
             arrows: None,
-            deformation: displacement.map(|displacement| (displacement, None)),
+            deformation: displacement.map(|displacement| (displacement, deformation)),
             domains,
             faces,
-            show_mesh: false,
-            cut: None,
+            look: Look::default(),
+            cut: cut.filter(|_| problem.dimension() == 3),
             view: if mesh.axes() == 3 {
                 DEFAULT_VIEW
             } else {
                 View::Plane
             },
-            range: None,
             size: [1200, 800],
             axes: self.axes.clone(),
         }))

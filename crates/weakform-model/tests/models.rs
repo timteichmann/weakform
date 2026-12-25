@@ -3,7 +3,8 @@
 use std::f64::consts::PI;
 use std::path::Path;
 
-use weakform_model::{OscillatingResult, Progress, Simulation};
+use weakform_model::{Cut, Display, OscillatingResult, Progress, Simulation};
+use weakform_render::{Map, Picture, Scene};
 
 fn solve(text: &str) -> Vec<(String, f64)> {
     let mut simulation =
@@ -8570,5 +8571,92 @@ fn contradicting_conditions_are_refused() {
     ];
     for conditions in allowed {
         assert_eq!(refusal(conditions), None, "{conditions}");
+    }
+}
+
+#[test]
+fn plots_show_values_as_they_are_asked_to() {
+    let model = |plot: &str| {
+        format!(
+            "[geometry]
+             box = 0, 0, 0, 2, 1, 1
+             [mesh]
+             divisions = 4, 2, 2
+             [material.any]
+             conductivity = 1
+             [heat]
+             [heat.x_min]
+             temperature = 0
+             [heat.x_max]
+             temperature = 2
+             [plot.T]
+             color = T
+             {plot}"
+        )
+    };
+    let complaint = |plot: &str| {
+        let result = Simulation::new(&model(plot), Path::new(""), &[]);
+        result.err().map(|error| error.message).unwrap_or_default()
+    };
+    for (plot, expected) in [
+        ("bands = 1", "Integer from 2 to 100"),
+        ("bands = 3.5", "Integer from 2 to 100"),
+        ("colors = pink", "Valid: automatic, blue"),
+        ("range = 3", "2 values"),
+        ("range = 2, 1", "Minimum must be less"),
+        ("range = low, 1", "low"),
+        ("logarithmic\nrange = 0, 1", "positive"),
+        ("cut = q, 1", "Axis and position"),
+        ("cut = x, 1, turned", "flipped"),
+    ] {
+        let message = complaint(plot);
+        assert!(message.contains(expected), "{plot}: {message}");
+    }
+    let all = "colors = viridis\nbands = 7\nreversed\nlogarithmic\ncontours\ngrid\nextremes\nmesh\n\
+               range = auto, 1.5\ncut = x, 0.5, flipped";
+    let mut simulation = Simulation::new(&model(all), Path::new(""), &[]).unwrap();
+    simulation.write_no_files();
+    let (solutions, _) = simulation.run(None, |_| {}).unwrap();
+    let state = &solutions[0].state;
+    let scene = |picture: Picture| match picture {
+        Picture::Scene(scene) => scene,
+        Picture::Curves(_) => panic!("no scene"),
+    };
+    let plot = scene(simulation.pictures(state).unwrap().remove(0));
+    let look = plot.look;
+    assert_eq!(look.range, [None, Some(1.5)]);
+    assert_eq!(
+        (look.coloring.map, look.coloring.bands),
+        (Map::Viridis, Some(7))
+    );
+    assert!(look.coloring.is_reversed && look.coloring.is_logarithmic);
+    assert!(look.has_lines && look.has_grid && look.has_extremes && look.has_mesh);
+    // The values are the positions, and the viewer is on the side of the smaller ones.
+    let largest = |scene: &Scene| {
+        let values = scene.triangles.iter().flat_map(|t| t.values);
+        values.fold([f64::INFINITY, 0.0], |[low, high], value| {
+            [low.min(value), high.max(value)]
+        })
+    };
+    let near = |found: [f64; 2], expected: [f64; 2]| {
+        let differences = found.iter().zip(expected).map(|(a, b)| (a - b).abs());
+        assert!(differences.fold(0.0, f64::max) < 1e-9, "{found:?}");
+    };
+    near(largest(&plot), [0.0, 0.5]);
+    for (is_flipped, limits) in [(false, [0.5, 2.0]), (true, [0.0, 0.5])] {
+        let cut = Some(Cut {
+            axis: 0,
+            position: 0.5,
+            is_flipped,
+        });
+        let display = Display {
+            name: "T",
+            cut,
+            ..Display::default()
+        };
+        near(
+            largest(&scene(simulation.picture_of(display, state).unwrap())),
+            limits,
+        );
     }
 }

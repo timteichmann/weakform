@@ -38,6 +38,7 @@ mod species;
 mod suggestions;
 mod waves;
 
+use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -58,7 +59,7 @@ use materials::complete_materials;
 pub use optimization::{BestParameters, Optimization, read_optimization};
 use overlaps::check_overlaps;
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
-pub use plot::{NO_BOUNDARY, boundary_lines, draw_mesh, mesh_scene};
+pub use plot::{Cut, Display, NO_BOUNDARY, boundary_lines, draw_mesh, mesh_scene};
 use plot::{Plot, Quantities, read_plots};
 pub use refinement::GoalStatus;
 use refinement::{Convergence, Errors, Refinement, Target, read_goal, read_refinement};
@@ -957,18 +958,24 @@ impl Simulation {
         self.quantities.can_deform(&self.problem)
     }
 
+    /// The boundaries of the quantities that are only known there.
+    pub fn quantity_places(&self) -> HashMap<String, Vec<String>> {
+        let names = self.problem.mesh().boundary_names();
+        let places = self.quantities.places();
+        let places = places.map(|(name, boundaries)| {
+            let boundaries = boundaries.iter().map(|b| names[b.0].clone());
+            (name.clone(), boundaries.collect())
+        });
+        places.collect()
+    }
+
     /// Shows a quantity where it exists, on the deformed shape if requested.
-    pub fn picture_of(
-        &self,
-        name: &str,
-        is_deformed: bool,
-        state: &State,
-    ) -> Result<Picture, ModelError> {
+    pub fn picture_of(&self, display: Display<'_>, state: &State) -> Result<Picture, ModelError> {
         let plot = self
             .quantities
-            .plot(name, is_deformed, &self.problem, state)
+            .plot(display, &self.problem, state)
             .map_err(failed)?
-            .ok_or_else(|| ModelError::general(format!("Unknown quantity \"{name}\"")))?;
+            .ok_or_else(|| ModelError::general(format!("Unknown quantity \"{}\"", display.name)))?;
         plot.picture(&self.problem, state).map_err(failed)
     }
 

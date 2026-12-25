@@ -1319,12 +1319,19 @@ axial symmetry, integrals and reactions are those of the full circumference.
 | `title`, `file` | Instead of the formula and `NAME.png` |
 | `domains` | Shows only these |
 | `boundaries` | Shows only these, in three dimensions; formulas can use `nx` and quantities of films and shells |
-| `range = 0, 100` | Limits of the colors |
+| `range = 0, 100` | Limits of the colors. `auto` stands for the limit of the values, as in `0, auto` |
+| `colors = viridis` | `automatic`, `blue`, `blue-red`, `viridis`, `inferno`, `gray` or `rainbow`. By default, blue, or from blue to red if there are values of both signs |
+| `bands = 10` | This number of colors instead of smooth changes |
+| `reversed` | Exchanges the colors of small and large values |
+| `logarithmic` | Equal distances in the colors stand for equal ratios of the values |
+| `contours` | Lines along which the value is the same: between the bands, or at round values |
+| `grid` | Lines at round coordinates |
+| `extremes` | Marks the places of the smallest and the largest value |
 | `arrows = vx, vy` | Arrows for a vector, in two dimensions |
 | `deformation = 50` | Exaggerates the displacement by a factor, or by `auto` |
 | `mesh` | Shows the cells |
 | `view = -35, 25` | Angles in degrees around the axis `z` and above the horizon |
-| `cut = x, 0.1` | Removes what is in front of the plane `x = 0.1` |
+| `cut = x, 0.1` | Removes what is in front of the plane `x = 0.1`, or what is behind it with `x, 0.1, flipped` |
 | `size = 1200, 800` | In pixels |
 
 `[graph.NAME]` draws up to eight curves as an image `NAME.png`:
@@ -1335,7 +1342,7 @@ axial symmetry, integrals and reactions are those of the full circumference.
 | `values = T, sqrt(T)` | Instead of `results`: formulas along a line |
 | `line = 0, 0, 1, 0` | With `values`: the coordinates of its start and its end |
 | `logarithmic` | Equal distances stand for equal ratios of the values |
-| `range = 0, 100` | Limits of the values |
+| `range = 0, 100` | Limits of the values, or `auto` |
 | `title`, `file`, `size` | As for plots |
 
 For oscillations, `results` are amplitudes, so a sweep of the `frequency` shows the response
