@@ -7,8 +7,8 @@ use crate::{CsrMatrix, Preconditioner, ZeroPivot};
 /// Incomplete LU factorization with dense blocks, without fill-in between them.
 ///
 /// This suits discontinuous elements, where all unknowns of a cell depend strongly on
-/// each other and those of neighbors only through a few facets. Factors are stored in
-/// single precision, which is enough for an approximation.
+/// each other and those of neighbors only through a few facets. Factors are stored in single
+/// precision, which is enough for an approximation.
 pub struct BlockIlu0 {
     parts: Vec<Part>,
 }

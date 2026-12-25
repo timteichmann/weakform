@@ -92,8 +92,8 @@ impl Problem {
     ///
     /// Exact solutions have smooth derivatives within a domain, so jumps between cells
     /// measure the error of the gradient, or of the curl for edge elements. For
-    /// discontinuous elements, jumps of the values measure the error of these.
-    /// Fields that are constant up to rounding have no error.
+    /// discontinuous elements, jumps of the values measure the error of these. Fields that are
+    /// constant up to rounding have no error.
     pub fn estimate_error(
         &self,
         state: &State,

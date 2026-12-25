@@ -30,11 +30,12 @@ pub(crate) struct Elimination {
 }
 
 /// A pivot is accepted if it is not much smaller than the rest of its column,
-/// which keeps rounding errors from growing.
+/// which keeps rounding errors from growing. Others are delayed.
 const PIVOT_RATIO: f64 = 1e-3;
 /// Rounding errors of pivots in large matrices, whose largest entries are close to one.
 const ROUNDING: f64 = 1e-11;
-/// Replaces pivots that are not larger than that.
+/// Replaces pivots that are not larger than that, similar to static pivoting, but such that their
+/// unknowns become zero.
 const DROPPED: f64 = 1e30;
 /// Passing on more unknowns than this costs too much; the matrix is singular anyway.
 const MAX_DELAYED: usize = 500;

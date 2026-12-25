@@ -1,7 +1,7 @@
 //! Quadrature on reference simplices.
 //!
-//! Triangles have symmetric rules. Gauss-Jacobi rules on collapsed coordinates work for any degree and have
-//! only positive weights and interior points.
+//! Triangles have symmetric rules. Gauss-Jacobi rules on collapsed coordinates work for any
+//! degree and have only positive weights and interior points.
 
 /// Value of the Jacobi polynomial of degree `n` with parameters `a` and `b`.
 fn jacobi(n: usize, a: f64, b: f64, x: f64) -> f64 {

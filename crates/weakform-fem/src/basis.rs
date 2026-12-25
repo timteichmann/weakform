@@ -22,7 +22,7 @@ pub enum Element {
     Edge,
     /// Like [`Element::Edge`], but complete up to linear functions; two values per
     /// edge and per triangle. The error of the field and of its curl falls with
-    /// the square of the cell size.
+    /// the square of the cell size. The functions are hierarchical.
     QuadraticEdge,
 }
 

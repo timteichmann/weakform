@@ -1,4 +1,6 @@
 //! Sizes and shapes of cells that suit a solution.
+//!
+//! They follow from a metric with the second derivatives of the fields.
 
 use weakform_geometry::vector::{Point, add, cross, dot, scale, sub};
 use weakform_mesh::{DomainId, Locator, Metric, count_cells, metric_of_cell};

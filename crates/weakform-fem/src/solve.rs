@@ -948,7 +948,8 @@ impl Problem {
                 rates.update(self, state);
                 residual = self.residual(system, state, &rates.factors, &fixed);
                 // The next step with the same Jacobian shows whether this one
-                // comes closer to the solution, independent of any scaling.
+                // comes closer to the solution, independent of any scaling (the natural
+                // monotonicity test).
                 let (next, goes_on) = approximate_step(right_hand_side(&residual, 1.0 - damping));
                 let is_negligible = current <= 1e-8 * position;
                 // A limited step may come closer by less.
@@ -1073,7 +1074,7 @@ impl Problem {
     }
 
     /// Improves a state with the factors of an earlier Jacobian as long as this
-    /// converges quickly. Prescribed values must be in place.
+    /// converges quickly (simplified Newton steps). Prescribed values must be in place.
     ///
     /// `last` is the size of the step before with the same factors.
     fn reuse_factors(

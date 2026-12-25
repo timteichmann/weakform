@@ -28,7 +28,8 @@ pub struct SparseLu {
 /// Factors for the rows and columns of a matrix that bring the largest entry of each
 /// close to one.
 ///
-/// Otherwise pivots seem to be small only because a coupling elsewhere is strong.
+/// Otherwise pivots seem to be small only because a coupling elsewhere is strong. This alternates
+/// between rows and columns.
 struct Scales {
     rows: Vec<f64>,
     columns: Vec<f64>,

@@ -129,7 +129,8 @@ impl Problem {
     /// kept constant.
     ///
     /// The equations must be symmetric. Modes are sorted by their eigenvalue;
-    /// there may be fewer than requested if the problem has fewer.
+    /// there may be fewer than requested if the problem has fewer. They are found with a
+    /// shifted block Lanczos method.
     pub fn solve_eigen(&self, state: &State, options: &EigenOptions) -> Result<Vec<Mode>, Error> {
         let (stiffness, mass, fixed) = self.linearize(state, &options.fields)?;
         let size = self.dof_count();

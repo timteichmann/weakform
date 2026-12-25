@@ -35,7 +35,8 @@ impl Operation {
 
 /// Expressions in which every distinct subexpression is stored once.
 ///
-/// Operands always precede the operations that use them.
+/// Operands always precede the operations that use them. Derivatives are exact and share
+/// subexpressions with the values.
 #[derive(Default)]
 pub struct Graph {
     operations: Vec<Operation>,

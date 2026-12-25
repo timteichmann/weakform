@@ -124,7 +124,7 @@ const LEAF_SIZE: usize = 40;
 /// Parts above this size are divided further by several threads at once.
 const PARALLEL_SIZE: usize = 2000;
 
-/// Orders unknowns by nested dissection.
+/// Orders unknowns by nested dissection with separators from levels of equal distance.
 ///
 /// Separators are eliminated after the parts that they separate. Unknowns for
 /// which `last` is set come after the others of the same part.

@@ -37,7 +37,8 @@ pub struct GmresOutcome {
 /// Solves `A x = b` with restarted, right-preconditioned GMRES, starting from `x`.
 ///
 /// Right preconditioning makes the monitored residual that of the original system, apart
-/// from the weights that a preconditioner has for its equations.
+/// from the weights that a preconditioner has for its equations. One that varies needs the flexible
+/// variant.
 pub fn gmres(
     matrix: &dyn Operator,
     preconditioner: &dyn Preconditioner,
@@ -170,6 +171,8 @@ pub fn gmres(
 }
 
 /// Makes a vector orthogonal to an orthonormal basis and returns the projections.
+///
+/// The classical Gram-Schmidt method with a second pass is accurate up to rounding.
 fn remove_projections(vector: &mut [f64], basis: &[Vec<f64>]) -> Vec<f64> {
     let mut sums = vec![0.0; basis.len()];
     // Short pieces stay in the cache for all vectors of the basis.

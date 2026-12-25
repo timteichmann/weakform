@@ -8,6 +8,7 @@ use crate::{CsrMatrix, Preconditioner, SparseLu};
 ///
 /// This suits thin parts on the surface of a volume: they may be much stiffer than what is
 /// around them, but their equations take little effort. Unknowns can belong to both groups.
+/// This is a symmetric multiplicative Schwarz method.
 pub struct Overlay {
     matrix: Arc<CsrMatrix>,
     exact: (Vec<u32>, SparseLu),

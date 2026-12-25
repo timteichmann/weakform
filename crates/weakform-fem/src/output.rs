@@ -13,6 +13,7 @@ pub struct Output {
     pub components: Vec<Expr>,
 }
 
+/// The XML format of the Visualization Toolkit.
 const HEADER: &str = r#"<?xml version="1.0"?>
 <VTKFile type="UnstructuredGrid" version="1.0" byte_order="LittleEndian">
 <UnstructuredGrid>"#;

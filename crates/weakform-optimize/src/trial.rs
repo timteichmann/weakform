@@ -104,7 +104,8 @@ pub(crate) fn find_trial(models: &[Quadratic], merit: &Merit, ranges: &[[f64; 2]
 
 /// Minimizes a smooth function within ranges, starting at a point.
 ///
-/// The curvature is estimated from changes of the slope.
+/// The curvature is estimated from changes of the slope (BFGS), without the variables that are held
+/// by their range.
 fn descend(
     function: impl Fn(&[f64]) -> (f64, Vec<f64>),
     start: Vec<f64>,

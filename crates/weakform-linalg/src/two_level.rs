@@ -16,7 +16,8 @@ pub struct Aggregate {
 ///
 /// Most preconditioners remove local errors quickly but hardly affect
 /// smooth ones that span the whole domain. Those are nearly combinations of the
-/// modes of the aggregates, for which the system is solved directly.
+/// modes of the aggregates, for which the system is solved directly. Both are combined as in the
+/// method A-DEF1.
 pub struct TwoLevel {
     matrix: Arc<CsrMatrix>,
     smoother: Box<dyn Preconditioner>,

@@ -4,7 +4,8 @@ use weakform_kernels::map;
 
 use crate::{CsrMatrix, Ilu0, Preconditioner, SparseLu, ZeroPivot};
 
-/// Approximates the inverse of a matrix by solutions on parts, which may overlap.
+/// Approximates the inverse of a matrix by solutions on parts, which may overlap: the
+/// restricted additive Schwarz method.
 ///
 /// Many small factorizations need much less time and memory than a single large
 /// one, and they are independent of each other.

@@ -80,7 +80,7 @@ struct Merit {
     /// Size of the goal and of each limit.
     goal_scale: f64,
     limit_scales: Vec<f64>,
-    /// How much a violated limit counts compared to the goal.
+    /// How much a violated limit counts compared to the goal: an exact penalty.
     penalty: f64,
 }
 
@@ -349,7 +349,7 @@ pub fn optimize(
 
 impl Optimum {
     /// The standard deviation of each fitted variable, or nothing if the outputs do not
-    /// determine all of them.
+    /// determine all of them. They follow from the linearized outputs.
     ///
     /// If `is_absolute` is not set, the deviations of the targets are only relative to
     /// each other, and the size of the remaining differences tells their real size.

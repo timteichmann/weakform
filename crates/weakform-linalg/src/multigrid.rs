@@ -60,6 +60,9 @@ struct Level {
 }
 
 /// A preconditioner that removes errors of all lengths, each on a grid that suits it.
+///
+/// Coarse grids are groups of nodes with the given smooth shapes, but without smoothing the
+/// interpolation. Cycles that are accelerated on each level make up for that.
 pub struct Multigrid {
     /// The unknown at each place of the finest grid, or `u32::MAX`.
     unknowns: Vec<u32>,

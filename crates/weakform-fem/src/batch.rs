@@ -1,4 +1,6 @@
 //! Fast assembly of residuals and Jacobians for many cells at once.
+//!
+//! Products of basis functions are computed once for the reference cell where possible.
 
 use weakform_kernels::{for_each_chunk, thread_count, vectorized};
 use weakform_linalg::{CsrMatrix, RowBlock};
