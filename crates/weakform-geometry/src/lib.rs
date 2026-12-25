@@ -437,12 +437,17 @@ impl Solid {
                 }
             }
         }
-        match uses.iter().find(|&&count| count != 0 && count != 2) {
-            Some(count) => Err(format!(
-                "boundary not watertight: edge used {count} times instead of 2"
-            )),
-            None => Ok(()),
-        }
+        let Some(edge) = uses.iter().position(|&count| count != 0 && count != 2) else {
+            return Ok(());
+        };
+        let count = uses[edge];
+        let [x, y, z] = self.edges[edge].curve.point(0.5);
+        let place = format!("at edge near {x:.4}, {y:.4}, {z:.4}");
+        Err(if count % 2 == 0 {
+            format!("zero thickness {place}: parts touch only along edge")
+        } else {
+            format!("boundary not watertight {place}: used {count} times instead of 2")
+        })
     }
 
     fn end(&self, edge_use: EdgeUse, side: usize) -> usize {
