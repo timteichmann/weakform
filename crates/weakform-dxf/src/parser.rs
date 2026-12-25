@@ -10,6 +10,9 @@ use crate::{DxfError, Piece};
 /// Blocks may contain other blocks, but not themselves.
 const DEEPEST_BLOCK: usize = 16;
 
+/// Largest number of columns or rows of a repeated block. The format stores it in 16 bits.
+const MOST_COPIES: f64 = 32767.0;
+
 /// An entity: its type and pairs of a group code and a value.
 struct Entity<'a> {
     kind: &'a str,
@@ -29,6 +32,16 @@ impl<'a> Entity<'a> {
 
     fn number(&self, code: i32, default: f64) -> Result<f64, DxfError> {
         self.text(code).map_or(Ok(default), number)
+    }
+
+    /// How often something is repeated, which is once unless the entity tells.
+    fn count(&self, code: i32) -> Result<usize, DxfError> {
+        match self.number(code, 1.0)? {
+            // Programs treat zero as a missing value.
+            value if value < 1.0 => Ok(1),
+            value if value <= MOST_COPIES => Ok(value as usize),
+            value => Err(DxfError::Syntax(format!("too many copies: {value}"))),
+        }
     }
 
     fn point(&self, code: i32) -> Result<Point, DxfError> {
@@ -113,6 +126,10 @@ pub(crate) fn read_curves(text: &str, unit: Option<f64>) -> Result<Vec<Piece>, D
         "4" => Some(1e-3),
         "5" => Some(0.01),
         "6" => Some(1.0),
+        "8" => Some(0.0254e-6),
+        "9" => Some(0.0254e-3),
+        "10" => Some(0.9144),
+        "12" => Some(1e-9),
         "13" => Some(1e-6),
         "14" => Some(0.1),
         _ => None,
@@ -269,12 +286,20 @@ fn convert(
             "POLYLINE" => {
                 let is_closed = entity.number(70, 0.0)? as i64 & 1 == 1;
                 let mut points = Vec::new();
+                let mut controls = Vec::new();
                 for vertex in entities.by_ref() {
                     if vertex.kind != "VERTEX" {
                         break;
                     }
-                    points.push((vertex.point(10)?, vertex.number(42, 0.0)?));
+                    let point = (vertex.point(10)?, vertex.number(42, 0.0)?);
+                    // A smoothed polyline comes with the control points of its curve.
+                    if vertex.number(70, 0.0)? as i64 & 16 == 0 {
+                        points.push(point);
+                    } else {
+                        controls.push(point);
+                    }
                 }
+                let points = if points.is_empty() { controls } else { points };
                 polyline(&points, is_closed, &local, &mut push);
             }
             "SPLINE" => push(spline(entity, placement)?),
@@ -296,8 +321,16 @@ fn convert(
                     offset: [0.0; 3],
                 };
                 let offset = sub(entity.point(10)?, turn.turned(*base));
-                let place = local.after(&Placement { offset, ..turn });
-                convert(content, blocks, &place, Some(own), depth + 1, pieces)?;
+                // Blocks may be repeated in columns and rows, which turn with them.
+                let [columns, rows] = [entity.count(70)?, entity.count(71)?];
+                let [across, up] = [entity.number(44, 0.0)?, entity.number(45, 0.0)?];
+                for (row, column) in (0..rows).flat_map(|r| (0..columns).map(move |c| (r, c))) {
+                    let [x, y] = [column as f64 * across, row as f64 * up];
+                    let step = [cos * x - sin * y, sin * x + cos * y, 0.0];
+                    let offset = add(offset, step);
+                    let place = local.after(&Placement { offset, ..turn });
+                    convert(content, blocks, &place, Some(own), depth + 1, pieces)?;
+                }
             }
             // Texts, dimensions, hatches and the like do not belong to the shape.
             _ => {}

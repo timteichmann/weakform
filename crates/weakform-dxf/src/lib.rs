@@ -329,6 +329,40 @@ mod tests {
     }
 
     #[test]
+    fn blocks_repeat_in_rows_and_columns() {
+        // Three columns and two rows of a disk with 5 mm radius, turned by 90 degrees.
+        let insert =
+            "0\nINSERT\n8\n0\n2\npart\n10\n0\n20\n0\n50\n90\n70\n3\n71\n2\n44\n20\n45\n40\n";
+        let text = format!(
+            "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\npart\n10\n0\n20\n0\n{}0\nENDBLK\n0\nENDSEC\n{}",
+            circle("0", [0.0, 0.0, 5.0]),
+            file(insert)
+        );
+        let chains = read_chains(text.as_bytes(), None).unwrap();
+        assert_eq!(chains.len(), 6);
+        // The columns follow the y axis and the rows the negative x axis.
+        let [x, y] = chains[5].points[0];
+        assert!(distance([x, y, 0.0], [-0.04, 0.045, 0.0]) < 1e-12);
+    }
+
+    #[test]
+    fn control_points_of_smoothed_polylines_are_left_out() {
+        let vertex = |[x, y]: [f64; 2], flag: usize| {
+            format!("0\nVERTEX\n8\n0\n10\n{x}\n20\n{y}\n70\n{flag}\n")
+        };
+        let text = [
+            "0\nPOLYLINE\n8\n0\n66\n1\n70\n4\n".to_owned(),
+            vertex([0.0, 0.0], 8),
+            vertex([10.0, 30.0], 16),
+            vertex([20.0, 0.0], 8),
+            "0\nSEQEND\n8\n0\n".to_owned(),
+        ];
+        let chains = read_chains(file(&text.concat()).as_bytes(), None).unwrap();
+        assert_eq!(chains.len(), 1);
+        assert_eq!(chains[0].points, [[0.0, 0.0], [0.02, 0.0]]);
+    }
+
+    #[test]
     fn neighbors_may_touch_and_share_parts_of_lines() {
         // Two rectangles of different height, drawn separately, and a disk of 10 mm that
         // touches the top of the first one and a line.

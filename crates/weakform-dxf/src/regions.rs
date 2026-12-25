@@ -206,28 +206,11 @@ fn intersections(
 /// The part of a curve between two parameters.
 fn part(curve: &Curve, from: f64, to: f64, ends: [Point; 2]) -> Curve {
     match curve {
-        Curve::Arc {
-            center,
-            x,
-            y,
-            start_angle,
-            sweep,
-        } => Curve::Arc {
-            center: *center,
-            x: *x,
-            y: *y,
-            start_angle: start_angle + from * sweep,
-            sweep: (to - from) * sweep,
-        },
-        Curve::Spline { curve, start, end } => Curve::Spline {
-            curve: curve.clone(),
-            start: start + from * (end - start),
-            end: start + to * (end - start),
-        },
-        _ => Curve::Line {
+        Curve::Line { .. } => Curve::Line {
             start: ends[0],
             end: ends[1],
         },
+        _ => curve.part(from, to),
     }
 }
 
