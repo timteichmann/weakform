@@ -1,9 +1,9 @@
 //! Sources that depend on a field at distant facets, like the radiation between surfaces.
 
 use std::sync::{Arc, Mutex};
-use std::thread;
 
-use weakform_linalg::{CsrMatrix, thread_count};
+use weakform_kernels::map;
+use weakform_linalg::CsrMatrix;
 use weakform_mesh::{Point, facet_vertices};
 use weakform_symbolic::Expr;
 
@@ -376,17 +376,7 @@ impl Problem {
                 }
                 row
             };
-            let size = unknowns.len().div_ceil(thread_count()).max(1);
-            let rows: Vec<Vec<f64>> = thread::scope(|scope| {
-                let handles: Vec<_> = receivers
-                    .chunks(size)
-                    .map(|part| scope.spawn(|| part.iter().map(|r| compute(r)).collect::<Vec<_>>()))
-                    .collect();
-                let parts = handles.into_iter();
-                parts
-                    .flat_map(|handle| handle.join().expect("evaluation does not panic"))
-                    .collect()
-            });
+            let rows = map(receivers.len(), |i| compute(&receivers[i]));
             for (&dof, values) in unknowns.iter().zip(&rows) {
                 let (pattern, entries) = matrix.row_mut(dof);
                 // Both lists are sorted.
