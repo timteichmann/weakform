@@ -843,9 +843,10 @@ impl Body {
             for i in 0..3 {
                 let (a, b) = (side[i], side[(i + 1) % 3]);
                 if let Some(other) = edges.insert([a.min(b), a.max(b)], index)
-                    && dot(normal(side), normal(&sides[other])) > SMOOTH {
-                        pairs.push([index, other]);
-                    }
+                    && dot(normal(side), normal(&sides[other])) > SMOOTH
+                {
+                    pairs.push([index, other]);
+                }
             }
         }
         crate::repeat::unite(&mut parents, pairs);

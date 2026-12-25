@@ -493,9 +493,10 @@ impl<'a> Remesher<'a> {
                 }
                 own.sort_unstable();
                 if let Some(&group) = self.facets.get(&own)
-                    && !change.old_facets.contains(&(own, group)) {
-                        change.old_facets.push((own, group));
-                    }
+                    && !change.old_facets.contains(&(own, group))
+                {
+                    change.old_facets.push((own, group));
+                }
             }
             if self.dimension < 3 || self.curves.is_empty() {
                 continue;
@@ -506,9 +507,10 @@ impl<'a> Remesher<'a> {
                     continue;
                 }
                 if let Some(&curve) = self.curves.get(&edge)
-                    && !change.old_curves.contains(&(edge, curve)) {
-                        change.old_curves.push((edge, curve));
-                    }
+                    && !change.old_curves.contains(&(edge, curve))
+                {
+                    change.old_curves.push((edge, curve));
+                }
             }
         }
         let replace = |old: &[(Key, usize)], known: &HashMap<Key, usize>| {
