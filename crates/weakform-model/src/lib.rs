@@ -35,6 +35,7 @@ mod shapes;
 mod shell;
 mod sizing;
 mod species;
+mod streamlines;
 mod suggestions;
 mod waves;
 
@@ -59,7 +60,7 @@ use materials::complete_materials;
 pub use optimization::{BestParameters, Optimization, read_optimization};
 use overlaps::check_overlaps;
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
-pub use plot::{Cut, Display, NO_BOUNDARY, boundary_lines, draw_mesh, mesh_scene};
+pub use plot::{Cut, DENSITIES, Display, NO_BOUNDARY, boundary_lines, draw_mesh, mesh_scene};
 use plot::{Plot, Quantities, read_plots};
 pub use refinement::GoalStatus;
 use refinement::{Convergence, Errors, Refinement, Target, read_goal, read_refinement};
@@ -168,6 +169,20 @@ impl Solution {
             state,
             oscillation: None,
         }
+    }
+
+    /// The state at a phase of an oscillation, including the vibration of a mode.
+    pub fn at_phase(&self, phase: f64) -> State {
+        match (&self.oscillation, self.frequency) {
+            (Some(oscillation), _) => oscillation.at_phase(phase),
+            (None, Some(_)) => self.state.scaled(phase.cos()),
+            (None, None) => self.state.clone(),
+        }
+    }
+
+    /// Whether it consists of oscillations.
+    pub fn is_oscillating(&self) -> bool {
+        self.oscillation.is_some() || self.frequency.is_some()
     }
 
     /// States that represent the solution completely.
@@ -971,11 +986,23 @@ impl Simulation {
 
     /// Shows a quantity where it exists, on the deformed shape if requested.
     pub fn picture_of(&self, display: Display<'_>, state: &State) -> Result<Picture, ModelError> {
-        let plot = self
+        self.picture_at(display, state, state)
+    }
+
+    /// The same for one of several states that belong together, such as the moments of an
+    /// oscillation. What is chosen automatically suits the typical one.
+    pub fn picture_at(
+        &self,
+        display: Display<'_>,
+        typical: &State,
+        state: &State,
+    ) -> Result<Picture, ModelError> {
+        let mut plot = self
             .quantities
-            .plot(display, &self.problem, state)
+            .plot(display, &self.problem, typical)
             .map_err(failed)?
             .ok_or_else(|| ModelError::general(format!("Unknown quantity \"{}\"", display.name)))?;
+        plot.fix_factor(&self.problem, typical).map_err(failed)?;
         plot.picture(&self.problem, state).map_err(failed)
     }
 

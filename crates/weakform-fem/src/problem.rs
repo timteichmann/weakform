@@ -311,6 +311,18 @@ pub struct State {
     pub is_approaching: bool,
 }
 
+impl State {
+    /// The same with all values and their rates multiplied by a factor.
+    pub fn scaled(&self, factor: f64) -> State {
+        let scale = |values: &[f64]| values.iter().map(|value| factor * value).collect();
+        State {
+            values: scale(&self.values),
+            rates: scale(&self.rates),
+            ..*self
+        }
+    }
+}
+
 /// A coupled system of partial differential equations on a mesh.
 pub struct Problem {
     pub(crate) mesh: Mesh,

@@ -197,6 +197,8 @@ pub struct Look {
     pub has_grid: bool,
     /// Whether the places of the smallest and the largest value are marked.
     pub has_extremes: bool,
+    /// Whether only the edges of the shape are drawn, so that lines inside are visible.
+    pub is_wireframe: bool,
 }
 
 /// Everything that a plot of a surface shows.
@@ -207,9 +209,14 @@ pub struct Scene {
     pub arrows: Vec<Arrow>,
     /// Length of the longest arrow in the units of the coordinates.
     pub arrow_length: f64,
+    /// Lines along a vector: their points with values.
+    pub streamlines: Vec<Vec<([f64; 3], f64)>>,
     pub axes: [String; 3],
     pub view: View,
     pub placement: Placement,
+    /// The limits along each axis that fit into the picture, if they are not those of the
+    /// scene. With them, scenes that follow each other are in the same place.
+    pub reach: Option<[[f64; 2]; 3]>,
     /// Names of parts. If there are any, the values are the indices of parts, which
     /// decide on the colors.
     pub parts: Vec<String>,
@@ -313,9 +320,11 @@ impl Default for Scene {
             triangles: Vec::new(),
             arrows: Vec::new(),
             arrow_length: 0.0,
+            streamlines: Vec::new(),
             axes: Default::default(),
             view: View::Plane,
             placement: Placement::Fitting,
+            reach: None,
             parts: Vec::new(),
             marked: Vec::new(),
             lines: Vec::new(),
@@ -363,7 +372,7 @@ impl Scene {
     }
 
     /// The smallest and the largest coordinate along each axis.
-    fn bounds(&self) -> [[f64; 2]; 3] {
+    pub fn bounds(&self) -> [[f64; 2]; 3] {
         let corners = || self.triangles.iter().flat_map(|t| t.corners);
         [0, 1, 2].map(|axis| limits(corners().map(|p| p[axis])))
     }
@@ -378,9 +387,10 @@ impl Scene {
         let [right, up, front] = self.view.directions();
         let [frame_low, frame_high] = self.frame();
         let room = [0, 1].map(|i| frame_high[i] - frame_low[i]);
-        let corners: &mut dyn FnMut([f64; 3]) -> [f64; 2] = match self.has_box() {
+        let is_boxed = self.has_box() || self.reach.is_some();
+        let corners: &mut dyn FnMut([f64; 3]) -> [f64; 2] = match is_boxed {
             true => {
-                let corners = box_corners(self.bounds());
+                let corners = box_corners(self.reach.unwrap_or_else(|| self.bounds()));
                 &mut move |axis| limits(corners.iter().map(|p| dot(*p, axis)))
             }
             false => &mut |axis| {
@@ -506,7 +516,10 @@ impl Scene {
             true => &[][..],
             false => self.normals.of(&self.triangles),
         };
-        for (index, triangle) in self.triangles.iter().enumerate() {
+        // The colors of parts are all that a mesh shows.
+        let is_wireframe = self.look.is_wireframe && self.parts.is_empty();
+        let filled = self.triangles.iter().filter(|_| !is_wireframe);
+        for (index, triangle) in filled.enumerate() {
             let shades = normals.get(index).map_or([1.0; 3], |normals| {
                 self.brightness(triangle, normals, light, front)
             });
@@ -536,25 +549,42 @@ impl Scene {
                 }
             }
         }
+        let end = |position: [f64; 3]| Corner {
+            position: project(position),
+            depth: factor * dot(position, front),
+            value: 0.0,
+        };
         if self.look.has_lines && self.parts.is_empty() {
             for level in scale.levels() {
-                let color = visible_on(scale.color(level));
+                let color = match is_wireframe {
+                    true => scale.color(level),
+                    false => visible_on(scale.color(level)),
+                };
                 for triangle in &self.triangles {
                     if let Some([a, b]) = level_line(triangle, level) {
-                        let end = |position: [f64; 3]| Corner {
-                            position: project(position),
-                            depth: factor * dot(position, front),
-                            value: 0.0,
-                        };
                         canvas.hidden_line([end(a), end(b)], 1.1, color, 3.0);
                     }
                 }
             }
         }
+        for line in &self.streamlines {
+            for pair in line.windows(2) {
+                let [(a, first), (b, second)] = [pair[0], pair[1]];
+                let color = scale.color((first + second) / 2.0);
+                // On the surface, lines are told from the values below them.
+                let color = match is_wireframe {
+                    true => color,
+                    false => visible_on(color),
+                };
+                let width = if is_wireframe { 1.8 } else { 1.1 };
+                canvas.hidden_line([end(a), end(b)], width, color, 3.0);
+            }
+        }
+        self.draw_tips(&mut canvas, &scale, is_wireframe, end);
         for line in &self.lines {
             canvas.line(line.map(project), 3.5, MARK);
         }
-        self.draw_arrows(&mut canvas, right, up, factor * self.arrow_length, project);
+        self.draw_arrows(&mut canvas, right, up, factor * self.arrow_length, end);
         if self.placement != Placement::Fitting {
             // The drawing may be larger than its frame, but not cover the rest.
             if self.parts.len() != 1 {
@@ -669,7 +699,7 @@ impl Scene {
     ) {
         /// Axes that appear shorter have no numbers.
         const SHORTEST: f64 = 40.0;
-        let bounds = self.bounds();
+        let bounds = self.reach.unwrap_or_else(|| self.bounds());
         let size = bounds
             .iter()
             .fold(0.0, |a: f64, [low, high]| a.max(high - low));
@@ -768,19 +798,71 @@ impl Scene {
         })
     }
 
+    /// Draws a tip in the middle of each streamline that shows its direction.
+    fn draw_tips(
+        &self,
+        canvas: &mut Canvas,
+        scale: &Scale,
+        is_wireframe: bool,
+        end: impl Fn([f64; 3]) -> Corner,
+    ) {
+        /// Shorter lines have no room for one.
+        const SHORTEST: f64 = 25.0;
+        const SIZE: f64 = 7.0;
+        for line in &self.streamlines {
+            let mut travelled = vec![0.0];
+            for pair in line.windows(2) {
+                let [a, b] = [end(pair[0].0), end(pair[1].0)].map(|end| end.position);
+                let last = travelled[travelled.len() - 1];
+                travelled.push(last + (b[0] - a[0]).hypot(b[1] - a[1]));
+            }
+            let length = travelled[travelled.len() - 1];
+            if length.is_nan() || length < SHORTEST {
+                continue;
+            }
+            let after = |part: f64| travelled.partition_point(|x| *x < part).min(line.len() - 1);
+            let index = after(length / 2.0);
+            let before = after(length / 2.0 - SIZE).min(index.saturating_sub(1));
+            let (tip, value) = line[index];
+            let (tip, start) = (end(tip), end(line[before].0));
+            let [dx, dy] = [0, 1].map(|i| tip.position[i] - start.position[i]);
+            let size = dx.hypot(dy);
+            if size < 0.1 {
+                continue;
+            }
+            let (cos, sin) = (SIZE * dx / size, SIZE * dy / size);
+            let color = match is_wireframe {
+                true => scale.color(value),
+                false => visible_on(scale.color(value)),
+            };
+            for side in [-0.5, 0.5] {
+                let [x, y] = tip.position;
+                let position = [x - cos + side * sin, y - sin - side * cos];
+                canvas.hidden_line([tip, Corner { position, ..tip }], 1.6, color, 3.0);
+            }
+        }
+    }
+
     fn draw_arrows(
         &self,
         canvas: &mut Canvas,
         right: [f64; 3],
         up: [f64; 3],
         longest: f64,
-        project: impl Fn([f64; 3]) -> [f64; 2],
+        end: impl Fn([f64; 3]) -> Corner,
     ) {
         let largest = limits(self.arrows.iter().map(|a| dot(a.vector, a.vector).sqrt()))[1];
-        let places = self.arrows.iter().map(|arrow| project(arrow.position));
-        let grounds = canvas.colors(places);
-        for (arrow, ground) in self.arrows.iter().zip(grounds) {
-            let [x, y] = project(arrow.position);
+        let places: Vec<Corner> = self
+            .arrows
+            .iter()
+            .map(|arrow| end(arrow.position))
+            .collect();
+        let grounds = canvas.colors(places.iter().map(|place| place.position));
+        for ((arrow, place), ground) in self.arrows.iter().zip(places).zip(grounds) {
+            if self.view != View::Plane && !canvas.is_visible(place, 3.0) {
+                continue;
+            }
+            let [x, y] = place.position;
             let along = [dot(arrow.vector, right), -dot(arrow.vector, up)];
             let [dx, dy] = along.map(|part| part / largest * longest);
             let length = dx.hypot(dy);

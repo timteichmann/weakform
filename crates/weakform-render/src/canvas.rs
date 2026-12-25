@@ -443,7 +443,7 @@ impl Canvas {
     }
 
     /// Whether nothing in front of a point hides it.
-    fn is_visible(&mut self, at: Corner, tolerance: f64) -> bool {
+    pub fn is_visible(&mut self, at: Corner, tolerance: f64) -> bool {
         self.flush();
         let [column, row] = at.position;
         // Positions are in units, of which each may have several pixels.

@@ -1327,7 +1327,10 @@ axial symmetry, integrals and reactions are those of the full circumference.
 | `contours` | Lines along which the value is the same: between the bands, or at round values |
 | `grid` | Lines at round coordinates |
 | `extremes` | Marks the places of the smallest and the largest value |
-| `arrows = vx, vy` | Arrows for a vector, in two dimensions |
+| `arrows = vx, vy` | Arrows for a vector, in three dimensions on the visible surface |
+| `streamlines = vx, vy` | Lines that follow a vector, at about equal distances |
+| `density = 2` | Twice as many arrows and streamlines along each axis |
+| `wireframe` | Only the edges of the shape, so that lines inside of bodies are visible |
 | `deformation = 50` | Exaggerates the displacement by a factor, or by `auto` |
 | `mesh` | Shows the cells |
 | `view = -35, 25` | Angles in degrees around the axis `z` and above the horizon |

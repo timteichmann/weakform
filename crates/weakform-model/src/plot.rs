@@ -15,9 +15,14 @@ use crate::document::{Entry, Section};
 use crate::formula::{Names, split_list};
 use crate::results::regions;
 use crate::setup::Setup;
+use crate::streamlines::{Flow, Place, streamlines};
 
 /// Arrows along the longer side of an image.
 const ARROW_COUNT: f64 = 30.0;
+/// Streamlines along the longer side of planar models and of bodies.
+const LINE_COUNTS: [f64; 2] = [36.0, 14.0];
+/// What the density of arrows and lines can be.
+pub const DENSITIES: std::ops::RangeInclusive<f64> = 0.1..=5.0;
 /// The largest displacement compared to the size of the model, if chosen automatically.
 const VISIBLE_DEFORMATION: f64 = 0.08;
 
@@ -46,6 +51,13 @@ pub struct Display<'a> {
     pub deformation: Option<f64>,
     /// Only for bodies.
     pub cut: Option<Cut>,
+    /// The beginning of the names of the components of a vector, such as `v`, for arrows
+    /// and for streamlines.
+    pub arrows: Option<&'a str>,
+    pub streamlines: Option<&'a str>,
+    /// How many times as many arrows and streamlines there are along each axis, unless it
+    /// is one.
+    pub density: Option<f64>,
 }
 
 /// A boundary that is shown, with the regions in which its quantities are known.
@@ -62,6 +74,10 @@ pub(crate) struct Plot {
     title: String,
     color: Expr,
     arrows: Option<Vec<Expr>>,
+    /// The vector that lines follow.
+    streamlines: Option<Vec<Expr>>,
+    /// How many times as many arrows and lines there are along each axis.
+    density: f64,
     /// The displacement and the factor that exaggerates it, if it is given.
     deformation: Option<(Vec<Expr>, Option<f64>)>,
     domains: Vec<DomainId>,
@@ -132,12 +148,32 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
     }
     let color_value = color.formula(&names)?;
     let file = read_file_name(section)?;
-    let arrows = match section.get("arrows") {
+    let vector = |key: &str| match section.get(key) {
         Some(entry) => {
-            only_in(entry, &[2])?;
-            Some(entry.formulas(&setup.names, 2)?)
+            only_in(entry, &[2, 3])?;
+            if section.get("boundaries").is_some() {
+                return Err(entry.error("Not compatible with \"boundaries\""));
+            }
+            let is_shell = setup.problem.mesh().is_surface();
+            if key == "streamlines" && is_shell {
+                return Err(entry.error("Not available for surface meshes"));
+            }
+            Ok(Some(entry.formulas(&setup.names, setup.axes().len())?))
         }
-        None => None,
+        None => Ok(None),
+    };
+    let arrows = vector("arrows")?;
+    let streamlines = vector("streamlines")?;
+    let density = match section.get("density") {
+        Some(entry) => {
+            only_in(entry, &[2, 3])?;
+            let density = entry.number(&setup.given)?;
+            if !DENSITIES.contains(&density) {
+                return Err(entry.error("Valid range: 0.1 to 5"));
+            }
+            density
+        }
+        None => 1.0,
     };
     let deformation = match section.get("deformation") {
         Some(entry) => {
@@ -198,6 +234,8 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         },
         color: color_value,
         arrows,
+        streamlines,
+        density,
         deformation,
         domains: setup.active_domains(section)?,
         faces,
@@ -289,6 +327,7 @@ fn read_look(setup: &Setup<'_>, section: &Section) -> Result<Look, ModelError> {
         has_lines: switch("contours")?,
         has_grid: switch("grid")?,
         has_extremes: switch("extremes")?,
+        is_wireframe: switch("wireframe")?,
     })
 }
 
@@ -340,6 +379,8 @@ struct Sample {
     origin: Point,
     position: Point,
     value: f64,
+    /// For arrows.
+    vector: Point,
 }
 
 /// What is known at the vertices and edge midpoints of a mesh.
@@ -348,6 +389,8 @@ struct Nodes<'a> {
     color: Vec<f64>,
     displacement: Vec<Vec<f64>>,
     factor: f64,
+    /// Components of the vector for arrows or streamlines.
+    vector: Vec<Vec<f64>>,
 }
 
 impl Nodes<'_> {
@@ -372,6 +415,7 @@ impl Nodes<'_> {
         let mut origin = [0.0; 3];
         let mut position = [0.0; 3];
         let mut value = 0.0;
+        let mut vector = [0.0; 3];
         for &(node, weight) in weights {
             let point = self.position(node);
             for axis in 0..3 {
@@ -380,11 +424,15 @@ impl Nodes<'_> {
                 position[axis] += weight * (point[axis] + self.factor * moved);
             }
             value += weight * self.color[node];
+            for (sum, values) in vector.iter_mut().zip(&self.vector) {
+                *sum += weight * values[node];
+            }
         }
         Sample {
             origin,
             position,
             value,
+            vector,
         }
     }
 
@@ -453,6 +501,7 @@ fn between(a: Sample, b: Sample, fraction: f64) -> Sample {
         origin: std::array::from_fn(|i| mix(a.origin[i], b.origin[i])),
         position: std::array::from_fn(|i| mix(a.position[i], b.position[i])),
         value: mix(a.value, b.value),
+        vector: std::array::from_fn(|i| mix(a.vector[i], b.vector[i])),
     }
 }
 
@@ -561,45 +610,45 @@ impl Plot {
         if !self.faces.is_empty() {
             return self.picture_of_faces(problem, state);
         }
-        let mut factor = 0.0;
-        if let Some((displacement, chosen)) = &self.deformation {
-            factor = match chosen {
-                Some(factor) => *factor,
-                None => {
-                    let values = self.domains.iter().flat_map(|&domain| {
-                        displacement
-                            .iter()
-                            .map(move |value| evaluate(domain, value))
-                    });
-                    visible_factor(mesh, values)?
-                }
-            };
-        }
-        let mut triangles = Vec::new();
+        let factor = self.factor(problem, state)?;
+        let evaluate_all = |domain: DomainId, components: &[Expr]| {
+            let components = components.iter().map(|value| evaluate(domain, value));
+            components.collect::<Result<Vec<_>, _>>()
+        };
+        let mut surface = Surface::default();
         let mut arrows = Vec::new();
+        let mut parts = Vec::new();
         let mut curves = Vec::new();
-        let spacing = extent(mesh).into_iter().fold(0.0, f64::max) / ARROW_COUNT;
+        let spacing = extent(mesh).into_iter().fold(0.0, f64::max) / (ARROW_COUNT * self.density);
         for &domain in &self.domains {
             let mut nodes = Nodes {
                 mesh,
                 color: evaluate(domain, &self.color)?,
                 displacement: Vec::new(),
                 factor,
+                vector: match &self.arrows {
+                    Some(vector) => evaluate_all(domain, vector)?,
+                    None => Vec::new(),
+                },
             };
             if let Some((displacement, _)) = &self.deformation {
-                let components = displacement.iter().map(|u| evaluate(domain, u));
-                nodes.displacement = components.collect::<Result<_, _>>()?;
+                nodes.displacement = evaluate_all(domain, displacement)?;
             }
             match mesh.dimension() {
                 1 => curves.extend(curve(&nodes, domain)),
-                2 => self.add_plane(&nodes, domain, &mut triangles),
-                _ => self.add_surface(&nodes, domain, &mut triangles),
+                2 => self.add_plane(&nodes, domain, &mut surface),
+                _ => self.add_surface(&nodes, domain, &mut surface),
             }
-            if let Some(vector) = &self.arrows {
-                let components = vector.iter().map(|v| evaluate(domain, v));
-                let components: Vec<Vec<f64>> = components.collect::<Result<_, _>>()?;
-                add_arrows(&nodes, domain, &components, spacing, &mut arrows);
+            if self.arrows.is_some() && mesh.axes() == 2 {
+                add_arrows(&nodes, domain, spacing, &mut arrows);
             }
+            if let Some(vector) = &self.streamlines {
+                nodes.vector = evaluate_all(domain, vector)?;
+                parts.push((domain, nodes));
+            }
+        }
+        if self.arrows.is_some() && mesh.axes() == 3 {
+            surface.add_arrows(spacing, &mut arrows);
         }
         if mesh.dimension() == 1 {
             return Ok(Picture::Curves(Curves {
@@ -616,18 +665,67 @@ impl Plot {
                 style: Style::default(),
             }));
         }
-        Ok(self.scene(triangles, arrows, 0.9 * spacing))
+        let lines = match parts.is_empty() {
+            true => Vec::new(),
+            false => lines_along(mesh, &parts, self.density),
+        };
+        Ok(self.scene(surface.triangles, (arrows, 0.9 * spacing), lines))
     }
 
-    fn scene(&self, triangles: Vec<Triangle>, arrows: Vec<Arrow>, arrow_length: f64) -> Picture {
+    /// How much displacements are exaggerated.
+    fn factor(&self, problem: &Problem, state: &State) -> Result<f64, weakform_fem::Error> {
+        let displacement = match &self.deformation {
+            None => return Ok(0.0),
+            Some((_, Some(chosen))) => return Ok(*chosen),
+            Some((displacement, None)) => displacement,
+        };
+        let evaluate = |region: Region, value: &Expr| problem.nodal_average(state, region, value);
+        if self.faces.is_empty() {
+            let values = self.domains.iter().flat_map(|&domain| {
+                let components = displacement.iter();
+                components.map(move |value| evaluate(Region::Domain(domain), value))
+            });
+            return visible_factor(problem.mesh(), values);
+        }
+        let values = self.faces.iter().flat_map(|face| {
+            let regions = face.displacement.iter();
+            regions.flat_map(|&region| {
+                let components = displacement.iter();
+                components.map(move |value| evaluate(region, value))
+            })
+        });
+        visible_factor(problem.mesh(), values)
+    }
+
+    /// Exaggerates displacements as it suits a state, also for others.
+    pub fn fix_factor(
+        &mut self,
+        problem: &Problem,
+        state: &State,
+    ) -> Result<(), weakform_fem::Error> {
+        let factor = self.factor(problem, state)?;
+        if let Some((_, chosen)) = &mut self.deformation {
+            *chosen = Some(factor);
+        }
+        Ok(())
+    }
+
+    fn scene(
+        &self,
+        triangles: Vec<Triangle>,
+        (arrows, arrow_length): (Vec<Arrow>, f64),
+        streamlines: Vec<Vec<([f64; 3], f64)>>,
+    ) -> Picture {
         Picture::Scene(Scene {
             title: self.title.clone(),
             triangles,
             arrows,
             arrow_length,
+            streamlines,
             axes: self.axes.clone(),
             view: self.view,
             placement: Placement::Fitting,
+            reach: None,
             parts: Vec::new(),
             marked: Vec::new(),
             lines: Vec::new(),
@@ -662,19 +760,7 @@ impl Plot {
             }
             Ok(values)
         };
-        let mut factor = 0.0;
-        if let Some((displacement, chosen)) = &self.deformation {
-            factor = match chosen {
-                Some(factor) => *factor,
-                None => {
-                    let values = self.faces.iter().flat_map(|face| {
-                        let components = displacement.iter();
-                        components.map(|value| evaluate(&face.displacement, value))
-                    });
-                    visible_factor(mesh, values)?
-                }
-            };
-        }
+        let factor = self.factor(problem, state)?;
         // The faces that meet at each edge of the mesh. A single one ends there.
         let mut meeting: HashMap<usize, Vec<Option<BoundaryId>>> = HashMap::new();
         let mut facets = vec![Vec::new(); self.faces.len()];
@@ -693,7 +779,7 @@ impl Plot {
         for faces in meeting.values_mut().filter(|faces| faces.len() == 1) {
             faces.push(None);
         }
-        let mut triangles = Vec::new();
+        let mut surface = Surface::default();
         for (face, facets) in self.faces.iter().zip(facets) {
             let displacement = match &self.deformation {
                 Some((displacement, _)) => {
@@ -708,14 +794,15 @@ impl Plot {
                 color: evaluate(&face.color, &self.color)?,
                 displacement,
                 factor,
+                vector: Vec::new(),
             };
             let tag = |_, _| face.boundary.0 as u32;
-            self.add_facets(&nodes, facets, &meeting, &tag, &mut triangles);
+            self.add_facets(&nodes, facets, &meeting, &tag, &mut surface);
         }
-        Ok(self.scene(triangles, Vec::new(), 0.0))
+        Ok(self.scene(surface.triangles, (Vec::new(), 0.0), Vec::new()))
     }
 
-    fn add_plane(&self, nodes: &Nodes<'_>, domain: DomainId, triangles: &mut Vec<Triangle>) {
+    fn add_plane(&self, nodes: &Nodes<'_>, domain: DomainId, surface: &mut Surface) {
         let mesh = nodes.mesh;
         let parts = if mesh.cell_count() > 20_000 { 2 } else { 4 };
         for cell in cells_of(mesh, domain) {
@@ -726,12 +813,12 @@ impl Plot {
             let own = nodes.of_cell(cell);
             let own = std::array::from_fn(|i| own[i]);
             subdivide(nodes, own, sides, parts, &mut |corners, sides| {
-                triangles.push(flat(corners, sides, NO_BOUNDARY));
+                surface.add(corners, sides, NO_BOUNDARY);
             });
         }
     }
 
-    fn add_surface(&self, nodes: &Nodes<'_>, domain: DomainId, triangles: &mut Vec<Triangle>) {
+    fn add_surface(&self, nodes: &Nodes<'_>, domain: DomainId, surface: &mut Surface) {
         let mesh = nodes.mesh;
         let faces: HashMap<(usize, usize), BoundaryId> = mesh
             .boundary_facets()
@@ -765,10 +852,10 @@ impl Plot {
             let boundary = faces.get(&(cell, facet));
             boundary.map_or(NO_BOUNDARY, |boundary| boundary.0 as u32)
         };
-        self.add_facets(nodes, visible, &meeting, &tag, triangles);
+        self.add_facets(nodes, visible, &meeting, &tag, surface);
         if let Some(height) = self.height() {
             let mut add = |corners: [Sample; 3], sides: [Side; 3]| {
-                triangles.push(flat(corners, sides, NO_BOUNDARY));
+                surface.add(corners, sides, NO_BOUNDARY);
             };
             for cell in cells_of(mesh, domain) {
                 section(nodes, cell, &height, &mut add);
@@ -802,7 +889,7 @@ impl Plot {
         visible: Vec<(usize, usize, [usize; 3])>,
         meeting: &HashMap<usize, Vec<Option<BoundaryId>>>,
         tag: &dyn Fn(usize, usize) -> u32,
-        triangles: &mut Vec<Triangle>,
+        surface: &mut Surface,
     ) {
         let mesh = nodes.mesh;
         let height = self.height();
@@ -810,7 +897,7 @@ impl Plot {
         for (cell, facet, edges) in visible {
             let tag = tag(cell, facet);
             let mut add = |corners: [Sample; 3], sides: [Side; 3]| {
-                triangles.push(flat(corners, sides, tag));
+                surface.add(corners, sides, tag);
             };
             let corners = facet_vertices(3, facet);
             let first = mesh.vertices().len();
@@ -881,6 +968,8 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
         title: title.to_owned(),
         color: 0.0.into(),
         arrows: None,
+        streamlines: None,
+        density: 1.0,
         deformation: None,
         domains: (0..mesh.domain_names().len()).map(DomainId).collect(),
         faces: Vec::new(),
@@ -897,7 +986,7 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
         size: [1600, 1100],
         axes: ["x", "y", "z"].map(str::to_owned),
     };
-    let mut triangles = Vec::new();
+    let mut surface = Surface::default();
     for &domain in &plot.domains {
         let count = mesh.vertices().len() + mesh.edges().len();
         let nodes = Nodes {
@@ -905,11 +994,12 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
             color: vec![domain.0 as f64; count],
             displacement: Vec::new(),
             factor: 0.0,
+            vector: Vec::new(),
         };
         match mesh.dimension() {
-            1 => add_strip(mesh, domain, &mut triangles),
-            2 => plot.add_plane(&nodes, domain, &mut triangles),
-            _ => plot.add_surface(&nodes, domain, &mut triangles),
+            1 => add_strip(mesh, domain, &mut surface),
+            2 => plot.add_plane(&nodes, domain, &mut surface),
+            _ => plot.add_surface(&nodes, domain, &mut surface),
         }
     }
     let mut labels = Vec::new();
@@ -922,12 +1012,14 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
     }
     Scene {
         title: plot.title,
-        triangles,
+        triangles: surface.triangles,
         arrows: Vec::new(),
         arrow_length: 0.0,
+        streamlines: Vec::new(),
         axes: plot.axes,
         view: plot.view,
         placement: Placement::Fitting,
+        reach: None,
         parts: mesh.domain_names().to_vec(),
         marked: Vec::new(),
         lines: Vec::new(),
@@ -943,7 +1035,7 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
     }
 }
 
-fn add_strip(mesh: &Mesh, domain: DomainId, triangles: &mut Vec<Triangle>) {
+fn add_strip(mesh: &Mesh, domain: DomainId, surface: &mut Surface) {
     let half = STRIP / 2.0 * extent(mesh)[0];
     for cell in cells_of(mesh, domain) {
         let vertices = mesh.cell_vertices(cell);
@@ -952,6 +1044,7 @@ fn add_strip(mesh: &Mesh, domain: DomainId, triangles: &mut Vec<Triangle>) {
             position: [x, y, 0.0],
             origin: [x, y, 0.0],
             value: domain.0 as f64,
+            vector: [0.0; 3],
         };
         let corners = [
             sample(left, -half),
@@ -963,7 +1056,7 @@ fn add_strip(mesh: &Mesh, domain: DomainId, triangles: &mut Vec<Triangle>) {
         for [a, b, c] in [[0, 1, 2], [2, 3, 0]] {
             let corners = [a, b, c].map(|i: usize| corners[i]);
             let sides = [Side::Outline, Side::Mesh, Side::Hidden];
-            triangles.push(flat(corners, sides, NO_BOUNDARY));
+            surface.add(corners, sides, NO_BOUNDARY);
         }
     }
 }
@@ -1043,13 +1136,121 @@ fn facet_edges(facet: usize) -> [usize; 3] {
 /// Marks triangles that do not belong to a boundary.
 pub const NO_BOUNDARY: u32 = u32::MAX;
 
-fn flat(corners: [Sample; 3], sides: [Side; 3], tag: u32) -> Triangle {
-    Triangle {
-        tag,
-        corners: corners.map(|sample| sample.position),
-        values: corners.map(|sample| sample.value),
-        sides,
+/// What is visible of domains.
+#[derive(Default)]
+struct Surface {
+    triangles: Vec<Triangle>,
+    /// The vectors for arrows at the corners of each triangle.
+    vectors: Vec<[Point; 3]>,
+}
+
+impl Surface {
+    fn add(&mut self, corners: [Sample; 3], sides: [Side; 3], tag: u32) {
+        self.triangles.push(Triangle {
+            tag,
+            corners: corners.map(|sample| sample.position),
+            values: corners.map(|sample| sample.value),
+            sides,
+        });
+        self.vectors.push(corners.map(|sample| sample.vector));
     }
+
+    /// Adds arrows with about equal distances: in each cube of a grid, the point of the
+    /// surface that is closest to its middle.
+    fn add_arrows(&self, spacing: f64, arrows: &mut Vec<Arrow>) {
+        /// The most parts into which a side of a triangle is divided.
+        const MOST: f64 = 200.0;
+        let mut found: HashMap<[i64; 3], (f64, Arrow)> = HashMap::new();
+        for (triangle, vectors) in self.triangles.iter().zip(&self.vectors) {
+            let corners = triangle.corners;
+            let length = |i: usize, j: usize| {
+                let parts = (0..3).map(|k| (corners[i][k] - corners[j][k]).powi(2));
+                parts.sum::<f64>().sqrt()
+            };
+            let longest = length(0, 1).max(length(1, 2)).max(length(2, 0));
+            let parts = (3.0 * longest / spacing).ceil().clamp(1.0, MOST) as usize;
+            for i in 0..parts {
+                for j in 0..parts - i {
+                    // The middle of the part next to a point
+                    let [x, y] = [i, j].map(|k| (k as f64 + 1.0 / 3.0) / parts as f64);
+                    let weights = [1.0 - x - y, x, y];
+                    let mix = |points: &[Point; 3]| -> Point {
+                        let terms = |axis: usize| (0..3).map(move |k| weights[k] * points[k][axis]);
+                        std::array::from_fn(|axis| terms(axis).sum())
+                    };
+                    let position = mix(&corners);
+                    let cube = position.map(|x| (x / spacing).floor() as i64);
+                    let away = (0..3).map(|k| {
+                        let middle = (cube[k] as f64 + 0.5) * spacing;
+                        (position[k] - middle).powi(2)
+                    });
+                    let away = away.sum::<f64>();
+                    if found.get(&cube).is_none_or(|(known, _)| away < *known) {
+                        let vector = mix(vectors);
+                        found.insert(cube, (away, Arrow { position, vector }));
+                    }
+                }
+            }
+        }
+        let mut found: Vec<([i64; 3], Arrow)> = found
+            .into_iter()
+            .map(|(cube, (_, arrow))| (cube, arrow))
+            .collect();
+        found.sort_by_key(|(cube, _)| *cube);
+        arrows.extend(found.into_iter().map(|(_, arrow)| arrow));
+    }
+}
+
+/// A vector whose components are known in some domains.
+struct Parts<'a> {
+    mesh: &'a Mesh,
+    /// The nodes for each domain that has some.
+    nodes: Vec<Option<&'a Nodes<'a>>>,
+}
+
+impl Parts<'_> {
+    fn sample(&self, cell: usize, coordinates: &[f64]) -> Option<Sample> {
+        let nodes = self.nodes[self.mesh.cell_domain(cell).0]?;
+        let own = nodes.of_cell(cell);
+        let weights = own.into_iter().zip(quadratic(coordinates));
+        Some(nodes.combine(&weights.collect::<Vec<_>>()))
+    }
+}
+
+impl Flow for Parts<'_> {
+    fn mesh(&self) -> &Mesh {
+        self.mesh
+    }
+
+    fn vector(&self, cell: usize, coordinates: &[f64]) -> Option<Point> {
+        let sample = self.sample(cell, coordinates)?;
+        // Another domain may have no such vector.
+        let is_known = sample.vector.iter().all(|x| x.is_finite());
+        is_known.then_some(sample.vector)
+    }
+}
+
+/// Lines along a vector, with the shown value at each point.
+fn lines_along(
+    mesh: &Mesh,
+    parts: &[(DomainId, Nodes<'_>)],
+    density: f64,
+) -> Vec<Vec<([f64; 3], f64)>> {
+    let mut nodes = vec![None; mesh.domain_names().len()];
+    for (domain, own) in parts {
+        nodes[domain.0] = Some(own);
+    }
+    let parts = Parts { mesh, nodes };
+    let size = extent(mesh).into_iter().fold(0.0, f64::max);
+    let count = LINE_COUNTS[usize::from(mesh.dimension() == 3)];
+    let lines = streamlines(&parts, size / (count * density)).into_iter();
+    let shown = |place: Place| {
+        let sample = parts.sample(place.cell, &place.coordinates)?;
+        Some((sample.position, sample.value))
+    };
+    lines
+        .map(|line| line.into_iter().filter_map(shown).collect())
+        .collect()
 }
 
 /// The size of a mesh along each axis.
@@ -1096,13 +1297,7 @@ fn curve(nodes: &Nodes<'_>, domain: DomainId) -> Vec<Vec<[f64; 2]>> {
 }
 
 /// Adds arrows on a regular grid.
-fn add_arrows(
-    nodes: &Nodes<'_>,
-    domain: DomainId,
-    components: &[Vec<f64>],
-    spacing: f64,
-    arrows: &mut Vec<Arrow>,
-) {
+fn add_arrows(nodes: &Nodes<'_>, domain: DomainId, spacing: f64, arrows: &mut Vec<Arrow>) {
     let mesh = nodes.mesh;
     let mut used = std::collections::HashSet::new();
     for cell in cells_of(mesh, domain) {
@@ -1132,16 +1327,10 @@ fn add_arrows(
                 let own = nodes.of_cell(cell);
                 let weights = quadratic(&coordinates);
                 let weights: Vec<(usize, f64)> = own.into_iter().zip(weights).collect();
-                let vector = std::array::from_fn(|i| {
-                    let values = components.get(i);
-                    let terms = weights
-                        .iter()
-                        .map(|&(node, w)| values.map_or(0.0, |v| w * v[node]));
-                    terms.sum()
-                });
+                let sample = nodes.combine(&weights);
                 arrows.push(Arrow {
-                    position: nodes.combine(&weights).position,
-                    vector,
+                    position: sample.position,
+                    vector: sample.vector,
                 });
             }
         }
@@ -1229,6 +1418,9 @@ impl Quantities {
             is_deformed,
             deformation,
             cut,
+            arrows,
+            streamlines,
+            density,
         }: Display<'_>,
         problem: &Problem,
         state: &State,
@@ -1268,11 +1460,25 @@ impl Quantities {
             &self.displacement
         };
         let displacement = displacement.clone().filter(|_| is_deformed);
+        // The components of a vector along all axes
+        let vector = |name: Option<&str>| -> Option<Vec<Expr>> {
+            let name = name.filter(|_| !is_of_shell)?;
+            let axes = self.axes.iter().take(mesh.axes());
+            let component = |axis: &String| {
+                let wanted = format!("{name}{axis}");
+                let mut all = self.formulas.iter();
+                all.find(|(known, _)| *known == wanted)
+                    .map(|(_, value)| value.clone())
+            };
+            axes.map(component).collect()
+        };
         Ok(Some(Plot {
             file: String::new(),
             title: name.to_owned(),
             color: color.clone(),
-            arrows: None,
+            arrows: vector(arrows).filter(|_| mesh.dimension() > 1),
+            streamlines: vector(streamlines).filter(|_| mesh.dimension() > 1 && !mesh.is_surface()),
+            density: density.unwrap_or(1.0),
             deformation: displacement.map(|displacement| (displacement, deformation)),
             domains,
             faces,
@@ -1322,6 +1528,7 @@ mod tests {
             color: vec![0.0; count],
             displacement: Vec::new(),
             factor: 0.0,
+            vector: Vec::new(),
         };
         nodes.color = (0..count).map(|node| nodes.position(node)[2]).collect();
         // A slanted plane that passes no vertex.
@@ -1346,6 +1553,7 @@ mod tests {
             origin: [x, y, 0.0],
             position: [x, y, 0.0],
             value: x,
+            vector: [0.0; 3],
         };
         let corners = [sample(0.0, 0.0), sample(1.0, 0.0), sample(0.0, 1.0)];
         for (position, expected) in [(-0.1, 0.0), (0.25, 0.21875), (2.0, 0.5)] {

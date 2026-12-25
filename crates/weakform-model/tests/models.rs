@@ -8660,3 +8660,102 @@ fn plots_show_values_as_they_are_asked_to() {
         );
     }
 }
+
+#[test]
+fn arrows_and_lines_follow_vectors() {
+    // Heat flows along the first axis, faster where the second part conducts less.
+    let model = |shape: &str, components: &str, plot: &str| {
+        format!(
+            "[geometry]
+             {shape}
+             [mesh]
+             divisions = 4, 3, 3
+             [material.any]
+             conductivity = 1
+             [heat]
+             [heat.x_min]
+             temperature = 2
+             [heat.x_max]
+             temperature = 0
+             [plot.T]
+             color = T
+             arrows = {components}
+             streamlines = {components}
+             {plot}"
+        )
+    };
+    let run = |text: String| {
+        let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        simulation.write_no_files();
+        let (solutions, _) = simulation.run(None, |_| {}).unwrap();
+        match simulation.pictures(&solutions[0].state).unwrap().remove(0) {
+            Picture::Scene(scene) => scene,
+            Picture::Curves(_) => panic!("no scene"),
+        }
+    };
+    let plane = model("rectangle = 0, 0, 2, 1", "qx, qy", "").replace("4, 3, 3", "4, 3");
+    let body = model("box = 0, 0, 0, 2, 1, 1", "qx, qy, qz", "wireframe");
+    let dense = body.replace("wireframe", "density = 1.5");
+    let mut counts = Vec::new();
+    for text in [plane, body, dense] {
+        let scene = run(text);
+        assert!(scene.arrows.len() > 50);
+        for arrow in &scene.arrows {
+            assert!((arrow.vector[0] - 1.0).abs() < 1e-6);
+            assert!(arrow.vector[1].abs() + arrow.vector[2].abs() < 1e-6);
+        }
+        for line in &scene.streamlines {
+            // From one end to the other, at the temperature that is there.
+            let (first, last) = (line[0], line[line.len() - 1]);
+            assert!(first.0[0] < 0.05 && last.0[0] > 1.95, "{first:?} {last:?}");
+            assert!((first.0[1] - last.0[1]).abs() < 1e-6);
+            for (position, value) in line {
+                assert!((position[0] + value - 2.0).abs() < 1e-6);
+            }
+        }
+        counts.push(scene.streamlines.len());
+    }
+    // Next to each other in the plane, and on a grid in the body
+    assert!((12..=24).contains(&counts[0]), "{counts:?}");
+    assert!((25..=80).contains(&counts[1]), "{counts:?}");
+    assert!(counts[2] > 3 * counts[1] / 2, "{counts:?}");
+}
+
+#[test]
+fn a_mode_moves_in_both_directions() {
+    let text = "[geometry]
+        rectangle = 0, 0, 1, 0.1
+        [mesh]
+        divisions = 10, 1
+        [material.any]
+        density = 1
+        youngs_modulus = 1
+        poisson_ratio = 0.3
+        [solid]
+        [solid.x_min]
+        fixed
+        [study]
+        modes = 1";
+    let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+    let (solutions, _) = simulation.run(None, |_| {}).unwrap();
+    let mode = &solutions[0];
+    assert!(mode.is_oscillating());
+    let display = Display {
+        name: "uy",
+        is_deformed: true,
+        ..Display::default()
+    };
+    let height = |phase: f64| {
+        let state = mode.at_phase(phase);
+        match simulation.picture_at(display, &mode.state, &state).unwrap() {
+            Picture::Scene(scene) => {
+                let corners = scene.triangles.iter().flat_map(|t| t.corners);
+                corners.map(|corner| corner[1]).sum::<f64>() / scene.triangles.len() as f64
+            }
+            Picture::Curves(_) => panic!("no scene"),
+        }
+    };
+    let rest = height(PI / 2.0);
+    let [there, back] = [0.0, PI].map(|phase| height(phase) - rest);
+    assert!(there.abs() > 0.02 && (there + back).abs() < 1e-9 * there.abs());
+}
