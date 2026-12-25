@@ -103,6 +103,13 @@ impl Accuracy {
             _ => self.choose([10_000, 40_000, 200_000]),
         }
     }
+
+    /// The most cells for the details of a shape.
+    fn most_cells(self, dimension: usize) -> usize {
+        // More than the memory can hold are worth less than fewer details.
+        let factor = if self.needs_factors { 2 } else { 5 };
+        factor * self.cells(dimension)
+    }
 }
 
 /// Looks up entries without marking them as used, so that mistakes are still found.
@@ -170,6 +177,7 @@ impl Demands {
             domains: self.domains.iter().map(|(domain, _)| *domain).collect(),
             sources: Vec::new(),
             cells: self.accuracy.cells(self.dimension),
+            most: self.accuracy.most_cells(self.dimension),
         }
     }
 
@@ -570,7 +578,8 @@ impl<'a> Reader<'a> {
         };
         let mut reason = "";
         if let Some(length) = self.shortest_wave(domain) {
-            sizing.ceiling = length / self.accuracy.choose([3.0, 5.0, 8.0]);
+            // Fewer cells do not represent a wave at all.
+            sizing.ceiling = length / self.accuracy.choose([5.0, 5.0, 8.0]);
             reason = "wavelength";
         }
         (sizing, reason)
@@ -618,5 +627,12 @@ mod tests {
         let ceilings = demands.domains.iter().map(|(domain, _)| domain.ceiling);
         assert_eq!(ceilings.collect::<Vec<_>>(), [0.2, 0.1]);
         assert_eq!(demands.ceiling(), 0.1);
+        // No accuracy has fewer cells for each wave than are asked for.
+        let coarse = Accuracy {
+            level: Level::Coarse,
+            needs_factors: true,
+        };
+        let demands = Demands::new(&document, &Names::new(), &names, 2, coarse);
+        assert!(demands.ceiling() <= 0.1);
     }
 }

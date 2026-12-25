@@ -46,6 +46,8 @@ pub struct Sizing {
     pub sources: Vec<SizeSource>,
     /// The number of cells that the mesh must not exceed much.
     pub cells: usize,
+    /// The number of cells for the shape alone, before its smallest details are left out.
+    pub most: usize,
 }
 
 /// Why cells are smaller than the general size.
@@ -76,8 +78,6 @@ pub struct SizeNote {
 const DETAIL: f64 = 0.002;
 /// Growth of the smallest size while there are too many cells.
 const COARSER: f64 = 1.6;
-/// The shape itself may take that many times the wanted number of cells.
-const MOST_FOR_SHAPE: usize = 5;
 /// The general size grows at most by that factor. Beyond it the details of the shape determine
 /// the number of cells, and larger sizes save none.
 const COARSEST: f64 = 2.5;
@@ -166,7 +166,7 @@ pub fn mesh_automatically(
     };
     // The shape alone.
     let none = vec![f64::INFINITY; sizing.domains.len()];
-    let mut most = MOST_FOR_SHAPE * sizing.cells;
+    let mut most = sizing.most;
     let last = MOST_FOR_DETAILS * most;
     let mut curve_floor = DETAIL * options.size;
     // Whether more cells than allowed were needed with any of the sizes.
@@ -609,6 +609,7 @@ mod tests {
             ],
             sources: Vec::new(),
             cells: 100_000,
+            most: 500_000,
         }
     }
 
@@ -669,7 +670,7 @@ mod tests {
         }
         let solid = together(&bodies.iter().collect::<Vec<_>>()).unwrap();
         let mut sizing = sizing(0.5, 10, 1.0);
-        sizing.cells = 40;
+        (sizing.cells, sizing.most) = (40, 200);
         let (mesh, _) = mesh_automatically(Shape::Solid(&solid, &[]), &sizing).unwrap();
         let pins = (0..mesh.cell_count()).filter(|&cell| mesh.cell_domain(cell).0 > 0);
         let volume: f64 = pins.map(|cell| mesh.cell_measure(cell)).sum();
