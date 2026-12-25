@@ -1426,6 +1426,17 @@ fn advance(state: &mut State, old: &[f64], step: &[f64], scale: &[f64], damping:
     }
 }
 
+/// The factors of a matrix if there is enough memory for them.
+pub(crate) fn factors(matrix: &CsrMatrix) -> Result<SparseLu, Error> {
+    let analysis = Analysis::new(matrix, None);
+    if analysis.has_room() {
+        Ok(SparseLu::with_analysis(matrix, &analysis))
+    } else {
+        let needed = analysis.memory();
+        Err(Error::Memory { needed })
+    }
+}
+
 /// Replaces the rows and columns of fixed unknowns by those of the identity.
 ///
 /// Dropping the columns is valid because fixed unknowns do not change in a step.

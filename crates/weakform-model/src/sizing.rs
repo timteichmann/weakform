@@ -15,12 +15,21 @@ use crate::ModelError;
 use crate::document::{Document, Entry, Section};
 use crate::formula::{Names, constant, split_list};
 
-/// How fine a mesh is, unless its sizes are given.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Accuracy {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Level {
     Coarse,
+    #[default]
     Normal,
     Fine,
+}
+
+/// How fine a mesh is that is chosen automatically.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Accuracy {
+    level: Level,
+    /// Whether the equations can only be solved with factors. In space, these need so much
+    /// memory that meshes have to be coarser.
+    needs_factors: bool,
 }
 
 /// What a mesh has to resolve.
@@ -40,32 +49,38 @@ const SPEED_OF_LIGHT: f64 = 299_792_458.0;
 
 /// The accuracy of a mesh that is chosen automatically, or `None` if there are sizes.
 pub(crate) fn read_accuracy(document: &Document) -> Result<Option<Accuracy>, ModelError> {
+    let study = document.section("study");
+    let accuracy = |level| Accuracy {
+        level,
+        needs_factors: document.section("waves").is_some()
+            || study.is_some_and(|study| study.get("modes").is_some()),
+    };
     let Some(section) = document.section("mesh") else {
-        return Ok(Some(Accuracy::Normal));
+        return Ok(Some(accuracy(Level::Normal)));
     };
     let has_size = ["size", "divisions"]
         .iter()
         .any(|key| section.get(key).is_some());
     let Some(entry) = section.get("accuracy") else {
-        return Ok((!has_size).then_some(Accuracy::Normal));
+        return Ok((!has_size).then_some(accuracy(Level::Normal)));
     };
     if has_size {
         return Err(entry.error("Not compatible with \"size\" and \"divisions\""));
     }
     match entry.value.as_str() {
-        "coarse" => Ok(Some(Accuracy::Coarse)),
-        "normal" => Ok(Some(Accuracy::Normal)),
-        "fine" => Ok(Some(Accuracy::Fine)),
+        "coarse" => Ok(Some(accuracy(Level::Coarse))),
+        "normal" => Ok(Some(accuracy(Level::Normal))),
+        "fine" => Ok(Some(accuracy(Level::Fine))),
         _ => Err(entry.error("Valid values: \"coarse\", \"normal\", \"fine\"")),
     }
 }
 
 impl Accuracy {
     pub fn choose<T>(self, [coarse, normal, fine]: [T; 3]) -> T {
-        match self {
-            Accuracy::Coarse => coarse,
-            Accuracy::Normal => normal,
-            Accuracy::Fine => fine,
+        match self.level {
+            Level::Coarse => coarse,
+            Level::Normal => normal,
+            Level::Fine => fine,
         }
     }
 
@@ -75,6 +90,7 @@ impl Accuracy {
             / match dimension {
                 1 => self.choose([100.0, 300.0, 1000.0]),
                 2 => self.choose([25.0, 40.0, 80.0]),
+                _ if self.needs_factors => self.choose([12.0, 18.0, 27.0]),
                 _ => self.choose([20.0, 30.0, 45.0]),
             }
     }
@@ -82,6 +98,7 @@ impl Accuracy {
     /// The most cells for a number of dimensions.
     pub fn cells(self, dimension: usize) -> usize {
         match dimension {
+            3 if self.needs_factors => self.choose([5_000, 15_000, 75_000]),
             3 => self.choose([20_000, 60_000, 300_000]),
             _ => self.choose([10_000, 40_000, 200_000]),
         }
@@ -597,7 +614,7 @@ mod tests {
             [waves]\n[study]\nfrequency = 299792458";
         let document = Document::parse(text).unwrap();
         let names = ["air", "lens"].map(str::to_owned);
-        let demands = Demands::new(&document, &Names::new(), &names, 2, Accuracy::Normal);
+        let demands = Demands::new(&document, &Names::new(), &names, 2, Accuracy::default());
         let ceilings = demands.domains.iter().map(|(domain, _)| domain.ceiling);
         assert_eq!(ceilings.collect::<Vec<_>>(), [0.2, 0.1]);
         assert_eq!(demands.ceiling(), 0.1);

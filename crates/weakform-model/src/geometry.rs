@@ -457,7 +457,7 @@ fn mesh_options(
     dimension: usize,
     accuracy: Option<Accuracy>,
 ) -> Result<MeshOptions, ModelError> {
-    let accuracy = accuracy.unwrap_or(Accuracy::Normal);
+    let accuracy = accuracy.unwrap_or_default();
     let mut options = MeshOptions::with_size(accuracy.size(diagonal, dimension));
     options.max_angle = accuracy.choose([0.6, 0.4, 0.25]);
     let Some(section) = section else {
@@ -715,7 +715,7 @@ fn fitting_grid(
         }
         return Ok(build(size, 1.0));
     }
-    let accuracy = read_accuracy(document)?.unwrap_or(Accuracy::Normal);
+    let accuracy = read_accuracy(document)?.unwrap_or_default();
     let mut domains = vec!["rest".to_owned()];
     if let Some(section) = document.section("domains") {
         domains.extend(section.all().map(|entry| entry.key.clone()));

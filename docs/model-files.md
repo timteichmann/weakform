@@ -298,6 +298,8 @@ cells are worth less than 5, 7 or 10 across (`coarse`, `normal`, `fine`): too li
 through a wide gap by about 4, 2 or 1 %, and through a duct by twice that. `weakform run` and `weakform mesh` tell the reasons for the sizes. In `[mesh]`,
 `accuracy` is `coarse`, `normal` (default) or `fine`. The number of cells is limited, to about
 60000 in volumes with `normal` besides these layers, so details of very thin or intricate parts may remain coarse.
+Modes, and waves in volumes, need a direct solver with much memory. Their volumes get larger
+cells, and at most a quarter as many.
 
 The following entries of `[mesh]` control the mesh of sketches, drawings, STEP and STL files.
 With `size`, no size is chosen automatically:

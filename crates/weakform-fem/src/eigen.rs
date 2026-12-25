@@ -158,7 +158,7 @@ impl Problem {
         let scale = self.scaling(&matrix);
         matrix.scale_symmetrically(&scale);
         let inverse = Inverse {
-            factors: SparseLu::new(&matrix),
+            factors: crate::solve::factors(&matrix)?,
             matrix,
             scale,
         };
