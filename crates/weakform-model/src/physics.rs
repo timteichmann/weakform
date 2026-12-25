@@ -2698,9 +2698,8 @@ fn add_magnetic_part(
 fn shear_rate(problem: &Problem, velocity: Field) -> Expr {
     let slopes = gradient(problem, velocity);
     let pairs = (0..3).flat_map(|i| (0..3).map(move |j| [i, j]));
-    let square = sum(pairs.map(|[i, j]| 0.5 * (&slopes[i][j] + &slopes[j][i]).pow(2.0)));
-    // The addition keeps the derivative finite where the fluid rests.
-    (square + 1e-12).sqrt()
+    let parts = pairs.map(|[i, j]| 0.5_f64.sqrt() * (&slopes[i][j] + &slopes[j][i]));
+    magnitude(&parts.collect::<Vec<Expr>>())
 }
 
 fn create_flow<'a>(

@@ -6911,16 +6911,18 @@ fn meshes_from_files_are_used() {
 
 #[test]
 fn melts_become_thinner_in_fast_flow() {
-    for power in [1.0, 0.4, 1.5] {
+    // The last one creeps, with shear rates of about 1e-11 1/s.
+    for (power, consistency) in [(1.0, 5.0), (0.4, 5.0), (1.5, 5.0), (0.4, 1e6)] {
+        let viscosity = format!("{consistency}*max(shear_rate, 1e-15)^({power} - 1)");
         let results = solve(&format!(
             "[geometry]\nrectangle = 0, 0, 0.01, 0.02\naxisymmetric\n[mesh]\n\
              divisions = 24, 2\n[material.melt]\ndensity = 1000\n\
-             viscosity = 5*max(shear_rate, 0.01)^({power} - 1)\n[flow]\n[flow.x_max]\nwall\n\
+             viscosity = {viscosity}\n[flow]\n[flow.x_max]\nwall\n\
              [flow.y_min]\npressure = 200\nvelocity = 0, free\n[flow.y_max]\n\
              pressure = 0\nvelocity = 0, free\n[results]\nq = integral(y_max): vz\n\
-             heat = integral: 5*max(shear_rate, 0.01)^({power} - 1)*shear_rate^2"
+             heat = integral: {viscosity}*shear_rate^2"
         ));
-        let stress = 1e4 * 0.01 / 2.0 / 5.0;
+        let stress = 1e4 * 0.01 / 2.0 / consistency;
         let volume = std::f64::consts::PI * 0.01f64.powi(3) * power / (3.0 * power + 1.0);
         let flow = volume * f64::powf(stress, 1.0 / power);
         check(&results, "q", flow, 1e-4);
