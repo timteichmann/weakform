@@ -39,7 +39,7 @@ Files without a directory are in that of the row above.
 | Fits and optimization without slopes | `weakform-optimize` | steps and when to stop | `follows_a_curved_valley`, `respects_limits`, `fits_a_decay_and_tells_the_uncertainty` |
 | Incompressible flow, quadratic velocity | `weakform-physics/src/flow.rs` | strength of the stabilization | `flow_behind_grid_converges`, `decaying_vortices_match_exact_solution` |
 | Incompressible flow, linear elements | `stabilized.rs` | factor 9 for diffusion | `linear_flow.rs` |
-| Flow with control volumes | `volumes.rs`, `weakform-fem/src/control.rs` | the flow through faces from the equations of the elements | `volumes_conserve_what_they_carry`, `linear_flow.rs` |
+| Flow with control volumes | `volumes.rs`, `weakform-fem/src/control.rs` | the flow through faces from the equations of the elements; where substances and heat are spread to avoid new extremes | `volumes_conserve_what_they_carry`, `volumes_carry_no_more_than_there_is`, `linear_flow.rs` |
 | Turbulence with one equation | `turbulence.rs` | no terms for transition | `one_equation_converges`, `friction_of_a_plate_matches_reference` |
 | Turbulence with two equations | `frequency.rs`, `turbulence.rs` | logarithm includes the distance from the wall | `energy_and_dissipation_converge`, `limited_shear_stress_converges` |
 | Walls and heat in turbulent flow | `turbulence.rs` | constants of the profile, fitted to 3 % | `velocity_follows_the_law_of_the_wall`, `turbulent_flow_takes_heat_from_walls` |

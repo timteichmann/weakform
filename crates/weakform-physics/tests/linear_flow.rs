@@ -242,7 +242,7 @@ fn volumes_conserve_what_they_carry() {
     }
     prescribe(&mut problem, u, "lid", &[lid, zero.clone()]);
     problem.constrain_point(p, 0, [0.0; 3], 0.0);
-    flow.carry(&mut problem, heat, &density, &1e-4.into());
+    flow.carry(&mut problem, heat, (&density, &conductivity), &1e-4.into());
     add_heat_conduction(&mut problem, REGION, heat, &conductivity);
     prescribe(&mut problem, heat, "cold", &[zero]);
     prescribe(&mut problem, heat, "hot", &[Expr::constant(1.0)]);

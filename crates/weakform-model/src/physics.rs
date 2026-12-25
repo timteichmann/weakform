@@ -994,7 +994,7 @@ pub(crate) fn add_transport(
     {
         // Tiny differences do not matter.
         let negligible = 1e-4 * active.field.value(0).abs() + 1e-30;
-        flow.carry(problem, active.field, capacity, &negligible);
+        flow.carry(problem, active.field, (capacity, diffusivity), &negligible);
     } else {
         let region = Region::Domain(domain);
         add_advection(problem, region, velocity, active.field, capacity);

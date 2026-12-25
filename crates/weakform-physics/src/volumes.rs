@@ -9,7 +9,7 @@
 //! accurate than values at faces along curved walls with flat cells and in vortices. Elements
 //! conserve mass as well, if what passes the faces is taken from their own equations.
 
-use weakform_fem::{DomainId, Field, Problem, Region, delayed};
+use weakform_fem::{DomainId, Field, Problem, Region, cell_size, delayed};
 use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::flow::{flow_stress, restraint};
@@ -171,11 +171,24 @@ impl VolumeFlow {
     /// them holds more or less than all others around it, so that hardly any new extremes
     /// arise. It vanishes along walls, which nothing passes. Differences far below
     /// `negligible`, which must not be zero, do not count.
-    pub fn carry(&self, problem: &mut Problem, field: Field, capacity: &Expr, negligible: &Expr) {
+    ///
+    /// Volumes in which the fluid rests, such as those at walls, have neighbors on one side
+    /// only and cannot tell an extreme from a change that continues. They take the value from
+    /// upstream, unless `diffusivity` evens out differences anyway. So little passes them
+    /// that this hardly smears anything.
+    pub fn carry(
+        &self,
+        problem: &mut Problem,
+        field: Field,
+        (capacity, diffusivity): (&Expr, &Expr),
+        negligible: &Expr,
+    ) {
         /// Found for fronts in several directions, on regular and irregular meshes.
         const STRENGTH: f64 = 3.0;
         /// Smooth changes are affected less with a larger one, and sharp ones as well.
         const POWER: f64 = 2.5;
+        /// Large enough to tell slow fluid from resting one.
+        const REST: f64 = 16.0;
         let difference = field.neighbor(0) - field.value(0);
         let small = between(&negligible.pow(2.0));
         // Zero where the gradient continues, 0.5 where a change begins or ends, and one at
@@ -187,7 +200,16 @@ impl VolumeFlow {
         };
         let bend = bend(field.ahead(0)).max(&bend(field.neighbor_ahead(0)));
         let extreme = delayed(&bend.min(&Expr::constant(1.0)).pow(POWER));
-        let spreading = STRENGTH * self.resting_flux.abs() * extreme;
+        let speed = |velocity: &dyn Fn(usize) -> Expr| {
+            let components = 0..self.velocity.components();
+            sum(components.map(|i| delayed(&velocity(i)).pow(2.0)))
+        };
+        let here = speed(&|i| self.velocity.value(i));
+        let there = speed(&|i| self.velocity.neighbor(i));
+        let rests = (1.0 - here.min(&there) / (here.max(&there) + TINY)).pow(REST);
+        let flux = self.resting_flux.abs();
+        let even = 2.0 * between(diffusivity) / between(capacity) / cell_size();
+        let spreading = (STRENGTH * &flux * extreme).max(&(flux * rests - delayed(&even)));
         problem.add_term(
             Region::VolumeFaces(self.domain),
             field.value_slot(0),

@@ -4060,6 +4060,50 @@ fn volumes_carry_no_more_than_there_is() {
 }
 
 #[test]
+fn resting_fluid_at_walls_carries_no_more_than_there_is() {
+    // The front hits a post, where the flow divides.
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        a = point 0, 0
+        b = point 3, 0
+        c = point 3, 1
+        d = point 0, 1
+        bottom = line a, b
+        outlet = line b, c
+        top = line c, d
+        inlet = line d, a
+        post = circle 1, 0.45, 0.2
+        fluid = domain bottom, outlet, top, inlet; post
+        [mesh]
+        size = 0.05
+        [material.water]
+        density = 1
+        viscosity = 1
+        diffusivity = 1e-7
+        [flow]
+        method = volumes
+        [flow.inlet]
+        velocity = 6*y*(1 - y), 0
+        [flow.walls]
+        boundaries = bottom, top, post
+        wall
+        [flow.outlet]
+        pressure = 0
+        [species]
+        names = c
+        [species.inlet]
+        concentration = step(y - 0.5, 0.001)
+        [results]
+        highest = max: c
+        lowest = min: c",
+    );
+    assert!(results[0].1 < 1.02, "{results:?}");
+    assert!(results[1].1 > -0.02, "{results:?}");
+}
+
+#[test]
 fn volumes_and_elements_agree_about_a_wing() {
     let forces = |method: &str| {
         solve(&format!(
