@@ -64,20 +64,20 @@ impl Joiner {
         self.merge_edges();
     }
 
+    /// Merges equal vertices. None are left over, as new curves end at any vertex.
     fn merge_vertices(&mut self) {
-        let mut representative: Vec<usize> = (0..self.vertices.len()).collect();
-        for index in 0..self.vertices.len() {
-            let point = self.vertices[index];
-            let same = |&other: &usize| {
-                representative[other] == other
-                    && distance(self.vertices[other], point) <= self.tolerance
-            };
-            if let Some(other) = (0..index).find(same) {
-                representative[index] = other;
-            }
+        let mut merged: Vec<Point> = Vec::new();
+        let mut places = Vec::new();
+        for &point in &self.vertices {
+            let same = |&other: &Point| distance(other, point) <= self.tolerance;
+            places.push(merged.iter().position(same).unwrap_or_else(|| {
+                merged.push(point);
+                merged.len() - 1
+            }));
         }
+        self.vertices = merged;
         for vertex in self.edges.iter_mut().flat_map(|edge| &mut edge.vertices) {
-            *vertex = representative[*vertex];
+            *vertex = places[*vertex];
         }
     }
 

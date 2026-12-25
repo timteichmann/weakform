@@ -113,6 +113,13 @@ fn round_shapes() {
     let rest = intersection("rest", &[&tip, &hole]).unwrap();
     let sum = volume(&mesh(&drilled, 0.25)) + volume(&mesh(&rest, 0.15));
     assert_close(sum, 2.0 * PI / 3.0, 1e-3);
+    // An edge and a face of the block meet on the circle at the bottom.
+    let stump = cone("stump", [0.0; 3], [0.0, 0.0, 1.5], [0.75, 0.25]).unwrap();
+    let corner = block("corner", [-0.25, 0.0, 0.0], [0.75, 1.0, 0.75]).unwrap();
+    let rest = difference("rest", &[&stump, &corner]).unwrap();
+    let shared = intersection("shared", &[&stump, &corner]).unwrap();
+    let sum = volume(&mesh(&rest, 0.2)) + volume(&mesh(&shared, 0.2));
+    assert_close(sum, 0.40625 * PI, 1e-3);
 }
 
 #[test]
