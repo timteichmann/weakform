@@ -6524,6 +6524,38 @@ fn circuits_oscillate() {
     assert!((ratio * frequency * 1e-3 - 1.0).abs() < 1e-9, "{ratio}");
 }
 
+/// The solid comes first, but only the fluid knows the friction.
+#[test]
+fn friction_is_known_from_both_sides_of_a_wall() {
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, -0.5, 2, 1
+        [domains]
+        body = 0, -0.5, 2, 0
+        fluid = 0, 0, 2, 1
+        [mesh]
+        divisions = 4, 6
+        [material.water]
+        domains = fluid
+        density = 1
+        viscosity = 3
+        [flow]
+        domains = fluid
+        [flow.body/fluid]
+        wall
+        [flow.y_max]
+        velocity = 1, 0
+        [flow.ends]
+        boundaries = x_min, x_max
+        velocity = y, 0
+        [results]
+        drag = integral(body/fluid): friction_x
+        ",
+    );
+    check(&results, "drag", 6.0, 1e-9);
+}
+
 #[test]
 fn controllers_reach_their_target() {
     let results = solve(

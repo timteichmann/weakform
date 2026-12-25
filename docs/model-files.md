@@ -1293,7 +1293,8 @@ drag_coefficient = -2*drag/(density*speed^2*diameter)
 For oscillations, it uses the mean value of a result, or the amplitude if the mean value is
 zero. The time is `t`. A formula can also be the `goal` in `[refinement]`.
 
-At boundaries between domains, derivatives are taken from the first domain. A
+At boundaries between domains, derivatives are taken from the first domain in which something
+contributes to the formula, such as the fluid for `friction_x` or `y_plus`. A
 domain after the boundary selects a side: `integral(a/b, b): qx*nx`. Domains without the
 fields of a formula do not count, for example the wall of a pipe in `average(inlet): vz`.
 `force` and `torque` need cells without currents and charges, usually air, around the

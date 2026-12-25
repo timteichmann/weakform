@@ -301,15 +301,16 @@ pub(crate) fn regions(
     }
     let mut regions = Vec::new();
     for &boundary in boundaries {
-        let selected = select(Some(boundary))?;
+        let mut selected = select(Some(boundary))?;
         if domains.is_empty() {
+            leave_empty_sides(setup, expr, boundary, &mut selected);
             regions.extend(setup.sides(entry.line, boundary, &selected)?);
         } else {
             regions.extend(selected.iter().map(|&id| Region::Side(boundary, id)));
         }
     }
     // Fields of a surface only know one of its sides.
-    let is_on_surface = std::cell::Cell::new(false);
+    let is_on_surface = Cell::new(false);
     expr.substitute(&|symbol| {
         if let Symbol::Field(slot) = symbol {
             let is_surface = setup.problem.is_on_boundaries(slot.field);
@@ -328,6 +329,41 @@ pub(crate) fn regions(
     Ok(regions)
 }
 
+/// Leaves out domains in which nothing contributes to a formula if there are others behind
+/// the whole boundary, such as solids for the friction of a flow.
+fn leave_empty_sides(
+    setup: &Setup<'_>,
+    expr: &Expr,
+    boundary: BoundaryId,
+    selected: &mut Vec<DomainId>,
+) {
+    let has_value = |domain: DomainId| {
+        constant(&part_in(expr, domain, Some(boundary))).is_none_or(|value| value != 0.0)
+    };
+    let (full, empty): (Vec<_>, Vec<_>) = selected.iter().partition(|&&id| has_value(id));
+    let mesh = setup.problem.mesh();
+    let is_needed = |domain: DomainId| {
+        let facets = mesh.boundary_facets().iter();
+        let mut facets = facets.filter(|facet| facet.boundary == boundary);
+        facets.any(|facet| {
+            let sides = mesh.facet_sides(facet);
+            let sides: Vec<DomainId> = sides.map(|(cell, _)| mesh.cell_domain(cell)).collect();
+            sides.contains(&domain) && !sides.iter().any(|side| full.contains(side))
+        })
+    };
+    selected.retain(|&domain| !empty.contains(&domain) || is_needed(domain));
+}
+
+/// A formula with the parts that belong to a domain, and to a boundary if one is given.
+fn part_in(expr: &Expr, domain: DomainId, boundary: Option<BoundaryId>) -> Expr {
+    let is = |yes: bool| Some(f64::from(u8::from(yes)).into());
+    expr.substitute(&|symbol| match symbol {
+        Symbol::Domain(index) => is(index == domain.0),
+        Symbol::Boundary(index) if boundary.is_some() => is(boundary == Some(BoundaryId(index))),
+        _ => None,
+    })
+}
+
 /// Whether all fields exist that a formula needs in a domain, or on a boundary of it.
 fn is_defined(
     setup: &Setup<'_>,
@@ -335,15 +371,8 @@ fn is_defined(
     domain: DomainId,
     boundary: Option<BoundaryId>,
 ) -> bool {
-    let is_defined = std::cell::Cell::new(true);
-    // Formulas can consist of parts for different domains and boundaries.
-    let is = |yes: bool| Some(f64::from(u8::from(yes)).into());
-    let part = expr.substitute(&|symbol| match symbol {
-        Symbol::Domain(index) => is(index == domain.0),
-        Symbol::Boundary(index) if boundary.is_some() => is(boundary == Some(BoundaryId(index))),
-        _ => None,
-    });
-    part.substitute(&|symbol| {
+    let is_defined = Cell::new(true);
+    part_in(expr, domain, boundary).substitute(&|symbol| {
         if let Symbol::Field(slot) = symbol {
             let is_on = |id| setup.problem.is_active_on(slot.field, id);
             let exists = setup.problem.is_active(slot.field, domain) || boundary.is_some_and(is_on);
