@@ -86,6 +86,14 @@ fn mesh_file(
         let mesh = mesh_sketch(&sketch, &MeshOptions::with_size(size)).map_err(|e| in_file(&e))?;
         return Ok((Solid::default(), mesh));
     }
+    // Files with solids may have any name if they begin as the format requires.
+    let is_known = [".step", ".stp", ".stl"]
+        .iter()
+        .any(|end| lowercase.ends_with(end));
+    if !is_known && !text.trim_ascii_start().starts_with(b"ISO-10303-21") {
+        let message = "unknown file type; valid: .model, .step, .stp, .stl, .dxf, .msh";
+        return Err(format!("{path}: {message}").into());
+    }
     if let Some(width) = wrap {
         let surface = if lowercase.ends_with(".stl") {
             let unit = unit.unwrap_or(1e-3);
