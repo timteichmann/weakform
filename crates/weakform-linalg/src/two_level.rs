@@ -103,6 +103,10 @@ impl Preconditioner for TwoLevel {
         self.smoother.apply(x);
         add_scaled(x, 1.0, &correction);
     }
+
+    fn is_variable(&self) -> bool {
+        self.smoother.is_variable()
+    }
 }
 
 /// Makes the vectors orthonormal and drops those that depend on earlier ones.
