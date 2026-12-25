@@ -87,6 +87,14 @@ impl Cone {
         self.radius + self.frame.local(point)[2] * self.half_angle.tan()
     }
 
+    /// Distance from the axis of the closest point of the surface to one with the given
+    /// distance and height, not beyond the tip.
+    fn closest_radius(&self, distance: f64, height: f64) -> f64 {
+        let (sin, cos) = self.half_angle.sin_cos();
+        let along = (distance - self.radius) * sin + height * cos;
+        (self.radius + along * sin).max(0.0)
+    }
+
     fn point(&self, radius: f64, angle: f64) -> Point {
         let (sin, cos) = angle.sin_cos();
         let height = (radius - self.radius) / self.half_angle.tan();
@@ -199,13 +207,13 @@ impl Chart {
                 [radius * y.atan2(x), z]
             }
             Chart::Cone(cone) => {
-                let [x, y, _] = cone.frame.local(point);
-                let radius = cone.radius_at(point).max(f64::MIN_POSITIVE);
+                let [x, y, z] = cone.frame.local(point);
+                let radius = cone.closest_radius(x.hypot(y), z).max(f64::MIN_POSITIVE);
                 [y.atan2(x), radius.ln() / cone.half_angle.sin()]
             }
             Chart::ConeTip { cone, reference } => {
-                let [x, y, _] = cone.frame.local(point);
-                let radius = cone.radius_at(point).max(0.0) / reference;
+                let [x, y, z] = cone.frame.local(point);
+                let radius = cone.closest_radius(x.hypot(y), z) / reference;
                 let distance = radius.powf(1.0 / cone.half_angle.sin());
                 let (sin, cos) = y.atan2(x).sin_cos();
                 [distance * cos, distance * sin]
@@ -291,11 +299,12 @@ impl Chart {
         let scale = match self {
             Chart::Patch { patch, turned } => {
                 let [first, second] = patch.at(turn_back(position, *turned)).first;
-                return metric(if *turned {
+                let slopes = if *turned {
                     [second, scale(first, -1.0)]
                 } else {
                     [first, second]
-                });
+                };
+                return metric(slopes, 1.0);
             }
             Chart::PatchPole {
                 patch,
@@ -316,10 +325,11 @@ impl Chart {
                 };
                 let around = scale(around, self.circumference() / (TAU * distance));
                 let along = scale(along, if *is_upper { -1.0 } else { 1.0 });
-                return metric([
+                let slopes = [
                     add(scale(along, cos), scale(around, -sin)),
                     add(scale(along, sin), scale(around, cos)),
-                ]);
+                ];
+                return metric(slopes, 1.0);
             }
             Chart::PatchBall {
                 patch,
@@ -358,7 +368,8 @@ impl Chart {
                     let around = scale(around, turn * self.circumference() / TAU);
                     add(around, scale(along, rise * (poles[1] - poles[0]) / PI))
                 });
-                return metric(slopes);
+                // The coordinates have no unit, unlike those of the other charts.
+                return metric(slopes, (poles[1] - poles[0]).abs() / PI);
             }
             Chart::Plane(_) | Chart::Cylinder { .. } => 1.0,
             Chart::Cone(cone) => (position[1] * cone.half_angle.sin()).exp(),
@@ -577,10 +588,16 @@ mod tests {
 
     #[test]
     fn a_surface_between_two_poles_is_like_a_ball() {
-        let frame = Frame::new([1.0, 2.0, 3.0], [1.0, 1.0, 0.2], None).unwrap();
+        for size in [1.0, 1e-4] {
+            compare_with_a_ball(size);
+        }
+    }
+
+    fn compare_with_a_ball(size: f64) {
+        let frame = Frame::new(scale([1.0, 2.0, 3.0], size), [1.0, 1.0, 0.2], None).unwrap();
         // An arc whose ends are on the axis.
-        let ends = [[0.0; 3], [0.0, 0.0, 3.0]].map(|p| frame.global(p));
-        let between = [[1.0, 0.0, 0.0], [1.5, 0.0, 3.0]].map(|p| frame.global(p));
+        let ends = [[0.0; 3], [0.0, 0.0, 3.0]].map(|p| frame.global(scale(p, size)));
+        let between = [[1.0, 0.0, 0.0], [1.5, 0.0, 3.0]].map(|p| frame.global(scale(p, size)));
         let points = [ends[0], between[0], between[1], ends[1]];
         let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0].to_vec();
         let curve = Curve::Spline {
@@ -597,14 +614,14 @@ mod tests {
         let chart = chart.as_ball(ball).unwrap();
         for end in ends {
             let position = chart.coordinates(end);
-            assert!(distance(chart.point(position), end) < 1e-9);
+            assert!(distance(chart.point(position), end) < 1e-9 * size);
             assert!(chart.metric(position).iter().all(|x| x.is_finite()));
         }
         // Close to both ends, on all sides.
         for [around, along] in [[0.1, 0.02], [2.0, 0.02], [3.0, 0.98], [5.0, 0.98]] {
             let [first, second] = patch.limits();
             let point = patch.at([first[1] * around / TAU, second[1] * along]).point;
-            assert!(distance(chart.point(chart.coordinates(point)), point) < 1e-9);
+            assert!(distance(chart.point(chart.coordinates(point)), point) < 1e-9 * size);
         }
         for position in [[1.3, -0.4], [0.2, 0.9], [-1.1, 0.3]] {
             let back = chart.coordinates(chart.point(position));

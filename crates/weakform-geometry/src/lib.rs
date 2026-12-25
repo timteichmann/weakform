@@ -64,9 +64,8 @@ impl Frame {
         ]
     }
 
-    pub fn global(&self, [x, y, z]: Point) -> Point {
-        let in_plane = add(scale(self.x, x), scale(self.y, y));
-        add(self.origin, add(in_plane, scale(self.z, z)))
+    pub fn global(&self, point: Point) -> Point {
+        add(self.origin, self.direction(point))
     }
 }
 
@@ -511,6 +510,7 @@ mod tests {
             let (distance, normal) = surface.signed_distance(point);
             let foot = sub(point, scale(normal, distance));
             assert!(norm(sub(surface.project(foot), foot)) < 1e-12);
+            assert!(norm(sub(surface.project(point), foot)) < 1e-12);
             let (moved, turned) = surface.placed(&place).signed_distance(place.global(point));
             assert!((moved - distance).abs() < 1e-12);
             assert!(norm(sub(turned, place.direction(normal))) < 1e-12);

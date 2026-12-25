@@ -126,7 +126,7 @@ impl Basis {
 type Weighted = [f64; 4];
 
 fn weighted(points: &[Point], weights: Option<&[f64]>) -> Result<Vec<Weighted>, String> {
-    if weights.is_some_and(|w| w.len() != points.len() || w.iter().any(|&w| w <= 0.0)) {
+    if weights.is_some_and(|w| w.len() != points.len() || !w.iter().all(|&w| w > 0.0)) {
         return Err("positive weight per spline point required".to_owned());
     }
     let weight = |i: usize| weights.map_or(1.0, |weights| weights[i]);
@@ -265,8 +265,14 @@ impl SplineCurve {
         let refine = |start: f64| {
             let mut t = start;
             for _ in 0..30 {
-                let [p, d, _] = self.evaluate(t);
-                let step = dot(sub(point, p), d) / dot(d, d).max(f64::MIN_POSITIVE);
+                let [p, d, dd] = self.evaluate(t);
+                let offset = sub(point, p);
+                // The curvature matters for points far from the curve, unless they are
+                // beyond its center.
+                let square = dot(d, d);
+                let bent = square - dot(offset, dd);
+                let slope = if bent > 0.1 * square { bent } else { square };
+                let step = dot(offset, d) / slope.max(f64::MIN_POSITIVE);
                 let next = wrap(t + step, range, self.is_closed);
                 let done = (next - t).abs() < 1e-14 * (range[1] - range[0]);
                 t = next;
@@ -433,8 +439,9 @@ mod tests {
             assert!((norm(p) - 2.0).abs() < 1e-14 && dot(p, d).abs() < 1e-13);
             let curvature = norm(crate::vector::cross(d, dd)) / norm(d).powi(3);
             assert!((curvature - 0.5).abs() < 1e-13);
-            let outside = scale(p, 1.3);
-            assert!((curve.project(outside) - t).abs() < 1e-9);
+            for outside in [1.3, 5.0].map(|factor| scale(p, factor)) {
+                assert!((curve.project(outside) - t).abs() < 1e-9);
+            }
         }
     }
 

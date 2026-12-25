@@ -129,12 +129,7 @@ impl Sketch {
         let loops = loops.iter().map(|edges| self.orient(edges)).collect();
         self.geometry.faces.push(Face {
             name: name.to_owned(),
-            surface: Surface::Plane(Frame {
-                origin: [0.0; 3],
-                x: [1.0, 0.0, 0.0],
-                y: [0.0, 1.0, 0.0],
-                z: [0.0, 0.0, 1.0],
-            }),
+            surface: Surface::Plane(Frame::identity()),
             loops,
             mesh_size: None,
         });

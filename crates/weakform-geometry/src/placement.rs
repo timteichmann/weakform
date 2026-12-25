@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::vector::{Point, add, scale, sub};
+use crate::vector::{Point, add, scale};
 use crate::{Chart, Cone, Curve, Frame, Patch, Shape, Solid, SplineCurve, SplineSurface, Surface};
 
 impl Frame {
@@ -36,23 +36,18 @@ impl Frame {
     }
 
     /// A direction given by its components in this frame.
-    pub fn direction(&self, direction: Point) -> Point {
-        sub(self.global(direction), self.origin)
+    pub fn direction(&self, [x, y, z]: Point) -> Point {
+        add(add(scale(self.x, x), scale(self.y, y)), scale(self.z, z))
     }
 
     /// The place of something within this frame.
     pub fn place(&self, inner: &Frame) -> Frame {
         Frame {
             origin: self.global(inner.origin),
-            x: self.turn(inner.x),
-            y: self.turn(inner.y),
-            z: self.turn(inner.z),
+            x: self.direction(inner.x),
+            y: self.direction(inner.y),
+            z: self.direction(inner.z),
         }
-    }
-
-    /// Like [`Frame::direction`], without rounding errors from the origin.
-    fn turn(&self, [x, y, z]: Point) -> Point {
-        add(add(scale(self.x, x), scale(self.y, y)), scale(self.z, z))
     }
 }
 
@@ -93,8 +88,8 @@ impl Curve {
                 sweep,
             } => Curve::Arc {
                 center: place.global(*center),
-                x: place.turn(*x),
-                y: place.turn(*y),
+                x: place.direction(*x),
+                y: place.direction(*y),
                 start_angle: *start_angle,
                 sweep: *sweep,
             },
@@ -118,7 +113,7 @@ impl Shape {
             Shape::Spline(surface) => Shape::Spline(SplineSurface::placed(surface, place)),
             Shape::Extrusion { curve, direction } => Shape::Extrusion {
                 curve: curve.placed(place),
-                direction: place.turn(*direction),
+                direction: place.direction(*direction),
             },
             Shape::Revolution { curve, frame } => Shape::Revolution {
                 curve: curve.placed(place),

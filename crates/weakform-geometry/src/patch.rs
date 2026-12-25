@@ -240,10 +240,7 @@ impl Patch {
             Shape::Revolution { curve, frame } => {
                 let (sin, cos) = u.sin_cos();
                 let turn = |[x, y, z]: Point| [x * cos - y * sin, x * sin + y * cos, z];
-                let vector = |a: Point| {
-                    let sum = add(scale(frame.x, a[0]), scale(frame.y, a[1]));
-                    add(sum, scale(frame.z, a[2]))
-                };
+                let vector = |a: Point| frame.direction(a);
                 let local = |a: Point| turn([dot(a, frame.x), dot(a, frame.y), dot(a, frame.z)]);
                 let [point, slope, bend] = curve.evaluate(v);
                 let (p, d, dd) = (turn(frame.local(point)), local(slope), local(bend));
@@ -306,7 +303,8 @@ impl Patch {
     pub fn project(&self, point: Point, near: Option<[f64; 2]>) -> [f64; 2] {
         let expected = near;
         let near = near.map(|near| self.parameters(near));
-        let size = norm(point) + self.stretch[0] + self.stretch[1];
+        let [width, height] = self.limits().map(|[low, high]| high - low);
+        let size = norm(point) + width + height;
         if let Some(near) = near {
             // A point on the surface close to the expected place needs no search.
             let (gap, [u, v]) = self.refine(point, near);
@@ -475,12 +473,14 @@ impl Patch {
 
 /// The metric, as described for [`Chart::metric`](crate::Chart::metric), of
 /// coordinates along which a surface has the given derivatives.
-pub(crate) fn metric([first, second]: [Point; 2]) -> [f64; 3] {
+///
+/// `usual` is the size that these have on most of the surface.
+pub(crate) fn metric([first, second]: [Point; 2], usual: f64) -> [f64; 3] {
     // Where the surface degenerates, lengths must not vanish completely.
-    const FLOOR: f64 = 1e-3;
-    let a = norm(first).max(FLOOR);
+    let floor = 1e-3 * usual;
+    let a = norm(first).max(floor);
     let area = norm(cross(first, second));
-    [a, dot(first, second) / a, (area / a).max(FLOOR)]
+    [a, dot(first, second) / a, (area / a).max(floor)]
 }
 
 #[cfg(test)]
@@ -515,6 +515,22 @@ mod tests {
         let along = [0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 8].map(f64::from).to_vec();
         let surface = SplineSurface::new([2, 1], &points, [9, 9], [around, along], Some(&weights));
         Patch::new(Shape::Spline(surface.unwrap()), 1.0).unwrap()
+    }
+
+    #[test]
+    fn projection_does_not_depend_on_the_knots() {
+        let points: Vec<Point> = (0..9)
+            .map(|i| [i / 3, i % 3].map(f64::from))
+            .map(|[x, y]| [x, y, x * y * 0.3])
+            .collect();
+        for width in [1.0, 1e-8] {
+            let knots = [0.0, 0.0, 0.0, width, width, width].to_vec();
+            let surface = SplineSurface::new([2, 2], &points, [3, 3], [knots.clone(), knots], None);
+            let patch = Patch::new(Shape::Spline(surface.unwrap()), 0.0).unwrap();
+            let point = patch.at([0.7, 0.8]).point;
+            let found = patch.project(point, Some([1.9, 0.1]));
+            assert!(distance(patch.at(found).point, point) < 1e-12, "{found:?}");
+        }
     }
 
     #[test]
