@@ -44,7 +44,7 @@ impl Scales {
         };
         // Powers of two do not cause rounding errors.
         let inverse = |largest: f64| match largest > 0.0 && largest.is_finite() {
-            true => 2.0_f64.powi(-(largest.log2().round() as i32)),
+            true => 2.0_f64.powi(-(largest.log2().round().max(-1000.0) as i32)),
             false => 1.0,
         };
         for _ in 0..ROUNDS {
@@ -1125,6 +1125,20 @@ pub(crate) mod tests {
                 lu.entry_count(),
                 lu.subtrees.len(),
                 lu.top.len()
+            );
+        }
+    }
+
+    #[test]
+    fn solves_systems_with_extreme_units() {
+        for unit in [1e-315, 1e300] {
+            let entries = [(0, 0, 2.0), (0, 1, 1.0), (1, 0, 1.0), (1, 1, 2.0)];
+            let entries = entries.map(|(row, column, value)| (row, column, value * unit));
+            let mut x = vec![4.0 * unit, 5.0 * unit];
+            SparseLu::new(&matrix(2, entries.to_vec())).apply(&mut x);
+            assert!(
+                (x[0] - 1.0).abs() < 1e-6 && (x[1] - 2.0).abs() < 1e-6,
+                "{x:?}"
             );
         }
     }
