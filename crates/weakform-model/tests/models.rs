@@ -5293,6 +5293,42 @@ fn the_mesh_follows_shocks() {
 }
 
 #[test]
+fn finer_meshes_come_only_where_they_help() {
+    // A wave enters through cells that are too large for it. Its errors remain in the
+    // solution and must not cause finer and finer meshes.
+    let text = "
+        [geometry]
+        rectangle = 0, 0, 2, 0.2
+        [mesh]
+        divisions = 16, 2
+        [functions]
+        pulse(t) = exp(-((t - 1.2e-9)/0.3e-9)^2)
+        [material.air]
+        [waves]
+        typical_size = 1
+        [waves.x_min]
+        open
+        incoming = pulse(t)
+        [waves.x_max]
+        open
+        [study]
+        end = 5e-9
+        tolerance = 1e-3
+        [refinement]
+        steps = 7
+        tolerance = 0.1
+        [results]
+        square = integral: Ez^2
+        ";
+    let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+    let (solutions, report) = simulation.run(None, |_| ()).unwrap();
+    assert!(report.meshes < 7, "{}", report.meshes);
+    let results = simulation.results(&solutions[0].state).unwrap();
+    let length = 299_792_458.0 * 0.3e-9 * (PI / 2.0).sqrt();
+    check(&results, "square", 0.2 * length, 0.06);
+}
+
+#[test]
 fn refinement_works_for_oscillations_and_modes() {
     let model = |study: &str, results: &str| {
         format!(

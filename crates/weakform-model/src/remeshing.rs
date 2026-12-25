@@ -254,16 +254,30 @@ impl Simulation {
         let mut evolution = self.problem.evolution(state, options);
         let mut repetitions = 0;
         let mut steps_on_mesh = 0;
+        // The error before the last refinement, until its effect is known.
+        let mut error_before = None;
+        // Larger than the wanted error after a refinement that has not helped.
+        let mut accepted = refinement.tolerance;
         let mut meshes = 1;
         while !evolution.has_ended(options) {
             let mut outcome: Result<Option<Plan>, ModelError> = Ok(None);
             let mut decide = |state: &State| -> Result<Decision, ModelError> {
                 let errors = self.errors(refinement, state, &mut largest)?;
                 let count = parts.mesh.cell_count();
-                if errors.total() > refinement.tolerance && repetitions < LARGEST_REPETITIONS {
+                // Finer cells cannot replace what earlier solutions on coarse ones have
+                // missed. They even show it more clearly, so that the error seems to grow.
+                if let Some(before) = error_before.take()
+                    && errors.total() > BETTER * before
+                {
+                    accepted = accepted.max(errors.total() / BETTER);
+                } else if errors.total() <= refinement.tolerance {
+                    accepted = refinement.tolerance;
+                }
+                if errors.total() > accepted && repetitions < LARGEST_REPETITIONS {
                     let plan = refinement.plan(&base, &parts, &errors);
                     if plan.error <= BETTER * errors.total() {
                         repetitions += 1;
+                        error_before = Some(errors.total());
                         outcome = Ok(Some(plan));
                         return Ok(Decision::Reject);
                     }
