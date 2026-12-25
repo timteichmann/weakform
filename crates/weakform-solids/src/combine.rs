@@ -121,18 +121,27 @@ pub fn combine(
     };
     let mut faces: Vec<Vec<Face>> = vec![Vec::new(); names.len()];
     let places = parallel(samples.len(), |index| {
-        let (part, sample) = (&prepared.parts[index], samples[index]);
+        let part = &prepared.parts[index];
         let own: HashSet<usize> = part.faces.iter().map(|&face| body_of[face]).collect();
-        let normal = part.surface.signed_distance(sample).1;
+        // Another body may touch the part at some of the samples.
+        let mut sides = Err(String::new());
+        for &sample in &samples[index] {
+            let normal = part.surface.signed_distance(sample).1;
+            let around = bodies.iter().enumerate().map(|(index, body)| {
+                let own_normal = own.contains(&index).then_some(normal);
+                probe.sides(body, sample, own_normal).ok_or_else(|| {
+                    let name = &all.bodies[index].name;
+                    format!("Faces of \"{name}\" without enclosed volume")
+                })
+            });
+            sides = around.collect::<Result<Vec<_>, String>>();
+            if sides.is_ok() {
+                break;
+            }
+        }
         // The bodies on the side to which the normal points, and on the other side.
         let mut inside = [vec![None; solids.len()], vec![None; solids.len()]];
-        for (index, body) in bodies.iter().enumerate() {
-            let own_normal = own.contains(&index).then_some(normal);
-            let sides = probe.sides(body, sample, own_normal).ok_or_else(|| {
-                let name = &all.bodies[index].name;
-                format!("Faces of \"{name}\" without enclosed volume")
-            })?;
-            let (solid, body) = owners[index];
+        for (&(solid, body), sides) in owners.iter().zip(sides?) {
             for (inside, is_inside) in inside.iter_mut().zip(sides) {
                 if is_inside && inside[solid].is_none() {
                     inside[solid] = Some(body);

@@ -128,6 +128,13 @@ fn round_shapes() {
     let shared = intersection("shared", &[&ball, &groove]).unwrap();
     let sum = volume(&mesh(&rest, 0.2)) + volume(&mesh(&shared, 0.2));
     assert_close(sum, 0.5625 * PI, 1e-3);
+    // The bottom of the post touches the bar along a line through its middle.
+    let post = cylinder("post", [0.0, 0.0, -0.75], [0.0, 0.0, 1.75], 0.5).unwrap();
+    let bar = cylinder("bar", [0.0; 3], [2.0, 0.0, 0.0], 0.75).unwrap();
+    let both = union("both", &[&post, &bar]).unwrap();
+    let shared = intersection("shared", &[&post, &bar]).unwrap();
+    let sum = volume(&mesh(&both, 0.3)) + volume(&mesh(&shared, 0.2));
+    assert_close(sum, 1.5625 * PI, 1e-3);
     let drilled = difference("drilled", &[&tip, &hole]).unwrap();
     let rest = intersection("rest", &[&tip, &hole]).unwrap();
     let sum = volume(&mesh(&drilled, 0.25)) + volume(&mesh(&rest, 0.15));

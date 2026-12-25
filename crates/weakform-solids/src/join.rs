@@ -322,12 +322,12 @@ impl Joiner {
     /// Divides parts along those of other bodies on the same surface and along the
     /// edges inside of them.
     ///
-    /// Only if `with_samples` is set, all results come with a point inside.
+    /// Only if `with_samples` is set, all results come with points inside.
     pub fn divide(
         self,
         body_of: &[usize],
         with_samples: bool,
-    ) -> Result<(Prepared, Vec<Point>), String> {
+    ) -> Result<(Prepared, Vec<Vec<Point>>), String> {
         let bounds: Vec<Bounds> = self
             .parts
             .iter()
@@ -391,7 +391,7 @@ impl Joiner {
                     surface: surface.clone(),
                     loops: area.loops,
                 });
-                samples.push(area.sample);
+                samples.push(area.samples);
             }
         }
         let mut prepared = Prepared {

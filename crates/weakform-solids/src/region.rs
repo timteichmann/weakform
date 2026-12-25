@@ -870,8 +870,8 @@ pub(crate) struct Area {
     pub members: Vec<usize>,
     /// Loops with the area on their left side.
     pub loops: Vec<Vec<EdgeUse>>,
-    /// A point far from the boundary.
-    pub sample: Point,
+    /// Points far from the boundary, beginning with the furthest one.
+    pub samples: Vec<Point>,
 }
 
 fn find(parents: &mut [usize], mut index: usize) -> usize {
@@ -997,7 +997,7 @@ pub(crate) fn divide(
                 .collect();
             result.push(Area {
                 members,
-                sample: interior_point(&drawing, &lines),
+                samples: interior_points(&drawing, &lines),
                 loops,
             });
         }
@@ -1056,15 +1056,20 @@ fn cycles(drawing: &Drawing, used: &[usize], edges: &[Edge]) -> Result<Vec<Vec<E
     Ok(cycles)
 }
 
-/// A point on the left side of some lines that is far from them.
-fn interior_point(drawing: &Drawing, lines: &[(usize, bool)]) -> Point {
+/// Points on the left side of some lines that are far from them, beginning with the furthest.
+fn interior_points(drawing: &Drawing, lines: &[(usize, bool)]) -> Vec<Point> {
     let [low, high] = drawing.extent();
     let size = length2(sub2(high, low));
     let stride = lines.len().div_ceil(24);
     let candidates = lines.iter().step_by(stride).flat_map(|&(line, reversed)| {
         let count = drawing.lines[line].path.len() - 1;
         let pieces = [count / 2, count / 5];
-        pieces.map(|piece| {
+        // From a circle, the ways to the other side all have the same middle.
+        let shares = [0.5, 0.3];
+        let ways = pieces
+            .into_iter()
+            .flat_map(move |piece| shares.map(|share| (piece, share)));
+        ways.map(move |(piece, share)| {
             let (direction, start) = drawing.piece(line, piece);
             let sign = if reversed { -1.0 } else { 1.0 };
             let factor = sign * size / length2(direction);
@@ -1078,7 +1083,7 @@ fn interior_point(drawing: &Drawing, lines: &[(usize, bool)]) -> Point {
                 }
             }
             let hits = drawing.hits(start, end, false).unwrap_or_default();
-            let reach = hits.first().map_or(1.0, |hit| hit.position) / 2.0;
+            let reach = share * hits.first().map_or(1.0, |hit| hit.position);
             let position = [0, 1].map(|i| start[i] + reach * (end[i] - start[i]));
             let point = drawing.point(position);
             let distances = drawing.lines.iter().flat_map(|line| {
@@ -1088,8 +1093,12 @@ fn interior_point(drawing: &Drawing, lines: &[(usize, bool)]) -> Point {
             (distances.fold(f64::INFINITY, f64::min), point)
         })
     });
-    let best = candidates.max_by(|a, b| a.0.total_cmp(&b.0));
-    best.map_or(drawing.point(low), |best| best.1)
+    let mut candidates: Vec<(f64, Point)> = candidates.collect();
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let furthest = candidates.first().map_or(0.0, |candidate| candidate.0);
+    let far = candidates.into_iter();
+    let far = far.take_while(|&(distance, _)| distance >= 0.3 * furthest);
+    far.take(8).map(|(_, point)| point).collect()
 }
 
 /// The direction in which two surfaces intersect, if it is well defined.
