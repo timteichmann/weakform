@@ -120,7 +120,9 @@ fn solve(body: &Solid, size: f64, viscosity: f64, has_volumes: bool) -> (SolveRe
         tolerance: 1e-6,
         ..SolveOptions::default()
     };
-    let report = problem.solve_gradually(&mut state, &options).unwrap();
+    let report = problem
+        .solve_gradually(&mut state, &options, &mut |_, _| ())
+        .unwrap();
     let (friction, _) = turbulence.wall_friction(&problem, (velocity, &[]), &density, &viscosity);
     let force = |i: usize, pressure: Field| {
         let load = &friction[i] + pressure.value(0) * Expr::normal(i);

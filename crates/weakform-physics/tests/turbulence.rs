@@ -112,7 +112,7 @@ fn profile(model: TurbulenceModel, reynolds: f64, mesh: Mesh, distances: &[f64])
         let values = problem.nodal_average(&known, region, &value).unwrap();
         problem.set_values(&mut state, field, 0, |vertex, _| values[vertex]);
     }
-    let report = problem.solve_gradually(&mut state, &SolveOptions::default());
+    let report = problem.solve_gradually(&mut state, &SolveOptions::default(), &mut |_, _| ());
     println!("{:?}", report.unwrap());
     let offset = turbulence.distance.value(0);
     let offset = problem
@@ -289,7 +289,7 @@ fn plate(
     problem.set_values(&mut state, velocity, 0, |vertex, _| values[0][vertex]);
     let strength = turbulence.strength;
     problem.set_values(&mut state, strength, 0, |vertex, _| values[1][vertex]);
-    let report = problem.solve_gradually(&mut state, &SolveOptions::default());
+    let report = problem.solve_gradually(&mut state, &SolveOptions::default(), &mut |_, _| ());
     println!("{} unknowns: {:?}", problem.dof_count(), report.unwrap());
     let (friction, _) = turbulence.wall_friction(&problem, (velocity, &[]), &density, &nu);
     // The mean over a short part of the plate.

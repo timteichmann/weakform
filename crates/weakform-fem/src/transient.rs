@@ -360,11 +360,13 @@ impl Problem {
     ///
     /// This finds solutions that are too far from `state` for [`Problem::solve`]. The
     /// equations must contain the rates of the unknowns. The steps are not accurate
-    /// in time and grow as fast as the solver allows.
+    /// in time and grow as fast as the solver allows. `progress` gets their number and the
+    /// relative change in each.
     pub fn solve_gradually(
         &self,
         state: &mut State,
         options: &SolveOptions,
+        progress: &mut dyn FnMut(usize, f64),
     ) -> Result<SolveReport, Error> {
         const LARGEST_STEP_COUNT: usize = 300;
         /// Changes in a step below which the stationary solution should be close.
@@ -485,6 +487,7 @@ impl Problem {
                 change => change / sizes[field],
             });
             let change = relative.fold(0.0, f64::max);
+            progress(count + 1, change);
             if step < LONG_STEP || change <= PROGRESS * smallest_change {
                 smallest_change = change;
                 steps_without_progress = 0;

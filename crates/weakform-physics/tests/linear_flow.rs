@@ -251,7 +251,9 @@ fn volumes_conserve_what_they_carry() {
         tolerance: 1e-10,
         ..SolveOptions::default()
     };
-    problem.solve_gradually(&mut state, &options).unwrap();
+    problem
+        .solve_gradually(&mut state, &options, &mut |_, _| ())
+        .unwrap();
     let [hot, cold] = ["hot", "cold"].map(|name| {
         let wall = problem.mesh().boundary(name).unwrap();
         problem.reaction(&state, heat, 0, wall).unwrap()

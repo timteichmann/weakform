@@ -127,6 +127,12 @@ pub enum Progress<'a> {
         /// The present mesh if it changes.
         mesh: Option<&'a Mesh>,
     },
+    /// A step towards a stationary solution ended.
+    Step {
+        number: usize,
+        /// Largest relative change of a field.
+        change: f64,
+    },
     /// The model was solved on a mesh that may become finer now.
     Refinement {
         mesh: &'a Mesh,
@@ -538,7 +544,7 @@ impl Simulation {
     /// `start` is a state of a similar model that is close to the solution, for
     /// models that do not depend on time. Where the model asks for it, the mesh is
     /// refined, so [`Simulation::problem`] changes. `progress` is called after every
-    /// time step and before every refinement.
+    /// step and before every refinement.
     pub fn run(
         &mut self,
         start: Option<&State>,
@@ -565,7 +571,8 @@ impl Simulation {
         // The solution on the mesh before, on the present one.
         let mut before: Vec<State> = Vec::new();
         let solutions = loop {
-            let (solutions, report) = self.solve(start.as_ref())?;
+            let mut show = |number, change| progress(Progress::Step { number, change });
+            let (solutions, report) = self.solve(start.as_ref(), &mut show)?;
             newton_iterations += report.newton_iterations;
             self.fluctuation = report.fluctuation;
             let Some(refinement) = &self.refinement else {
@@ -784,7 +791,11 @@ impl Simulation {
     }
 
     /// Solves a model that does not depend on time.
-    fn solve(&self, start: Option<&State>) -> Result<(Vec<Solution>, Report), ModelError> {
+    fn solve(
+        &self,
+        start: Option<&State>,
+        progress: &mut dyn FnMut(usize, f64),
+    ) -> Result<(Vec<Solution>, Report), ModelError> {
         if let Kind::Harmonic(frequency) = self.kind {
             let oscillation = self.problem.solve_harmonic(frequency).map_err(failed)?;
             let solution = Solution {
@@ -815,7 +826,7 @@ impl Simulation {
         let stages = self.problem.stages();
         let all = stages.is_empty().then_some(&self.problem);
         for stage in stages.iter().chain(all) {
-            let report = self.solve_stage(stage, &mut state, is_new);
+            let report = self.solve_stage(stage, &mut state, is_new, progress);
             let report = report.map_err(failed)?;
             newton_iterations += report.newton_iterations;
             let own = report
@@ -849,6 +860,7 @@ impl Simulation {
         stage: &Problem,
         state: &mut State,
         is_new: bool,
+        progress: &mut dyn FnMut(usize, f64),
     ) -> Result<SolveReport, Error> {
         // Turbulence is always far from its initial values.
         let has_turbulence = self.turbulence.as_ref().is_some_and(|start| {
@@ -856,7 +868,7 @@ impl Simulation {
             unknowns.any(|field| stage.is_solved(field))
         });
         if is_new && has_turbulence && self.can_approach {
-            return stage.solve_gradually(state, &self.solver);
+            return stage.solve_gradually(state, &self.solver, progress);
         }
         let options = SolveOptions {
             patience: self.can_approach.then_some(3),
@@ -869,7 +881,7 @@ impl Simulation {
                     && (error.is_failed_search() || matches!(error, Error::Memory { .. })) =>
             {
                 *state = first;
-                stage.solve_gradually(state, &self.solver)
+                stage.solve_gradually(state, &self.solver, progress)
             }
             report => report,
         }
