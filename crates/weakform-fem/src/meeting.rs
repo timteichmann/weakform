@@ -54,14 +54,20 @@ struct Target {
 
 /// Boxes around the facets, each with two smaller ones inside.
 struct Tree {
-    targets: Vec<Target>,
+    targets: Vec<(Bounds, Target)>,
     boxes: Vec<Area>,
 }
 
 struct Area {
+    bounds: Bounds,
+    content: Content,
+}
+
+/// A box with edges along the axes.
+#[derive(Clone, Copy)]
+struct Bounds {
     low: Point,
     high: Point,
-    content: Content,
 }
 
 enum Content {
@@ -153,25 +159,65 @@ impl Target {
         None
     }
 
-    fn bounds(&self) -> [Point; 2] {
-        // The middles pull the surface outwards by at most the same distance again.
-        let mut low = [f64::INFINITY; 3];
-        let mut high = [f64::NEG_INFINITY; 3];
-        for node in &self.nodes {
-            for i in 0..3 {
-                low[i] = low[i].min(node[i]);
-                high[i] = high[i].max(node[i]);
+    /// The smallest and largest coordinates.
+    fn bounds(&self) -> Bounds {
+        // A curved facet lies between the control points of its Bézier form. For an edge,
+        // that is the middle moved outwards by the same distance again.
+        let count = if self.nodes.len() == 3 { 2 } else { 3 };
+        let (corners, middles) = self.nodes.split_at(count);
+        let mut bounds = Bounds::NONE;
+        for (i, &corner) in corners.iter().enumerate() {
+            bounds.include([corner; 2]);
+            if let Some(&middle) = middles.get(i) {
+                let straight = scale(add(corner, corners[(i + 1) % count]), 0.5);
+                bounds.include([sub(scale(middle, 2.0), straight); 2]);
             }
         }
-        let size = distance(low, high);
-        [low.map(|x| x - 0.25 * size), high.map(|x| x + 0.25 * size)]
+        // Rays that miss a facet by little still hit it.
+        let margin = 2.0 * MARGIN * distance(bounds.low, bounds.high);
+        bounds.low = bounds.low.map(|x| x - margin);
+        bounds.high = bounds.high.map(|x| x + margin);
+        bounds
+    }
+}
+
+impl Bounds {
+    const NONE: Bounds = Bounds {
+        low: [f64::INFINITY; 3],
+        high: [f64::NEG_INFINITY; 3],
+    };
+
+    fn include(&mut self, [low, high]: [Point; 2]) {
+        for i in 0..3 {
+            self.low[i] = self.low[i].min(low[i]);
+            self.high[i] = self.high[i].max(high[i]);
+        }
+    }
+
+    /// The smallest distance along a ray inside of the box, also behind its start, out of
+    /// those between `first` and `last`.
+    fn nearest(&self, start: Point, direction: Point, [first, last]: [f64; 2]) -> Option<f64> {
+        let (mut first, mut last) = (first, last);
+        for i in 0..3 {
+            if direction[i].abs() < 1e-300 {
+                if start[i] < self.low[i] || start[i] > self.high[i] {
+                    return None;
+                }
+                continue;
+            }
+            let ends = [self.low[i], self.high[i]].map(|x| (x - start[i]) / direction[i]);
+            first = first.max(ends[0].min(ends[1]));
+            last = last.min(ends[0].max(ends[1]));
+        }
+        (first <= last).then(|| first.max(-last).max(0.0))
     }
 }
 
 impl Tree {
     fn new(targets: Vec<Target>) -> Self {
+        let targets = targets.into_iter().map(|target| (target.bounds(), target));
         let mut tree = Tree {
-            targets,
+            targets: targets.collect(),
             boxes: Vec::new(),
         };
         if !tree.targets.is_empty() {
@@ -183,26 +229,21 @@ impl Tree {
     /// Creates the box around some facets with everything inside, and returns its index.
     fn divide(&mut self, range: std::ops::Range<usize>) -> usize {
         let targets = &mut self.targets[range.clone()];
-        let mut low = [f64::INFINITY; 3];
-        let mut high = [f64::NEG_INFINITY; 3];
-        for target in &*targets {
-            let bounds = target.bounds();
-            for i in 0..3 {
-                low[i] = low[i].min(bounds[0][i]);
-                high[i] = high[i].max(bounds[1][i]);
-            }
+        let mut bounds = Bounds::NONE;
+        for (own, _) in &*targets {
+            bounds.include([own.low, own.high]);
         }
         let index = self.boxes.len();
         self.boxes.push(Area {
-            low,
-            high,
+            bounds,
             content: Content::Targets(range.clone()),
         });
         if range.len() > FACETS_PER_BOX {
-            let extent = |axis: &usize| high[*axis] - low[*axis];
+            let extent = |axis: &usize| bounds.high[*axis] - bounds.low[*axis];
             let axis = (0..3).max_by(|a, b| extent(a).total_cmp(&extent(b)));
             let axis = axis.expect("there are axes");
-            targets.sort_by(|a, b| a.nodes[0][axis].total_cmp(&b.nodes[0][axis]));
+            let middle_of = |(bounds, _): &(Bounds, Target)| bounds.low[axis] + bounds.high[axis];
+            targets.sort_by(|a, b| middle_of(a).total_cmp(&middle_of(b)));
             let middle = range.start + range.len() / 2;
             let parts = [
                 self.divide(range.start..middle),
@@ -222,31 +263,37 @@ impl Tree {
         [behind, ahead]: [f64; 2],
     ) -> Option<Hit> {
         let mut best: Option<Hit> = None;
-        let mut waiting = vec![0];
-        while let Some(index) = waiting.pop() {
-            let Some(area) = self.boxes.get(index) else {
-                break;
-            };
-            // The part of the ray inside of the box.
-            let (mut first, mut last) = (-behind, ahead);
-            for i in 0..3 {
-                if direction[i].abs() < 1e-300 {
-                    if start[i] < area.low[i] || start[i] > area.high[i] {
-                        first = f64::INFINITY;
-                    }
-                    continue;
-                }
-                let ends = [area.low[i], area.high[i]].map(|x| (x - start[i]) / direction[i]);
-                first = first.max(ends[0].min(ends[1]));
-                last = last.min(ends[0].max(ends[1]));
-            }
-            if first > last {
+        if self.boxes.is_empty() {
+            return best;
+        }
+        let reach = [-behind, ahead];
+        let nearest = |bounds: &Bounds| bounds.nearest(start, direction, reach);
+        let mut waiting: Vec<(f64, usize)> = Vec::new();
+        waiting.extend(nearest(&self.boxes[0].bounds).map(|distance| (distance, 0)));
+        while let Some((distance, index)) = waiting.pop() {
+            let is_farther = |hit: &Hit, distance: f64| distance >= hit.distance.abs();
+            if best.as_ref().is_some_and(|hit| is_farther(hit, distance)) {
                 continue;
             }
-            match &area.content {
-                Content::Areas(parts) => waiting.extend(parts),
+            match &self.boxes[index].content {
+                Content::Areas(parts) => {
+                    let near = parts.map(|part| {
+                        nearest(&self.boxes[part].bounds).map(|distance| (distance, part))
+                    });
+                    // The nearer one comes first, since its hits may exclude the other one.
+                    let is_first_nearer = matches!(near, [Some(a), Some(b)] if a.0 < b.0);
+                    let [a, b] = near;
+                    let order = if is_first_nearer { [b, a] } else { [a, b] };
+                    waiting.extend(order.into_iter().flatten());
+                }
                 Content::Targets(range) => {
-                    for target in &self.targets[range.clone()] {
+                    for (bounds, target) in &self.targets[range.clone()] {
+                        let Some(least) = nearest(bounds) else {
+                            continue;
+                        };
+                        if best.as_ref().is_some_and(|hit| is_farther(hit, least)) {
+                            continue;
+                        }
                         let Some((distance, place)) = target.meet(start, direction) else {
                             continue;
                         };
