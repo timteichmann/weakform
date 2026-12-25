@@ -494,6 +494,7 @@ impl RunCommand {
 fn describe(result: OscillatingResult) -> String {
     let (mean, amplitude, phase) = match result {
         OscillatingResult::Extreme(value) => return format!("{value:.6e} at some time"),
+        OscillatingResult::Formula(value) => return format!("{value:.6e}"),
         OscillatingResult::Wave {
             mean,
             amplitude,

@@ -1282,6 +1282,17 @@ Entries of `[results]` are printed at the end.
 | `force(magnet): x` | Force of magnetic and static electric fields on domains |
 | `torque(rotor): z` | Torque of these fields around an axis through the origin |
 
+An entry without an operation is a formula of parameters and of the results above it:
+
+```
+drag = reaction(cylinder): vx
+drag_coefficient = -2*drag/(density*speed^2*diameter)
+```
+
+For oscillations, it uses the mean value of a result, or the amplitude if the mean value is
+zero. A mesh that is refined for a formula follows the errors of the whole solution, as for
+`force` and `torque`; the results in it are more efficient goals.
+
 At boundaries between domains, derivatives are taken from the first domain. A
 domain after the boundary selects a side: `integral(a/b, b): qx*nx`. Domains without the
 fields of a formula do not count, for example the wall of a pipe in `average(inlet): vz`.

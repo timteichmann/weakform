@@ -1,6 +1,7 @@
 //! Numbers that are computed from a solution.
 
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 use weakform_fem::{Coordinates, Field, Goal, Oscillation, Problem, Region, State};
 use weakform_mesh::{BoundaryId, DomainId, Point};
@@ -8,8 +9,8 @@ use weakform_symbolic::{Expr, Symbol};
 
 use crate::ModelError;
 use crate::document::Entry;
-use crate::formula::{constant, parse, split_list};
-use crate::setup::{Setup, unknown};
+use crate::formula::{Names, constant, parse, split_list};
+use crate::setup::{Setup, is_name, unknown};
 
 /// Polynomials up to this degree are integrated exactly.
 const DEGREE: usize = 5;
@@ -27,21 +28,69 @@ enum Operation {
     Around(Vec<DomainId>, Vec<Expr>),
 }
 
+/// How a result is found.
+#[derive(Clone)]
+enum Source {
+    Solution(Arc<Operation>),
+    /// A formula, the results in it and what else it may contain.
+    Formula(String, Vec<Quantity>, Names),
+}
+
 /// A named result.
+#[derive(Clone)]
 pub(crate) struct Quantity {
     pub name: String,
-    operation: Operation,
+    source: Source,
 }
 
 /// Reads the section `[results]`, with entries like `largest = max: T`.
+///
+/// Entries without an operation are formulas of those before them.
 pub(crate) fn read_results(setup: &Setup<'_>) -> Result<Vec<Quantity>, ModelError> {
     let Some(section) = setup.document.section("results") else {
         return Ok(Vec::new());
     };
-    section
-        .all()
-        .map(|entry| Quantity::read(setup, entry))
-        .collect()
+    let mut results: Vec<Quantity> = Vec::new();
+    for entry in section.all() {
+        let result = if entry.value.contains(':') {
+            Quantity::read(setup, entry)?
+        } else {
+            Quantity {
+                name: entry.key.clone(),
+                source: read_formula(setup, entry, &results)?,
+            }
+        };
+        results.push(result);
+    }
+    Ok(results)
+}
+
+/// Reads a formula such as `2*drag/speed^2` of the results that are known already.
+fn read_formula(
+    setup: &Setup<'_>,
+    entry: &Entry,
+    known: &[Quantity],
+) -> Result<Source, ModelError> {
+    let mut names = setup.given.clone();
+    let usable = known.iter().filter(|result| is_name(&result.name));
+    for result in usable.clone() {
+        names.insert(result.name.clone(), 1.0.into());
+    }
+    parse(&entry.value, &names).map_err(|message| {
+        let hint = "; expected operation, e.g. \"max: T\", or formula of derived values above";
+        entry.error(format!("{message}{hint}"))
+    })?;
+    let is_used = |name: &str| {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut words = entry.value.split(|c| !is_word(c));
+        words.any(|word| word == name)
+    };
+    let parts = usable.filter(|result| is_used(&result.name)).cloned();
+    Ok(Source::Formula(
+        entry.value.clone(),
+        parts.collect(),
+        setup.given.clone(),
+    ))
 }
 
 fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelError> {
@@ -289,6 +338,8 @@ fn is_defined(
 pub enum OscillatingResult {
     /// The largest or smallest value at any time.
     Extreme(f64),
+    /// A formula of the plain values of others.
+    Formula(f64),
     /// `mean + amplitude cos(ω t + phase)`. Quantities such as a power, which
     /// oscillate twice as fast, have a mean but no amplitude.
     Wave {
@@ -303,7 +354,7 @@ impl OscillatingResult {
     /// The mean value or, if that vanishes, the amplitude.
     pub fn plain(self) -> f64 {
         match self {
-            OscillatingResult::Extreme(value) => value,
+            OscillatingResult::Extreme(value) | OscillatingResult::Formula(value) => value,
             OscillatingResult::Wave {
                 mean, amplitude, ..
             } if mean.abs() <= 1e-9 * amplitude => amplitude,
@@ -317,7 +368,7 @@ impl Quantity {
     pub fn read(setup: &Setup<'_>, entry: &Entry) -> Result<Self, ModelError> {
         Ok(Quantity {
             name: entry.key.clone(),
-            operation: read_operation(setup, entry)?,
+            source: Source::Solution(Arc::new(read_operation(setup, entry)?)),
         })
     }
 
@@ -326,6 +377,15 @@ impl Quantity {
         problem: &Problem,
         oscillation: &Oscillation,
     ) -> Result<OscillatingResult, ModelError> {
+        let operation = match &self.source {
+            Source::Solution(operation) => operation,
+            Source::Formula(formula, parts, given) => {
+                let value = combine(formula, parts, given, |part| {
+                    Ok(part.evaluate_oscillation(problem, oscillation)?.plain())
+                });
+                return Ok(OscillatingResult::Formula(value?));
+            }
+        };
         let values = |count: u32| -> Result<Vec<(f64, f64)>, ModelError> {
             (0..count)
                 .map(|step| {
@@ -335,7 +395,7 @@ impl Quantity {
                 })
                 .collect()
         };
-        let pick: fn(f64, f64) -> f64 = match self.operation {
+        let pick: fn(f64, f64) -> f64 = match **operation {
             Operation::Largest(..) => f64::max,
             Operation::Smallest(..) => f64::min,
             _ => {
@@ -363,7 +423,10 @@ impl Quantity {
             let parts = regions.iter().map(|&region| (region, expr.clone()));
             parts.collect()
         };
-        match &self.operation {
+        let Source::Solution(operation) = &self.source else {
+            return None;
+        };
+        match &**operation {
             Operation::Largest(regions, expr) => Some(Goal::Extreme(with(regions, expr), false)),
             Operation::Smallest(regions, expr) => Some(Goal::Extreme(with(regions, expr), true)),
             Operation::Integral(parts) | Operation::Average(parts, _) => {
@@ -382,11 +445,34 @@ impl Quantity {
 
     pub fn evaluate(&self, problem: &Problem, state: &State) -> Result<f64, ModelError> {
         let failed = |message: String| ModelError::general(format!("{}: {message}", self.name));
-        self.compute(problem, state)
-            .map_err(|error| failed(error.to_string()))?
-            .ok_or_else(|| failed("Position outside the model".to_owned()))
+        match &self.source {
+            Source::Solution(operation) => operation
+                .compute(problem, state)
+                .map_err(|error| failed(error.to_string()))?
+                .ok_or_else(|| failed("Position outside the model".to_owned())),
+            Source::Formula(formula, parts, given) => {
+                combine(formula, parts, given, |part| part.evaluate(problem, state))
+            }
+        }
     }
+}
 
+/// The value of a formula of other results.
+fn combine(
+    formula: &str,
+    parts: &[Quantity],
+    given: &Names,
+    evaluate: impl Fn(&Quantity) -> Result<f64, ModelError>,
+) -> Result<f64, ModelError> {
+    let mut names = given.clone();
+    for part in parts {
+        names.insert(part.name.clone(), evaluate(part)?.into());
+    }
+    let value = parse(formula, &names).ok();
+    Ok(value.as_ref().and_then(constant).unwrap_or(f64::NAN))
+}
+
+impl Operation {
     fn compute(
         &self,
         problem: &Problem,
@@ -407,7 +493,7 @@ impl Quantity {
                 .map(|(region, expr)| problem.integrate(state, *region, expr, DEGREE))
                 .sum()
         };
-        match &self.operation {
+        match self {
             Operation::Largest(regions, expr) => extreme(regions, expr, f64::max).map(Some),
             Operation::Smallest(regions, expr) => extreme(regions, expr, f64::min).map(Some),
             Operation::Integral(parts) => integrate(parts).map(Some),

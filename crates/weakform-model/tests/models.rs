@@ -551,7 +551,9 @@ fn oscillate(text: &str) -> Vec<(String, [f64; 3])> {
     let oscillation = solutions[0].oscillation.as_ref().unwrap();
     let results = simulation.oscillating_results(oscillation).unwrap();
     let values = results.into_iter().map(|(name, result)| match result {
-        OscillatingResult::Extreme(value) => (name, [value, 0.0, 0.0]),
+        OscillatingResult::Extreme(value) | OscillatingResult::Formula(value) => {
+            (name, [value, 0.0, 0.0])
+        }
         OscillatingResult::Wave {
             mean,
             amplitude,
@@ -967,6 +969,8 @@ top = max: T";
         ),
         ("max: T", "maximum: T", 12, "Unknown operation"),
         ("max: T", "at(1): T", 12, "2 coordinates"),
+        ("max: T", "2*T", 12, "formula of derived values"),
+        ("top = max: T", "a = 2*b\nb = max: T", 12, "\"b\""),
         ("max: T", "reaction(x_min): q", 12, "available: T"),
         ("[results]", "[result]", 11, "Unknown or unused section"),
         (
@@ -1120,8 +1124,10 @@ fn changing_field_heats_a_conductor() {
         end = 1
         [results]
         power = integral: induction_heating
-        flow = reaction(x_max): T",
+        flow = reaction(x_max): T
+        ratio = -flow/power",
     );
+    check(&results, "ratio", 1.0, 1e-2);
     let power = 1e6 * (4e-7 * PI * 1e6_f64).powi(2) * 0.1_f64.powi(3) / 3.0 * 0.02;
     check(&results, "power", power, 1e-3);
     check(&results, "flow", -power, 1e-2);
@@ -6491,6 +6497,7 @@ fn resonant_circuit(study: &str) -> String {
         [results]
         current = average: current
         capacitor = average: capacitor
+        reactance = capacitor/current
         "
     )
 }
@@ -6512,6 +6519,8 @@ fn circuits_oscillate() {
     let expected = 10.0 / 0.2f64.hypot(reactance);
     let amplitude = results[0].1[1];
     assert!((amplitude / expected - 1.0).abs() < 1e-9, "{amplitude}");
+    let ratio = results[2].1[0];
+    assert!((ratio * frequency * 1e-3 - 1.0).abs() < 1e-9, "{ratio}");
 }
 
 #[test]
