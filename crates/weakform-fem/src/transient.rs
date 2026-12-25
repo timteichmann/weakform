@@ -92,7 +92,8 @@ impl Evolution {
     }
 }
 
-/// Steps may grow by at most this factor, which keeps the method stable.
+/// Steps may grow by at most this factor, which keeps the method stable. The limit for steps
+/// that always grow is 1 + √2.
 const LARGEST_GROWTH: f64 = 2.0;
 
 impl Problem {

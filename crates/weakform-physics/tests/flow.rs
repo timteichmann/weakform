@@ -143,7 +143,8 @@ fn pipe_flow_has_exact_flow_rate() {
     assert!((rate / exact - 1.0).abs() < 1e-8, "{rate} {exact}");
 }
 
-/// Laminar flow around a cylinder in a channel, a benchmark by Schäfer and Turek.
+/// Laminar flow around a cylinder in a channel, a benchmark by Schäfer and Turek, with its precise
+/// values.
 #[test]
 fn drag_and_lift_of_cylinder_match_benchmark() {
     let (length, height, radius) = (2.2, 0.41, 0.05);

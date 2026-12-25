@@ -2,8 +2,8 @@
 """Builds and runs all tests, each in its own process on one processor, longest first.
 
 This takes far less time than `cargo test`, where every test uses all processors at once.
-Test programs that have passed before are skipped until their code or data changes; `--all`
-runs them as well. Other arguments select the tests whose names contain one of them.
+Test programs that have passed before are skipped until their code or data changes, unless
+they are quick; `--all` runs them as well. Other arguments select the tests whose names contain one of them.
 """
 
 import hashlib
@@ -93,17 +93,19 @@ def main():
     data += [p for p in (ROOT / "examples").rglob("*") if p.is_file()]
     data = fingerprint(sorted(data))
     jobs, prints, skipped = [], {}, 0
+    title = lambda job: f"{os.path.basename(job[1]).rsplit('-', 1)[0]} {job[2]}"
     for directory, program in programs():
         prints[program] = fingerprint([pathlib.Path(program)]) + data
-        if cache["passed"].get(program) == prints[program] and "--all" not in sys.argv:
-            if not chosen:
-                skipped += 1
-                continue
         listed = subprocess.run([program, "--list"], capture_output=True, text=True, check=True)
         names = [l[: -len(": test")] for l in listed.stdout.splitlines() if l.endswith(": test")]
+        # Quick ones may depend on any file and are always run.
+        duration = sum(cache["times"].get(title((directory, program, n)), 1.0) for n in names)
+        if cache["passed"].get(program) == prints[program] and "--all" not in sys.argv:
+            if not chosen and duration > 0.5:
+                skipped += 1
+                continue
         names = [n for n in names if not chosen or any(part in n for part in chosen)]
         jobs += [(directory, program, name) for name in names]
-    title = lambda job: f"{os.path.basename(job[1]).rsplit('-', 1)[0]} {job[2]}"
     jobs.sort(key=lambda job: cache["times"].get(title(job), 1.0))
     waiting, failed, lock = list(jobs), [], threading.Lock()
 

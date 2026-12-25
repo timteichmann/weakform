@@ -1,8 +1,8 @@
 //! Flow described by balances of control volumes.
 //!
 //! Whatever leaves one volume enters its neighbor, so that mass and all that the flow carries
-//! are conserved exactly. The volumes surround the vertices of the mesh and share their unknowns
-//! with linear elements. Stresses, sources and everything that is coupled to the flow can
+//! are conserved exactly. The volumes surround the vertices of the mesh and share their
+//! unknowns with linear elements. Stresses, sources and everything that is coupled to the flow can
 //! therefore use the same terms as with elements, and all are solved together.
 //!
 //! The flow and its turbulence follow the same equations as with elements, which are far more

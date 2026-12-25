@@ -72,7 +72,7 @@ impl Adaptation {
         let Some(own) = problem.curvatures(state, field)? else {
             return Ok(());
         };
-        let sizes = own.iter().map(|metric| trace(metric));
+        let sizes = own.iter().map(trace);
         let mean = sizes.sum::<f64>() / own.len() as f64;
         if mean > 0.0 {
             for (sum, own) in self.curvatures.iter_mut().zip(own) {

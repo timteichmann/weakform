@@ -67,6 +67,10 @@ Early development. Implemented so far:
 - Images of the results as PNG files, graphs over time, along lines and over
   parameters, output in VTK format, e.g. for ParaView
 
+## Methods
+[docs/methods.md](docs/methods.md) describes the methods
+and tests, and where the data come from.
+
 ## Usage
 Simulations are described in text files, see
 [docs/model-files.md](docs/model-files.md) and the directory `examples`, whose

@@ -1,5 +1,6 @@
 # Typical properties at room temperature in SI units. Real materials differ, in
-# particular in their yield stress, so check them for anything that matters.
+# particular in their yield stress, so check them for anything that matters. The references are
+# listed in docs/methods.md. Values without one are typical ones of handbooks.
 
 [steel]                      # structural
 conductivity = 50
@@ -13,7 +14,7 @@ electrical_conductivity = 5e6
 relative_permeability = 200  # linear range
 
 [stainless_steel]            # 304
-conductivity = 15
+conductivity = 15            # ref. Cryogenics2026
 density = 7900
 heat_capacity = 500
 youngs_modulus = 193e9
@@ -43,14 +44,14 @@ yield_stress = 276e6
 electrical_conductivity = 2.5e7
 
 [copper]                     # annealed
-conductivity = 400
+conductivity = 401           # ref. Ho1972
 density = 8960
 heat_capacity = 385
 youngs_modulus = 120e9
 poisson_ratio = 0.34
 expansion = 17e-6
 yield_stress = 70e6
-electrical_conductivity = 5.96e7
+electrical_conductivity = 5.96e7 # ref. Matula1979
 
 [brass]
 conductivity = 115
@@ -78,16 +79,16 @@ heat_capacity = 134
 youngs_modulus = 411e9
 poisson_ratio = 0.28
 expansion = 4.5e-6
-electrical_conductivity = 1.8e7
+electrical_conductivity = 1.89e7 # ref. Desai1984
 
 [silver]
-conductivity = 429
+conductivity = 429           # ref. Ho1972
 density = 10490
 heat_capacity = 235
 youngs_modulus = 83e9
 poisson_ratio = 0.37
 expansion = 18.9e-6
-electrical_conductivity = 6.3e7
+electrical_conductivity = 6.3e7 # ref. Matula1979
 
 [gold]
 conductivity = 318
@@ -96,13 +97,13 @@ heat_capacity = 129
 youngs_modulus = 78e9
 poisson_ratio = 0.44
 expansion = 14.2e-6
-electrical_conductivity = 4.1e7
+electrical_conductivity = 4.52e7 # ref. Matula1979
 
 [silicon]                    # polycrystalline
 conductivity = 148
 density = 2330
 heat_capacity = 705
-youngs_modulus = 165e9
+youngs_modulus = 160e9
 poisson_ratio = 0.22
 expansion = 2.6e-6
 relative_permittivity = 11.7

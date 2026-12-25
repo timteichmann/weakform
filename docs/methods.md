@@ -1,0 +1,150 @@
+# Methods and their sources
+
+This file lists the methods and their implementation, the data with their origin, and the
+sources, which the code names like `(ref. Turek2006)`.
+
+## Methods
+
+Files without a directory are in that of the row above.
+
+### Physics and solver
+
+| Method | Code | Implementation | Checked by |
+|---|---|---|---|
+| Weak forms and basis functions on simplices, orders 1 and 2 | `weakform-fem/src/basis.rs`, `assembly.rs` | which products are computed once | `monomials_are_integrated_exactly`, `space_converges_with_quadratic_elements`, `manufactured.rs` |
+| Edge elements | `basis.rs` | - | `edge_functions_have_unit_circulation`, `edge_elements_converge` |
+| Quadrature | `quadrature.rs` | degree | `monomials_are_integrated_exactly` |
+| Exact derivatives of all equations | `weakform-symbolic/src/graph.rs` | - | `derivatives_match_finite_differences` |
+| Interpolation in tables | `weakform-symbolic/src/table.rs` | - | `curves_are_smooth_and_do_not_overshoot` |
+| Newton's method with damping | `weakform-fem/src/solve.rs` | when to stop, when to keep a Jacobian | `iterations_for_a_pressure_do_not_grow` |
+| Stationary solutions by steps in time | `transient.rs` `solve_gradually`, `stabilized.rs` `delay` | local steps, growth of the steps | `drag_and_lift_of_cylinder_match_benchmark` |
+| Steps in time of second order with error control | `transient.rs` | growth by at most 2 | `time_steps_converge_with_second_order`, `adaptive_steps_control_the_error` |
+| Eigenvalues | `eigen.rs` | size of the blocks, start vectors | `eigenvalues.rs` |
+| Oscillations as complex systems (preconditioner) | `harmonic.rs` | the equations are evaluated for five real values in place of the imaginary unit | `samples_determine_cubic_polynomials`, `damped_bar_follows_its_resonance` |
+| Influence of errors on a result | `adjoint.rs` | - | `the_influence_predicts_changes` |
+| Error indicators and choice of cells | `refine.rs`, `weakform-model/src/refinement.rs` | when to stop | `adaptive_refinement_restores_the_order` |
+| Sizes from second derivatives | `adapt.rs` | limits of ratios | `new_meshes_resolve_thin_layers_with_few_cells` |
+| Transfer between meshes | `refine.rs` | projection only where cells were refined | `solutions_are_transferred_exactly`, `fields_are_transferred_between_unrelated_meshes` |
+| Forces from the stress around a body | `assembly.rs` | - | `magnetic_fields_pull_at_wires`, `electric_fields_pull_at_electrodes` |
+| Contact between moving surfaces | `meeting.rs`, `weakform-physics/src/contact.rs` | same points for both sides, strength of the penalty | `forces_balance_in_a_partly_open_press_fit`, `a_ring_is_shrunk_onto_a_shaft` |
+| Direct solver | `weakform-linalg/src/direct.rs`, `dense.rs` | alternating scaling of rows and columns; unknowns without a pivot become zero | `solves_saddle_point_systems`, `unknowns_without_pivot_are_delayed`, `solves_systems_with_extreme_units` |
+| Order of elimination | `ordering.rs` | size of undivided parts | `order_is_a_permutation_even_if_disconnected` |
+| Matrix products | `weakform-kernels/src/product.rs` | sizes of the tiles | `products_match_the_definition` |
+| Iterative solver | `gmres.rs` | length before a restart | `solves_nonsymmetric_system` |
+| Incomplete factorizations | `ilu.rs`, `block_ilu.rs` | - | `ilu_is_exact_without_fill_in`, `chains_of_blocks_are_solved_exactly` |
+| Multigrid by groups of nodes | `multigrid.rs` | choice of the groups | `iterations_hardly_depend_on_the_size` |
+| Multigrid from quadratic to linear elements | `solve.rs` | - | `iterations_for_a_pressure_do_not_grow` |
+| Overlapping parts and coarse corrections | `schwarz.rs`, `overlay.rs`, `two_level.rs` | - | `a_single_part_is_exact_and_many_converge`, `coarse_correction_saves_iterations` |
+| Preconditioner for edge elements | `edges.rs` | - | `induced_currents_in_a_solid_block` |
+| Fits and optimization without slopes | `weakform-optimize` | steps and when to stop | `follows_a_curved_valley`, `respects_limits`, `fits_a_decay_and_tells_the_uncertainty` |
+| Incompressible flow, quadratic velocity | `weakform-physics/src/flow.rs` | strength of the stabilization | `flow_behind_grid_converges`, `decaying_vortices_match_exact_solution` |
+| Incompressible flow, linear elements | `stabilized.rs` | factor 9 for diffusion | `linear_flow.rs` |
+| Flow with control volumes | `volumes.rs`, `weakform-fem/src/control.rs` | the flow through faces from the equations of the elements | `volumes_conserve_what_they_carry`, `linear_flow.rs` |
+| Turbulence with one equation | `turbulence.rs` | no terms for transition | `one_equation_converges`, `friction_of_a_plate_matches_reference` |
+| Turbulence with two equations | `frequency.rs`, `turbulence.rs` | logarithm includes the distance from the wall | `energy_and_dissipation_converge`, `limited_shear_stress_converges` |
+| Walls and heat in turbulent flow | `turbulence.rs` | constants of the profile, fitted to 3 % | `velocity_follows_the_law_of_the_wall`, `turbulent_flow_takes_heat_from_walls` |
+| Compressible flow | `compressible.rs` | viscosity at shocks, penalty of 20 | `shock_tube_approaches_exact_solution`, `oblique_shock_has_exact_strength` |
+| Mixtures of gases | `mixture.rs` | - | `gases_carry_substances` |
+| Moving meshes | `moving.rs` | strength for small cells | `a_moving_mesh_does_not_disturb_wind`, `beam_behind_cylinder_matches_benchmark` |
+| Two fluids | `phase_field.rs` | mobility, cells per thickness | `surface_tension_compresses_drops`, `drops_meet_walls_at_an_angle` |
+| Flow through and along porous solids | `porous.rs` | coefficient of 1 at the surface | `loaded_soil_settles_while_water_leaves` |
+| Large strains and rubber | `large_strain.rs`, `rubber.rs` | terms of the exponential | `stretched_rubber`, `rubber_stretches_without_a_change_of_volume` |
+| Plasticity, creep and relaxation | `plasticity.rs`, `large_strain.rs` | six terms of the logarithm | `tube_yields_from_the_inside`, `metal_yields_far` |
+| Directional and piezoelectric solids | `anisotropic.rs` | - | `materials_depend_on_the_direction`, `electric_fields_deform_ceramics` |
+| Plates and shells | `plate.rs`, `shell.rs` | factors for the shear stiffness | `thin_plates_bend_without_locking`, `a_ring_bends_however_thin_it_is`, `a_cap_agrees_with_a_solid` |
+| Melting | `heat.rs` | - | `ice_melts_from_a_warm_wall` |
+| Heat radiation | `view.rs` | choice of the rays | `squares_of_a_cube_see_known_parts`, `long_cylinders_see_each_other` |
+| Magnetic fields | `magnetic.rs`, `field_stress.rs` | strength of the condition for what nothing else determines | `magnetic_field_of_solenoid`, `oscillating_field_decays_with_skin_depth` |
+| Electromagnetic and acoustic waves | `waves.rs` | strength of the layers | `oblique_waves_are_not_reflected`, `layers_absorb_pulses_of_all_directions` |
+| Files with results | `weakform-fem/src/output.rs` | - | - |
+| Thermoelectric currents | `weakform-model/src/physics.rs` | - | `currents_carry_heat_in_thermoelectric_materials` |
+| Ions | `species.rs` | - | `ions_gather_where_their_energy_is_low` |
+| Sizes of cells at walls | `weakform-model/src/sizing.rs` | numbers of cells for each accuracy | `waves_limit_the_size` |
+
+### Geometry and meshes
+
+| Method | Code | Implementation | Checked by |
+|---|---|---|---|
+| Rational spline curves and surfaces | `weakform-geometry/src/spline.rs` | largest degree | `rational_curve_is_a_circle`, `derivatives_match_differences` |
+| Closest points of curves and surfaces by Newton's method | `spline.rs` `project`, `patch.rs` `project` | starts at samples, fallback to first order where the second order step is unsafe | `rational_curve_is_a_circle`, `distances_agree_with_the_closest_point`, `projection_does_not_depend_on_the_knots` |
+| Curvature of surfaces from both fundamental forms | `spline.rs` `curvature_radius` | - | `derivatives_match_differences` (derivatives only) |
+| Conformal charts of cylinders, cones and spheres | `weakform-geometry/src/chart.rs` | chart of the torus (integration of the metric), charts of patches with one or two poles, step of 1e-4 at poles | `charts_are_inverted_and_preserve_angles`, `a_surface_between_two_poles_is_like_a_ball` |
+| Untwisted parameters of swept pipes | `weakform-geometry/src/patch.rs` `Twist` | piecewise linear shift of the parameter around the surface | `coordinates_do_not_wind_around_a_tube` |
+| Repair of gaps between faces | `weakform-geometry/src/repair.rs` | merging of vertices and edges within a tolerance, which is increased in several attempts | `gaps_between_faces_are_closed`, `edges_may_end_within_others`, `openings_are_closed_and_named`, `narrow_faces_vanish` |
+| Exact geometric predicates | `weakform-mesh/src/predicates.rs` | one generous error bound for all tests, a single exact stage instead of several adaptive ones | `signs_follow_the_conventions`, `degenerate_and_nearly_degenerate_cases_are_exact` |
+| Delaunay triangulation by insertion | `delaunay2.rs`, `delaunay3.rs` | cavities are cut back at walls and until all new cells are positive | `degenerate_grid_is_tetrahedralized` |
+| Search for the cell around a point | `delaunay3.rs`, `locate.rs` | order of the faces; a tree of boxes after a number of steps | `points_are_found_from_any_start` |
+| Order of insertion | `delaunay3.rs` `insertion_order` | number of rounds | - (speed only) |
+| Refinement of surfaces | `surface.rs` | limits 0.72 and 1.3 for radius over size and shortest side, exception for tiny triangles, points at middles of triangles as a fallback | `spheres`, `tori`, `cones`, `splines_and_swept_curves` |
+| Recovery of the boundary | `volume.rs` `embed`, `recover.rs` | first refinement of the surface, then flips; limits for rounds, rings and changes; choice by the number of crossings | `a_triangle_between_flat_cells_is_recovered`, `faces_can_touch_tangentially` |
+| Refinement of volumes | `volume.rs` `fill` | limits 0.75 and 2.0 | `plate_with_hole`, `spheres` |
+| Shape quality of tetrahedra | `optimize.rs` `quality` | - | `box_has_expected_volume_and_topology`, exact geometry |
+| Improvement by swapping and smoothing | `optimize.rs` | limits 0.6 and 0.15, extra vertices on edges of flat cells, fans instead of all triangulations of a ring | `thin_and_sharp_parts` |
+| Laplacian smoothing in the plane | `sketch.rs` `smooth` | only moves that do not make the worst triangle worse | `domains_share_an_interface` |
+| Division at the longest edge | `refine.rs` | straightening of edges of squeezed cells | `refinement_is_local_and_keeps_the_quality`, `repeated_refinements_refer_to_the_original_mesh` |
+| Metrics for sizes that depend on the direction | `metric.rs` | - | `eigenvalues_restore_the_matrix`, `intersections_allow_no_larger_sizes`, `cells_are_regular_in_their_own_metric` |
+| Remeshing by replacing cavities | `remesh.rs` | limits of lengths (√2 and 0.55), of quality and of angles; number of rounds | `boxes_become_finer_and_coarser`, `cells_follow_layers`, `solids_remain_round` |
+| Curved cells of second order | `curved.rs` | validity is only checked at a lattice of points, not proven; limit 0.2 | `a_bent_triangle_has_the_area_under_the_parabola`, `bent_edges_inside_a_box_keep_its_volume` |
+| Quadrature for curved cells and facets | `curved.rs` | - | same tests |
+| Layers of cells at walls | `layers.rs` | springs with a stiffness of the inverse square of the length; limits; thinner layers where there is no room | `a_channel_gets_layers_at_its_walls`, `a_box_gets_layers_at_adjacent_walls`, `layers_follow_curved_walls` |
+| Extruded and turned meshes | `sweep.rs` | order of vertices along a given direction | `layers_have_the_right_volumes`, `turned_solids_are_round` |
+| Boxes of tetrahedra | `generate.rs` | - | `box_has_expected_volume_and_topology` |
+| Sizes from walls, gaps and details | `automatic.rs` | a first mesh gives the thickness of walls and gaps and the size of domains; cells are compared with equal layers by the error of the slope of a parabola | `thin_walls_get_enough_cells`, `cells_are_compared_with_equal_layers`, `the_number_of_cells_stays_within_its_limit` |
+| Growth of sizes with the distance | `size.rs` | linear growth with the distance from small features; tree of sources | `the_tree_finds_the_smallest_size` |
+| Distance from walls | `distance.rs` | boxes of facets instead of points | `distances_in_a_box` |
+| Wrapping of open or crossing surfaces | `wrap.rs` | cubic lattice of six tetrahedra per cube; limits | `round_shapes_with_holes_are_closed`, `torn_and_crossing_faces_do_no_harm` |
+| Periodic meshes | `repeat.rs` | points of both boundaries are matched by translation | `periodic_meshes_stay_periodic`, `opposite_sides_get_the_same_triangles` |
+| Boolean operations on solids | `weakform-solids/src/combine.rs`, `join.rs` | twelve directions of rays, merging of vertices, tolerances | `round_shapes`, `parts_of_a_round_body`, `holes_and_cavities` |
+| Intersection of surfaces | `weakform-solids/src/intersect.rs` | seeds, control of steps, recognition of lines and ellipses, secant steps with halving every third time | `round_shapes`, `edges_can_be_hyperbolas` |
+| Areas between curves on surfaces (spread of points) | `weakform-solids/src/region.rs`, `weakform-dxf/src/regions.rs` | paths with bends that avoid corners | `round_shapes`, `regions_follow_from_loose_curves` |
+| STEP files | `weakform-step` | names from products, tolerance from the file | `topology_and_units_are_read`, `curved_surfaces_are_read` |
+| STL files (inside or outside) | `weakform-stl` | angles of 5 and 30 degrees for common faces and names | `closed_surfaces_become_bodies_and_cavities`, `thin_triangles_become_faces` |
+| MSH files | `weakform-msh` | - | `solids_are_read`, `curved_cells_are_read` |
+| DXF files | `weakform-dxf` | tolerances | `regions_follow_from_loose_curves`, `blocks_repeat_in_rows_and_columns` |
+
+## Data
+
+| Value | Used for | Reference | Details |
+|---|---|---|---|
+| Constants of physics | everywhere | CODATA | the permeability of vacuum is the exact one from before 2019, which differs by less than 1e-9 |
+| Constants of the turbulence models | flow | usual constants | closure constants of the models; `turbulence_order.rs` states the equations a second time and compares |
+| Flow around a cylinder: drag 5.5795, lift 0.010619 | `drag_and_lift_of_cylinder_match_benchmark` | values usually quoted for this benchmark | benchmark 2D-1 at a Reynolds number of 20, coefficients of the whole cylinder |
+| Convection in a cavity | `natural_convection_matches_benchmark` | values usually quoted for this benchmark | mean Nusselt numbers 1.118, 2.245 and 4.522 at Rayleigh numbers of 1e3, 1e4 and 1e5, Prandtl number 0.71 |
+| Cavity with a moving lid, Reynolds number 5000 | `fast_flow_in_cavity_matches_benchmark` | values usually quoted for this benchmark | horizontal velocity on the vertical middle line |
+| Exact flow behind a grid | `flow_behind_grid_converges` | exact solution of Kovasznay | satisfies the equations, checked by the test |
+| Shock tube | `shock_tube_approaches_exact_solution` | exact, case of Sod | exact solution of the equations of a gas |
+| Beam behind a cylinder, 2.27e-5 m and 8.209e-4 m | `beam_behind_cylinder_matches_benchmark` | Turek2006 | stationary case FSI1, displacement of the tip along and across the flow |
+| Drag of an array of cylinders, 51.53 | `slow_flow_through_an_array_of_cylinders` | value usually quoted, by Sangani and Acrivos | square array. The drag is a multiple of viscosity and mean velocity |
+| Drag of an array of spheres | `spheres_in_a_cubic_array_resist_a_flow` | value usually quoted, by Zick and Homsy | simple cubic array. The spheres fill 1/8 of the volume |
+| Friction of a plate in turbulent flow, 0.00271 | `friction_of_a_plate_matches_reference` | NasaTurbulence2026 | 0.0027054, computed with the same model on fine meshes for the plate described there, Reynolds number 4.85 million |
+| Curvature of a wafer | `thin_films_carry_loads` | formula of Stoney | formula |
+| Electrical conductivity of copper, silver and gold | library of materials | Matula1979 | resistivities 1.678, 1.587 and 2.214e-8 Ωm at 293 K |
+| Electrical conductivity of tungsten | library of materials | Desai1984 | resistivity 5.28e-8 Ωm at 293 K |
+| Thermal conductivity of copper and silver | library of materials | Ho1972 | 401 and 429 W/(m K) at 300 K |
+| Young's modulus and Poisson's ratio of polycrystalline silicon | library of materials | typical values | 160 GPa and 0.22 |
+| Thermal conductivity of stainless steel | library of materials | Cryogenics2026 | the fit of NIST gives 15.3 W/(m K) at 300 K |
+| Water at 20 °C | library of materials | typical values | - |
+| Air at 20 °C | library of materials | typical values | density from the law of ideal gases |
+| All other values of the library | library of materials | typical values of handbooks | rounded, without an individual reference. Check them for anything that matters |
+| Limits, tolerances and factors of the methods above | when to stop or to choose | - | checked by the tests of each method |
+| Rule for triangles, 7 points, degree 5: weights 9/40, (155 ± √15)/1200, coordinates (6 ± √15)/21 | areas of curved facets | usual rule | exact for degree 5 and not for 6, computed for all monomials |
+| Rule for tetrahedra, 5 points, degree 3: weights -4/5 and 9/20, coordinates 1/2 and 1/6 | volumes of curved cells | usual rule | exact for degree 3 and not for 4, computed for all monomials |
+| Rules with 3 points for triangles and segments (Gauss) | areas and lengths | exact | follow from the exactness for degree 2 and 5 |
+| 6√2, √2/12, √3/4, densities 2.3 and 8.5 | shape quality, numbers of cells | exact geometry of the regular simplex (4/√3 = 2.31, 6√2 = 8.49) | `cells_are_regular_in_their_own_metric` |
+| 64 ε, error bound of the predicates | when exact arithmetic is needed | - | estimated by counting operations; `degenerate_and_nearly_degenerate_cases_are_exact` |
+| Constants and shifts of the mixing function | pseudorandom numbers | usual constants of SplitMix | no result depends on their exact values |
+| Golden angle π(3 - √5) | spread of points on a sphere | exact definition | not needed for accuracy |
+| Foot 0.3048 m, yard 0.9144 m | units of drawings | exact definition | exact by definition |
+| Inch 0.0254 m, 1e-6 and 1e-3 of it | units of drawings | exact definition | exact by definition |
+| Codes of the units in DXF files | units of drawings | documentation of the vendor | - |
+| Reference volumes and areas in the tests | tests | exact geometry | for instance 5π/12 for two balls and 16/3 r³ for two rods |
+| Volume between two rods of different radii | `round_shapes` | integral of the exact cross sections, evaluated in the test | - |
+
+## Bibliography
+
+- **Cryogenics2026**: National Institute of Standards and Technology, "Cryogenic material properties", https://trc.nist.gov/cryogenics (read in December 2026)
+- **Desai1984**: P. D. Desai, T. K. Chu, H. M. James, C. Y. Ho, "Electrical resistivity of selected elements", J. Phys. Chem. Ref. Data 13 (1984) 1069-1096, doi:10.1063/1.555723
+- **Ho1972**: C. Y. Ho, R. W. Powell, P. E. Liley, "Thermal conductivity of the elements", J. Phys. Chem. Ref. Data 1 (1972) 279-421, doi:10.1063/1.3253100
+- **Matula1979**: R. A. Matula, "Electrical resistivity of copper, gold, palladium, and silver", J. Phys. Chem. Ref. Data 8 (1979) 1147-1298, doi:10.1063/1.555614
+- **NasaTurbulence2026**: NASA Langley Research Center, "Turbulence modeling resource", https://tmbwg.github.io/turbmodels (read in December 2026)
+- **Turek2006**: S. Turek, J. Hron, "Proposal for numerical benchmarking of fluid-structure interaction between an elastic object and laminar incompressible flow", in Fluid-Structure Interaction, Springer (2006) 371-385, doi:10.1007/3-540-34596-5_15

@@ -4054,7 +4054,7 @@ fn volumes_carry_no_more_than_there_is() {
     check(&results, "passing", 0.96 * (1.0 - height), 0.02);
     let block =
         "(step(x - 0.1, 0.01) - step(x - 0.4, 0.01))*(step(y - 0.1, 0.01) - step(y - 0.4, 0.01))";
-    let results = transport("0.8, 0.6", &block, "0", "[study]\nend = 0.4");
+    let results = transport("0.8, 0.6", block, "0", "[study]\nend = 0.4");
     check_limits(&results);
     check(&results, "amount", (7.0_f64 / 24.0).powi(2), 0.01);
 }

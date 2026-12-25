@@ -9,7 +9,8 @@ use weakform_symbolic::{Expr, sum};
 use crate::flow::{add_incompressible_flow, own_transport};
 use crate::operators::divergence;
 
-/// Found for meshes of triangles and tetrahedra, together with the size of the metric.
+/// Found by own experiments for meshes of triangles and tetrahedra, together with the size of
+/// the metric.
 const DIFFUSION: f64 = 9.0;
 
 /// How long transport and diffusion take to pass a cell, divided by `capacity`.
@@ -59,7 +60,8 @@ impl Passing {
     /// What slows down changes on the way to a stationary solution, where cells are small.
     ///
     /// With this, the length of a step is about the number of cells that the flow passes in
-    /// it, everywhere at once. Small cells would need very short steps otherwise.
+    /// it, everywhere at once. Small cells would need very short steps otherwise. The method
+    /// is known as pseudo-transient continuation, the choice of the local steps is an own one.
     pub fn delay(&self, rate: &Expr) -> Expr {
         approaching() * rate * &self.speed
     }
