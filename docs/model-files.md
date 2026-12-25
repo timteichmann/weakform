@@ -439,8 +439,13 @@ tiny steps and cells. `typical_size` in the section of a physics, such as 1 m/s 
 
 Conditions follow in sections below it. `[heat.NAME]` applies to the boundary or
 domain with that name. Any other name can be used together with an entry
-`boundaries = a, b` or `domains = a, b`. Where boundaries with prescribed values
-meet, the last one counts.
+`boundaries = a, b` or `domains = a, b`. At the points and edges where boundaries with
+prescribed values meet, the last one counts.
+
+Several conditions can apply to the same boundary. Loads such as `flux` and `convection` add
+up. A value can only be prescribed once, though different components of a vector can be in
+different sections. A second value, and a load that has no effect next to a prescribed value,
+are errors.
 
 Structures that repeat need only one period of them. A section such as
 `[periodic.x]` with `boundaries = left, right` continues all fields from one

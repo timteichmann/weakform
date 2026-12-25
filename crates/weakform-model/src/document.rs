@@ -93,6 +93,11 @@ impl Section {
         }
     }
 
+    /// An entry, without counting it as looked up.
+    pub fn peek(&self, key: &str) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.key == key)
+    }
+
     /// All entries, for sections in which every key is allowed.
     pub fn all(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().inspect(|entry| entry.used.set(true))

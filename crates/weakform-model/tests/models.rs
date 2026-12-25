@@ -8516,3 +8516,59 @@ fn parameters_of_axisymmetric_models_use_the_radius() {
             .is_some()
     );
 }
+
+/// The message for a plate with some conditions of a physics.
+fn refusal(conditions: &str) -> Option<String> {
+    let text = format!(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 2, 2
+        [material.solid]
+        conductivity = 1
+        youngs_modulus = 1
+        poisson_ratio = 0.3
+        {conditions}
+        "
+    );
+    let result = Simulation::new(&text, Path::new(""), &[]);
+    result.err().map(|error| error.to_string())
+}
+
+#[test]
+fn contradicting_conditions_are_refused() {
+    let refused = [
+        // The same value twice, also if boundaries only overlap
+        (
+            "[heat]\n[heat.x_min]\ntemperature = 1\n[heat.b]\nboundaries = y_min, x_min\ntemperature = 2",
+            "Boundary \"x_min\": already defined in [heat.x_min]",
+        ),
+        (
+            "[solid]\n[solid.x_min]\nfixed\n[solid.b]\nboundaries = x_min\ndisplacement = free, 0",
+            "Boundary \"x_min\": already defined in [solid.x_min]",
+        ),
+        // Loads that change nothing
+        (
+            "[heat]\n[heat.x_min]\ntemperature = 1\n[heat.b]\nboundaries = x_min\nflux = 2",
+            "no effect next to \"temperature\" in [heat.x_min]",
+        ),
+        (
+            "[solid]\n[solid.x_min]\nfixed\npressure = 2",
+            "no effect next to \"fixed\" in [solid.x_min]",
+        ),
+    ];
+    for (conditions, expected) in refused {
+        let message = refusal(conditions).expect(conditions);
+        assert!(message.contains(expected), "{message}");
+    }
+    let allowed = [
+        "[heat]\n[heat.x_max]\ntemperature = 1\n[heat.x_min]\nflux = 2\n[heat.b]\nboundaries = x_min\nconvection = 1, 2",
+        // Different components
+        "[solid]\n[solid.x_min]\ndisplacement = 0, free\n[solid.b]\nboundaries = x_min\ndisplacement = free, 0",
+        "[solid]\n[solid.x_min]\ndisplacement = 0, free\nforce = 0, 1\n[solid.y_min]\nfixed",
+    ];
+    for conditions in allowed {
+        assert_eq!(refusal(conditions), None, "{conditions}");
+    }
+}

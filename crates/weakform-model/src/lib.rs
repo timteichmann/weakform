@@ -18,6 +18,7 @@ mod materials;
 mod mixture;
 mod moving_mesh;
 mod optimization;
+mod overlaps;
 mod periodic;
 mod phases;
 mod physics;
@@ -55,6 +56,7 @@ use graph::{Graph, read_graphs};
 pub use materials::MATERIAL_LIBRARY;
 use materials::complete_materials;
 pub use optimization::{BestParameters, Optimization, read_optimization};
+use overlaps::check_overlaps;
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
 pub use plot::{NO_BOUNDARY, boundary_lines, draw_mesh, mesh_scene};
 use plot::{Plot, Quantities, read_plots};
@@ -242,6 +244,7 @@ impl Simulation {
             Kind::Harmonic(frequency) => StudyKind::Harmonic(frequency),
         };
         let initial = add_physics(&mut setup, study)?;
+        check_overlaps(&setup)?;
         if let Kind::Modes(options) = &mut kind {
             // Everything else, such as temperatures, stays as it is.
             options.fields = std::mem::take(&mut setup.vibrating);
