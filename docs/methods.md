@@ -125,6 +125,8 @@ Files without a directory are in that of the row above.
 | Thermal conductivity of stainless steel | library of materials | Cryogenics2026 | the fit of NIST gives 15.3 W/(m K) at 300 K |
 | Water at 20 °C | library of materials | typical values | - |
 | Air at 20 °C | library of materials | typical values | density from the law of ideal gases |
+| Glass except its permittivity | library of materials | typical values | soda-lime silicate glass |
+| Permittivity of water at 20 °C | library of materials | typical value | 80.2 |
 | All other values of the library | library of materials | typical values of handbooks | rounded, without an individual reference. Check them for anything that matters |
 | Limits, tolerances and factors of the methods above | when to stop or to choose | - | checked by the tests of each method |
 | Rule for triangles, 7 points, degree 5: weights 9/40, (155 ± √15)/1200, coordinates (6 ± √15)/21 | areas of curved facets | usual rule | exact for degree 5 and not for 6, computed for all monomials |

@@ -111,9 +111,9 @@ relative_permittivity = 11.7
 [glass]                      # soda-lime
 conductivity = 1
 density = 2500
-heat_capacity = 840
+heat_capacity = 720
 youngs_modulus = 70e9
-poisson_ratio = 0.22
+poisson_ratio = 0.2
 expansion = 9e-6
 relative_permittivity = 7
 
@@ -140,7 +140,7 @@ density = 998
 heat_capacity = 4182
 viscosity = 1.002e-3
 sound_speed = 1482
-relative_permittivity = 80
+relative_permittivity = 80.2
 
 [air]                        # 101325 Pa
 conductivity = 0.0257

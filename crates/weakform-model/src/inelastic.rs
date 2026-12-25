@@ -230,7 +230,7 @@ impl Inelastic {
                 shear_modulus,
                 free_stretch,
             } => {
-                let deformation = deformation.expect("Hyperelastic material not supported");
+                let deformation = deformation.expect("checked with the material");
                 let mut elastic = deformation.logarithmic_strain(terms);
                 if let Some(plasticity) = plasticity {
                     let plastic = plasticity.strain_tensor(&setup.problem);
