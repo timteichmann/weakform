@@ -2,8 +2,7 @@
 //!
 //! Edges are removed, faces are replaced by edges and vertices are moved.
 
-use std::collections::{HashMap, HashSet};
-
+use weakform_geometry::hash::{HashMap, HashSet};
 use weakform_geometry::vector::{Point, add, cross, distance, dot, scale, sub, unit};
 
 use crate::delaunay3::sorted3;
@@ -26,7 +25,9 @@ pub fn quality(corners: [Point; 4]) -> f64 {
 
 /// Elements that are better than this are left alone.
 const GOOD: f64 = 0.6;
-const MAX_PASSES: usize = 12;
+const MAX_PASSES: usize = 6;
+/// Least gain of quality for which a vertex is moved. Smaller steps would go on for long.
+const LEAST_GAIN: f64 = 0.01;
 /// Cells that are worse than this may get additional vertices.
 const POOR: f64 = 0.15;
 const INSERTION_ROUNDS: usize = 3;
@@ -99,10 +100,12 @@ impl Optimizer {
         for _ in 0..MAX_PASSES {
             let mut changes = 0;
             for index in 0..self.cells.len() {
-                // Without changes nearby, another attempt would fail again.
+                // Without changes around an edge, another attempt would fail again.
                 let is_due = |cell: [usize; 4]| {
-                    cell.iter().any(|&v| self.changed[v] > self.tried[index])
-                        && self.quality_of(cell) < GOOD
+                    let changed = cell
+                        .iter()
+                        .filter(|&&v| self.changed[v] > self.tried[index]);
+                    changed.count() >= 2 && self.quality_of(cell) < GOOD
                 };
                 if self.cells[index].is_some_and(is_due) {
                     self.tried[index] = self.clock;
@@ -125,7 +128,7 @@ impl Optimizer {
 
     /// The points, cells and bodies of the cells, without unused vertices.
     pub fn finish(self) -> (Vec<Point>, Vec<[usize; 4]>, Vec<usize>) {
-        let mut indices = HashMap::new();
+        let mut indices = HashMap::default();
         let mut points = Vec::new();
         // Surface vertices keep their index because they identify boundary faces.
         for (vertex, &point) in self.points.iter().enumerate() {
@@ -421,8 +424,13 @@ impl Optimizer {
             for step in steps {
                 for factor in [1.0, 0.5, 0.25, 0.1] {
                     self.points[vertex] = add(position, scale(step, factor));
-                    let quality = self.worst(cells.iter().copied());
-                    if quality > current + 1e-4 {
+                    // Most steps fail already for one of the first cells.
+                    let mut quality = f64::INFINITY;
+                    let is_better = cells.iter().all(|&cell| {
+                        quality = quality.min(self.quality_of(cell));
+                        quality > current + LEAST_GAIN
+                    });
+                    if is_better {
                         current = quality;
                         best = self.points[vertex];
                     }

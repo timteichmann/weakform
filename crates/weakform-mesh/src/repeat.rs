@@ -1,6 +1,6 @@
 //! Meshes with boundaries that are moved copies of others.
 
-use std::collections::HashMap;
+use weakform_geometry::hash::HashMap;
 
 use crate::{BoundaryId, EDGE_VERTICES, Mesh, NONE, Point, facet_vertices};
 
@@ -41,7 +41,7 @@ pub fn match_points(first: &[(Point, usize)], second: &[(Point, usize)]) -> Opti
     let key = |position: Point, origin: Point| -> [i64; 3] {
         std::array::from_fn(|i| ((position[i] - origin[i]) / (4.0 * tolerance)).round() as i64)
     };
-    let mut boxes: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+    let mut boxes: HashMap<[i64; 3], Vec<usize>> = HashMap::default();
     for (index, (position, _)) in second.iter().enumerate() {
         let key = key(*position, other_low);
         boxes.entry(key).or_default().push(index);
@@ -102,7 +102,7 @@ impl Mesh {
     pub fn connect(&mut self, pairs: &[[BoundaryId; 2]]) {
         self.repetition = Repetition {
             pairs: pairs.to_vec(),
-            links: HashMap::new(),
+            links: HashMap::default(),
         };
         if pairs.is_empty() {
             return;
@@ -188,7 +188,7 @@ impl Mesh {
             let facets = self.boundary_facets.iter();
             facets.filter(move |facet| facet.boundary == boundary)
         };
-        let mut others = HashMap::new();
+        let mut others = HashMap::default();
         for facet in on(second) {
             let mut key: Vec<usize> = corners(facet.facet)
                 .iter()

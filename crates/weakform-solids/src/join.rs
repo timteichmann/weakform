@@ -3,8 +3,9 @@
 //! Faces of different bodies on the same surface are divided along the edges of
 //! each other, so that the common area becomes a part that belongs to both.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 
+use weakform_geometry::hash::{HashMap, HashSet};
 use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale};
 use weakform_geometry::{Edge, EdgeUse, Surface};
 
@@ -203,7 +204,7 @@ impl Joiner {
 
     /// Makes all parts use the same edge where several ones coincide.
     pub fn merge_edges(&mut self) {
-        let mut by_ends: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
+        let mut by_ends: HashMap<[usize; 2], Vec<usize>> = HashMap::default();
         let mut replacements = Vec::with_capacity(self.edges.len());
         for (index, edge) in self.edges.iter().enumerate() {
             let [start, end] = edge.vertices;
@@ -293,7 +294,7 @@ impl Joiner {
             key.sort_unstable();
             key
         };
-        let mut known: HashMap<Vec<(usize, bool)>, Vec<usize>> = HashMap::new();
+        let mut known: HashMap<Vec<(usize, bool)>, Vec<usize>> = HashMap::default();
         let mut merged: Vec<Part> = Vec::new();
         for part in std::mem::take(&mut self.parts) {
             let others = known.entry(key(&part)).or_default();

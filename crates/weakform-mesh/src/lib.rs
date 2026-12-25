@@ -1,7 +1,6 @@
 //! Simplex meshes in one, two and three dimensions and their generation.
 
-use std::collections::HashMap;
-
+use weakform_geometry::hash::HashMap;
 use weakform_geometry::vector::{add, cross, dot, norm, scale, sub};
 
 mod automatic;
@@ -163,7 +162,7 @@ impl Mesh {
             .into_iter()
             .map(|cell| std::array::from_fn(|i| cell.get(i).copied().unwrap_or(NONE)))
             .collect();
-        let mut uses: HashMap<[usize; 3], usize> = HashMap::new();
+        let mut uses: HashMap<[usize; 3], usize> = HashMap::default();
         if axes > dimension {
             for cell in &cells {
                 for facet in 0..=dimension {
@@ -190,8 +189,8 @@ impl Mesh {
             cells,
         };
         mesh.check_orientation();
-        let mut edge_ids = HashMap::new();
-        let mut open_facets: HashMap<[usize; 3], (usize, usize)> = HashMap::new();
+        let mut edge_ids = HashMap::default();
+        let mut open_facets: HashMap<[usize; 3], (usize, usize)> = HashMap::default();
         for index in 0..mesh.cells.len() {
             let cell = mesh.cells[index];
             let mut edges = [NONE; 6];
@@ -374,7 +373,7 @@ impl Mesh {
     /// Makes one boundary of all those with the same name.
     fn with_united_boundaries(mut self) -> Self {
         let mut names: Vec<String> = Vec::new();
-        let mut numbers = HashMap::new();
+        let mut numbers = HashMap::default();
         let targets: Vec<BoundaryId> = std::mem::take(&mut self.boundary_names)
             .into_iter()
             .map(|name| {
@@ -677,7 +676,7 @@ mod tests {
     #[should_panic(expected = "curved")]
     fn curved_cells_cannot_change_their_positions() {
         let mut mesh = rectangle_mesh([0.0; 2], [1.0; 2], [1, 1]);
-        mesh.bend_edges(&HashMap::from([(mesh.edges()[0], [0.5, -0.1, 0.0])]));
+        mesh.bend_edges(&HashMap::from_iter([(mesh.edges()[0], [0.5, -0.1, 0.0])]));
         assert!(mesh.is_curved());
         let _ = mesh.with_positions(|[x, y, z]| [3.0 * x, y, z]);
     }

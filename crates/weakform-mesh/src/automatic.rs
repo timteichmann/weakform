@@ -3,8 +3,7 @@
 //! A first mesh is made with sizes for the whole and for curved parts. It tells how thick
 //! walls and gaps are and how large each domain is. The final mesh takes that into account.
 
-use std::collections::HashMap;
-
+use weakform_geometry::hash::HashMap;
 use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, sub};
 use weakform_geometry::{Sketch, Solid};
 
@@ -173,15 +172,24 @@ pub fn mesh_automatically(
     let mut is_limited = false;
     let first = loop {
         let result = generate(&none, Vec::new(), &options, curve_floor, most);
-        is_limited |= matches!(result, Err(MeshError::TooLarge));
+        is_limited |= matches!(result, Err(MeshError::TooLarge { .. }));
         match result {
             // Without the finest details, places where surfaces almost touch can be easier.
-            Err(MeshError::TooLarge | MeshError::NoTermination)
+            Err(MeshError::TooLarge { .. } | MeshError::NoTermination)
                 if curve_floor < options.size / 3.0 =>
             {
+                let shortest = match result {
+                    Err(MeshError::TooLarge { shortest }) => shortest,
+                    _ => 0.0,
+                };
                 curve_floor *= 2.0 * COARSER;
+                // Edges are at most about twice as long as wanted, so that nothing would change
+                // if smaller sizes were left out.
+                while 2.0 * curve_floor < shortest && curve_floor < options.size / 3.0 {
+                    curve_floor *= 2.0 * COARSER;
+                }
             }
-            Err(MeshError::TooLarge) if options.size < COARSEST * sizing.options.size => {
+            Err(MeshError::TooLarge { .. }) if options.size < COARSEST * sizing.options.size => {
                 options.size *= COARSER;
             }
             // Sizes that suit the shape need more cells.
@@ -232,10 +240,10 @@ pub fn mesh_automatically(
         let most = (1.5 * limit) as usize;
         match generate(&ceilings, sources, &options, curve_floor, most) {
             // The estimate was too low, or cells next to each other differ too much.
-            Err(MeshError::TooLarge | MeshError::NoTermination) if floor < options.size => {
+            Err(MeshError::TooLarge { .. } | MeshError::NoTermination) if floor < options.size => {
                 floor *= COARSER;
             }
-            Err(MeshError::TooLarge | MeshError::NoTermination) => {
+            Err(MeshError::TooLarge { .. } | MeshError::NoTermination) => {
                 return Ok((first, notes(&demands, floor, &options)));
             }
             result => return Ok((result?, notes(&demands, floor, &options))),
@@ -437,7 +445,7 @@ fn measure_walls(mesh: &Mesh) -> Vec<Wall> {
                 parents[a.max(b)] = a.min(b);
             }
         }
-        let mut boxes: HashMap<usize, [Point; 2]> = HashMap::new();
+        let mut boxes: HashMap<usize, [Point; 2]> = HashMap::default();
         for &side in &sides {
             for vertex in vertices(side) {
                 let point = mesh.vertices()[vertex];
@@ -486,7 +494,7 @@ impl Mesh {
     /// opposite to another one.
     pub fn gaps(&self, domain: DomainId, boundaries: &[BoundaryId]) -> Vec<Gap> {
         let mut is_wall = vec![[false; 4]; self.cell_count()];
-        let mut boundary_of = HashMap::new();
+        let mut boundary_of = HashMap::default();
         let facets = self.boundary_facets().iter();
         let walls: Vec<_> = facets
             .filter(|facet| boundaries.contains(&facet.boundary))

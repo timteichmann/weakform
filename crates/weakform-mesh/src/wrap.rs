@@ -6,9 +6,10 @@
 //!
 //! Points near a cut move there first.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 use weakform_geometry::Solid;
+use weakform_geometry::hash::HashMap;
 use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, sub, unit};
 
 use crate::contour::{Group, Piece};
@@ -286,7 +287,7 @@ impl LooseSurface {
         let mut metrics = vec![metric; mesh.vertices().len()];
         mesh.limit_metrics(&mut metrics, options.growth);
         if count_cells(&mesh, &metrics) > MOST_CELLS as f64 {
-            return Err(MeshError::TooLarge);
+            return Err(MeshError::TooLarge { shortest: 0.0 });
         }
         Ok(mesh.remeshed_with(&metrics, turn))
     }
@@ -324,7 +325,7 @@ impl LooseSurface {
         let position = |name: &String| self.names.iter().position(|other| other == name);
         let groups: Vec<&Group> = names.filter_map(position).map(|i| &faces[i]).collect();
         // The one or two faces at each edge of the surface.
-        let mut sides: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
+        let mut sides: HashMap<[usize; 2], Vec<usize>> = HashMap::default();
         for facet in mesh.boundary_facets() {
             let own = mesh.cell_vertices(facet.cell);
             let [a, b, c] = FACE_VERTICES[facet.facet].map(|v| own[v]);
@@ -418,14 +419,14 @@ impl Wrap {
         };
         let count = counts.iter().try_fold(1usize, |n, &c| n.checked_mul(c));
         if count.is_none_or(|count| count > LARGEST_LATTICE) {
-            return Err(MeshError::TooLarge);
+            return Err(MeshError::TooLarge { shortest: 0.0 });
         }
         let mut parts = Vec::new();
         for triangle in &surface.triangles {
             divide(triangle.corners, 3.0 * width, &mut parts);
         }
         let mut sides = vec![Side::Unknown; lattice.len()];
-        let mut crossings: HashMap<(usize, usize), [f64; 2]> = HashMap::new();
+        let mut crossings: HashMap<(usize, usize), [f64; 2]> = HashMap::default();
         for corners in parts {
             let piece = Piece::new(corners.to_vec(), [[0.0; 3]; 3], 0);
             let low =
@@ -547,7 +548,7 @@ impl Wrap {
             }
         }
         // Points close to the surface move there, unless that turns a cell inside out.
-        let mut moves: HashMap<usize, (f64, Point)> = HashMap::new();
+        let mut moves: HashMap<usize, (f64, Point)> = HashMap::default();
         for cell in &cells {
             for (i, &a) in cell.iter().enumerate() {
                 for &b in cell[..i].iter().chain(&cell[i + 1..]) {
@@ -577,7 +578,7 @@ impl Wrap {
                 break;
             }
         }
-        let mut cuts: HashMap<[usize; 2], usize> = HashMap::new();
+        let mut cuts: HashMap<[usize; 2], usize> = HashMap::default();
         let mut positions = Vec::new();
         for cell in &cells {
             for (i, &a) in cell.iter().enumerate() {
@@ -634,7 +635,7 @@ struct Body {
 
 /// Outer sides of cells, ordered counterclockwise when seen from outside.
 fn outer_sides(cells: &[[usize; 4]]) -> Vec<[usize; 3]> {
-    let mut open: HashMap<[usize; 3], [usize; 3]> = HashMap::new();
+    let mut open: HashMap<[usize; 3], [usize; 3]> = HashMap::default();
     for cell in cells {
         for face in FACE_VERTICES {
             let side = face.map(|v| cell[v]);
@@ -656,7 +657,7 @@ impl Body {
         let mut parents: Vec<usize> = (0..points.len()).collect();
         let pairs = cells.iter().flat_map(|c| c[1..].iter().map(|&v| [c[0], v]));
         crate::repeat::unite(&mut parents, pairs);
-        let mut volumes: HashMap<usize, f64> = HashMap::new();
+        let mut volumes: HashMap<usize, f64> = HashMap::default();
         let volume = |cell: &[usize; 4]| signed_volume(cell.map(|v| points[v]));
         cells.retain(|cell| volume(cell) > 1e-9 * width.powi(3));
         for cell in &cells {
@@ -794,7 +795,7 @@ impl Body {
     /// The mesh with names for its boundaries.
     fn finish(self, group: &Group, names: &[String]) -> Result<Mesh, MeshError> {
         let sides = outer_sides(&self.cells);
-        let mut known: HashMap<[usize; 3], usize> = HashMap::new();
+        let mut known: HashMap<[usize; 3], usize> = HashMap::default();
         let mut names = names.to_vec();
         let sorted = |mut side: [usize; 3]| {
             side.sort_unstable();
@@ -843,7 +844,7 @@ impl Body {
             unit(cross(sub(b, a), sub(c, a))).unwrap_or_default()
         };
         let mut parents: Vec<usize> = (0..sides.len()).collect();
-        let mut edges: HashMap<[usize; 2], usize> = HashMap::new();
+        let mut edges: HashMap<[usize; 2], usize> = HashMap::default();
         let mut pairs = Vec::new();
         for (index, side) in sides.iter().enumerate() {
             for i in 0..3 {
@@ -856,7 +857,7 @@ impl Body {
             }
         }
         crate::repeat::unite(&mut parents, pairs);
-        let mut numbers: HashMap<usize, usize> = HashMap::new();
+        let mut numbers: HashMap<usize, usize> = HashMap::default();
         for (index, side) in sides.iter().enumerate() {
             let next = numbers.len();
             let mut key = *side;

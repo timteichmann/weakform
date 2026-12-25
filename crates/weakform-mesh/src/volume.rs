@@ -1,8 +1,7 @@
 //! Tetrahedral meshing of solids.
 
-use std::collections::{HashMap, HashSet};
-
 use weakform_geometry::Solid;
+use weakform_geometry::hash::{HashMap, HashSet};
 use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, sub};
 
 use crate::delaunay3::{Delaunay3, ENCLOSING, sorted3};
@@ -87,7 +86,10 @@ pub enum MeshError {
         reason: String,
     },
     /// There would be more cells than allowed.
-    TooLarge,
+    TooLarge {
+        /// The shortest edge on the surface, or 0 if it was not meshed.
+        shortest: f64,
+    },
     /// Layers along walls do not fit into the mesh.
     NoRoom,
     /// Two curves of a sketch cross at a point.
@@ -109,7 +111,7 @@ impl std::fmt::Display for MeshError {
             MeshError::InvalidOptions => write!(f, "Positive mesh size required"),
             MeshError::InvalidSolid(message) => write!(f, "Invalid solid: {message}"),
             MeshError::Face { face, reason } => write!(f, "Meshing of {face} failed: {reason}"),
-            MeshError::TooLarge => write!(f, "Mesh too large"),
+            MeshError::TooLarge { .. } => write!(f, "Mesh too large"),
             MeshError::NoRoom => write!(f, "Insufficient space for boundary layer mesh"),
             MeshError::Crossing {
                 curves: [a, b],
@@ -189,7 +191,11 @@ fn mesh_with(
     for (index, body) in solid.bodies.iter().enumerate() {
         body.faces.iter().for_each(|&face| body_of[face] = index);
     }
-    let mut volume = embed(&mut surface, &body_of)?;
+    let shortest = surface.shortest_edge();
+    let too_large = MeshError::TooLarge { shortest };
+    let Some(mut volume) = embed(&mut surface, &body_of, wishes.limit)? else {
+        return Err(too_large);
+    };
     let faces: HashMap<[usize; 3], Option<usize>> = surface
         .triangles()
         .map(|(vertices, faces)| {
@@ -201,7 +207,9 @@ fn mesh_with(
     if wishes.grades_from_faces {
         surface.grade_from_faces();
     }
-    fill(&mut volume, &surface, wishes)?;
+    if !fill(&mut volume, &surface, wishes) {
+        return Err(too_large);
+    }
 
     let cells = volume
         .cells()
@@ -244,7 +252,13 @@ const PATIENCE: usize = 5;
 
 /// Connects the vertices of the surface with tetrahedra, refining it until all
 /// its triangles are among their faces.
-fn embed(surface: &mut SurfaceMesh, body_of: &[usize]) -> Result<Delaunay3, MeshError> {
+///
+/// Returns `None` if that would need more than `most` vertices.
+fn embed(
+    surface: &mut SurfaceMesh,
+    body_of: &[usize],
+    most: usize,
+) -> Result<Option<Delaunay3>, MeshError> {
     let bound = |start: f64, choose: fn(f64, f64) -> f64| {
         std::array::from_fn(|i| surface.points.iter().map(|p| p[i]).fold(start, choose))
     };
@@ -263,6 +277,9 @@ fn embed(surface: &mut SurfaceMesh, body_of: &[usize]) -> Result<Delaunay3, Mesh
         }
         if surface.points.len() > limit {
             return Err(MeshError::NoTermination);
+        }
+        if surface.points.len() > most {
+            return Ok(None);
         }
         let shifted = surface
             .numbered_segments()
@@ -318,7 +335,7 @@ fn embed(surface: &mut SurfaceMesh, body_of: &[usize]) -> Result<Delaunay3, Mesh
         })
         .collect();
     if volume.classify() {
-        Ok(volume)
+        Ok(Some(volume))
     } else {
         Err(MeshError::Inconsistent)
     }
@@ -338,7 +355,9 @@ fn circumsphere([a, b, c, d]: [Point; 4]) -> (Point, f64) {
 /// Adds points inside the solid until its tetrahedra are small and well shaped.
 ///
 /// They are the centers of the spheres around bad cells.
-fn fill(volume: &mut Delaunay3, surface: &SurfaceMesh, wishes: &Wishes) -> Result<(), MeshError> {
+///
+/// Returns whether the allowed number of vertices was enough.
+fn fill(volume: &mut Delaunay3, surface: &SurfaceMesh, wishes: &Wishes) -> bool {
     let size = |point: Point, cell: usize, volume: &Delaunay3| {
         let ceiling = wishes.bodies.get(volume.body(cell)).copied();
         surface
@@ -366,7 +385,7 @@ fn fill(volume: &mut Delaunay3, surface: &SurfaceMesh, wishes: &Wishes) -> Resul
             .fold(f64::INFINITY, f64::min);
         let middle = scale(corners.into_iter().fold([0.0; 3], add), 0.25);
         // A regular tetrahedron has a radius of 0.61 times its edge length.
-        if radius <= 0.75 * size(middle, cell, volume) && radius <= 2.0 * shortest {
+        if radius <= 2.0 * shortest && radius <= 0.75 * size(middle, cell, volume) {
             continue;
         }
         let Some(cavity) = volume.cavity_near(cell, center) else {
@@ -379,10 +398,10 @@ fn fill(volume: &mut Delaunay3, surface: &SurfaceMesh, wishes: &Wishes) -> Resul
             continue;
         }
         if volume.points().len() > wishes.limit {
-            return Err(MeshError::TooLarge);
+            return false;
         }
         let created = volume.fill(cavity);
         queue.extend(created.into_iter().map(|c| (c, volume.vertices(c))));
     }
-    Ok(())
+    true
 }

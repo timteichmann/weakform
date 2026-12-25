@@ -3,7 +3,7 @@
 //! A new point replaces all triangles whose circles contain it, with circles that are measured on
 //! the surface.
 
-use std::collections::{HashMap, HashSet};
+use weakform_geometry::hash::{HashMap, HashSet};
 
 use crate::predicates::{in_circle, orient2};
 
@@ -61,7 +61,7 @@ impl Delaunay2 {
             free: Vec::new(),
             recent: 0,
             search: 0,
-            walls: HashSet::new(),
+            walls: HashSet::default(),
         }
     }
 
@@ -178,7 +178,7 @@ impl Delaunay2 {
         }
         let mut created = Vec::with_capacity(rim.len());
         // New triangles by the first and by the second vertex of their rim edge.
-        let (mut starting, mut ending) = (HashMap::new(), HashMap::new());
+        let (mut starting, mut ending) = (HashMap::default(), HashMap::default());
         for &([a, b], neighbor) in &rim {
             let triangle = Triangle {
                 vertices: [a, b, vertex],

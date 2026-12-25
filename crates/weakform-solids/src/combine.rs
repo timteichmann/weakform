@@ -4,9 +4,10 @@
 //! solids at its sides. The number of crossings of a ray with the boundary tells whether a solid
 //! contains a point.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::f64::consts::{PI, TAU};
 
+use weakform_geometry::hash::{HashMap, HashSet};
 use weakform_geometry::vector::{Point, add, distance, dot, scale, unit};
 use weakform_geometry::{Body, Curve, Edge, Face, Frame, Solid, Surface};
 
@@ -233,8 +234,8 @@ fn collect(solids: &[&Solid]) -> (Solid, Vec<(usize, usize)>) {
 }
 
 fn remove_unused(solid: &mut Solid) {
-    let mut edges = HashMap::new();
-    let mut vertices = HashMap::new();
+    let mut edges = HashMap::default();
+    let mut vertices = HashMap::default();
     let (mut new_edges, mut new_vertices) = (Vec::new(), Vec::new());
     let uses = solid.faces.iter_mut().flat_map(|face| &mut face.loops);
     for current in uses.flatten() {
@@ -394,7 +395,7 @@ impl Cutter<'_> {
         let mut splits: Vec<Vec<(f64, usize)>> = vec![Vec::new(); self.joiner.edges.len()];
         // Edges that run along the surface of another part.
         let mut along: Vec<(usize, usize)> = Vec::new();
-        let mut vertices: HashMap<(usize, usize), Option<Vec<usize>>> = HashMap::new();
+        let mut vertices: HashMap<(usize, usize), Option<Vec<usize>>> = HashMap::default();
         for (meeting, piercings) in meetings.into_iter().zip(found) {
             if piercings.is_none() {
                 along.push(meeting);

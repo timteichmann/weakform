@@ -1,7 +1,6 @@
 //! The original shape of a mesh, to which points of other meshes are moved.
 
-use std::collections::{HashMap, HashSet};
-
+use weakform_geometry::hash::{HashMap, HashSet};
 use weakform_geometry::vector::{Point, add, cross, dot, norm, scale, sub, unit};
 
 use crate::repeat::root;
@@ -308,7 +307,7 @@ impl Contour {
         }
         let pieces: Vec<Piece> = sides.iter().map(|(vertices, _)| piece(vertices)).collect();
         // Facets that share a vertex in a plane, or an edge in space.
-        let mut joints: HashMap<Key, Vec<usize>> = HashMap::new();
+        let mut joints: HashMap<Key, Vec<usize>> = HashMap::default();
         for (index, (vertices, _)) in sides.iter().enumerate() {
             for skipped in 0..vertices.len() {
                 let mut joint = vertices.clone();
@@ -363,10 +362,10 @@ impl Contour {
             }
         }
         sharp.sort_unstable();
-        let mut numbers: HashMap<usize, usize> = HashMap::new();
+        let mut numbers: HashMap<usize, usize> = HashMap::default();
         let mut boundaries = Vec::new();
         let mut members: Vec<Vec<Piece>> = Vec::new();
-        let mut facets = HashMap::new();
+        let mut facets = HashMap::default();
         for (index, own) in pieces.into_iter().enumerate() {
             let next = numbers.len();
             let group = *numbers.entry(root(&mut groups, index)).or_insert(next);
@@ -382,8 +381,8 @@ impl Contour {
             curvatures: curvatures(mesh, &sides, &bend),
             facets,
             boundaries,
-            edges: HashMap::new(),
-            corners: HashSet::new(),
+            edges: HashMap::default(),
+            corners: HashSet::default(),
             faces,
             curves: Vec::new(),
         };
@@ -403,7 +402,7 @@ impl Contour {
         piece: &impl Fn(&[usize]) -> Piece,
         limit: f64,
     ) {
-        let mut around: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut around: HashMap<usize, Vec<usize>> = HashMap::default();
         for (index, joint) in sharp.iter().enumerate() {
             for &vertex in &joint[..2] {
                 around.entry(vertex).or_default().push(index);
@@ -431,7 +430,7 @@ impl Contour {
                 self.corners.insert(vertex);
             }
         }
-        let mut numbers: HashMap<usize, usize> = HashMap::new();
+        let mut numbers: HashMap<usize, usize> = HashMap::default();
         let mut members: Vec<Vec<Piece>> = Vec::new();
         for (index, own) in pieces.into_iter().enumerate() {
             let next = numbers.len();
@@ -460,7 +459,7 @@ fn curvatures(
     sides: &[(Vec<usize>, usize)],
     bend: &impl Fn(usize, usize) -> Point,
 ) -> HashMap<usize, (f64, Point)> {
-    let mut result: HashMap<usize, (f64, Point)> = HashMap::new();
+    let mut result: HashMap<usize, (f64, Point)> = HashMap::default();
     if !mesh.is_curved() {
         return result;
     }

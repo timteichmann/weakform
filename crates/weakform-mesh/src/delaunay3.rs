@@ -2,8 +2,7 @@
 //!
 //! A new point replaces all cells whose spheres contain it.
 
-use std::collections::{HashMap, HashSet};
-
+use weakform_geometry::hash::{HashMap, HashSet};
 use weakform_geometry::vector::{Point, cross, dot, norm, sub};
 
 use crate::FACE_VERTICES;
@@ -127,7 +126,7 @@ impl Delaunay3 {
             }],
             free: Vec::new(),
             recent: 0,
-            walls: HashMap::new(),
+            walls: HashMap::default(),
             changes: vec![[Change::New; 2]; ENCLOSING],
         }
     }
@@ -202,7 +201,7 @@ impl Delaunay3 {
     /// Like [`Self::cavity`] for a point that no wall separates from a cell.
     pub fn cavity_near(&self, cell: usize, point: Point) -> Option<Cavity> {
         let start = self.locate(cell, point)?;
-        let mut members = HashSet::from([start]);
+        let mut members = HashSet::from_iter([start]);
         let mut cells = vec![start];
         let mut faces = Vec::new();
         let mut next = 0;
@@ -295,7 +294,7 @@ impl Delaunay3 {
             self.free.push(cell);
         }
         let mut created = Vec::with_capacity(cavity.faces.len());
-        let mut open_faces: HashMap<[usize; 2], (usize, usize)> = HashMap::new();
+        let mut open_faces: HashMap<[usize; 2], (usize, usize)> = HashMap::default();
         for ([a, b, c], neighbor) in cavity.faces {
             let cell = Cell {
                 vertices: [a, c, b, vertex],
@@ -369,7 +368,7 @@ impl Delaunay3 {
             changes.clone().any(|change| change == Change::New)
                 || changes.all(|change| change == Change::Cells)
         };
-        let mut candidates: HashMap<[usize; N], Vec<K>> = HashMap::new();
+        let mut candidates: HashMap<[usize; N], Vec<K>> = HashMap::default();
         for (key, part) in wanted.filter(|(_, part)| has_changed(part)) {
             candidates.entry(sorted(part)).or_default().push(key);
         }
@@ -413,7 +412,7 @@ impl Delaunay3 {
             .collect();
         self.free.clear();
         self.recent = 0;
-        let mut sides: HashMap<[usize; 3], (usize, usize)> = HashMap::new();
+        let mut sides: HashMap<[usize; 3], (usize, usize)> = HashMap::default();
         for index in 0..self.cells.len() {
             for (side, face) in FACE_VERTICES.iter().enumerate() {
                 let key = sorted3(face.map(|i| self.cells[index].vertices[i]));

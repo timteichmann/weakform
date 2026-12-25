@@ -1,7 +1,6 @@
 //! Boundaries of a solid that are moved copies of others.
 
-use std::collections::{HashMap, HashSet};
-
+use weakform_geometry::hash::{HashMap, HashSet};
 use weakform_geometry::vector::{Point, add, distance, norm, scale, sub};
 use weakform_geometry::{Frame, Solid};
 
@@ -42,7 +41,7 @@ pub fn find_copies(
     solid: &Solid,
     names: &[[String; 2]],
 ) -> (Prepared, Vec<PartCopy>, Vec<[usize; 2]>) {
-    let mut used: HashSet<usize> = HashSet::new();
+    let mut used: HashSet<usize> = HashSet::default();
     let mut pairs = Vec::new();
     for names in names {
         let parts = names.each_ref().map(|name| {
@@ -170,7 +169,7 @@ fn match_parts(
     if own.len() != others.len() {
         return None;
     }
-    let mut partners: HashMap<usize, usize> = HashMap::new();
+    let mut partners: HashMap<usize, usize> = HashMap::default();
     let mut open = others;
     let mut relations = Vec::new();
     for edge in own {
@@ -229,7 +228,7 @@ fn compare(prepared: &Prepared, edges: [usize; 2], shift: Point, tolerance: f64)
 ///
 /// Returns pairs of the first one and each other one.
 fn align(prepared: &mut Prepared, relations: &[Relation]) -> Vec<[usize; 2]> {
-    let mut near: HashMap<usize, Vec<(usize, bool, Point)>> = HashMap::new();
+    let mut near: HashMap<usize, Vec<(usize, bool, Point)>> = HashMap::default();
     for relation in relations {
         let [a, b] = relation.edges;
         let back = scale(relation.shift, -1.0);
@@ -241,8 +240,8 @@ fn align(prepared: &mut Prepared, relations: &[Relation]) -> Vec<[usize; 2]> {
             .push((a, relation.is_opposite, back));
     }
     let mut twins = Vec::new();
-    let mut known = HashSet::new();
-    let mut turned = HashSet::new();
+    let mut known = HashSet::default();
+    let mut turned = HashSet::default();
     for first in 0..prepared.edges.len() {
         if !near.contains_key(&first) || !known.insert(first) {
             continue;

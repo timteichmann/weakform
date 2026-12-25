@@ -1,9 +1,9 @@
 //! Simplification of the boundary of a solid before it is meshed.
 
-use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+use weakform_geometry::hash::HashMap;
 use weakform_geometry::vector::{Point, dot, norm, scale};
 use weakform_geometry::{Chart, Curve, Edge, EdgeUse, Frame, Patch, Solid, Surface};
 
@@ -248,7 +248,7 @@ impl Prepared {
 
     pub(crate) fn remove_unused(&mut self) {
         let (mut edges, mut origins) = (Vec::new(), Vec::new());
-        let mut edge_indices = HashMap::new();
+        let mut edge_indices = HashMap::default();
         let uses = self.parts.iter_mut().flat_map(|part| &mut part.loops);
         for edge_use in uses.flatten() {
             edge_use.edge = *edge_indices.entry(edge_use.edge).or_insert_with(|| {
@@ -258,7 +258,7 @@ impl Prepared {
             });
         }
         let mut vertices = Vec::new();
-        let mut vertex_indices = HashMap::new();
+        let mut vertex_indices = HashMap::default();
         for vertex in edges.iter_mut().flat_map(|edge| &mut edge.vertices) {
             *vertex = *vertex_indices.entry(*vertex).or_insert_with(|| {
                 vertices.push(self.vertices[*vertex]);

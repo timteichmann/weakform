@@ -233,7 +233,7 @@ fn mesh_geometry(
             }
             let solid = import(entry, geometry, names, directory, notes)?;
             mesh_part(&solid, document, names, notes)?.map_err(|error| match error {
-                MeshError::InvalidOptions | MeshError::TooLarge | MeshError::NoRoom => {
+                MeshError::InvalidOptions | MeshError::TooLarge { .. } | MeshError::NoRoom => {
                     entry.error(error)
                 }
                 _ => entry.error(format!("{error}{WRAP_HINT}")),
@@ -496,7 +496,7 @@ fn sweep(
     // Each triangle becomes three tetrahedra in every division.
     let check = |count: usize| match 3.0 * base.cell_count() as f64 * count as f64 {
         cells if cells > MOST_CELLS as f64 => {
-            let error = MeshError::TooLarge;
+            let error = MeshError::TooLarge { shortest: 0.0 };
             Err(ModelError::new(geometry.line, error.to_string()))
         }
         _ => Ok(()),
@@ -711,7 +711,7 @@ fn fitting_grid(
     if let Some(entry) = options.and_then(|options| options.get("size")) {
         let size = entry.positive(names)?;
         if cells(size, 1.0) > MOST_CELLS as f64 {
-            return Err(entry.error(MeshError::TooLarge));
+            return Err(entry.error(MeshError::TooLarge { shortest: 0.0 }));
         }
         return Ok(build(size, 1.0));
     }

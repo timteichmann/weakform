@@ -1,6 +1,7 @@
 //! Solids described by their bounding faces, edges and vertices.
 
 mod chart;
+pub mod hash;
 mod patch;
 mod placement;
 mod repair;

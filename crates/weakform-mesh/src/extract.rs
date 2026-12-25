@@ -1,6 +1,8 @@
 //! Surfaces in space from the boundaries of solids.
 
-use std::collections::{BTreeMap, HashMap};
+use weakform_geometry::hash::HashMap;
+
+use std::collections::BTreeMap;
 
 use crate::delaunay2::sorted2;
 use crate::{BoundaryId, Mesh, NONE, Point, facet_vertices};
@@ -21,7 +23,7 @@ impl Mesh {
         let mut vertices: Vec<Point> = Vec::new();
         let (mut cells, mut domains) = (Vec::new(), Vec::new());
         // The boundaries at each edge, in the order of their names.
-        let mut beside: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
+        let mut beside: HashMap<[usize; 2], Vec<usize>> = HashMap::default();
         for facet in self.boundary_facets() {
             let cell = self.cell_vertices(facet.cell);
             let corners = [0, 1, 2].map(|i| cell[facet_vertices(3, facet.facet)[i]]);
@@ -59,7 +61,7 @@ impl Mesh {
                 groups.entry(orders).or_default().push(edge);
             }
         }
-        let (mut names, mut classes) = (Vec::new(), HashMap::new());
+        let (mut names, mut classes) = (Vec::new(), HashMap::default());
         for (orders, edges) in groups {
             classes.extend(edges.into_iter().map(|edge| (edge, names.len())));
             let parts: Vec<String> = orders.into_iter().map(name).collect();

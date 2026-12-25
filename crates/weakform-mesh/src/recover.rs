@@ -7,8 +7,7 @@
 //! Edges and faces are recovered by flips. Removing an edge triangulates the ring around it by
 //! dynamic programming, here with the fewest crossings.
 
-use std::collections::{HashMap, HashSet};
-
+use weakform_geometry::hash::{HashMap, HashSet};
 use weakform_geometry::vector::Point;
 
 use crate::predicates::orient3;
@@ -91,11 +90,13 @@ impl Recovery<'_> {
         orient3(a, b, c, d)
     }
 
-    fn cells_with<const N: usize>(&self, part: [usize; N]) -> Vec<usize> {
-        let has_all = |cell: &[usize; 4]| part.iter().all(|v| cell.contains(v));
-        let near = self.incident[part[0]].iter().copied();
-        near.filter(|&c| self.cells[c].as_ref().is_some_and(has_all))
-            .collect()
+    fn cells_with<const N: usize>(&self, part: [usize; N]) -> impl Iterator<Item = usize> {
+        let near = part.iter().map(|&v| &self.incident[v]);
+        let fewest = near.min_by_key(|cells| cells.len()).into_iter().flatten();
+        fewest.copied().filter(move |&c| {
+            let has_all = |cell: &[usize; 4]| part.iter().all(|v| cell.contains(v));
+            self.cells[c].as_ref().is_some_and(has_all)
+        })
     }
 
     fn replace(&mut self, old: &[usize], new: &[[usize; 4]]) {
@@ -118,8 +119,8 @@ impl Recovery<'_> {
     fn recover(&mut self, goal: Goal) -> bool {
         for step in 0..MAX_STEPS {
             let is_there = match goal {
-                Goal::Edge(edge) => !self.cells_with(edge).is_empty(),
-                Goal::Face(face) => !self.cells_with(face).is_empty(),
+                Goal::Edge(edge) => self.cells_with(edge).next().is_some(),
+                Goal::Face(face) => self.cells_with(face).next().is_some(),
             };
             if is_there {
                 return true;
@@ -167,8 +168,8 @@ impl Recovery<'_> {
                 for v in face {
                     for cell in self.incident[v].iter().filter_map(|&c| self.cells[c]) {
                         let pairs = EDGE_VERTICES.map(|pair| pair.map(|i| cell[i]));
-                        let blocks = |edge: &[usize; 2]| self.crosses(face, *edge);
-                        edges.extend(pairs.into_iter().filter(blocks));
+                        let is_apart = |edge: &[usize; 2]| !edge.iter().any(|v| face.contains(v));
+                        edges.extend(pairs.into_iter().filter(is_apart));
                     }
                 }
             }
@@ -176,7 +177,13 @@ impl Recovery<'_> {
         edges.iter_mut().for_each(|edge| edge.sort_unstable());
         edges.sort_unstable();
         edges.dedup();
-        edges.retain(|edge| !self.edges.contains(edge));
+        edges.retain(|edge| {
+            let blocks = match goal {
+                Goal::Edge(_) => true,
+                Goal::Face(face) => self.crosses(face, *edge),
+            };
+            blocks && !self.edges.contains(edge)
+        });
         faces.retain(|&face| !self.faces.contains(&sorted(face)));
         (faces, edges)
     }
@@ -196,7 +203,7 @@ impl Recovery<'_> {
 
     /// Replaces two cells with a common face by three around a new edge.
     fn remove_face(&mut self, face: [usize; 3]) -> bool {
-        let cells = self.cells_with(face);
+        let cells: Vec<_> = self.cells_with(face).collect();
         let &[first, second] = &cells[..] else {
             return false;
         };
@@ -222,13 +229,13 @@ impl Recovery<'_> {
     /// Fills the space around an edge without it. At most `limit` of the new edges or faces
     /// may cross the goal.
     fn remove_edge(&mut self, [p, q]: [usize; 2], goal: Goal, limit: usize) -> bool {
-        let around = self.cells_with([p, q]);
+        let around: Vec<_> = self.cells_with([p, q]).collect();
         let count = around.len();
         if !(3..=MAX_RING).contains(&count) {
             return false;
         }
         // Each cell leads from one vertex of the ring to the next one.
-        let mut next = HashMap::new();
+        let mut next = HashMap::default();
         for &index in &around {
             let cell = self.cells[index].unwrap_or_default();
             let mut others = cell.into_iter().filter(|&v| v != p && v != q);

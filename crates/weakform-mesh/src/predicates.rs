@@ -51,7 +51,7 @@ impl Exact {
     }
 
     fn times(&self, other: &Exact) -> Self {
-        let mut result = Exact::default();
+        let mut result = Exact(Vec::with_capacity(2 * self.0.len() * other.0.len()));
         for &a in &self.0 {
             for &b in &other.0 {
                 let product = a * b;

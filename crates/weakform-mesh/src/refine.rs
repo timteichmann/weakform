@@ -1,7 +1,6 @@
 //! Division of cells into smaller ones.
 
-use std::collections::HashMap;
-
+use weakform_geometry::hash::HashMap;
 use weakform_geometry::vector::{add, cross, dot, norm, scale, sub};
 
 use crate::{
@@ -131,7 +130,7 @@ impl Mesh {
         self.complete_divisions(&ranks, &classes, &mut is_divided);
 
         let mut vertices = self.vertices.clone();
-        let mut divisions = HashMap::new();
+        let mut divisions = HashMap::default();
         for edge in (0..self.edges.len()).filter(|&edge| is_divided[classes[edge]]) {
             let rank = ranks[edge];
             let vertex = vertices.len();
@@ -218,7 +217,7 @@ impl Mesh {
         if !self.is_curved() {
             return;
         }
-        let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut members: HashMap<usize, Vec<usize>> = HashMap::default();
         for (edge, &class) in classes.iter().enumerate() {
             if divisions.contains_key(&self.edges[edge]) {
                 members.entry(class).or_default().push(edge);

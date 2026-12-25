@@ -72,6 +72,7 @@ Files without a directory are in that of the row above.
 | Conformal charts of cylinders, cones and spheres | `weakform-geometry/src/chart.rs` | chart of the torus (integration of the metric), charts of patches with one or two poles, step of 1e-4 at poles | `charts_are_inverted_and_preserve_angles`, `a_surface_between_two_poles_is_like_a_ball` |
 | Untwisted parameters of swept pipes | `weakform-geometry/src/patch.rs` `Twist` | piecewise linear shift of the parameter around the surface | `coordinates_do_not_wind_around_a_tube` |
 | Repair of gaps between faces | `weakform-geometry/src/repair.rs` | merging of vertices and edges within a tolerance, which is increased in several attempts | `gaps_between_faces_are_closed`, `edges_may_end_within_others`, `openings_are_closed_and_named`, `narrow_faces_vanish` |
+| Hashing of numbers of vertices, edges and faces | `weakform-geometry/src/hash.rs` | combination of several numbers by rotations | `neighboring_keys_are_spread` |
 | Exact geometric predicates | `weakform-mesh/src/predicates.rs` | one generous error bound for all tests, a single exact stage instead of several adaptive ones | `signs_follow_the_conventions`, `degenerate_and_nearly_degenerate_cases_are_exact` |
 | Delaunay triangulation by insertion | `delaunay2.rs`, `delaunay3.rs` | cavities are cut back at walls and until all new cells are positive | `degenerate_grid_is_tetrahedralized` |
 | Search for the cell around a point | `delaunay3.rs`, `locate.rs` | order of the faces; a tree of boxes after a number of steps | `points_are_found_from_any_start` |

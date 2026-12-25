@@ -3,10 +3,10 @@
 //! Faces are triangulated in charts with the metric of the surface. Refinement at the centers of
 //! circles divides segments of the boundary whose diametral circle would contain the new point.
 
-use std::collections::{HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+use weakform_geometry::hash::{HashMap, HashSet};
 use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, sub, unit};
 use weakform_geometry::{Chart, Cone, Curve, Frame, Solid, Surface};
 use weakform_solids::{Part, PartCopy, find_copies, prepare};
@@ -480,6 +480,16 @@ impl SurfaceMesh {
             .flat_map(|edge| edge.vertices.windows(2).map(|pair| (pair[0], pair[1])))
     }
 
+    /// The length of the shortest side of all triangles.
+    pub fn shortest_edge(&self) -> f64 {
+        let sides = self
+            .triangles()
+            .flat_map(|([a, b, c], _)| [[a, b], [b, c], [c, a]]);
+        sides
+            .map(|side| side.map(|v| self.points[v]))
+            .fold(f64::INFINITY, |least, [a, b]| least.min(distance(a, b)))
+    }
+
     /// Pairs of consecutive vertices along all edges of the solid with the edge.
     pub fn edge_segments(&self) -> impl Iterator<Item = (usize, [usize; 2])> + '_ {
         let edges = self.edges.iter().zip(&self.origins);
@@ -494,7 +504,7 @@ impl SurfaceMesh {
     /// The number of rounds is limited because sharp corners stay sharp.
     pub fn improve_boundary_triangles(&mut self) -> Result<(), MeshError> {
         for _ in 0..8 {
-            let mut segments = HashSet::new();
+            let mut segments = HashSet::default();
             for face in &self.faces {
                 for (_, vertices) in face.inside_triangles() {
                     let circle = face.circle(vertices);
@@ -555,7 +565,7 @@ impl SurfaceMesh {
         let size = size.min(average);
         let count = (curve.length() / size).ceil().max(1.0);
         if count + self.points.len() as f64 > self.wishes.limit as f64 {
-            return Err(MeshError::TooLarge);
+            return Err(MeshError::TooLarge { shortest: 0.0 });
         }
         let count = count as usize;
         let count = if start == end { count.max(4) } else { count };
@@ -648,7 +658,7 @@ impl SurfaceMesh {
     /// Divides curved edges that would otherwise coincide with another edge between the
     /// same vertices, so that the region between them would vanish.
     fn separate_edges(&mut self) {
-        let mut undivided: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
+        let mut undivided: HashMap<[usize; 2], Vec<usize>> = HashMap::default();
         for (index, edge) in self.edges.iter().enumerate() {
             if let &[a, b] = &edge.vertices[..] {
                 undivided.entry(sorted2([a, b])).or_default().push(index);
@@ -757,7 +767,7 @@ impl SurfaceMesh {
                 return Ok(());
             }
             if self.points.len() > self.wishes.limit {
-                return Err(MeshError::TooLarge);
+                return Err(MeshError::TooLarge { shortest: 0.0 });
             }
         }
     }
@@ -793,7 +803,7 @@ impl SurfaceMesh {
         let mut outline = Outline::default();
         // There, rings at the same place are moved apart later.
         let is_torus = chart.periods()[1].is_some();
-        let mut used = HashSet::new();
+        let mut used = HashSet::default();
         let mut uses = part.loops.iter().flatten();
         if !is_torus && !uses.all(|edge| used.insert(edge.edge)) {
             return Err("boundary touches itself");
@@ -1226,7 +1236,7 @@ impl SurfaceMesh {
     /// Divides segments until the triangulations of all faces contain them.
     pub fn recover_segments(&mut self) -> Result<(), MeshError> {
         loop {
-            let mut missing: HashSet<(usize, usize)> = HashSet::new();
+            let mut missing: HashSet<(usize, usize)> = HashSet::default();
             for face in &mut self.faces {
                 let present = face.triangulation.edges();
                 face.triangulation.walls.clear();
@@ -1308,7 +1318,7 @@ impl SurfaceMesh {
             area / (3_f64.sqrt() / 4.0 * size * size)
         });
         if expected.sum::<f64>() / 2.0 > 2.0 * self.wishes.limit as f64 {
-            return Err(MeshError::TooLarge);
+            return Err(MeshError::TooLarge { shortest: 0.0 });
         }
         while let Some((triangle, vertices)) = queue.pop() {
             let face = &self.faces[index];
@@ -1337,7 +1347,7 @@ impl SurfaceMesh {
                 continue;
             }
             if self.points.len() > self.wishes.limit {
-                return Err(MeshError::TooLarge);
+                return Err(MeshError::TooLarge { shortest: 0.0 });
             }
             if let Some(created) = self.insert_in_face(index, center) {
                 let face = &self.faces[index];
@@ -1372,7 +1382,7 @@ impl SurfaceMesh {
 
     /// Refines the given triangles.
     pub fn refine_triangles(&mut self, mut triangles: Vec<Triangle>) -> Result<(), MeshError> {
-        let mut segments = HashSet::new();
+        let mut segments = HashSet::default();
         triangles.sort_unstable();
         triangles.dedup();
         for (index, triangle, vertices) in triangles {
@@ -1413,7 +1423,7 @@ impl SurfaceMesh {
     /// Refines triangles that are the same in two faces, so that the thin region between
     /// both faces would vanish. Returns whether there were any.
     pub fn separate_faces(&mut self) -> bool {
-        let mut known: HashMap<[usize; 3], usize> = HashMap::new();
+        let mut known: HashMap<[usize; 3], usize> = HashMap::default();
         let mut shared = Vec::new();
         for (index, face) in self.faces.iter().enumerate() {
             for (_, vertices) in face.inside_triangles() {
@@ -1450,7 +1460,7 @@ impl SurfaceMesh {
     /// Points on the curves and surfaces for the middles of all edges of triangles,
     /// which are given by their sorted vertices.
     pub fn edge_middles(&self) -> HashMap<[usize; 2], Point> {
-        let mut middles = HashMap::new();
+        let mut middles = HashMap::default();
         for edge in &self.edges {
             for (segment, pair) in edge.vertices.windows(2).enumerate() {
                 middles.insert(sorted2([pair[0], pair[1]]), edge.middle(segment));

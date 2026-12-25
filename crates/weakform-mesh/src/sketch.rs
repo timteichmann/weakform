@@ -1,6 +1,5 @@
-use std::collections::HashMap;
-
 use weakform_geometry::Sketch;
+use weakform_geometry::hash::HashMap;
 use weakform_geometry::vector::{add, scale};
 
 use crate::delaunay2::sorted2;
@@ -24,7 +23,7 @@ pub fn mesh_sketch_with(
     options.validate()?;
     // Curves that cross are the most likely reason of any failure.
     try_mesh_sketch(sketch, options, wishes).map_err(|error| match error {
-        MeshError::TooLarge => error,
+        MeshError::TooLarge { .. } => error,
         _ => find_crossing(sketch).unwrap_or(error),
     })
 }

@@ -2,7 +2,7 @@
 //!
 //! The order of the vertices tells how prisms are divided into tetrahedra.
 
-use std::collections::HashMap;
+use weakform_geometry::hash::HashMap;
 
 use crate::{Mesh, Point, facet_vertices, signed_volume};
 
@@ -144,7 +144,7 @@ impl Sweep<'_> {
         let is_ordered = |a: usize, b: usize| (height(a), a) <= (height(b), b);
         let ordered = |[a, b]: [usize; 2]| if is_ordered(a, b) { [a, b] } else { [b, a] };
         // Each vertex of the result belongs to a vertex of the base and a level.
-        let mut indices: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut indices: HashMap<(usize, usize), usize> = HashMap::default();
         let mut origins: Vec<(usize, usize)> = Vec::new();
         let mut vertex = |v: usize, level: usize| {
             let is_first = fixed[v] || self.is_closed && level == level_count;
@@ -168,8 +168,8 @@ impl Sweep<'_> {
         let mut cells: Vec<[usize; 4]> = Vec::new();
         let mut domains = Vec::new();
         // Middles of edges, given by a point of the base and a level.
-        let mut middles: HashMap<[usize; 2], (Point, f64)> = HashMap::new();
-        let mut faces: HashMap<[usize; 3], usize> = HashMap::new();
+        let mut middles: HashMap<[usize; 2], (Point, f64)> = HashMap::default();
+        let mut faces: HashMap<[usize; 3], usize> = HashMap::default();
 
         for cell in 0..base.cell_count() {
             let corners = base.cell_vertices(cell);

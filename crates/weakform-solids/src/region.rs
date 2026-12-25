@@ -1,9 +1,9 @@
 //! Areas between curves on a surface.
 
-use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+use weakform_geometry::hash::{HashMap, HashSet};
 use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, sub, unit};
 use weakform_geometry::{Chart, Curve, Edge, EdgeUse, Frame, Surface};
 
@@ -447,7 +447,7 @@ impl Region {
         edges: &[Edge],
         tolerance: f64,
     ) -> Result<Self, String> {
-        let mut lines = HashMap::new();
+        let mut lines = HashMap::default();
         let mut curves = Vec::new();
         for current in loops.iter().flatten() {
             lines.entry(current.edge).or_insert_with(|| {
@@ -905,7 +905,7 @@ pub(crate) fn divide(
     let mut inner: HashSet<usize> = inner.difference(&used).copied().collect();
     // Edges that end freely do not divide anything.
     loop {
-        let mut counts: HashMap<usize, usize> = HashMap::new();
+        let mut counts: HashMap<usize, usize> = HashMap::default();
         for &edge in used.iter().chain(&inner) {
             for vertex in edges[edge].vertices {
                 *counts.entry(vertex).or_default() += 1;
@@ -934,7 +934,7 @@ pub(crate) fn divide(
     }
 
     // Cycles around the same area are found by paths between connected edges.
-    let mut groups: HashMap<usize, usize> = HashMap::new();
+    let mut groups: HashMap<usize, usize> = HashMap::default();
     let mut parents: Vec<usize> = (0..used.len()).collect();
     for (line, &edge) in used.iter().enumerate() {
         for vertex in edges[edge].vertices {
@@ -1020,7 +1020,7 @@ fn cycles(drawing: &Drawing, used: &[usize], edges: &[Edge]) -> Result<Vec<Vec<E
         .iter()
         .flat_map(|&edge| [false, true].map(|reversed| EdgeUse { edge, reversed }));
     // Edges that leave each vertex, ordered counterclockwise.
-    let mut leaving: HashMap<usize, Vec<(f64, EdgeUse)>> = HashMap::new();
+    let mut leaving: HashMap<usize, Vec<(f64, EdgeUse)>> = HashMap::default();
     for current in uses.clone() {
         let around = leaving.entry(end(current, 0)).or_default();
         around.push((0.0, current));
@@ -1043,7 +1043,7 @@ fn cycles(drawing: &Drawing, used: &[usize], edges: &[Edge]) -> Result<Vec<Vec<E
             }
         }
     }
-    let mut visited: HashSet<(usize, bool)> = HashSet::new();
+    let mut visited: HashSet<(usize, bool)> = HashSet::default();
     let mut cycles = Vec::new();
     for first in uses {
         if visited.contains(&(first.edge, first.reversed)) {

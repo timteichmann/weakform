@@ -5,9 +5,9 @@
 //!
 //! The format is that of the mesh generator Gmsh, described in its manual.
 
-use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
+use weakform_geometry::hash::{HashMap, HashSet};
 use weakform_mesh::{Mesh, Point, facet_vertices};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,7 +99,7 @@ struct File {
 }
 
 fn read(text: &str) -> Result<File, MshError> {
-    let mut sections: HashMap<&str, &str> = HashMap::new();
+    let mut sections: HashMap<&str, &str> = HashMap::default();
     let mut rest = text;
     while let Some(start) = rest.find('$') {
         rest = &rest[start + 1..];
@@ -135,7 +135,7 @@ fn read(text: &str) -> Result<File, MshError> {
     }
 
     // Names are in quotation marks and may contain spaces.
-    let mut names = HashMap::new();
+    let mut names = HashMap::default();
     for line in sections.get("PhysicalNames").unwrap_or(&"").lines() {
         let Some((numbers, name)) = line.split_once('"') else {
             continue;
@@ -151,7 +151,7 @@ fn read(text: &str) -> Result<File, MshError> {
     }
 
     // The first group of each part of the geometry.
-    let mut groups: HashMap<(usize, i64), i64> = HashMap::new();
+    let mut groups: HashMap<(usize, i64), i64> = HashMap::default();
     if !is_old && sections.contains_key("Entities") {
         let mut words = section("Entities")?;
         let counts: [usize; 4] = [words.next()?, words.next()?, words.next()?, words.next()?];
@@ -175,7 +175,7 @@ fn read(text: &str) -> Result<File, MshError> {
         }
     }
 
-    let mut nodes = HashMap::new();
+    let mut nodes = HashMap::default();
     let mut words = section("Nodes")?;
     let mut point = |words: &mut Words, tag| -> Result<(), MshError> {
         nodes.insert(tag, [words.next()?, words.next()?, words.next()?]);
@@ -301,7 +301,7 @@ pub fn read_msh(data: &[u8], unit: f64) -> Result<Mesh, MshError> {
 fn build<const N: usize>(file: &File, unit: f64) -> Result<Mesh, MshError> {
     let dimension = N - 1;
     let invalid = |message: String| Err(MshError::Invalid(message));
-    let mut indices: HashMap<usize, usize> = HashMap::new();
+    let mut indices: HashMap<usize, usize> = HashMap::default();
     let mut vertices: Vec<Point> = Vec::new();
     let position = |node: usize| match file.nodes.get(&node) {
         Some(point) => Ok(point.map(|x| x * unit)),
@@ -310,9 +310,9 @@ fn build<const N: usize>(file: &File, unit: f64) -> Result<Mesh, MshError> {
     let mut cells: Vec<[usize; N]> = Vec::new();
     let mut domains = Numbering::default();
     let mut domain_of = Vec::new();
-    let mut middles: HashMap<[usize; 2], Point> = HashMap::new();
+    let mut middles: HashMap<[usize; 2], Point> = HashMap::default();
     // A cell in several groups may be listed several times.
-    let mut known = HashSet::new();
+    let mut known = HashSet::default();
     for element in file.elements.iter().filter(|e| e.dimension == dimension) {
         let mut cell = [0; N];
         for (target, &node) in cell.iter_mut().zip(&element.nodes) {
@@ -372,7 +372,7 @@ fn build<const N: usize>(file: &File, unit: f64) -> Result<Mesh, MshError> {
     }
 
     let mut boundaries = Numbering::default();
-    let mut facets: HashMap<Vec<usize>, usize> = HashMap::new();
+    let mut facets: HashMap<Vec<usize>, usize> = HashMap::default();
     for element in file
         .elements
         .iter()
@@ -390,7 +390,7 @@ fn build<const N: usize>(file: &File, unit: f64) -> Result<Mesh, MshError> {
         let number = boundaries.number(group, || name(file, group, dimension - 1, "face"));
         facets.entry(corners).or_insert(number);
     }
-    let mut counts: HashMap<Vec<usize>, usize> = HashMap::new();
+    let mut counts: HashMap<Vec<usize>, usize> = HashMap::default();
     for cell in &cells {
         for facet in 0..N {
             *counts.entry(key(cell, facet)).or_default() += 1;

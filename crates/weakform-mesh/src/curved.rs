@@ -7,8 +7,7 @@
 //! These are the isoparametric cells of second order. Their validity is only checked at some
 //! points, not proven by bounds.
 
-use std::collections::HashMap;
-
+use weakform_geometry::hash::HashMap;
 use weakform_geometry::vector::{Point, add, cross, dot, norm, scale, sub};
 
 use crate::{EDGE_VERTICES, Mesh, facet_vertices, signed_volume};
@@ -420,7 +419,7 @@ mod tests {
         let ends = facet_vertices(2, facet.facet).iter();
         let mut edge: Vec<usize> = ends.map(|&v| mesh.cell_vertices(facet.cell)[v]).collect();
         edge.sort_unstable();
-        let middles = HashMap::from([([edge[0], edge[1]], [0.5, -0.1, 0.0])]);
+        let middles = HashMap::from_iter([([edge[0], edge[1]], [0.5, -0.1, 0.0])]);
         mesh.bend_edges(&middles);
         let area: f64 = (0..2).map(|cell| mesh.cell_measure(cell)).sum();
         assert!((area - 1.0 - 2.0 / 3.0 * 0.1).abs() < 1e-14, "{area}");
@@ -428,7 +427,7 @@ mod tests {
         let length = 0.5 * 1.16_f64.sqrt() + 0.4_f64.asinh() / 0.8;
         assert!((mesh.boundary_measure(bottom) - length).abs() < 1e-5);
         // Inwards, so far that the cell would be turned inside out.
-        let middles = HashMap::from([([edge[0], edge[1]], [0.5, 0.9, 0.0])]);
+        let middles = HashMap::from_iter([([edge[0], edge[1]], [0.5, 0.9, 0.0])]);
         mesh.bend_edges(&middles);
         let points = lattice(2);
         assert!((0..2).all(|cell| mesh.compression(cell, &points) >= LOWEST_COMPRESSION));

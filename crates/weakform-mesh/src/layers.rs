@@ -3,8 +3,7 @@
 //! Prisms grow from the triangles of walls and are divided into tetrahedra by the order of their
 //! vertices. The existing mesh makes room for them like a net of springs.
 
-use std::collections::HashMap;
-
+use weakform_geometry::hash::HashMap;
 use weakform_geometry::vector::{add, dot, norm, scale, sub, unit};
 
 use crate::repeat::{root, unite};
@@ -80,7 +79,7 @@ impl Mesh {
         let share = if self.dimension() == 3 { 3 } else { 2 };
         let added = (share * builder.sides.len()).saturating_mul(layers.heights.len());
         if self.cell_count() + added > MOST_CELLS {
-            return Err(MeshError::TooLarge);
+            return Err(MeshError::TooLarge { shortest: 0.0 });
         }
         builder.build(&layers.heights)
     }
@@ -172,7 +171,7 @@ impl<'a> Builder<'a> {
             }
         }
         let mut columns = Vec::new();
-        let mut fans: HashMap<usize, Fan> = HashMap::new();
+        let mut fans: HashMap<usize, Fan> = HashMap::default();
         for cell in (0..self.cells.len()).filter(layered) {
             for facet in (0..=dimension).filter(|&facet| self.is_wall(cell, facet)) {
                 let (normal, _) = self.mesh.facet_normal(cell, facet);
@@ -216,7 +215,7 @@ impl<'a> Builder<'a> {
         // both ends.
         let mut keys: Vec<usize> = fans.keys().copied().collect();
         keys.sort_unstable_by_key(|key| (fans[key].vertex, *key));
-        let mut united: HashMap<usize, Fan> = HashMap::new();
+        let mut united: HashMap<usize, Fan> = HashMap::default();
         for key in &keys {
             let (own, all) = (&fans[key], united.entry(root(&mut classes, *key)));
             let all = all.or_default();
@@ -231,7 +230,7 @@ impl<'a> Builder<'a> {
             (class, movement)
         });
         let movements: HashMap<usize, Option<Point>> = movements.collect();
-        let mut tops = HashMap::new();
+        let mut tops = HashMap::default();
         for key in keys {
             let fan = &fans[&key];
             let Some(movement) = movements[&root(&mut classes, key)] else {
@@ -292,7 +291,7 @@ impl<'a> Builder<'a> {
         let mut domains: Vec<usize> = (0..cells.len())
             .map(|cell| self.mesh.cell_domain(cell).0)
             .collect();
-        let mut facets = HashMap::new();
+        let mut facets = HashMap::default();
         for facet in self.mesh.boundary_facets() {
             let (cell, side) = (facet.cell, facet.facet);
             // The layers are between a wall and the cells.
@@ -436,7 +435,7 @@ impl<'a> Builder<'a> {
         let mut has_changed = true;
         while has_changed {
             has_changed = false;
-            let mut least: HashMap<usize, f64> = HashMap::new();
+            let mut least: HashMap<usize, f64> = HashMap::default();
             for side in &self.sides {
                 let factor = least.entry(self.classes[side.top]).or_insert(side.factor);
                 *factor = factor.min(side.factor);

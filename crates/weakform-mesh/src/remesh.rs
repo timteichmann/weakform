@@ -7,8 +7,7 @@
 //!
 //! Edges shall have a length of 1 in a metric. Metrics are interpolated by their logarithms.
 
-use std::collections::HashMap;
-
+use weakform_geometry::hash::HashMap;
 use weakform_geometry::vector::{Point, add, cross, dot, norm, scale, sub};
 
 use crate::contour::{Contour, Key, key};
@@ -207,7 +206,7 @@ impl Mesh {
                 taken[cell][side] = true;
             }
         }
-        let mut pairs = HashMap::new();
+        let mut pairs = HashMap::default();
         for cell in 0..self.cells.len() {
             for facet in 0..=self.dimension {
                 let Some(other) = self.neighbor(cell, facet) else {
@@ -345,7 +344,7 @@ impl<'a> Remesher<'a> {
         if !self.is_curved {
             return mesh;
         }
-        let mut middles = HashMap::new();
+        let mut middles = HashMap::default();
         for (facet, &group) in &self.facets {
             let ends = &facet[..self.dimension];
             for i in 0..ends.len() {
