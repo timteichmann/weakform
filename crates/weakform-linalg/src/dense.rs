@@ -12,6 +12,14 @@ const PANEL: usize = 16;
 /// Updates with fewer multiplications than this run on the calling thread.
 const PARALLEL_WORK: usize = 200_000;
 
+/// Pivots of a symmetric matrix that may cause errors.
+#[derive(Default)]
+pub(crate) struct WeakPivots {
+    pub replaced: usize,
+    /// How often a pivot is much smaller than other values in its row.
+    pub weak: usize,
+}
+
 /// How a front eliminates its unknowns.
 pub(crate) struct Pivoting {
     /// Pivots have to be at least this large.
@@ -40,6 +48,8 @@ const ROUNDING: f64 = 1e-11;
 /// Replaces pivots that are not larger than that, similar to static pivoting, but such that their
 /// unknowns become zero.
 const DROPPED: f64 = 1e30;
+/// Values next to a pivot that is a rounding error, below which its equation says nothing.
+const NEGLIGIBLE: f64 = 1e-8;
 /// Passing on more unknowns than this costs too much; the matrix is singular anyway.
 const MAX_DELAYED: usize = 500;
 
@@ -160,16 +170,17 @@ pub(crate) fn factorize(
 /// The rows of the pivots contain `D Lᵀ` in `L D Lᵀ` then, where `D` is the diagonal. Next to
 /// the diagonal, each block of [`BLOCK`] pivots also has its part of `L` below the diagonal.
 ///
-/// Returns the number of pivots that had to be replaced, or `None` if there is an unsuitable
-/// one and `must_replace` is not set.
+/// Pivots that are smaller than `smallest` are replaced, similar to static pivoting. If the whole
+/// row of one consists of rounding errors, its unknown becomes zero.
 pub(crate) fn factorize_symmetric(
     matrix: &mut [f64],
     size: usize,
     pivots: usize,
-    (smallest, must_replace): (f64, bool),
+    smallest: f64,
     parallel: bool,
-) -> Option<usize> {
-    let mut replaced = 0;
+) -> WeakPivots {
+    let mut result = WeakPivots::default();
+    let mut dropped = Vec::new();
     let mut lower: Vec<f64> = Vec::new();
     for start in (0..pivots).step_by(BLOCK) {
         let end = (start + BLOCK).min(pivots);
@@ -179,25 +190,20 @@ pub(crate) fn factorize_symmetric(
                 matrix[row * size + column] = matrix[column * size + row];
             }
         }
+        dropped.clear();
         for k in start..end {
             let (above, below) = matrix.split_at_mut((k + 1) * size);
             let own = &mut above[k * size..][start..end];
             let place = k - start;
             let largest = largest_magnitude(&own[place + 1..]);
             let pivot = own[place];
-            let is_usable = pivot.abs() >= smallest && pivot.abs() >= PIVOT_RATIO * largest;
-            if !is_usable {
-                if !must_replace {
-                    return None;
+            result.weak += usize::from(!(pivot.abs() >= PIVOT_RATIO * largest));
+            if !(pivot.abs() >= smallest) {
+                if pivot.abs() <= ROUNDING && largest <= NEGLIGIBLE {
+                    dropped.push(place);
                 }
-                if pivot.abs() < smallest || pivot.is_nan() {
-                    own[place] = if pivot.abs() > ROUNDING {
-                        smallest.copysign(pivot)
-                    } else {
-                        DROPPED
-                    };
-                    replaced += 1;
-                }
+                own[place] = smallest.copysign(pivot);
+                result.replaced += 1;
             }
             let inverse = 1.0 / own[place];
             let rest = &own[place + 1..];
@@ -212,6 +218,7 @@ pub(crate) fn factorize_symmetric(
         }
         let rows = size - end;
         if rows == 0 {
+            drop_pivots(&mut matrix[start * size..], size, start, &dropped);
             break;
         }
         let parallel = parallel && rows * rows * count > PARALLEL_WORK;
@@ -228,6 +235,11 @@ pub(crate) fn factorize_symmetric(
         targets
             .enumerate()
             .for_each(|(row, target)| copy(row, target));
+        dropped.retain(|&k| {
+            let row = &matrix[first + k * size..][end..size];
+            largest_magnitude(row) <= NEGLIGIBLE
+        });
+        drop_pivots(&mut matrix[first..rest], size, start, &dropped);
         // The rows of `L` below these pivots.
         let upper = &matrix[first..rest];
         let inverses: Vec<f64> = (0..count)
@@ -251,9 +263,8 @@ pub(crate) fn factorize_symmetric(
         for_each_chunk(&mut lower, part * count, |index, rows| {
             transpose(index * part, rows);
         });
-        if !must_replace && largest_magnitude(&lower) > 1.0 / PIVOT_RATIO {
-            return None;
-        }
+        let is_weak = !(largest_magnitude(&lower) <= 1.0 / PIVOT_RATIO);
+        result.weak += usize::from(is_weak);
         let left = Left::new(&lower, count, count, parallel);
         let target = &mut matrix[rest + end..];
         if parallel {
@@ -267,7 +278,18 @@ pub(crate) fn factorize_symmetric(
             subtract_symmetric_product(target, size, &left, &right, 0);
         }
     }
-    Some(replaced)
+    result
+}
+
+/// Lets the unknowns of some pivots become zero. `rows` are those of a block with the pivots
+/// from `start` on.
+fn drop_pivots(rows: &mut [f64], size: usize, start: usize, dropped: &[usize]) {
+    for &k in dropped {
+        rows[k * size + start + k] = DROPPED;
+        for row in rows.chunks_exact_mut(size).skip(k + 1).take(BLOCK) {
+            row[start + k] = 0.0;
+        }
+    }
 }
 
 fn exchange_rows(matrix: &mut [f64], size: usize, row: usize, other: usize) {

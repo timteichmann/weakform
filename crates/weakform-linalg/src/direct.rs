@@ -635,16 +635,21 @@ struct Factorization<'a> {
     smallest: f64,
     contributions: Vec<Mutex<Option<Contribution>>>,
     replaced: AtomicUsize,
-    is_symmetric: bool,
-    /// Whether the elimination of a symmetric matrix goes on with unsuitable pivots.
-    must_replace: bool,
-    has_failed: AtomicBool,
+    /// If the matrix is symmetric, the number of replaced pivots after which it is given up.
+    symmetric: Option<usize>,
+    /// See [`crate::dense::WeakPivots`].
+    weak: AtomicUsize,
 }
 
 impl Factorization<'_> {
+    /// Whether the matrix is given up, so that the results do not matter any more.
+    fn has_failed(&self) -> bool {
+        (self.symmetric).is_some_and(|limit| self.replaced.load(Ordering::Relaxed) > limit)
+    }
+
     /// Eliminates the unknowns of one front.
     fn process(&self, index: usize, workspace: &mut Workspace, parallel: bool) -> Front {
-        if self.has_failed.load(Ordering::Relaxed) {
+        if self.has_failed() {
             return Front::default();
         }
         let symbolic = self.symbolic;
@@ -693,7 +698,7 @@ impl Factorization<'_> {
                         value * scale * self.scales.columns[column as usize];
                 }
             }
-            if self.is_symmetric {
+            if self.symmetric.is_some() {
                 continue;
             }
             // Entries in the same column but in rows that are eliminated later.
@@ -708,7 +713,7 @@ impl Factorization<'_> {
                 }
             }
         }
-        if self.is_symmetric {
+        if self.symmetric.is_some() {
             add_symmetric_contributions(front, width, &received, local, parallel);
             drop(received);
             return self.eliminate_symmetric(index, front, columns, parallel);
@@ -777,12 +782,9 @@ impl Factorization<'_> {
     ) -> Front {
         let (_, pivots, rest) = &self.symbolic.fronts[index];
         let (pivots, width) = (*pivots, columns.len());
-        let limits = (self.smallest, self.must_replace);
-        let Some(replaced) = factorize_symmetric(front, width, pivots, limits, parallel) else {
-            self.has_failed.store(true, Ordering::Relaxed);
-            return Front::default();
-        };
-        self.replaced.fetch_add(replaced, Ordering::Relaxed);
+        let found = factorize_symmetric(front, width, pivots, self.smallest, parallel);
+        self.replaced.fetch_add(found.replaced, Ordering::Relaxed);
+        self.weak.fetch_add(found.weak, Ordering::Relaxed);
         if !rest.is_empty() {
             let count = rest.len();
             let mut values = Vec::with_capacity(count * (count + 1) / 2);
@@ -814,7 +816,7 @@ impl Factorization<'_> {
             .clone()
             .map(|index| self.process(index, workspace, false))
             .collect();
-        if self.has_failed.load(Ordering::Relaxed) {
+        if self.has_failed() {
             return Subtree {
                 fronts: Vec::new(),
                 positions: 0..0,
@@ -934,32 +936,39 @@ impl SparseLu {
         if let Some(signs) = &analysis.signs
             && !symbolic.needs_exchanges.load(Ordering::Relaxed)
         {
+            /// This part of the unknowns may have a replaced pivot.
+            const REPLACED_FRACTION: f64 = 1e-3;
             let scales = || Scales::symmetric(matrix, signs);
-            if let Some(factors) = Self::with_scales(matrix, analysis, scales(), Some(false)) {
+            let limit = 10 + (REPLACED_FRACTION * matrix.size() as f64) as usize;
+            let (factors, weak) = Self::with_scales(matrix, analysis, scales(), Some(limit));
+            let is_whole = factors.replaced_pivots <= limit;
+            if is_whole && (weak == 0 || factors.is_accurate(matrix)) {
                 return factors;
+            }
+            // Without enough memory for exchanges, inaccurate factors are better than none.
+            let needed = memory(symbolic.value_count()) - 8.0 * factors.entry_count() as f64;
+            if crate::available_memory().is_some_and(|available| needed > available) {
+                return if is_whole {
+                    factors
+                } else {
+                    drop(factors);
+                    Self::with_scales(matrix, analysis, scales(), Some(usize::MAX)).0
+                };
             }
             symbolic.needs_exchanges.store(true, Ordering::Relaxed);
-            // Without enough memory for exchanges, replaced pivots are better than nothing.
-            let needed = memory(symbolic.value_count());
-            if crate::available_memory().is_some_and(|available| needed > available)
-                && let Some(factors) = Self::with_scales(matrix, analysis, scales(), Some(true))
-            {
-                return factors;
-            }
         }
         let scales = Scales::new(matrix, &symbolic.transposed);
-        let factors = Self::with_scales(matrix, analysis, scales, None);
-        factors.expect("only symmetric matrices are given up")
+        Self::with_scales(matrix, analysis, scales, None).0
     }
 
-    /// `symmetric` is set if the scaled matrix is symmetric, and tells whether unsuitable pivots
-    /// are replaced. Otherwise, there is no result with such pivots.
+    /// Factorizes a scaled matrix, and also returns the number of pivots without exchanges
+    /// that may cause errors. `symmetric` is as in [`Factorization`].
     fn with_scales(
         matrix: &CsrMatrix,
         analysis: &Analysis,
         scales: Scales,
-        symmetric: Option<bool>,
-    ) -> Option<Self> {
+        symmetric: Option<usize>,
+    ) -> (Self, usize) {
         let symbolic = &*analysis.symbolic;
         let count = symbolic.fronts.len();
         let factorization = Factorization {
@@ -969,22 +978,43 @@ impl SparseLu {
             smallest: f64::EPSILON.sqrt(),
             contributions: (0..count).map(|_| Mutex::new(None)).collect(),
             replaced: AtomicUsize::new(0),
-            is_symmetric: symmetric.is_some(),
-            must_replace: symmetric.unwrap_or(false),
-            has_failed: AtomicBool::new(false),
+            symmetric,
+            weak: AtomicUsize::new(0),
         };
         let (subtrees, top) = factorization.process_all();
-        if factorization.has_failed.into_inner() {
-            return None;
-        }
-        Some(SparseLu {
+        let factors = SparseLu {
             levels: symbolic.levels(),
             subtrees,
             top,
             replaced_pivots: factorization.replaced.into_inner(),
             scales: factorization.scales,
             analysis: analysis.clone(),
-        })
+        };
+        (factors, factorization.weak.into_inner())
+    }
+
+    /// Whether the factors solve a system well enough for a few corrections to do the rest.
+    fn is_accurate(&self, matrix: &CsrMatrix) -> bool {
+        const TOLERANCE: f64 = 1e-6;
+        let size = matrix.size();
+        // Both sides belong to the matrix with a balanced scaling.
+        let Scales { rows, columns } = &self.scales;
+        let irregular = |i: usize| (i as f64 * 0.618_033_988_749_895).fract() - 0.5;
+        let given = (0..size).map(|i| irregular(i) * columns[i]);
+        let mut given_image = vec![0.0; size];
+        matrix.multiply(&given.collect::<Vec<f64>>(), &mut given_image);
+        let mut solution = given_image.clone();
+        self.apply(&mut solution);
+        let mut image = vec![0.0; size];
+        matrix.multiply(&solution, &mut image);
+        let scaled = |values: &mut dyn Iterator<Item = f64>| {
+            let squares = values
+                .zip(rows)
+                .map(|(value, scale)| (value * scale).powi(2));
+            squares.sum::<f64>().sqrt()
+        };
+        let error = scaled(&mut image.iter().zip(&given_image).map(|(a, b)| a - b));
+        error <= TOLERANCE * scaled(&mut given_image.iter().copied())
     }
 
     /// Number of pivots that were too small and had to be replaced.
