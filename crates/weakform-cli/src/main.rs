@@ -5,30 +5,23 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
-use std::str::FromStr;
 use std::time::Instant;
 
 use weakform_dxf::{Selection, read_dxf};
-use weakform_fem::{
-    Element, Output, Problem, Region, SolveOptions, State, write_mesh_vtu, write_vtu,
-};
+use weakform_fem::{State, write_mesh_vtu};
 use weakform_geometry::Solid;
 use weakform_linalg::phase_times;
 use weakform_mesh::{
-    BoundaryId, LooseSurface, Mesh, MeshOptions, box_mesh, mesh_sketch, mesh_solid, quality,
+    BoundaryId, LooseSurface, Mesh, MeshOptions, mesh_sketch, mesh_solid, quality,
 };
 use weakform_model::{
     History, MATERIAL_LIBRARY, Optimization, OscillatingResult, Progress, Simulation, Solution,
     draw_mesh, plain_results, read_mesh, read_optimization, read_sweep,
 };
 use weakform_msh::read_msh;
-use weakform_physics::{
-    Elasticity, add_elasticity, add_heat_conduction, thermal_strain, von_mises,
-};
 use weakform_render::write_png;
 use weakform_step::{read_step_faces, read_step_with_repairs};
 use weakform_stl::{read_stl, read_stl_triangles};
-use weakform_symbolic::Expr;
 
 const HELP: &str = "\
 Usage: weakform <COMMAND> [OPTIONS]
@@ -62,27 +55,6 @@ file (.model), or reads a mesh (.msh), and lists the faces or curves.
 weakform materials
 
 Lists the materials that a model can refer to with their properties.
-
-weakform thermal-stress [OPTIONS]
-
-Computes the deformation and stress of a part that is clamped at one face and
-held at different temperatures at that face and another one. The part is a box,
-clamped at x = 0 and free at the other end, unless a STEP file is given.
-
-  --geometry FILE         STEP file with the part
-  --mesh-size VALUE       Length of mesh edges [default: based on the part]
-  --clamped-face NAME     Required with --geometry, see the mesh command
-  --free-face NAME        Required with --geometry
-  --size X,Y,Z            Dimensions of the box [default: 1,0.2,0.2]
-  --divisions X,Y,Z       Mesh blocks of the box [default: 20,4,4]
-  --conductivity VALUE    Thermal conductivity [default: 50]
-  --youngs-modulus VALUE  [default: 2e11]
-  --poisson-ratio VALUE   [default: 0.3]
-  --expansion VALUE       Coefficient of thermal expansion [default: 1.2e-5]
-  --reference VALUE       Temperature without thermal strain [default: 293.15]
-  --clamped VALUE         Temperature at the clamped end [default: 293.15]
-  --free VALUE            Temperature at the free end [default: 393.15]
-  --output PATH           Result file in VTK format [default: thermal-stress.vtu]
 
   -h, --help              Show this help
 ";
@@ -146,11 +118,6 @@ fn print_notes(notes: &[String]) {
     for note in notes {
         println!("  {note}");
     }
-}
-
-fn find_boundary(mesh: &Mesh, name: &str) -> Result<BoundaryId, String> {
-    mesh.boundary(name)
-        .ok_or_else(|| format!("{name}: unknown face; list of faces: weakform mesh"))
 }
 
 fn capitalized(text: &str) -> String {
@@ -547,221 +514,10 @@ fn describe(result: OscillatingResult) -> String {
     }
 }
 
-struct ThermalStress {
-    geometry: Option<String>,
-    mesh_size: Option<f64>,
-    clamped_face: Option<String>,
-    free_face: Option<String>,
-    size: [f64; 3],
-    divisions: [usize; 3],
-    conductivity: f64,
-    youngs_modulus: f64,
-    poisson_ratio: f64,
-    expansion: f64,
-    reference: f64,
-    clamped: f64,
-    free: f64,
-    output: String,
-}
-
-impl Default for ThermalStress {
-    fn default() -> Self {
-        ThermalStress {
-            geometry: None,
-            mesh_size: None,
-            clamped_face: None,
-            free_face: None,
-            size: [1.0, 0.2, 0.2],
-            divisions: [20, 4, 4],
-            conductivity: 50.0,
-            youngs_modulus: 2e11,
-            poisson_ratio: 0.3,
-            expansion: 1.2e-5,
-            reference: 293.15,
-            clamped: 293.15,
-            free: 393.15,
-            output: "thermal-stress.vtu".to_owned(),
-        }
-    }
-}
-
 fn parse_number(name: &str, text: &str) -> Result<f64, String> {
     match text.parse::<f64>() {
         Ok(value) if value.is_finite() => Ok(value),
         _ => Err(format!("{name}: invalid number \"{text}\"")),
-    }
-}
-
-fn parse_triple<T: FromStr>(name: &str, text: &str) -> Result<[T; 3], String> {
-    text.split(',')
-        .map(|part| part.trim().parse().ok())
-        .collect::<Option<Vec<T>>>()
-        .and_then(|values| values.try_into().ok())
-        .ok_or_else(|| format!("{name}: X,Y,Z expected instead of \"{text}\""))
-}
-
-impl ThermalStress {
-    fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Self, String> {
-        let mut options = ThermalStress::default();
-        while let Some(name) = arguments.next() {
-            let mut value = || {
-                arguments
-                    .next()
-                    .ok_or_else(|| format!("{name}: missing value"))
-            };
-            let target = match name.as_str() {
-                "--size" => {
-                    options.size = parse_triple(&name, &value()?)?;
-                    continue;
-                }
-                "--divisions" => {
-                    options.divisions = parse_triple(&name, &value()?)?;
-                    continue;
-                }
-                "--output" => {
-                    options.output = value()?;
-                    continue;
-                }
-                "--geometry" => {
-                    options.geometry = Some(value()?);
-                    continue;
-                }
-                "--mesh-size" => {
-                    options.mesh_size = Some(parse_number(&name, &value()?)?);
-                    continue;
-                }
-                "--clamped-face" => {
-                    options.clamped_face = Some(value()?);
-                    continue;
-                }
-                "--free-face" => {
-                    options.free_face = Some(value()?);
-                    continue;
-                }
-                "--conductivity" => &mut options.conductivity,
-                "--youngs-modulus" => &mut options.youngs_modulus,
-                "--poisson-ratio" => &mut options.poisson_ratio,
-                "--expansion" => &mut options.expansion,
-                "--reference" => &mut options.reference,
-                "--clamped" => &mut options.clamped,
-                "--free" => &mut options.free,
-                _ => return Err(format!("unknown option \"{name}\"")),
-            };
-            *target = parse_number(&name, &value()?)?;
-        }
-        options.validate()?;
-        Ok(options)
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        let check = |valid: bool, message: &str| valid.then_some(()).ok_or(message.to_owned());
-        check(
-            self.size.iter().all(|&s| s > 0.0 && s.is_finite()),
-            "--size: positive values required",
-        )?;
-        check(
-            self.divisions.iter().all(|&n| n > 0),
-            "--divisions: values ≥ 1 required",
-        )?;
-        check(
-            self.conductivity > 0.0,
-            "--conductivity: positive value required",
-        )?;
-        check(
-            self.youngs_modulus > 0.0,
-            "--youngs-modulus: positive value required",
-        )?;
-        check(
-            self.poisson_ratio > -1.0 && self.poisson_ratio < 0.5,
-            "--poisson-ratio: value between -1 and 0.5 required",
-        )
-    }
-
-    fn run(&self) -> Result<(), Box<dyn Error>> {
-        let start = Instant::now();
-        let mesh = match &self.geometry {
-            Some(path) => mesh_file(path, self.mesh_size, None, &[], None)?.1,
-            None => box_mesh(self.size, self.divisions),
-        };
-        let face = |name: &Option<String>, option: &str, default: &str| match name {
-            Some(name) => find_boundary(&mesh, name),
-            None if self.geometry.is_some() => Err(format!("{option} required with --geometry")),
-            None => find_boundary(&mesh, default),
-        };
-        let clamped = face(&self.clamped_face, "--clamped-face", "x_min")?;
-        let free = face(&self.free_face, "--free-face", "x_max")?;
-        let mut problem = Problem::new(mesh);
-
-        let temperature = problem.add_field("temperature", 1, Element::Quadratic);
-        add_heat_conduction(
-            &mut problem,
-            Region::Volume,
-            temperature,
-            &self.conductivity.into(),
-        );
-        problem.constrain(temperature, 0, clamped, self.clamped);
-        problem.constrain(temperature, 0, free, self.free);
-
-        let displacement = problem.add_field("displacement", 3, Element::Quadratic);
-        let free_strain = thermal_strain(
-            &self.expansion.into(),
-            &temperature.value(0),
-            &self.reference.into(),
-        );
-        let stress = Elasticity::new(self.youngs_modulus, self.poisson_ratio)
-            .with_free_strain(free_strain)
-            .stress(&problem, displacement);
-        add_elasticity(&mut problem, Region::Volume, displacement, &stress);
-        for component in 0..3 {
-            problem.constrain(displacement, component, clamped, 0.0);
-        }
-
-        println!(
-            "Mesh: {} tetrahedra, {} unknowns",
-            problem.mesh().cell_count(),
-            problem.dof_count()
-        );
-        let mut state = problem.zero_state();
-        let report = problem.solve(&mut state, &SolveOptions::default())?;
-        println!(
-            "Solved in {:.2} s: {} Newton and {} linear iterations, relative residual {:.1e}",
-            start.elapsed().as_secs_f64(),
-            report.newton_iterations,
-            report.linear_iterations,
-            report.residual
-        );
-
-        let equivalent = von_mises(&stress);
-        let magnitude = (0..3)
-            .map(|i| displacement.value(i).pow(2.0))
-            .reduce(|a, b| a + b)
-            .expect("three components")
-            .sqrt();
-        for (name, unit, expr) in [
-            ("displacement", "m", &magnitude),
-            ("von Mises stress", "Pa", &equivalent),
-        ] {
-            let values = problem.nodal_average(&state, Region::Volume, expr)?;
-            let largest = values.into_iter().fold(0.0, f64::max);
-            println!("Largest {name}: {largest:.4e} {unit}");
-        }
-
-        let outputs = [
-            Output {
-                name: "stress".to_owned(),
-                components: stress.iter().flatten().cloned().collect::<Vec<Expr>>(),
-            },
-            Output {
-                name: "von_mises_stress".to_owned(),
-                components: vec![equivalent],
-            },
-        ];
-        let in_file = |error| format!("{}: {error}", self.output);
-        let mut writer = BufWriter::new(File::create(&self.output).map_err(in_file)?);
-        write_vtu(&mut writer, &problem, &state, &outputs).map_err(in_file)?;
-        writer.flush().map_err(in_file)?;
-        println!("Wrote {}", self.output);
-        Ok(())
     }
 }
 
@@ -792,9 +548,6 @@ fn main() -> ExitCode {
             Ok(())
         }
         "run" => RunCommand::parse(arguments.into_iter().skip(1))
-            .map_err(Into::into)
-            .and_then(|command| command.run()),
-        "thermal-stress" => ThermalStress::parse(arguments.into_iter().skip(1))
             .map_err(Into::into)
             .and_then(|command| command.run()),
         other => Err(format!("unknown command \"{other}\", see --help").into()),

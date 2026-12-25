@@ -14,7 +14,6 @@ workspace = true
 
 [dependencies]
 weakform-linalg.workspace = true
-weakform-symbolic.workspace = true
 weakform-geometry.workspace = true
 weakform-mesh.workspace = true
 weakform-step.workspace = true
@@ -22,6 +21,5 @@ weakform-stl.workspace = true
 weakform-dxf.workspace = true
 weakform-msh.workspace = true
 weakform-fem.workspace = true
-weakform-physics.workspace = true
 weakform-model.workspace = true
 weakform-render.workspace = true
