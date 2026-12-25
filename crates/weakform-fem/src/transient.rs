@@ -436,6 +436,8 @@ impl Problem {
         let mut mean: Option<Mean> = None;
         let dynamic = self.dynamic_fields(true);
         let mut delays = Delays::default();
+        // What the last step had led to if it was improved then.
+        let mut plain: Option<Vec<f64>> = None;
         let mut last_change = f64::INFINITY;
         for count in 0.. {
             if count >= LARGEST_STEP_COUNT && mean.as_ref().is_none_or(Mean::is_full) {
@@ -456,6 +458,11 @@ impl Problem {
                     },
                 ) if !residual.is_finite() => return Err(error),
                 Err(error) if error.is_failed_search() => {
+                    if let Some(values) = plain.take() {
+                        state.values = values;
+                        delays = Delays::default();
+                        continue;
+                    }
                     largest_step = step / 2.0;
                     step /= 8.0;
                     if step < 1e-30 {
@@ -524,6 +531,7 @@ impl Problem {
             next.time_step = state.time_step;
             next.is_approaching = false;
             // Long steps are those of a fixed point iteration.
+            plain = None;
             if step >= LONG_STEP && !is_close {
                 if change > SUDDEN_GROWTH * last_change {
                     delays = Delays::default();
@@ -537,6 +545,7 @@ impl Problem {
                 let changes = next.values.iter().zip(&state.values).zip(&scale);
                 let mut changes: Vec<f64> = changes.map(|((a, b), size)| (a - b) / size).collect();
                 delays.improve(&mut changes, &scale, &state.values);
+                plain = Some(next.values.clone());
                 for (i, change) in changes.into_iter().enumerate() {
                     next.values[i] = state.values[i] + change * scale[i];
                 }
