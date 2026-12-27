@@ -106,8 +106,8 @@ density = 2328               # ref. Swanson1953
 heat_capacity = 712          # ref. WebBook2026
 youngs_modulus = 160e9
 poisson_ratio = 0.22
-expansion = 2.6e-6
-relative_permittivity = 11.7
+expansion = 2.55e-6          # ref. Swenson1983
+relative_permittivity = 11.7 # ref. Young1973
 
 [glass]                      # soda-lime
 conductivity = 1
@@ -121,10 +121,10 @@ relative_permittivity = 7
 [acrylic]
 conductivity = 0.19
 density = 1180
-heat_capacity = 1470
+heat_capacity = 1350         # ref. GaurLau1982
 youngs_modulus = 3e9
 poisson_ratio = 0.37
-expansion = 70e-6
+expansion = 73e-6            # ref. Corruccini1961
 relative_permittivity = 3
 
 [concrete]
@@ -222,7 +222,9 @@ expansion = 32e-6            # ref. Corruccini1961
 
 [nylon]                      # polyamide
 conductivity = 0.338         # ref. Cryogenics2026
+density = 1140               # ref. GaurLau1983
 heat_capacity = 1590         # ref. Cryogenics2026
+expansion = 84e-6            # ref. Corruccini1961
 
 [ptfe]                       # polytetrafluoroethylene
 conductivity = 0.273         # ref. Cryogenics2026
@@ -230,6 +232,7 @@ heat_capacity = 1016         # ref. Cryogenics2026
 
 [polyimide]                  # film
 conductivity = 0.191         # ref. Cryogenics2026
+heat_capacity = 1083         # ref. GaurLauWunderlich1983
 
 [aluminium_pure]
 conductivity = 237           # ref. Ho1972
@@ -260,12 +263,14 @@ conductivity = 60.2          # ref. Ho1972
 density = 5325               # ref. Swanson1953
 heat_capacity = 322          # ref. Corruccini1960
 expansion = 5.67e-6          # ref. Corruccini1961
+relative_permittivity = 15.8 # ref. Young1973
 
 [magnesium]
 conductivity = 156           # ref. Ho1972
 density = 1737               # ref. Swanson1953
 heat_capacity = 1021         # ref. Corruccini1960
 expansion = 25.4e-6          # ref. Corruccini1961
+electrical_conductivity = 2.28e7 # ref. Chi1979
 
 [nickel]                     # modulus without a magnetic field
 conductivity = 90.9          # ref. Ho1972
@@ -309,6 +314,8 @@ expansion = 8.3e-6           # ref. Corruccini1961
 conductivity = 116           # ref. Ho1972
 density = 7134               # ref. Swanson1953
 heat_capacity = 390          # ref. Corruccini1960
+youngs_modulus = 101e9       # ref. Ledbetter1977
+poisson_ratio = 0.252        # ref. Ledbetter1977
 expansion = 29.9e-6          # ref. Corruccini1961
 electrical_conductivity = 1.68e7 # ref. Desai1984
 
@@ -316,7 +323,198 @@ electrical_conductivity = 1.68e7 # ref. Desai1984
 conductivity = 22.7          # ref. Ho1972
 density = 6505               # ref. Swanson1953
 
+[beryllium_copper]           # C17200, aged
+heat_capacity = 400          # ref. Simon1992
+youngs_modulus = 130e9       # ref. Simon1992
+expansion = 16.2e-6          # ref. Simon1992
+electrical_conductivity = 1.27e7 # ref. Simon1992
+
+[constantan]                 # 55 % copper, 45 % nickel
+conductivity = 22.4          # ref. Watson1969
+expansion = 13.7e-6          # ref. Corruccini1961
+electrical_conductivity = 2.02e6 # ref. Watson1969
+
+[nichrome]                   # 80 % nickel, 20 % chromium
+density = 8400               # ref. Rosenberg1968
+expansion = 13.5e-6          # ref. Rosenberg1968
+electrical_conductivity = 8.91e5 # ref. Rosenberg1968
+
+[phosphor_bronze]            # 5 % tin, annealed
+conductivity = 66            # ref. Simon1992
+youngs_modulus = 118e9       # ref. Simon1992
+poisson_ratio = 0.362        # ref. Simon1992
+electrical_conductivity = 7.95e6 # ref. Simon1992
+
+# Ceramics, carbon and glasses. Those without a remark are dense and polycrystalline.
+
+[alumina]
+conductivity = 36            # ref. Powell1966
+density = 3984               # ref. Munro2002
+heat_capacity = 773          # ref. WebBook2026
+youngs_modulus = 393e9       # ref. Munro2002
+poisson_ratio = 0.228        # ref. Munro2002
+relative_permittivity = 10.1 # ref. Young1973
+
+[beryllia]
+conductivity = 272           # ref. Powell1966
+heat_capacity = 1022         # ref. WebBook2026
+youngs_modulus = 386e9       # ref. Munro2002
+
+[boron_carbide]              # hot-pressed
+density = 2505               # ref. Lang1960
+heat_capacity = 967          # ref. WebBook2026
+youngs_modulus = 447e9       # ref. Lang1960
+
+[magnesia]
+conductivity = 48.4          # ref. Powell1966
+density = 3581               # ref. Swanson1953
+heat_capacity = 919          # ref. WebBook2026
+youngs_modulus = 310e9       # ref. Munro2002
+poisson_ratio = 0.185        # ref. Munro2002
+expansion = 10.2e-6          # ref. Corruccini1961
+relative_permittivity = 9.65 # ref. Young1973
+
+[molybdenum_disilicide]
+density = 5966               # ref. Lang1960
+youngs_modulus = 380e9       # ref. Lang1960
+
+[mullite]
+youngs_modulus = 229e9       # ref. Munro2002
+poisson_ratio = 0.27         # ref. Munro2002
+
+[silicon_carbide]            # hot-pressed
+density = 3128               # ref. Lang1960
+heat_capacity = 667          # ref. WebBook2026
+youngs_modulus = 401e9       # ref. Lang1960
+
+[spinel]                     # magnesium aluminate
+youngs_modulus = 278e9       # ref. Munro2002
+poisson_ratio = 0.252        # ref. Munro2002
+relative_permittivity = 8.6  # ref. Young1973
+
+[thoria]
+conductivity = 13.2          # ref. Powell1966
+density = 10000              # ref. Munro2002
+youngs_modulus = 258e9       # ref. Munro2002
+poisson_ratio = 0.27         # ref. Munro2002
+relative_permittivity = 18.9 # ref. Young1973
+
+[titania]                    # rutile
+conductivity = 8.4           # ref. Powell1966
+density = 4250               # ref. Swanson1953
+heat_capacity = 691          # ref. WebBook2026
+youngs_modulus = 286e9       # ref. Munro2002
+poisson_ratio = 0.262        # ref. Munro2002
+
+[yttria]
+density = 5030               # ref. Munro2002
+youngs_modulus = 176e9       # ref. Munro2002
+poisson_ratio = 0.3          # ref. Munro2002
+relative_permittivity = 10   # ref. Young1973
+
+[zirconia]                   # cubic, stabilized
+youngs_modulus = 227e9       # ref. Munro2002
+poisson_ratio = 0.293        # ref. Munro2002
+
+[zirconium_diboride]         # hot-pressed
+density = 5968               # ref. Lang1960
+youngs_modulus = 507e9       # ref. Lang1960
+
+[graphite]                   # ATJ, across the direction of pressing
+conductivity = 129           # ref. Ho1968
+
+[diamond]                    # natural, type IIa
+conductivity = 2350          # ref. Powell1966
+density = 3515               # ref. Swanson1953
+expansion = 1e-6             # ref. Corruccini1961
+relative_permittivity = 5.7  # ref. Young1973
+
+[borosilicate_glass]         # Pyrex 7740
+conductivity = 1.1           # ref. Powell1966
+expansion = 3.2e-6           # ref. Corruccini1961
+
+[silica_glass]               # fused quartz
+conductivity = 1.38          # ref. Powell1966
+heat_capacity = 726          # ref. Corruccini1960
+expansion = 0.41e-6          # ref. Corruccini1961
+
+# Semiconductors and crystals.
+
+[gallium_antimonide]
+relative_permittivity = 15.69 # ref. Young1973
+
+[gallium_arsenide]
+relative_permittivity = 12.95 # ref. Young1973
+
+[gallium_phosphide]
+relative_permittivity = 11.1 # ref. Young1973
+
+[indium_arsenide]
+relative_permittivity = 14.55 # ref. Young1973
+
+[indium_phosphide]
+relative_permittivity = 12.61 # ref. Young1973
+
+[strontium_titanate]
+relative_permittivity = 332  # ref. Young1973
+
+[zinc_selenide]
+relative_permittivity = 9.12 # ref. Young1973
+
+[zinc_sulfide]
+relative_permittivity = 8.32 # ref. Young1973
+
+# Plastics, rubber and building materials.
+
+[abs]                        # acrylonitrile butadiene styrene, pipes
+expansion = 112e-6           # ref. Tryon1975
+
+[epoxy]                      # without filler
+expansion = 64e-6            # ref. Corruccini1961
+
+[natural_rubber]
+heat_capacity = 1855         # ref. Corruccini1960
+
+[peek]                       # polyether ether ketone
+heat_capacity = 1100         # ref. VarmaNair1991
+
+[pet]                        # polyethylene terephthalate, amorphous
+heat_capacity = 1150         # ref. GaurLau1983
+
+[polycarbonate]
+density = 1190               # ref. GaurLauWunderlich1983
+heat_capacity = 1180         # ref. GaurLauWunderlich1983
+
+[polyethylene]               # 70 % crystalline
+heat_capacity = 1750         # ref. Gaur1981
+expansion = 185e-6           # ref. Corruccini1961
+
+[polypropylene]              # 50 % crystalline
+heat_capacity = 1830         # ref. GaurWunderlich1981
+
+[polystyrene]
+heat_capacity = 1190         # ref. Gaur1982
+expansion = 72e-6            # ref. Corruccini1961
+
+[pvc]                        # polyvinyl chloride, rigid
+heat_capacity = 929          # ref. Gaur1983
+expansion = 72e-6            # ref. Tryon1975
+
+[styrene_butadiene_rubber]
+heat_capacity = 1880         # ref. Corruccini1960
+
+[gypsum_board]               # type X
+density = 648                # ref. Kukuck2009
+heat_capacity = 1080         # ref. Kukuck2009
+
 # Gases at 20 °C and 101325 Pa.
+
+[ammonia]
+conductivity = 0.0246        # ref. WebBook2026
+density = 0.716              # ref. WebBook2026
+heat_capacity = 2163         # ref. WebBook2026
+viscosity = 9.91e-6          # ref. WebBook2026
+sound_speed = 430            # ref. WebBook2026
 
 [argon]
 conductivity = 0.0175        # ref. WebBook2026
@@ -325,12 +523,26 @@ heat_capacity = 522          # ref. WebBook2026
 viscosity = 2.23e-5          # ref. WebBook2026
 sound_speed = 319            # ref. WebBook2026
 
+[butane]
+conductivity = 0.0161        # ref. WebBook2026
+density = 2.496              # ref. WebBook2026
+heat_capacity = 1713         # ref. WebBook2026
+viscosity = 7.25e-6          # ref. WebBook2026
+sound_speed = 209            # ref. WebBook2026
+
 [carbon_dioxide]
 conductivity = 0.0163        # ref. WebBook2026
 density = 1.839              # ref. WebBook2026
 heat_capacity = 846          # ref. WebBook2026
 viscosity = 1.47e-5          # ref. WebBook2026
 sound_speed = 267            # ref. WebBook2026
+
+[ethane]
+conductivity = 0.0201        # ref. WebBook2026
+density = 1.26               # ref. WebBook2026
+heat_capacity = 1738         # ref. WebBook2026
+viscosity = 9.09e-6          # ref. WebBook2026
+sound_speed = 309            # ref. WebBook2026
 
 [helium]
 conductivity = 0.154         # ref. Arp1998
