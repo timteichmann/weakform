@@ -171,6 +171,8 @@ pub(crate) struct Setup<'a> {
     pub volume_flows: Vec<(DomainId, VolumeFlow)>,
     /// How the mesh moves if a section says so.
     pub mesh_displacement: Option<Field>,
+    /// Where the mesh moves, and how much larger its cells are than initially.
+    pub mesh_volume: Option<(Vec<DomainId>, Expr)>,
     /// Whether this is a study in time.
     pub is_transient: bool,
     /// Whether the equations allow to approach a stationary solution step by step,
@@ -359,6 +361,7 @@ impl<'a> Setup<'a> {
             is_transient: false,
             can_approach: false,
             mesh_displacement: None,
+            mesh_volume: None,
             turbulence: None,
             supplies: Vec::new(),
             sliding: Vec::new(),

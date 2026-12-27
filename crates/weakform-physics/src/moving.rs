@@ -5,7 +5,7 @@ use weakform_symbolic::{Expr, Part, Slot, Symbol, sum};
 
 use crate::compressible::MeshMotion;
 use crate::large_strain::Deformation;
-use crate::operators::{Tensor, add_tensor_flux, gradient};
+use crate::operators::{Tensor, add_tensor_flux};
 use crate::volumes::other_side;
 
 /// A mesh that moves with a boundary, while a fluid may move through it.
@@ -36,15 +36,19 @@ impl MovingMesh {
     /// Spreads the displacement of the boundary over the interior of the region.
     ///
     /// The displacement has to be given on the whole boundary, at least along
-    /// one axis. Small elements resist more, which protects them near corners.
+    /// one axis. Small elements resist more, which protects them near corners. All resist without
+    /// limit as they are squeezed, so that others give way before one of them has no volume left.
     pub fn add_smoothing(&self, problem: &mut Problem, region: Region) {
-        let stiffness = cell_size().pow(-2.0);
-        let gradient = gradient(problem, self.displacement);
+        let Deformation {
+            gradient,
+            volume,
+            cofactor,
+            ..
+        } = &self.deformation;
+        let stiffness = cell_size().pow(-2.0) / volume;
+        // That of a neo-Hookean solid, which is the symmetric gradient for small movements.
         let flux: Tensor = std::array::from_fn(|i| {
-            std::array::from_fn(|j| {
-                let symmetric = &gradient[i][j] + &gradient[j][i];
-                &stiffness * symmetric
-            })
+            std::array::from_fn(|j| &stiffness * (&gradient[i][j] - &cofactor[i][j] / volume))
         });
         add_tensor_flux(problem, region, self.displacement, &flux);
     }

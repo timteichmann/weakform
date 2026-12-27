@@ -4117,6 +4117,64 @@ fn a_flap_bends_under_its_weight() {
     check(&results, "tip_y", -66.10e-3, 0.01);
 }
 
+/// The flap bends by a fifth of the height of a channel. Large cells at the wall must not take
+/// all of the movement.
+#[test]
+fn a_mesh_makes_way_for_a_flap() {
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        a = point 0, 0
+        b = point 2.5, 0
+        c = point 2.5, 0.41
+        d = point 0, 0.41
+        edge = line a, b, c, d, a
+        center = point 0.2, 0.2
+        p = point 0.2489897949, 0.19
+        q = point 0.6, 0.19
+        r = point 0.6, 0.21
+        s = point 0.2489897949, 0.21
+        surface = line p, q, r, s
+        root = arc center, p, s
+        cylinder = arc center, s, p
+        liquid = domain edge; cylinder, surface
+        flap = domain surface, root
+        [mesh]
+        size = 0.05
+        growth = 0.15
+        [mesh.curves]
+        surface = 0.006
+        cylinder = 0.006
+        [material.any]
+        youngs_modulus = 1.4e6
+        poisson_ratio = 0.4
+        conductivity = 1
+        [heat]
+        domains = liquid
+        [heat.edge]
+        temperature = 0
+        [moving_mesh]
+        domains = liquid
+        [solid]
+        domains = flap
+        large_deformation
+        force = 0, -2600
+        [solid.root]
+        fixed
+        [results]
+        tip = at(0.599999, 0.2): uy
+        area = integral(liquid): 1
+        flap_area = integral(flap): 1
+        ",
+    );
+    assert!(find(&results, "tip") < -0.08);
+    // What the flap leaves free, although the mesh has moved.
+    let whole = 2.5 * 0.41 - PI * 0.05 * 0.05;
+    let area = find(&results, "area") + find(&results, "flap_area");
+    assert!((area / whole - 1.0).abs() < 1e-3);
+}
+
 #[test]
 fn liquid_turns_with_the_outer_of_two_cylinders() {
     // The cells along the curved walls are much flatter than the walls bulge between
@@ -8794,6 +8852,44 @@ fn plots_move_gaps_along_with_solids() {
         .collect();
     assert!((areas[0] - 1.2).abs() < 1e-6, "{areas:?}");
     assert!((areas[1] - 0.8).abs() < 1e-6, "{areas:?}");
+}
+
+/// A piston closes a tube, which leaves no place for the mesh.
+#[test]
+fn a_mesh_that_is_squeezed_too_far_is_named() {
+    let model = |movement: &str, study: &str| {
+        let text = format!(
+            "[geometry]
+             rectangle = 0, 0, 1, 1
+             [mesh]
+             divisions = 4, 4
+             [material.any]
+             conductivity = 1
+             density = 1
+             heat_capacity = 1
+             [heat]
+             [heat.x_min]
+             temperature = 1
+             [moving_mesh]
+             [moving_mesh.x_max]
+             displacement = {movement}, 0
+             [moving_mesh.sides]
+             boundaries = y_min, y_max
+             displacement = free, 0
+             {study}"
+        );
+        let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        simulation.write_no_files();
+        simulation
+            .run(None, |_| {})
+            .err()
+            .map(|error| error.message)
+    };
+    let in_time = "[study]\nend = 1.5\nstep = 0.05";
+    assert_eq!(model("-0.6*t", in_time), None);
+    let message = model("-t", in_time).unwrap();
+    assert!(message.contains("squeezed to"), "{message}");
+    assert_eq!(model("-0.5", ""), None);
 }
 
 #[test]

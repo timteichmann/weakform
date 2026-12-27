@@ -46,7 +46,7 @@ Files without a directory are in that of the row above.
 | Walls and heat in turbulent flow | `turbulence.rs` | constants of the profile, fitted to 3 % | `velocity_follows_the_law_of_the_wall`, `turbulent_flow_takes_heat_from_walls` |
 | Compressible flow | `compressible.rs` | viscosity at shocks, penalty of 20 | `shock_tube_approaches_exact_solution`, `oblique_shock_has_exact_strength` |
 | Mixtures of gases | `mixture.rs` | - | `gases_carry_substances` |
-| Moving meshes | `moving.rs` | strength for small cells | `a_moving_mesh_does_not_disturb_wind`, `beam_behind_cylinder_matches_benchmark` |
+| Moving meshes | `moving.rs` | strength for small cells; strength that grows without limit as cells are squeezed | `a_mesh_makes_way_for_a_flap`, `a_moving_mesh_does_not_disturb_wind`, `beam_behind_cylinder_matches_benchmark` |
 | Two fluids | `phase_field.rs` | mobility, cells per thickness | `surface_tension_compresses_drops`, `drops_meet_walls_at_an_angle` |
 | Flow through and along porous solids | `porous.rs` | coefficient of 1 at the surface | `loaded_soil_settles_while_water_leaves` |
 | Large strains and rubber | `large_strain.rs`, `rubber.rs` | terms of the exponential | `stretched_rubber`, `rubber_stretches_without_a_change_of_volume` |

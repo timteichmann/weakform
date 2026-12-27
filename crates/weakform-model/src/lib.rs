@@ -39,14 +39,15 @@ mod streamlines;
 mod suggestions;
 mod waves;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use weakform_fem::{
-    Coordinates, EigenOptions, Element, Error, Field, LinearSolver, Oscillation, Output, Problem,
-    Region, SolveOptions, SolveReport, State, TransientOptions, write_vtu,
+    Coordinates, Decision, DomainId, EigenOptions, Element, Error, Field, LinearSolver,
+    Oscillation, Output, Problem, Region, SolveOptions, SolveReport, State, TransientOptions,
+    write_vtu,
 };
 
 use document::{Document, Section};
@@ -72,6 +73,7 @@ use suggestions::FlowChoice;
 pub use suggestions::Suggestion;
 use weakform_mesh::Mesh;
 use weakform_render::{Curves, Picture};
+use weakform_symbolic::Expr;
 
 /// A model that is ready to be solved.
 pub struct Simulation {
@@ -85,6 +87,8 @@ pub struct Simulation {
     turbulence: Option<TurbulenceStart>,
     /// How the mesh moves if a section says so.
     mesh_displacement: Option<Field>,
+    /// Where the mesh moves, and how much larger its cells are than initially.
+    mesh_volume: Option<(Vec<DomainId>, Expr)>,
     /// Whether a stationary solution can be approached step by step.
     can_approach: bool,
     outputs: Vec<Output>,
@@ -316,6 +320,7 @@ impl Simulation {
             contacts: std::mem::take(&mut setup.contacts),
             turbulence: setup.turbulence.take(),
             mesh_displacement: setup.mesh_displacement,
+            mesh_volume: setup.mesh_volume.take(),
             can_approach: setup.can_approach,
             results,
             plots,
@@ -790,6 +795,55 @@ impl Simulation {
         }
     }
 
+    /// Why no solution was found after a state.
+    fn failed_at(&self, error: Error, state: &State) -> ModelError {
+        /// Cells with a smaller share of their initial volume are probably the reason.
+        const SQUEEZED: f64 = 0.1;
+        let Some((domains, volume)) = &self.mesh_volume else {
+            return failed(error);
+        };
+        if !error.is_failed_search() && !matches!(error, Error::StepTooSmall { .. }) {
+            return failed(error);
+        }
+        let mesh = self.problem.mesh();
+        let mut smallest: Option<(f64, usize, DomainId)> = None;
+        for &domain in domains {
+            let region = Region::Domain(domain);
+            let Ok(values) = self.problem.nodal_average(state, region, volume) else {
+                continue;
+            };
+            let vertices: BTreeSet<usize> = (0..mesh.cell_count())
+                .filter(|&cell| mesh.cell_domain(cell) == domain)
+                .flat_map(|cell| mesh.cell_vertices(cell).iter().copied())
+                .collect();
+            for vertex in vertices {
+                // Without a value, cells are turned over.
+                let share = if values[vertex].is_nan() {
+                    0.0
+                } else {
+                    values[vertex]
+                };
+                if share < smallest.map_or(SQUEEZED, |(least, ..)| least) {
+                    smallest = Some((share, vertex, domain));
+                }
+            }
+        }
+        let Some((share, vertex, domain)) = smallest else {
+            return failed(error);
+        };
+        let point = mesh.vertices()[vertex];
+        let place: Vec<String> = point[..mesh.axes()]
+            .iter()
+            .map(|x| format!("{x:.3e}"))
+            .collect();
+        ModelError::general(format!(
+            "Moving mesh in \"{}\" squeezed to {:.0} % at ({}); limit the movement or leave a larger gap",
+            mesh.domain_names()[domain.0],
+            100.0 * share,
+            place.join(", ")
+        ))
+    }
+
     /// Solves a model that does not depend on time.
     fn solve(
         &self,
@@ -827,7 +881,7 @@ impl Simulation {
         let all = stages.is_empty().then_some(&self.problem);
         for stage in stages.iter().chain(all) {
             let report = self.solve_stage(stage, &mut state, is_new, progress);
-            let report = report.map_err(failed)?;
+            let report = report.map_err(|error| self.failed_at(error, &state))?;
             newton_iterations += report.newton_iterations;
             let own = report
                 .fluctuation
@@ -892,19 +946,21 @@ impl Simulation {
         options: &TransientOptions,
         mut progress: impl FnMut(&State),
     ) -> Result<(Vec<Solution>, Report), ModelError> {
-        let mut state = self.initial_state()?;
+        let state = self.initial_state()?;
         let mut recorder = Recorder::new(self);
         recorder.record(self, &state)?;
         let mut problem_with_files = None;
-        let report = self
-            .problem
-            .solve_transient(&mut state, options, |state| {
+        let mut evolution = self.problem.evolution(state, options);
+        self.problem
+            .continue_transient(&mut evolution, options, |state| {
                 progress(state);
                 if problem_with_files.is_none() {
                     problem_with_files = recorder.record(self, state).err();
                 }
+                Decision::Continue
             })
-            .map_err(failed)?;
+            .map_err(|error| self.failed_at(error, evolution.state()))?;
+        let (state, report) = (evolution.state().clone(), evolution.report);
         if let Some(error) = problem_with_files {
             return Err(error);
         }

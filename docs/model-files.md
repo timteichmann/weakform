@@ -1007,7 +1007,8 @@ The mesh follows solids at the edge of the region and keeps its place at other
 boundaries. `[moving_mesh.NAME]` changes that with `displacement`, for instance
 `free, 0` to slide along a wall, or `0, 0.01*sin(20*t)` for a piston that is not part of
 the model. The fluid at such a piston needs a matching `velocity`. The mesh cannot
-follow a solid that closes a gap.
+follow a solid that closes a gap. If no solution is found because cells have lost nearly all
+of their volume, the message tells where.
 
 In these regions and in solids with `large_deformation`, integrals and mean values refer
 to the current shape, as do fluxes and fields. `at` expects the initial position, and

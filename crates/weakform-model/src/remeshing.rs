@@ -311,7 +311,7 @@ impl Simulation {
                         Decision::Pause
                     })
                 })
-                .map_err(failed)?;
+                .map_err(|error| self.failed_at(error, evolution.state()))?;
             if let Some(error) = problem {
                 return Err(error);
             }

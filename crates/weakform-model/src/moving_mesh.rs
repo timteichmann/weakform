@@ -57,6 +57,7 @@ pub(crate) fn create_moving_mesh<'a>(
     let moved: Vec<Expr> = (0..dimension).map(|i| active.field.value(i)).collect();
     setup.define_vector("mesh_", &moved)?;
     let mesh = MovingMesh::new(&mut setup.problem, active.field);
+    setup.mesh_volume = Some((active.domains.clone(), mesh.deformation.volume.clone()));
     let sponge = match setup.document.section("porous") {
         Some(porous) => setup.active_domains(porous)?,
         None => Vec::new(),
