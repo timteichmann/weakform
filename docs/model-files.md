@@ -414,8 +414,9 @@ circumference with axial symmetry.
 | `angle = 30` | Turns the first two axes of the material, in degrees |
 | `shear_modulus` | `xy, xz, yz`, required if one of the previous two has several values |
 
-`weakform materials` lists the library for `like`. Properties given besides it take
-precedence:
+`weakform materials` lists the library for `like` with the sources of its values. Many
+materials only have some of the properties; others that a model needs have to be added.
+Properties given besides `like` take precedence:
 
 ```
 [material.shaft]

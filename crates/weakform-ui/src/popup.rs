@@ -537,7 +537,14 @@ mod tests {
     fn materials_are_listed_with_their_density() {
         let rows = library();
         assert_eq!(rows[0], Row::new("steel", "structural, 7850 kg/m³"));
-        assert!(rows.iter().all(|row| row.remark.ends_with("kg/m³")));
+        // Not all of them have one.
+        let invar = Row::new("invar", "36 % nickel");
+        assert!(rows.contains(&invar));
+        let dense = rows.iter().filter(|row| row.remark.ends_with("kg/m³"));
+        assert_eq!(
+            dense.count(),
+            MATERIAL_LIBRARY.matches("\ndensity = ").count()
+        );
     }
 
     #[test]

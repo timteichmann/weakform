@@ -135,6 +135,7 @@ Files without a directory are in that of the row above.
 | Heat capacity of iron, copper, tungsten and silicon | library of materials | WebBook2026 | 449.4, 385.1, 132.2 and 711.8 J/(kg K) at 298.15 K, from the equations of the NIST Chemistry WebBook that are based on the JANAF tables |
 | Young's modulus and Poisson's ratio of polycrystalline silicon | library of materials | typical values | 160 GPa and 0.22 |
 | Stainless steel 304, aluminium 6061-T6, copper and Ti-6Al-4V, where marked | library of materials | Cryogenics2026 | the fits of NIST at 293 K: 304: 15.1 W/(m K), 470.5 J/(kg K), 199.5 GPa; 6061: 154 W/(m K), 70.4 GPa; copper: expansion of 16.6e-6; titanium: 7.37 W/(m K) |
+| Materials from `aluminium_1100` to `polyimide` | library of materials | Cryogenics2026 | the fits of NIST at 293 K, only where the data reach 290 K and the fit gives a plausible value. Left out: the heat capacity of polyimide, where the fit gives 747 J/(kg K), which seems too low |
 | Water at 20 °C and 101325 Pa except its permittivity | library of materials | WebBook2026 | 998.21 kg/m³, 4184.1 J/(kg K), 1482.3 m/s; 1.0016e-3 Pa s; 0.598 W/(m K), as evaluated by the NIST Chemistry WebBook |
 | Air at 20 °C | library of materials | typical values | density from the law of ideal gases |
 | Glass except its permittivity | library of materials | typical values | soda-lime silicate glass |

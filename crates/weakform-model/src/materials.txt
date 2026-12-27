@@ -148,3 +148,71 @@ density = 1.204
 heat_capacity = 1005
 viscosity = 1.82e-5
 sound_speed = 343
+
+# The following ones contain only what has a source.
+
+[aluminium_1100]             # nearly pure
+conductivity = 212           # ref. Cryogenics2026
+
+[aluminium_3003]
+conductivity = 177           # ref. Cryogenics2026
+heat_capacity = 943          # ref. Cryogenics2026
+
+[aluminium_5083]             # annealed
+conductivity = 118           # ref. Cryogenics2026
+heat_capacity = 943          # ref. Cryogenics2026
+youngs_modulus = 72e9        # ref. Cryogenics2026
+
+[aluminium_6063]             # 6063-T5
+conductivity = 201           # ref. Cryogenics2026
+
+[stainless_steel_310]
+conductivity = 11.5          # ref. Cryogenics2026
+heat_capacity = 467          # ref. Cryogenics2026
+youngs_modulus = 191e9       # ref. Cryogenics2026
+
+[stainless_steel_316]
+conductivity = 15.1          # ref. Cryogenics2026
+heat_capacity = 485          # ref. Cryogenics2026
+youngs_modulus = 195e9       # ref. Cryogenics2026
+
+[nickel_steel_3]             # 3.25 % nickel
+conductivity = 34.3          # ref. Cryogenics2026
+heat_capacity = 457          # ref. Cryogenics2026
+youngs_modulus = 204e9       # ref. Cryogenics2026
+
+[nickel_steel_9]             # 9 % nickel
+conductivity = 27.7          # ref. Cryogenics2026
+heat_capacity = 457          # ref. Cryogenics2026
+youngs_modulus = 195e9       # ref. Cryogenics2026
+
+[invar]                      # 36 % nickel
+conductivity = 13.8          # ref. Cryogenics2026
+youngs_modulus = 152e9       # ref. Cryogenics2026
+
+[titanium_15_3]              # Ti-15V-3Cr-3Sn-3Al
+conductivity = 5.91          # ref. Cryogenics2026
+
+[lead]
+conductivity = 35.4          # ref. Cryogenics2026
+
+[molybdenum]
+conductivity = 139           # ref. Cryogenics2026
+
+[platinum]
+conductivity = 69.3          # ref. Cryogenics2026
+heat_capacity = 128          # ref. Cryogenics2026
+
+[indium]
+heat_capacity = 229          # ref. Cryogenics2026
+
+[nylon]                      # polyamide
+conductivity = 0.338         # ref. Cryogenics2026
+heat_capacity = 1590         # ref. Cryogenics2026
+
+[ptfe]                       # polytetrafluoroethylene
+conductivity = 0.273         # ref. Cryogenics2026
+heat_capacity = 1016         # ref. Cryogenics2026
+
+[polyimide]                  # film
+conductivity = 0.191         # ref. Cryogenics2026
