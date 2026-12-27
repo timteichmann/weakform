@@ -20,6 +20,7 @@ use crate::messages::{with_labels, with_listed_labels};
 use crate::outline::with_value;
 use crate::outline::{self, Item, Part, styles};
 use crate::paint::{Paint, Rect};
+use crate::places::Places;
 use crate::popup::{Popup, Purpose};
 use crate::quantities::{describe, unit_of_result};
 use crate::references::{Picked, References};
@@ -177,6 +178,7 @@ pub(crate) struct Model {
     plot_camera: Camera,
     pins: Pins,
     pub picked: Option<Picked>,
+    pub places: Places,
     /// Sections that refer to what is selected in the picture.
     referring: Vec<String>,
     pub popup: Option<Popup>,
@@ -267,6 +269,7 @@ impl App {
             plot_camera: Camera::default(),
             pins: Pins::default(),
             picked: None,
+            places: Places::default(),
             referring: Vec::new(),
             popup: None,
             page: Page::Model,
@@ -1780,6 +1783,7 @@ impl Model {
             for domain in domains {
                 let mut row = area.take_top(ROW);
                 if Self::plain_row(ui, id(("adjacent", &domain)), row_place(row), false) {
+                    self.places.owner = Some(domain.clone());
                     self.picked = Some(Picked {
                         place: Place::Domain,
                         name: domain.clone(),
@@ -1982,6 +1986,8 @@ impl Model {
         let line = area.take_top(1.0);
         ui.paint.fill(line, ui.theme.edge);
         strip.right -= 6.0;
+        // Choosing places for a field goes on.
+        let focus = ui.memory.focus;
         if self.tab == Tab::Sketch {
             self.sketch_tools(ui, &mut strip);
         } else if self.tab == Tab::Drawing {
@@ -1998,10 +2004,11 @@ impl Model {
             if old != self.tab {
                 self.pins = Pins::default();
             }
-            if self.page == Page::Results {
+            if self.page == Page::Results && self.tab.is_result() {
                 self.selected_section = self.section_of(self.tab);
             }
         }
+        ui.keep_choosing(focus);
         self.advance();
         let has_choice = |solved: &Solved| match self.tab {
             Tab::Plot(_) => solved.outcomes.len() > 1,
@@ -2038,7 +2045,20 @@ impl Model {
             _ => None,
         };
         let reach = self.reach();
-        let marked = self.marked();
+        let mut marked = References::default();
+        self.places.seen.take_if(|_| self.tab != Tab::Mesh);
+        if self.tab == Tab::Mesh {
+            marked = self.standing_out(ui);
+            let width = area.width();
+            self.place_list(ui, &mut area, &marked);
+            let has_legend = area.width() == width;
+            if let Some(mesh) = self.refined.as_mut().or(self.mesh.as_mut()) {
+                mesh.scene.has_legend = has_legend;
+            }
+            if let Some(Picked { place, name }) = &self.places.pointed {
+                marked = self.named(Some(*place), std::slice::from_ref(name));
+            }
+        }
         let outcome = self.outcome;
         let number = self.number;
         let mut from_mesh;
@@ -2090,22 +2110,18 @@ impl Model {
             look,
             reach,
             mesh: mesh.filter(|_| boundaries),
-            marked: if boundaries {
-                marked
-            } else {
-                References::default()
-            },
+            marked,
+            wanted: ui.wanted_place().flatten(),
             pins: &mut self.pins,
         };
-        let clicked = self.viewer.show(ui, area, exhibit);
+        let (found, is_clicked) = self.viewer.show(ui, area, exhibit);
         let mesh = self.refined.as_mut().or(self.mesh.as_mut());
         if let (Tab::Mesh, Some(mesh), Picture::Scene(scene)) = (self.tab, mesh, picture) {
             mesh.scene = std::mem::take(scene);
         }
-        if let Some(picked) = clicked {
-            self.show_page(Page::Model);
-            self.picked = picked;
-            self.selected_section = None;
+        self.places.seen.clone_from(&found);
+        if is_clicked && self.tab == Tab::Mesh {
+            self.pick(ui, found);
         }
     }
 
@@ -2145,6 +2161,9 @@ impl Model {
             strip.take_right(8.0);
             return;
         };
+        if self.tab == Tab::Mesh && tool(ui, Icon::List, "Toggle List") {
+            self.places.is_hidden = !self.places.is_hidden;
+        }
         if tool(ui, Icon::Mesh, "Toggle Mesh") {
             self.toggle_look("mesh", |look| &mut look.has_mesh);
         }
@@ -2439,6 +2458,7 @@ fn centered(ui: &mut Ui, area: Rect, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change::split_list;
     use crate::input::{Button, Modifiers};
 
     fn wait(app: &mut App, is_done: impl Fn(&App) -> bool) {
@@ -3205,6 +3225,92 @@ mod tests {
         assert_eq!(picked.place, Place::Domain);
         assert!(has_text(&user, "Domain: "));
         assert_eq!(user.app.model.referring.join(", "), "material.solid, heat");
+    }
+
+    /// The value of a setting in the model.
+    fn value(user: &User, section: &str, key: &str) -> String {
+        let draft = user.app.model.draft();
+        draft.value(section, key).unwrap_or_default()
+    }
+
+    #[test]
+    fn places_are_chosen_for_a_field() {
+        let mut user = blocks();
+        user.app.model.select("material.steel".to_owned());
+        user.app.frame([], SIZE, 1.0);
+        let field = |user: &User, label: &str| {
+            let texts = user.app.texts().iter();
+            let mut found = texts.filter(|(text, at)| text == label && at[0] > 1000.0);
+            [SIZE[0] as f64 - 100.0, found.next().unwrap().1[1]]
+        };
+        // The same names are in the suggestions, which are drawn last.
+        let in_list = |user: &User, name: &str| {
+            let texts = user.app.texts().iter();
+            let mut found = texts.filter(|(text, at)| text == name && at[0] < 1000.0);
+            found.rfind(|(_, at)| at[0] > 790.0).unwrap().1
+        };
+        user.click_at(field(&user, "Domains"));
+        user.click_at(in_list(&user, "core_ring"));
+        assert_eq!(value(&user, "material.steel", "domains"), "core, core_ring");
+        user.click_at(in_list(&user, "core"));
+        assert_eq!(value(&user, "material.steel", "domains"), "core_ring");
+        // In the picture, a face stands for its domain.
+        const PICTURE: [f64; 2] = [560.0, 420.0];
+        user.click_at(PICTURE);
+        assert_eq!(value(&user, "material.steel", "domains"), "core_ring, air");
+        assert!(user.app.model.picked().is_none());
+
+        user.key(Key::Escape);
+        user.app.model.select("heat.sides".to_owned());
+        user.app.frame([], SIZE, 1.0);
+        user.click_at(field(&user, "Boundaries"));
+        user.click_at(PICTURE);
+        let chosen = value(&user, "heat.sides", "boundaries");
+        assert_eq!(split_list(&chosen).len(), 3, "{chosen}");
+        // A domain only shortens the list, and the filter is another field.
+        user.click_at(in_list(&user, "core"));
+        assert!(has_text(&user, "Boundaries: core"));
+        assert!(has_text(&user, "core/air"));
+        user.click("Filter");
+        user.send([Event::Text("x_m".to_owned())]);
+        let texts = user.app.texts().iter();
+        let mut listed = texts.filter(|(_, at)| (790.0..1000.0).contains(&at[0]));
+        assert!(!listed.any(|(text, _)| text == "core/air"));
+        user.key(Key::Enter);
+        user.click_at(PICTURE);
+        let chosen = value(&user, "heat.sides", "boundaries");
+        assert_eq!(chosen, "air_x_min, air_x_max");
+
+        // Without a field, a click shows what refers to a place.
+        user.key(Key::Escape);
+        user.click_at(PICTURE);
+        assert!(has_text(&user, "Referenced By"));
+    }
+
+    #[test]
+    fn the_list_leads_to_hidden_places() {
+        let mut user = blocks();
+        let find = |user: &User, name: &str| {
+            let texts = user.app.texts().iter();
+            let mut found = texts.filter(|(text, at)| text == name && at[0] > 790.0);
+            found.next().unwrap().1
+        };
+        let place = find(&user, "core");
+        user.send([Event::Moved(place)]);
+        let pointed = user.app.model.places.pointed.clone().expect("a domain");
+        assert_eq!(
+            (pointed.place, pointed.name.as_str()),
+            (Place::Domain, "core")
+        );
+        assert!(user.app.model.picked().is_none());
+        user.click_at(place);
+        assert_eq!(user.app.model.picked(), Some(&pointed));
+        assert!(has_text(&user, "Domain: core"));
+        assert!(has_text(&user, "Boundaries: core"));
+        // Another click takes it back.
+        user.click_at(place);
+        assert!(user.app.model.picked().is_none());
+        assert!(has_text(&user, "Boundaries"));
     }
 
     #[test]

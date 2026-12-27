@@ -24,6 +24,7 @@ mod list;
 mod messages;
 mod outline;
 mod paint;
+mod places;
 mod popup;
 mod quantities;
 mod references;

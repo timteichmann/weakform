@@ -8,6 +8,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use weakform_render::{Color, Face, text_width};
 
+use crate::catalog::Place as Kind;
+use crate::change::split_list;
 use crate::completion::{Completion, Names, Outcome, Refers, Way};
 use crate::editor::{Clipboard, Editor, Place};
 use crate::icons::Icon;
@@ -79,6 +81,20 @@ pub struct Memory {
     /// A field that was reached with a key and has to become visible.
     reached: Option<Rect>,
     pub completion: Completion,
+    choice: Option<Choice>,
+}
+
+/// A field for domains or boundaries that can also be chosen in the picture.
+struct Choice {
+    id: Id,
+    /// Nothing if it takes both.
+    place: Option<Kind>,
+    /// Its value without what is being typed.
+    value: String,
+    /// Whether it was drawn since the last frame.
+    is_present: bool,
+    /// The field that filters the list of places. The choice goes on during its use.
+    filter: Option<Id>,
 }
 
 /// What a field shows apart from what is typed.
@@ -493,6 +509,75 @@ impl Ui<'_> {
         *offset = offset.max(bottom - area.height()).min(top).max(0.0);
     }
 
+    /// Tells for which places a field is, whenever it is drawn.
+    pub fn offer_places(&mut self, id: Id, place: Option<Kind>, value: &str) {
+        let known = self.memory.choice.take_if(|choice| choice.id == id);
+        if self.is_editing(id) || known.is_some() {
+            self.memory.choice = Some(Choice {
+                id,
+                place,
+                value: value.to_owned(),
+                is_present: true,
+                filter: known.and_then(|choice| choice.filter),
+            });
+        }
+    }
+
+    /// The places that the field in use takes. Without a kind, it takes all of them.
+    pub fn wanted_place(&self) -> Option<Option<Kind>> {
+        self.memory.choice.as_ref().map(|choice| choice.place)
+    }
+
+    /// The names in the field for places that is in use.
+    pub fn chosen_places(&self) -> Vec<String> {
+        let Some(choice) = &self.memory.choice else {
+            return Vec::new();
+        };
+        match &self.memory.field {
+            Some((id, editor)) if *id == choice.id => split_list(&editor.text()),
+            _ => split_list(&choice.value),
+        }
+    }
+
+    /// Adds a place to the field in use or removes it.
+    pub fn choose_place(&mut self, name: &str) {
+        self.return_to_choice();
+        if let Some(choice) = &self.memory.choice {
+            self.memory.completion.choose(choice.id, name);
+        }
+    }
+
+    /// Goes on with the field for places.
+    pub fn return_to_choice(&mut self) {
+        let Some(Choice { id, value, .. }) = &self.memory.choice else {
+            return;
+        };
+        let (id, value) = (*id, value.clone());
+        if !self.is_editing(id) {
+            self.edit(id, &value);
+        }
+    }
+
+    /// Gives the focus back to the control that had it before others were pressed, as long
+    /// as places are chosen.
+    pub fn keep_choosing(&mut self, focus: Option<Id>) {
+        if self.memory.choice.is_some() {
+            self.memory.focus = focus;
+        }
+    }
+
+    /// A field for the text that filters a list of places. Returns each new text.
+    pub fn filter_field(&mut self, id: Id, area: Rect, entry: Entry) -> Option<String> {
+        let value = entry.value;
+        let new = self.field(id, area, entry);
+        if let Some(choice) = &mut self.memory.choice {
+            choice.filter = Some(id);
+        }
+        let typed = self.memory.field.as_ref().filter(|field| field.0 == id);
+        let typed = typed.map(|(_, editor)| editor.text());
+        typed.or(new).filter(|text| text != value)
+    }
+
     /// Starts editing a field.
     pub fn edit(&mut self, id: Id, value: &str) {
         self.memory.focus = Some(id);
@@ -852,6 +937,13 @@ impl Ui<'_> {
         // Keys that nobody wanted are lost, as are clicks next to all controls.
         if self.input.pressed[0] && self.memory.active.is_none() {
             self.memory.focus = None;
+        }
+        let focus = self.memory.focus;
+        if let Some(mut choice) = self.memory.choice.take() {
+            let is_used = focus == Some(choice.id) || focus.is_some() && focus == choice.filter;
+            if is_used && std::mem::take(&mut choice.is_present) {
+                self.memory.choice = Some(choice);
+            }
         }
         self.input.finish();
     }

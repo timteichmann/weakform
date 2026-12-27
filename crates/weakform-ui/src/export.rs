@@ -175,6 +175,7 @@ impl Model {
                 scene.sampling = SAMPLING;
                 scene.marked.clear();
                 scene.marked_parts.clear();
+                scene.has_legend = true;
                 scene.inner.clear();
                 scene.lines.clear();
             }

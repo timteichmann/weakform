@@ -227,6 +227,8 @@ pub struct Scene {
     pub parts: Vec<String>,
     /// Parts of the surface, by the tags of their triangles, that stand out.
     pub marked: Vec<u32>,
+    /// Whether the names are written next to their colors.
+    pub has_legend: bool,
     /// Values of triangles that stand out less strongly, if there are names of parts.
     pub marked_parts: Vec<usize>,
     /// Triangles inside of the shape that shine through, like those that stand out and are
@@ -336,6 +338,7 @@ impl Default for Scene {
             placement: Placement::Fitting,
             reach: None,
             parts: Vec::new(),
+            has_legend: true,
             marked: Vec::new(),
             marked_parts: Vec::new(),
             inner: Vec::new(),
@@ -370,7 +373,7 @@ impl Scene {
         let left = if is_plane { 60.0 } else { space };
         let low = [MARGIN + left, MARGIN + title];
         // A single part needs no explanation of its color.
-        let scale = if self.parts.len() == 1 {
+        let scale = if self.parts.len() == 1 || !self.parts.is_empty() && !self.has_legend {
             0.0
         } else {
             SCALE_WIDTH
@@ -658,7 +661,7 @@ impl Scene {
         let from = [width - MARGIN - SCALE_WIDTH + 30.0, frame_low[1]];
         if self.parts.is_empty() {
             draw_scale(&mut canvas, &scale, from, frame_high[1], range, &self.style);
-        } else {
+        } else if self.has_legend {
             draw_parts(&mut canvas, &self.parts, from, &self.style);
         }
         for (position, text) in &self.labels {
@@ -1088,7 +1091,7 @@ fn draw_parts(canvas: &mut Canvas, parts: &[String], [left, top]: [f64; 2], styl
 }
 
 /// A light color for each of the first parts, and gray for all others.
-fn part_color(index: usize, style: &Style) -> Color {
+pub fn part_color(index: usize, style: &Style) -> Color {
     PARTS
         .get(index)
         .map_or(mix(style.ink, style.surface, 0.8), |&color| {
@@ -1432,6 +1435,7 @@ mod tests {
             view: View::Plane,
             placement: Placement::Fitting,
             parts: Vec::new(),
+            has_legend: true,
             marked: Vec::new(),
             marked_parts: Vec::new(),
             inner: Vec::new(),

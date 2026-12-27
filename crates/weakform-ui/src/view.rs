@@ -11,6 +11,7 @@ use crate::catalog::Place;
 use crate::controls::{Pointer, TEXT, Ui, id};
 use crate::paint::Rect;
 use crate::references::{Picked, References};
+use crate::theme::Theme;
 use crate::worker::MeshView;
 
 /// From where a scene is seen, as far as it differs from what the scene asks for.
@@ -127,6 +128,8 @@ pub struct Exhibit<'a> {
     pub mesh: Option<&'a MeshView>,
     /// Domains and boundaries that stand out.
     pub marked: References,
+    /// The only places that can be picked, if not all of them can.
+    pub wanted: Option<Place>,
     pub pins: &'a mut Pins,
 }
 
@@ -155,7 +158,8 @@ impl Viewer {
         self.cache.as_ref().map(|(key, ..)| (key.size, key.scale))
     }
 
-    /// Shows a picture. Returns what was clicked if domains and boundaries can be picked.
+    /// Shows a picture. Returns the domain or boundary below the pointer, and whether there
+    /// was a click.
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -168,25 +172,24 @@ impl Viewer {
             reach,
             mesh: boundaries,
             marked,
+            wanted,
             pins,
         }: Exhibit<'_>,
-    ) -> Option<Option<Picked>> {
+    ) -> (Option<Picked>, bool) {
         let control = id("view");
         let scale = ui.paint.scale();
         let size = [area.width(), area.height()].map(|x| (x * scale).round() as usize);
         if size.contains(&0) {
-            return None;
+            return (None, false);
         }
         let theme = ui.theme;
-        let style = Style {
-            surface: theme.panel,
-            ink: theme.ink,
-            soft: theme.soft,
-            grid: theme.edge,
-            text: TEXT,
-        };
+        let style = style(theme);
+        // Choosing places for a field goes on.
+        let focus = ui.memory.focus;
         let response = ui.touch(control, area);
-        let mut clicked = None;
+        ui.keep_choosing(focus);
+        let mut found = None;
+        let mut is_clicked = false;
         let mut name = None;
         let mut point = None;
         let mut shown = Look::default();
@@ -238,12 +241,9 @@ impl Viewer {
                     && response.is_hovered
                     && (is_still || response.is_clicked)
                 {
-                    let picked = place_at(scene, mesh, at);
-                    name = picked.as_ref().map(|picked| picked.name.clone());
-                    let moved = ui.input.travelled;
-                    if response.is_clicked && moved < 3.0 {
-                        clicked = Some(picked);
-                    }
+                    found = place_at(scene, mesh, at, wanted);
+                    name = found.as_ref().map(|found| found.name.clone());
+                    is_clicked = response.is_clicked && ui.input.travelled < 3.0;
                 }
                 if scene.parts.is_empty() {
                     let is_click = response.is_clicked && ui.input.travelled < 3.0;
@@ -310,13 +310,24 @@ impl Viewer {
             ui.paint.fill_round(dot(3.5), 3.5, theme.ink);
         }
         if let Some(name) = name {
-            if clicked.is_some() || boundaries.is_some() {
+            if boundaries.is_some() {
                 ui.memory.pointer = Pointer::Hand;
             }
             let [x, y] = ui.input.pointer;
             ui.memory.hint = Some((Rect::new(x, y, 0.0, 14.0), name));
         }
-        clicked
+        (found, is_clicked)
+    }
+}
+
+/// The colors of pictures.
+pub fn style(theme: &Theme) -> Style {
+    Style {
+        surface: theme.panel,
+        ink: theme.ink,
+        soft: theme.soft,
+        grid: theme.edge,
+        text: TEXT,
     }
 }
 
@@ -423,13 +434,19 @@ fn visible_labels(scene: &Scene, mesh: &MeshView) -> Vec<Label> {
     visible.map(|(name, at)| (name.clone(), at)).collect()
 }
 
-/// The boundary at a place in the picture, or the domain if there is none.
-fn place_at(scene: &Scene, mesh: &MeshView, at: [f64; 2]) -> Option<Picked> {
-    if let Some(index) = boundary_at(scene, mesh, at) {
+/// The boundary at a place in the picture, or the domain if there is none. With `wanted`,
+/// only this kind counts.
+fn place_at(scene: &Scene, mesh: &MeshView, at: [f64; 2], wanted: Option<Place>) -> Option<Picked> {
+    if wanted != Some(Place::Domain)
+        && let Some(index) = boundary_at(scene, mesh, at)
+    {
         return Some(Picked {
             place: Place::Boundary,
             name: mesh.boundaries.get(index as usize)?.clone(),
         });
+    }
+    if wanted == Some(Place::Boundary) {
+        return None;
     }
     let (triangle, _) = scene.triangle_at(at)?;
     let domain = scene.triangles[triangle].values[0] as usize;

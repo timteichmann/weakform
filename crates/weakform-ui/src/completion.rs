@@ -251,6 +251,11 @@ impl Completion {
         Some(self.accept(editor, names, &shown.0[index].value, way))
     }
 
+    /// Adds or removes a name that was chosen somewhere else.
+    pub fn choose(&mut self, id: Id, value: &str) {
+        self.taken = Some((id, value.to_owned()));
+    }
+
     /// Takes the row that was clicked, if there is one.
     pub fn accept_click(&mut self, id: Id, editor: &mut Editor, names: Names) -> Option<Outcome> {
         let (_, value) = self.taken.take_if(|(owner, _)| *owner == id)?;
@@ -382,7 +387,9 @@ impl Ui<'_> {
         }
         self.memory.focus = focus;
         let completion = &mut self.memory.completion;
-        completion.taken = clicked.map(|index| (menu.id, menu.rows[index].value.clone()));
+        if let Some(index) = clicked {
+            completion.taken = Some((menu.id, menu.rows[index].value.clone()));
+        }
         completion.cover = Some(frame);
     }
 }

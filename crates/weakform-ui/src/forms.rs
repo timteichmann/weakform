@@ -950,6 +950,11 @@ impl Model {
         entry: Entry,
         wanted: Wanted,
     ) -> Option<String> {
+        match wanted {
+            Wanted::Places(place) => ui.offer_places(control, Some(place), entry.value),
+            Wanted::AnyPlaces => ui.offer_places(control, None, entry.value),
+            _ => {}
+        }
         // Only the field in use needs them.
         let rows = match ui.is_editing(control) {
             true => self.names(wanted),

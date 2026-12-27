@@ -339,6 +339,15 @@ impl MeshView {
         let names = sides.filter_map(|&domain| self.domains.get(domain));
         names.filter(|name| !name.is_empty()).cloned().collect()
     }
+
+    /// Whether the mesh has a boundary, and next to a domain if one is given.
+    pub fn has_boundary(&self, index: usize, domain: Option<&str>) -> bool {
+        let sides = self.sides.get(index).map_or(&[][..], Vec::as_slice);
+        sides.iter().any(|&side| {
+            let name = self.domains.get(side).map(String::as_str);
+            domain.is_none() || name == domain
+        })
+    }
 }
 
 fn sides(mesh: &Mesh) -> Vec<Vec<usize>> {

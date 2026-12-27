@@ -47,7 +47,7 @@ impl References {
         self
     }
 
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.domains.is_empty() && self.boundaries.is_empty()
     }
 
@@ -195,18 +195,29 @@ impl Model {
     /// What stands out in the picture: what was clicked, or what the selected section is
     /// about.
     pub fn marked(&self) -> References {
-        let Some(mesh) = self.visible_mesh() else {
-            return References::default();
-        };
-        if let Some(picked) = self.picked() {
-            let mut found = References::default();
-            found.add_name(mesh, picked.place, &picked.name);
-            return found;
+        if let Some(Picked { place, name }) = self.picked() {
+            return self.named(Some(*place), std::slice::from_ref(name));
         }
         let parts = self.parts();
         let selected = self.selected_section.as_ref();
         let part = parts.iter().find(|part| Some(&part.name()) == selected);
         part.map(|part| self.references(part)).unwrap_or_default()
+    }
+
+    /// Domains or boundaries with some names, or both.
+    pub fn named(&self, place: Option<Place>, names: &[String]) -> References {
+        let mut found = References::default();
+        let Some(mesh) = self.visible_mesh() else {
+            return found;
+        };
+        for name in names {
+            for kind in [Place::Domain, Place::Boundary] {
+                if place.is_none_or(|place| place == kind) {
+                    found.add_name(mesh, kind, name);
+                }
+            }
+        }
+        found.sorted()
     }
 
     /// What was clicked, as long as the mesh has something with its name.
