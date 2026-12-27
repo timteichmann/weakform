@@ -36,7 +36,7 @@ Files without a directory are in that of the row above.
 | Multigrid by groups of nodes | `multigrid.rs` | choice of the groups | `iterations_hardly_depend_on_the_size` |
 | Multigrid from quadratic to linear elements | `solve.rs` | - | `iterations_for_a_pressure_do_not_grow` |
 | Overlapping parts and coarse corrections | `schwarz.rs`, `overlay.rs`, `two_level.rs` | - | `a_single_part_is_exact_and_many_converge`, `coarse_correction_saves_iterations` |
-| Preconditioner for edge elements | `edges.rs` | - | `induced_currents_in_a_solid_block` |
+| Preconditioner for edge elements | `edges.rs` | potentials in floating conductors are relative to one place | `induced_currents_in_a_solid_block`, `a_conductor_that_floats_in_air_needs_one_jacobian` |
 | Fits and optimization without slopes | `weakform-optimize` | steps and when to stop | `follows_a_curved_valley`, `respects_limits`, `fits_a_decay_and_tells_the_uncertainty` |
 | Incompressible flow, quadratic velocity | `weakform-physics/src/flow.rs` | strength of the stabilization | `flow_behind_grid_converges`, `decaying_vortices_match_exact_solution` |
 | Incompressible flow, linear elements | `stabilized.rs` | factor 9 for diffusion | `linear_flow.rs` |
@@ -55,7 +55,7 @@ Files without a directory are in that of the row above.
 | Plates and shells | `plate.rs`, `shell.rs` | factors for the shear stiffness | `thin_plates_bend_without_locking`, `a_ring_bends_however_thin_it_is`, `a_cap_agrees_with_a_solid` |
 | Melting | `heat.rs` | - | `ice_melts_from_a_warm_wall` |
 | Heat radiation | `view.rs` | choice of the rays, union of neighbors in large models | `squares_of_a_cube_see_known_parts`, `long_cylinders_see_each_other` |
-| Magnetic fields | `magnetic.rs`, `field_stress.rs` | strength of the condition for what nothing else determines | `magnetic_field_of_solenoid`, `oscillating_field_decays_with_skin_depth` |
+| Magnetic fields | `magnetic.rs`, `field_stress.rs` | strength of the condition for what nothing else determines, one unknown value of the gauge on each floating conductor | `magnetic_field_of_solenoid`, `oscillating_field_decays_with_skin_depth` |
 | Electromagnetic and acoustic waves | `waves.rs` | strength of the layers | `oblique_waves_are_not_reflected`, `layers_absorb_pulses_of_all_directions` |
 | Files with results | `weakform-fem/src/output.rs` | - | - |
 | Thermoelectric currents | `weakform-model/src/physics.rs` | - | `currents_carry_heat_in_thermoelectric_materials` |

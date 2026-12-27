@@ -1464,6 +1464,44 @@ fn a_solid_is_solved_iteratively_next_to_a_magnetic_field() {
 }
 
 #[test]
+fn a_conductor_that_floats_in_air_needs_one_jacobian() {
+    let mut results = Vec::new();
+    for solver in ["iterative", "direct"] {
+        let text = format!(
+            "
+            [geometry]
+            box = -1, -1, -1, 1, 1, 1
+            [domains]
+            block = -0.25, -0.25, -0.25, 0.25, 0.25, 0.25
+            [mesh]
+            divisions = 8, 8, 8
+            [material.metal]
+            domains = block
+            electrical_conductivity = 3.5e7
+            [material.air]
+            domains = rest
+            [magnetic]
+            frequency = 50
+            [magnetic.outside]
+            boundaries = x_min, x_max, y_min, y_max, z_min, z_max
+            insulated
+            [magnetic.rest]
+            # Has sources, which the gauge takes up.
+            current_density = 1e4*x, 0, 0
+            [study]
+            linear_solver = {solver}
+            [results]
+            heat = integral(block): induction_heating"
+        );
+        let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        let (solutions, report) = simulation.run(None, |_| ()).unwrap();
+        assert_eq!(report.newton_iterations, 1, "{solver}");
+        results.push(simulation.results(&solutions[0].state).unwrap());
+    }
+    check(&results[0], "heat", find(&results[1], "heat"), 1e-5);
+}
+
+#[test]
 fn a_goal_of_zero_ends_the_refinement() {
     let results = solve(
         "

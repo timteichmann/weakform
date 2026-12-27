@@ -2639,13 +2639,14 @@ fn add_magnetic_part(
         }
     }
 
-    let mut has_insulation = false;
+    let mut insulated = Vec::new();
     for (section, target) in conditions(setup, "magnetic")? {
         let mut any = false;
         if let Some(entry) = section.get("insulated") {
             entry.switch()?;
-            (any, has_insulation) = (true, true);
+            any = true;
             for &boundary in boundaries(entry, &target)? {
+                insulated.push(boundary);
                 setup.sides(section.line, boundary, &active.domains)?;
                 match gauge {
                     None => setup.problem.constrain(active.field, 0, boundary, 0.0),
@@ -2685,13 +2686,9 @@ fn add_magnetic_part(
         }
     }
     if let Some(gauge) = gauge {
-        for (id, ..) in touching_domains(setup, insulators, &active.domains) {
-            has_insulation = true;
-            setup.problem.constrain(gauge, 0, id, 0.0);
-        }
-        if !has_insulation {
-            setup.problem.constrain_point(gauge, 0, [0.0; 3], 0.0);
-        }
+        let conductors = active.domains.iter().copied();
+        let conductors: Vec<DomainId> = conductors.filter(|id| !insulators.contains(id)).collect();
+        setup.problem.float(gauge, &conductors, &insulated);
     }
     Ok(())
 }

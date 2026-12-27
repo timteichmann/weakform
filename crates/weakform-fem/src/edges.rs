@@ -12,7 +12,7 @@ use weakform_linalg::{
     CsrMatrix, GmresOptions, Inner, Interpolation, Multigrid, MultigridOptions, Nested, Nodes,
     Preconditioner, Schwarz, SparseLu,
 };
-use weakform_mesh::Point;
+use weakform_mesh::{Point, unite};
 
 use crate::Problem;
 use crate::basis::Element;
@@ -58,6 +58,15 @@ enum Source {
     Gauge(usize),
 }
 
+/// Bodies in which a gauge does not exist.
+struct Bodies {
+    /// For each node, the one that stands for the whole surface of its body, if the gauge has
+    /// an unknown value there.
+    first: Vec<Option<usize>>,
+    /// The number of the body of each node.
+    parts: Vec<Option<usize>>,
+}
+
 /// The potentials whose gradients are part of the solution, and all gauges.
 struct Potentials {
     /// The number of values, which come before those of the gauges.
@@ -68,6 +77,11 @@ struct Potentials {
     interpolation: Interpolation,
     /// The place of the gauge at the same node.
     gauges: Vec<Option<usize>>,
+    /// The first place on a body with a single value of the gauge. The potential there is
+    /// that of the whole body, and those at its other places are relative to it.
+    bodies: Vec<Option<usize>>,
+    /// Places where the potential is zero because it is only known up to a constant.
+    is_pinned: Vec<bool>,
     is_zero: Vec<bool>,
     /// What the diagonal of the equations for the curl would be if gradients had an effect.
     strengths: Vec<f64>,
@@ -201,6 +215,14 @@ impl Problem {
         let mut rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); self.dof_count()];
         let mut is_zero = vec![false; count];
         let mut strengths = vec![0.0; count];
+        let bodies = match gauge {
+            Some(gauge) => self.bodies(&self.fields[gauge], fixed),
+            None => Bodies {
+                first: vec![None; count],
+                parts: vec![None; count],
+            },
+        };
+        let Bodies { first, parts } = bodies;
         for (edge, corners) in mesh.edges().iter().enumerate() {
             let [a, b] = corners.map(|vertex| classes[vertex]);
             let mut add = |node: usize, entries: &[(usize, f64)]| {
@@ -215,7 +237,7 @@ impl Problem {
                 }
                 // The scale of the first function on the edge follows from the curl.
                 let curl = scale[field.offset + edge].powi(-2);
-                for &(place, value) in entries {
+                for (place, value) in relative(entries, &first) {
                     strengths[place] += value * value * curl;
                     rows[dof].push((place, value / scale[dof]));
                 }
@@ -238,6 +260,24 @@ impl Problem {
                 }
             }
         }
+        let mut is_pinned = vec![false; count];
+        if let Some(gauge) = gauge {
+            let gauge = &self.fields[gauge];
+            let is_active = self.active_nodes(gauge);
+            // Bodies whose potential is known relative to others or to a boundary.
+            let mut is_known = vec![false; count];
+            for (place, part) in parts.iter().enumerate() {
+                if let Some(part) = *part {
+                    is_known[part] |= is_zero[place] || first[place].is_some();
+                }
+            }
+            for place in (0..count).filter(|&place| strengths[place] > 0.0) {
+                is_pinned[place] = match parts[place] {
+                    Some(part) => !std::mem::replace(&mut is_known[part], true),
+                    None => is_active[place] && fixed[gauge.offset + place] && !is_zero[place],
+                };
+            }
+        }
         let width = if gauge.is_some() { 2 * count } else { count };
         Potentials {
             count,
@@ -245,9 +285,50 @@ impl Problem {
             ends,
             interpolation: Interpolation::new(width, rows.into_iter()),
             gauges,
+            bodies: first,
+            is_pinned,
             is_zero,
             strengths,
         }
+    }
+
+    /// The bodies on which a gauge has a single value, see [`Problem::float`].
+    fn bodies(&self, gauge: &FieldData, fixed: &[bool]) -> Bodies {
+        let count = self.node_count(gauge);
+        let mut result = Bodies {
+            first: vec![None; count],
+            parts: vec![None; count],
+        };
+        let Some(domains) = &gauge.domains else {
+            return result;
+        };
+        let mesh = &self.mesh;
+        let mut parts = mesh.vertex_classes();
+        parts.extend(parts.len()..count);
+        let mut is_inside = vec![false; count];
+        let mut pairs = Vec::new();
+        for cell in (0..mesh.cell_count()).filter(|&c| !domains.contains(&mesh.cell_domain(c))) {
+            let nodes = 0..gauge.element.local_count(mesh.dimension());
+            let nodes = nodes.map(|local| gauge.element.node(mesh, cell, local));
+            let nodes: Vec<usize> = nodes.collect();
+            nodes.iter().for_each(|&node| is_inside[node] = true);
+            pairs.extend(nodes.windows(2).map(|pair| [pair[0], pair[1]]));
+        }
+        unite(&mut parts, pairs);
+        // Nodes on the surface refer to the one for the whole body.
+        let is_active = self.active_nodes(gauge);
+        let mut first = vec![None; count];
+        for node in (0..count).filter(|&node| is_inside[node]) {
+            let united = gauge.united.get(node).copied().unwrap_or(node);
+            if united != node && is_active[united] && !fixed[gauge.offset + united] {
+                first[parts[node]] = Some(united);
+            }
+        }
+        for node in (0..count).filter(|&node| is_inside[node]) {
+            result.first[node] = first[parts[node]];
+            result.parts[node] = Some(parts[node]);
+        }
+        result
     }
 
     /// The solver for fields on edges, if it applies: nothing else determines them, as the
@@ -438,6 +519,24 @@ impl Problem {
     }
 }
 
+/// Describes a sum of potentials by those of whole bodies and those relative to them.
+fn relative(entries: &[(usize, f64)], bodies: &[Option<usize>]) -> Vec<(usize, f64)> {
+    let mut result: Vec<(usize, f64)> = Vec::with_capacity(2 * entries.len());
+    let mut add =
+        |place: usize, value: f64| match result.iter_mut().find(|(other, _)| *other == place) {
+            Some((_, sum)) => *sum += value,
+            None => result.push((place, value)),
+        };
+    for &(place, value) in entries {
+        add(place, value);
+        if let Some(body) = bodies[place].filter(|&body| body != place) {
+            add(body, value);
+        }
+    }
+    result.retain(|&(_, value)| value != 0.0);
+    result
+}
+
 /// A solver for the three components of a vector at each vertex.
 fn vector_grids(matrix: &mut CsrMatrix) -> Option<Box<dyn Preconditioner>> {
     let mut modes = vec![0.0; 3 * matrix.size()];
@@ -596,6 +695,7 @@ impl GradientSolver {
             let own = matrix.get(place, place);
             let limit = NO_EFFECT * sizes[place];
             sources.push(match gauge {
+                _ if potentials.is_pinned[place] => Source::None,
                 Some(_) if potentials.is_zero[place] => return None,
                 Some(gauge) => Source::Gauge(gauge),
                 None if potentials.is_zero[place] || sizes[place] == 0.0 => Source::None,
@@ -607,7 +707,8 @@ impl GradientSolver {
         }
         // Something else may determine what these equations leave open.
         for (place, source) in sources.iter().enumerate() {
-            let is_used = !potentials.is_zero[place] && sizes[place] > 0.0;
+            let is_known = potentials.is_zero[place] || potentials.is_pinned[place];
+            let is_used = !is_known && sizes[place] > 0.0;
             if *source == Source::None && is_used {
                 let (columns, values) = matrix.row(place);
                 let limit = NO_EFFECT * sizes[place];
@@ -785,15 +886,21 @@ impl Potentials {
             let parts: Vec<Vec<usize>> = parts.into_iter().map(<[usize]>::to_vec).collect();
             let smoother = Schwarz::incomplete(&matrix, &parts, 0).ok()?;
             let rows = (0..matrix.size()).map(|place| {
-                let entry = |place: usize, value: f64| corners[place].map(|corner| (corner, value));
-                match self.ends[place] {
+                let entries = match self.ends[place] {
                     _ if !is_used[place] => Vec::new(),
-                    None => entry(place, 1.0).into_iter().collect(),
-                    Some(ends) => {
-                        let ends = ends.into_iter().filter(|&end| is_used[end]);
-                        ends.filter_map(|end| entry(end, 0.5)).collect()
+                    None => vec![(place, 1.0)],
+                    Some([a, b]) => {
+                        // The mean of both ends, relative to the body of this place.
+                        let mut entries = relative(&[(a, 0.5), (b, 0.5)], &self.bodies);
+                        if let Some(body) = self.bodies[place] {
+                            entries.retain(|&(other, _)| other != body);
+                        }
+                        entries
                     }
-                }
+                };
+                let entries = entries.into_iter().filter(|&(corner, _)| is_used[corner]);
+                let entries = entries.filter_map(|(place, value)| Some((corners[place]?, value)));
+                entries.collect()
             });
             let interpolation = Interpolation::new(width, rows);
             let coarse = smooth(interpolation.reduce(&matrix))?;

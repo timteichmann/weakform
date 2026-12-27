@@ -736,6 +736,98 @@ impl Problem {
         self.unite_nodes(field, pairs);
     }
 
+    /// Lets a field that surrounds bodies have one value on the whole surface of each of them.
+    ///
+    /// These values are unknowns, except for those of bodies that touch one of the `fixed`
+    /// boundaries, which are zero. Where nothing else is fixed, one value of the field
+    /// becomes zero as well, so that it is unique if its equations only contain gradients.
+    /// `bodies` are the domains in which the field does not exist but might continue.
+    ///
+    /// # Panics
+    /// If the field is not continuous.
+    pub fn float(&mut self, field: Field, bodies: &[DomainId], fixed: &[BoundaryId]) {
+        let data = self.data(field);
+        assert!(data.element.is_nodal(), "the field has no values at points");
+        let mesh = &self.mesh;
+        let is_body = |cell: usize| bodies.contains(&mesh.cell_domain(cell));
+        let exists = |cell: usize| {
+            let domains = data.domains.as_ref();
+            domains.is_none_or(|domains| domains.contains(&mesh.cell_domain(cell)))
+        };
+        // Everything that is connected, and each body. Corners represent both.
+        let connect = |is_part: &dyn Fn(usize) -> bool| {
+            let mut parts = mesh.vertex_classes();
+            let cells = (0..mesh.cell_count()).filter(|&cell| is_part(cell));
+            let pairs = cells.flat_map(|cell| {
+                let corners = mesh.cell_vertices(cell);
+                corners.windows(2).map(|pair| [pair[0], pair[1]])
+            });
+            unite(&mut parts, pairs.collect::<Vec<_>>());
+            parts
+        };
+        let regions = connect(&|cell| is_body(cell) || exists(cell));
+        let parts = connect(&is_body);
+        let dimension = mesh.dimension();
+        let mut has_zero = vec![false; mesh.vertices().len()];
+        let mut is_fixed = vec![false; mesh.vertices().len()];
+        for facet in mesh.boundary_facets() {
+            if fixed.contains(&facet.boundary) {
+                let corners = mesh.cell_vertices(facet.cell);
+                for &corner in facet_vertices(dimension, facet.facet) {
+                    is_fixed[parts[corners[corner]]] = true;
+                    has_zero[regions[corners[corner]]] = true;
+                }
+            }
+        }
+        // One node on the surface of each body stands for the others.
+        let mut nodes: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut pairs = Vec::new();
+        for facet in mesh.boundary_facets() {
+            let cells: Vec<usize> = mesh.facet_sides(facet).map(|(cell, _)| cell).collect();
+            let &[a, b] = cells.as_slice() else {
+                continue;
+            };
+            if is_body(a) == is_body(b) || !(exists(a) || exists(b)) {
+                continue;
+            }
+            let corners = mesh.cell_vertices(facet.cell);
+            let part = parts[corners[facet_vertices(dimension, facet.facet)[0]]];
+            for local in data.element.facet_nodes(dimension, facet.facet) {
+                let node = self.own_node(data, facet.cell, local);
+                pairs.push([*nodes.entry(part).or_insert(node), node]);
+            }
+        }
+        let mut zeros = Vec::new();
+        for (&part, &node) in &nodes {
+            if is_fixed[part] || !std::mem::replace(&mut has_zero[regions[part]], true) {
+                zeros.push(self.node_position(data, node));
+            }
+        }
+        // Regions without any body. The place should be the same in finer meshes.
+        let mut closest: BTreeMap<usize, (f64, usize)> = BTreeMap::new();
+        for cell in (0..mesh.cell_count()).filter(|&cell| exists(cell)) {
+            for &corner in mesh.cell_vertices(cell) {
+                let place = (
+                    dot(mesh.vertices()[corner], mesh.vertices()[corner]),
+                    corner,
+                );
+                let first = closest.entry(regions[corner]).or_insert(place);
+                if place < *first {
+                    *first = place;
+                }
+            }
+        }
+        for (region, (_, corner)) in closest {
+            if !has_zero[region] {
+                zeros.push(mesh.vertices()[corner]);
+            }
+        }
+        self.unite_nodes(field, pairs);
+        for position in zeros {
+            self.constrain_point(field, 0, position, 0.0);
+        }
+    }
+
     /// The largest value at the vertices of a boundary, at the time 0.
     ///
     /// Returns `None` if the expression depends on more than position and time.
@@ -1331,11 +1423,13 @@ impl Problem {
                         (0..3).map(|i| (p[i] - position[i]).powi(2)).sum::<f64>()
                     };
                     let active = self.active_nodes(data);
+                    // Another node may stand for the closest one.
+                    let first = |node: usize| data.united.get(node).copied().unwrap_or(node);
                     let node = (0..active.len())
-                        .filter(|&node| active[node])
+                        .filter(|&node| active[first(node)])
                         .min_by(|a, b| distance(a).total_cmp(&distance(b)))
                         .expect("a field exists somewhere");
-                    let dof = data.offset + node * data.stride + component;
+                    let dof = data.offset + first(node) * data.stride + component;
                     let position = self.node_position(data, node);
                     let value = PointFunction::new(value)?.evaluate(position, time);
                     prescribe(state, dof, value);
