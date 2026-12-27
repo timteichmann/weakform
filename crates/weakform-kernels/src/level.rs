@@ -4,13 +4,13 @@ use std::sync::OnceLock;
 
 /// Sets of instructions, from the slowest to the fastest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Level {
+pub enum Level {
     /// What every processor of the architecture has.
     Portable,
-    /// Four numbers at once on x86.
+    /// Four numbers with double precision at once on x86.
     #[cfg(target_arch = "x86_64")]
     Avx2,
-    /// Eight numbers at once on x86.
+    /// Eight of them at once on x86.
     #[cfg(target_arch = "x86_64")]
     Avx512,
 }

@@ -145,7 +145,7 @@ impl Multigrid {
             balance,
             weights,
             levels,
-            coarsest: SparseLu::new(&expand(&current)),
+            coarsest: SparseLu::for_iterations(&expand(&current)),
             complexity: entries / finest,
         })
     }

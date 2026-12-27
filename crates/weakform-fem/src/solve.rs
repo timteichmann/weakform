@@ -51,6 +51,9 @@ const LOCAL_ITERATIONS: usize = 120;
 /// Iterations with the corners of elements before other solvers take over. Thin parts that
 /// bend without a change of their volume need many.
 const MOST_CORNER_STEPS: usize = 100;
+/// Relative error of a linear system above which factors with single precision are not good
+/// enough. Further steps correct for smaller ones.
+const NEEDED_ACCURACY: f64 = 1e-6;
 /// Number of cells of the parts for discontinuous fields.
 const CELLS_PER_PART: usize = 200;
 /// Smaller diagonal entries of gradients, relative to those of other functions on the same
@@ -1008,7 +1011,7 @@ impl Problem {
                 && !is_large
                 && (0..matrix.size()).any(|row| matrix.get(row, row) <= 0.0)
             {
-                let analysis = self.analyze(matrix);
+                let analysis = self.analyze(matrix).with_corrections();
                 let largest = if has_corners {
                     DIRECT_NESTED_VALUES
                 } else {
@@ -1051,7 +1054,7 @@ impl Problem {
             if is_direct && has_remote && system.completes == Completes::Yes {
                 let matrix = jacobian.complete();
                 let analysis = timed(Phase::Analysis, || {
-                    Analysis::new(&matrix, system.complete_analysis.as_ref())
+                    Analysis::new(&matrix, system.complete_analysis.as_ref()).with_corrections()
                 });
                 if analysis.value_count() <= DIRECT_VALUES && analysis.has_room() {
                     complete = Some(timed(Phase::Factorization, || {
@@ -1066,7 +1069,7 @@ impl Problem {
             let solver = if let Some(factors) = complete {
                 Solver::Direct(factors)
             } else if is_direct {
-                let analysis = self.analyze(matrix);
+                let analysis = self.analyze(matrix).with_corrections();
                 // Later on, earlier factors make room for new ones.
                 if !std::mem::replace(&mut system.has_room, true) && !analysis.has_room() {
                     system.has_room = false;
@@ -1159,6 +1162,13 @@ impl Problem {
                 }
             }
             linear_iterations += outcome.iterations;
+            if let Solver::Direct(factors) = &solver
+                && !outcome.is_within(NEEDED_ACCURACY)
+                && factors.need_precision()
+            {
+                // Repeats this iteration with more accurate factors.
+                continue;
+            }
             if uses_corners && !is_unlimited && !outcome.converged {
                 // Repeats this iteration with another solver.
                 system.has_slow_corners = true;
@@ -1556,8 +1566,9 @@ impl Problem {
             let fixed: Vec<bool> = unknowns.iter().map(|&i| fixed[i as usize]).collect();
             part.divided_solver(&Arc::new(matrix), &fixed, &pick(scale), uses_corners)
         };
-        let solve_exactly =
-            |matrix: CsrMatrix| -> Box<dyn Preconditioner> { Box::new(SparseLu::new(&matrix)) };
+        let solve_exactly = |matrix: CsrMatrix| -> Box<dyn Preconditioner> {
+            Box::new(SparseLu::for_iterations(&matrix))
+        };
         if self.has_carried_part() {
             let (carried, second) = self.part(|field| self.is_carried(field));
             let (rest, first) = self.part(|field| !self.is_carried(field));
@@ -1659,7 +1670,7 @@ impl Problem {
         let (interpolation, corners) = self.corner_space(fixed, scale, |_| false);
         let coarse = |matrix: CsrMatrix| -> Box<dyn Preconditioner> {
             if matrix.size() <= DIRECT_CORNERS {
-                return Box::new(SparseLu::new(&matrix));
+                return Box::new(SparseLu::for_iterations(&matrix));
             }
             let of_corners = |part: Vec<usize>| -> Vec<usize> {
                 let numbers = part.iter().filter_map(|&dof| corners[dof]);
@@ -1840,10 +1851,9 @@ fn advance(state: &mut State, old: &[f64], step: &[f64], scale: &[f64], damping:
 }
 
 /// The factors of a matrix if there is enough memory for them.
-pub(crate) fn factors(matrix: &CsrMatrix) -> Result<SparseLu, Error> {
-    let analysis = Analysis::new(matrix, None);
+pub(crate) fn factors(matrix: &CsrMatrix, analysis: &Analysis) -> Result<SparseLu, Error> {
     if analysis.has_room() {
-        Ok(SparseLu::with_analysis(matrix, &analysis))
+        Ok(SparseLu::with_analysis(matrix, analysis))
     } else {
         let needed = analysis.memory();
         Err(Error::Memory { needed })

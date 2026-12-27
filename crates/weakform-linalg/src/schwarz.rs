@@ -29,7 +29,7 @@ impl Schwarz {
     pub fn new(matrix: &CsrMatrix, parts: &[Vec<usize>], overlap: usize) -> Self {
         let factorize =
             |part: &CsrMatrix, _: &[u32], _: &[u32]| -> Result<Box<dyn Preconditioner>, _> {
-                Ok::<_, ZeroPivot>(Box::new(SparseLu::new(part)))
+                Ok::<_, ZeroPivot>(Box::new(SparseLu::for_iterations(part)))
             };
         Self::with_factors(matrix, parts, overlap, factorize)
             .unwrap_or_else(|_| unreachable!("direct factorizations do not fail"))

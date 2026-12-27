@@ -34,6 +34,13 @@ pub struct GmresOutcome {
     pub converged: bool,
 }
 
+impl GmresOutcome {
+    /// Whether the solution was found or its relative error is at most `tolerance`.
+    pub fn is_within(&self, tolerance: f64) -> bool {
+        self.converged || self.relative_residual <= tolerance
+    }
+}
+
 /// Solves `A x = b` with restarted, right-preconditioned GMRES, starting from `x`.
 ///
 /// Right preconditioning makes the monitored residual that of the original system, apart

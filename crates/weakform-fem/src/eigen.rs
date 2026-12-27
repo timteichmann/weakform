@@ -1,6 +1,8 @@
 //! Eigenvalues of the linearized equations.
 
-use weakform_linalg::{CsrMatrix, GmresOptions, SparseLu, dot, gmres, norm, symmetric_eigen};
+use weakform_linalg::{
+    Analysis, CsrMatrix, GmresOptions, SparseLu, dot, gmres, norm, symmetric_eigen,
+};
 
 use crate::solve::{System, eliminate};
 use crate::{Error, Field, Problem, State};
@@ -158,7 +160,7 @@ impl Problem {
         let scale = self.scaling(&matrix);
         matrix.scale_symmetrically(&scale);
         let inverse = Inverse {
-            factors: crate::solve::factors(&matrix)?,
+            factors: crate::solve::factors(&matrix, &Analysis::new(&matrix, None))?,
             matrix,
             scale,
         };

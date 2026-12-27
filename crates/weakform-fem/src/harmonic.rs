@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use weakform_kernels::add_scaled;
-use weakform_linalg::{CsrMatrix, GmresOptions, Multigrid, MultigridOptions, Nodes, gmres, norm};
+use weakform_linalg::{
+    Analysis, CsrMatrix, GmresOptions, Multigrid, MultigridOptions, Nodes, gmres, norm,
+};
 use weakform_symbolic::{Expr, Symbol};
 
 use crate::assembly::Kernel;
@@ -108,6 +110,8 @@ fn interleave(real: &CsrMatrix, imaginary: &CsrMatrix) -> CsrMatrix {
 
 /// Larger problems in three dimensions are solved iteratively if possible.
 const DIRECT_LIMIT: usize = 20_000;
+/// Relative error above which factors with single precision are not good enough.
+const NEEDED_ACCURACY: f64 = 1e-9;
 /// Iterations after which factors are used instead.
 const MOST_ITERATIONS: usize = 300;
 /// Damping that is added for the coarse grids, relative to the inertia. Without it, waves that
@@ -323,13 +327,19 @@ impl Problem {
                 outcome.converged
             });
             if !is_solved {
-                let factors = crate::solve::factors(&matrix)?;
+                let analysis = Analysis::new(&matrix, None).with_corrections();
                 let options = GmresOptions {
                     tolerance: 1e-12,
                     max_iterations: 30,
                     restart: 30,
                 };
-                let outcome = gmres(&matrix, &factors, &right, &mut solution, &options);
+                let mut factors = crate::solve::factors(&matrix, &analysis)?;
+                let mut outcome = gmres(&matrix, &factors, &right, &mut solution, &options);
+                if !outcome.is_within(NEEDED_ACCURACY) && factors.need_precision() {
+                    drop(factors);
+                    factors = crate::solve::factors(&matrix, &analysis)?;
+                    outcome = gmres(&matrix, &factors, &right, &mut solution, &options);
+                }
                 if outcome.relative_residual.is_nan() || outcome.relative_residual > 1e-6 {
                     return Err(Error::Singular);
                 }

@@ -1,7 +1,7 @@
 //! Factorization of dense matrices stored by rows.
 
 use weakform_kernels::{
-    Left, Right, add_scaled, for_each_chunk, subtract_product, subtract_symmetric_product,
+    Left, Real, Right, add_scaled, for_each_chunk, subtract_product, subtract_symmetric_product,
     thread_count,
 };
 
@@ -43,13 +43,28 @@ pub(crate) struct Elimination {
 /// A pivot is accepted if it is not much smaller than the rest of its column,
 /// which keeps rounding errors from growing. Others are delayed.
 const PIVOT_RATIO: f64 = 1e-3;
-/// Rounding errors of pivots in large matrices, whose largest entries are close to one.
-const ROUNDING: f64 = 1e-11;
+/// Limits for each kind of numbers, in matrices whose largest entries are close to one.
+pub(crate) trait Precision: Real {
+    /// Rounding errors of pivots in large matrices.
+    const ROUNDING: f64;
+    /// Values next to a pivot that is a rounding error, below which its equation says
+    /// nothing.
+    const NEGLIGIBLE: f64;
+}
+
+impl Precision for f64 {
+    const ROUNDING: f64 = 1e-11;
+    const NEGLIGIBLE: f64 = 1e-8;
+}
+
+impl Precision for f32 {
+    const ROUNDING: f64 = 1e-5;
+    const NEGLIGIBLE: f64 = 1e-4;
+}
+
 /// Replaces pivots that are not larger than that, similar to static pivoting, but such that their
 /// unknowns become zero.
 const DROPPED: f64 = 1e30;
-/// Values next to a pivot that is a rounding error, below which its equation says nothing.
-const NEGLIGIBLE: f64 = 1e-8;
 /// Passing on more unknowns than this costs too much; the matrix is singular anyway.
 const MAX_DELAYED: usize = 500;
 
@@ -60,7 +75,7 @@ const MAX_DELAYED: usize = 500;
 pub fn schur_complement(mut matrix: Vec<f64>, size: usize, eliminated: usize) -> Vec<f64> {
     let mut labels: Vec<u32> = (0..eliminated as u32).collect();
     let pivoting = Pivoting {
-        smallest: ROUNDING,
+        smallest: f64::ROUNDING,
         can_delay: false,
         parallel: true,
     };
@@ -73,8 +88,8 @@ pub fn schur_complement(mut matrix: Vec<f64>, size: usize, eliminated: usize) ->
 ///
 /// Rows and columns are exchanged only among those of the `labels`, which follow
 /// the columns. The unit diagonal of `L` is not stored.
-pub(crate) fn factorize(
-    matrix: &mut [f64],
+pub(crate) fn factorize<T: Precision>(
+    matrix: &mut [T],
     size: usize,
     labels: &mut [u32],
     pivoting: &Pivoting,
@@ -172,16 +187,18 @@ pub(crate) fn factorize(
 ///
 /// Pivots that are smaller than `smallest` are replaced, similar to static pivoting. If the whole
 /// row of one consists of rounding errors, its unknown becomes zero.
-pub(crate) fn factorize_symmetric(
-    matrix: &mut [f64],
+pub(crate) fn factorize_symmetric<T: Precision>(
+    matrix: &mut [T],
     size: usize,
     pivots: usize,
     smallest: f64,
     parallel: bool,
 ) -> WeakPivots {
+    let smallest = T::from_f64(smallest);
+    let [rounding, negligible] = [T::ROUNDING, T::NEGLIGIBLE].map(T::from_f64);
     let mut result = WeakPivots::default();
     let mut dropped = Vec::new();
-    let mut lower: Vec<f64> = Vec::new();
+    let mut lower: Vec<T> = Vec::new();
     for start in (0..pivots).step_by(BLOCK) {
         let end = (start + BLOCK).min(pivots);
         let count = end - start;
@@ -197,21 +214,21 @@ pub(crate) fn factorize_symmetric(
             let place = k - start;
             let largest = largest_magnitude(&own[place + 1..]);
             let pivot = own[place];
-            result.weak += usize::from(!(pivot.abs() >= PIVOT_RATIO * largest));
+            result.weak += usize::from(!(pivot.abs() >= T::from_f64(PIVOT_RATIO) * largest));
             if !(pivot.abs() >= smallest) {
-                if pivot.abs() <= ROUNDING && largest <= NEGLIGIBLE {
+                if pivot.abs() <= rounding && largest <= negligible {
                     dropped.push(place);
                 }
                 own[place] = smallest.copysign(pivot);
                 result.replaced += 1;
             }
-            let inverse = 1.0 / own[place];
+            let inverse = T::ONE / own[place];
             let rest = &own[place + 1..];
             for row in below.chunks_exact_mut(size).take(end - k - 1) {
                 let row = &mut row[start..end];
                 let factor = row[place] * inverse;
                 row[place] = factor;
-                if factor != 0.0 {
+                if factor != T::ZERO {
                     add_scaled(&mut row[place + 1..], -factor, rest);
                 }
             }
@@ -230,28 +247,28 @@ pub(crate) fn factorize_symmetric(
             rows,
             parallel,
         );
-        let copy = |row: usize, target: &mut [f64]| right.copy_row(row, &mut target[end..]);
+        let copy = |row: usize, target: &mut [T]| right.copy_row(row, &mut target[end..]);
         let targets = matrix[first..rest].chunks_exact_mut(size);
         targets
             .enumerate()
             .for_each(|(row, target)| copy(row, target));
         dropped.retain(|&k| {
             let row = &matrix[first + k * size..][end..size];
-            largest_magnitude(row) <= NEGLIGIBLE
+            largest_magnitude(row) <= negligible
         });
         drop_pivots(&mut matrix[first..rest], size, start, &dropped);
         // The rows of `L` below these pivots.
         let upper = &matrix[first..rest];
-        let inverses: Vec<f64> = (0..count)
-            .map(|k| 1.0 / upper[k * size + start + k])
+        let inverses: Vec<T> = (0..count)
+            .map(|k| T::ONE / upper[k * size + start + k])
             .collect();
         lower.clear();
-        lower.resize(rows * count, 0.0);
-        let transpose = |first: usize, rows: &mut [f64]| {
+        lower.resize(rows * count, T::ZERO);
+        let transpose = |first: usize, rows: &mut [T]| {
             for (k, (row, inverse)) in upper.chunks_exact(size).zip(&inverses).enumerate() {
                 let places = rows[k..].iter_mut().step_by(count);
                 for (place, value) in places.zip(&row[end + first..]) {
-                    *place = value * inverse;
+                    *place = *value * *inverse;
                 }
             }
         };
@@ -263,7 +280,7 @@ pub(crate) fn factorize_symmetric(
         for_each_chunk(&mut lower, part * count, |index, rows| {
             transpose(index * part, rows);
         });
-        let is_weak = !(largest_magnitude(&lower) <= 1.0 / PIVOT_RATIO);
+        let is_weak = !(largest_magnitude(&lower) <= T::from_f64(1.0 / PIVOT_RATIO));
         result.weak += usize::from(is_weak);
         let left = Left::new(&lower, count, count, parallel);
         let target = &mut matrix[rest + end..];
@@ -283,16 +300,16 @@ pub(crate) fn factorize_symmetric(
 
 /// Lets the unknowns of some pivots become zero. `rows` are those of a block with the pivots
 /// from `start` on.
-fn drop_pivots(rows: &mut [f64], size: usize, start: usize, dropped: &[usize]) {
+fn drop_pivots<T: Precision>(rows: &mut [T], size: usize, start: usize, dropped: &[usize]) {
     for &k in dropped {
-        rows[k * size + start + k] = DROPPED;
+        rows[k * size + start + k] = T::from_f64(DROPPED);
         for row in rows.chunks_exact_mut(size).skip(k + 1).take(BLOCK) {
-            row[start + k] = 0.0;
+            row[start + k] = T::ZERO;
         }
     }
 }
 
-fn exchange_rows(matrix: &mut [f64], size: usize, row: usize, other: usize) {
+fn exchange_rows<T: Precision>(matrix: &mut [T], size: usize, row: usize, other: usize) {
     if row != other {
         let (top, bottom) = matrix.split_at_mut(other * size);
         top[row * size..][..size].swap_with_slice(&mut bottom[..size]);
@@ -303,10 +320,10 @@ type Columns = std::ops::Range<usize>;
 
 /// Copies columns, beginning with the row that has the number of the first one, into a
 /// matrix that is stored column by column.
-fn load_columns(matrix: &[f64], size: usize, columns: Columns, panel: &mut Vec<f64>) {
+fn load_columns<T: Precision>(matrix: &[T], size: usize, columns: Columns, panel: &mut Vec<T>) {
     let rows = size - columns.start;
     panel.clear();
-    panel.resize(rows * columns.len(), 0.0);
+    panel.resize(rows * columns.len(), T::ZERO);
     for (i, row) in matrix[columns.start * size..]
         .chunks_exact(size)
         .enumerate()
@@ -317,7 +334,7 @@ fn load_columns(matrix: &[f64], size: usize, columns: Columns, panel: &mut Vec<f
     }
 }
 
-fn store_columns(matrix: &mut [f64], size: usize, columns: Columns, panel: &[f64]) {
+fn store_columns<T: Precision>(matrix: &mut [T], size: usize, columns: Columns, panel: &[T]) {
     let rows = size - columns.start;
     let first = columns.start * size;
     for (i, row) in matrix[first..].chunks_exact_mut(size).enumerate() {
@@ -332,8 +349,8 @@ fn store_columns(matrix: &mut [f64], size: usize, columns: Columns, panel: &[f64
 ///
 /// The first `candidates` rows may contain pivots. `exchange` is called for every
 /// exchange of columns.
-fn factorize_panel(
-    panel: &mut [f64],
+fn factorize_panel<T: Precision>(
+    panel: &mut [T],
     rows: usize,
     candidates: usize,
     (pivoting, must_replace): (&Pivoting, bool),
@@ -346,6 +363,7 @@ fn factorize_panel(
         can_delay,
         ..
     } = pivoting;
+    let smallest = T::from_f64(smallest);
     for k in 0..width {
         let found = (k..width).find_map(|index| {
             let column = &panel[index * rows..][..rows];
@@ -354,7 +372,8 @@ fn factorize_panel(
             let is_usable = must_replace
                 || largest >= smallest
                     && (!can_delay
-                        || largest >= PIVOT_RATIO * largest_magnitude(&column[candidates..]));
+                        || largest
+                            >= T::from_f64(PIVOT_RATIO) * largest_magnitude(&column[candidates..]));
             is_usable.then_some((row.unwrap_or(k), index))
         });
         let Some((pivot_row, index)) = found else {
@@ -374,23 +393,24 @@ fn factorize_panel(
         let (left, right) = panel.split_at_mut((k + 1) * rows);
         let (head, factors) = left[k * rows..].split_at_mut(k + 1);
         let pivot = &mut head[k];
-        if pivot.abs() < smallest || pivot.is_nan() {
+        let is_usable = pivot.abs() >= smallest;
+        if !is_usable {
             // Below the rounding errors, the equation depends on the others and its unknown
             // can have any value. It becomes zero, as a small pivot would amplify the errors.
-            *pivot = if pivot.abs() > ROUNDING {
+            *pivot = if pivot.abs() > T::from_f64(T::ROUNDING) {
                 smallest.copysign(*pivot)
             } else {
-                DROPPED
+                T::from_f64(DROPPED)
             };
             result.replaced += 1;
         }
-        let inverse = 1.0 / *pivot;
+        let inverse = T::ONE / *pivot;
         for factor in factors.iter_mut() {
             *factor *= inverse;
         }
         for column in right.chunks_exact_mut(rows) {
             let (head, rest) = column.split_at_mut(k + 1);
-            if head[k] != 0.0 {
+            if head[k] != T::ZERO {
                 add_scaled(rest, -head[k], factors);
             }
         }
@@ -399,9 +419,9 @@ fn factorize_panel(
 }
 
 /// The largest magnitude, ignoring values that are not numbers.
-fn largest_magnitude(values: &[f64]) -> f64 {
+fn largest_magnitude<T: Precision>(values: &[T]) -> T {
     let (chunks, rest) = values.as_chunks::<8>();
-    let mut largest = [0.0_f64; 8];
+    let mut largest = [T::ZERO; 8];
     for chunk in chunks {
         for (l, value) in largest.iter_mut().zip(chunk) {
             let value = value.abs();
@@ -409,11 +429,18 @@ fn largest_magnitude(values: &[f64]) -> f64 {
         }
     }
     let rest = rest.iter().map(|x| x.abs());
-    largest.into_iter().chain(rest).fold(0.0, f64::max)
+    let larger = |a, b| if b > a { b } else { a };
+    largest.into_iter().chain(rest).fold(T::ZERO, larger)
 }
 
 /// Applies the pivots of some rows to other columns of these rows and all below.
-fn update(matrix: &mut [f64], size: usize, pivots: Columns, columns: Columns, parallel: bool) {
+fn update<T: Precision>(
+    matrix: &mut [T],
+    size: usize,
+    pivots: Columns,
+    columns: Columns,
+    parallel: bool,
+) {
     if pivots.is_empty() || columns.is_empty() {
         return;
     }
@@ -430,7 +457,7 @@ fn update(matrix: &mut [f64], size: usize, pivots: Columns, columns: Columns, pa
         count,
         parallel,
     );
-    let copy = |row: usize, target: &mut [f64]| {
+    let copy = |row: usize, target: &mut [T]| {
         right.copy_row(row, &mut target[columns.clone()]);
     };
     if parallel {
@@ -456,7 +483,7 @@ fn update(matrix: &mut [f64], size: usize, pivots: Columns, columns: Columns, pa
     }
 }
 
-fn exchange_columns(matrix: &mut [f64], size: usize, a: usize, b: usize) {
+fn exchange_columns<T: Precision>(matrix: &mut [T], size: usize, a: usize, b: usize) {
     for row in matrix.chunks_exact_mut(size) {
         row.swap(a, b);
     }

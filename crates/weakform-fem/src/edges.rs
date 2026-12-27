@@ -427,7 +427,7 @@ impl Problem {
                 matrix.add(row, row, excess);
             }
             let grids = uses_grids.then(|| vector_grids(&mut matrix)).flatten();
-            grids.unwrap_or_else(|| Box::new(SparseLu::new(&matrix)))
+            grids.unwrap_or_else(|| Box::new(SparseLu::for_iterations(&matrix)))
         });
         Some(Box::new(Nested::with_coarse(
             matrix.clone(),
@@ -741,7 +741,7 @@ impl Potentials {
     /// A solver for an equation like that of heat with a value at each place that is used.
     fn solver(&self, mut matrix: CsrMatrix, is_used: &[bool]) -> Option<Box<dyn Preconditioner>> {
         if matrix.size() <= DIRECT_POTENTIALS {
-            return Some(Box::new(SparseLu::new(&matrix)));
+            return Some(Box::new(SparseLu::for_iterations(&matrix)));
         }
         // The equations come from different fields, so their sizes differ.
         let mut factors = Vec::with_capacity(matrix.size());
@@ -763,7 +763,7 @@ impl Potentials {
         }
         let smooth = |matrix: CsrMatrix| -> Option<Box<dyn Preconditioner>> {
             if matrix.size() <= DIRECT_POTENTIALS {
-                return Some(Box::new(SparseLu::new(&matrix)));
+                return Some(Box::new(SparseLu::for_iterations(&matrix)));
             }
             let nodes = Nodes {
                 size: 1,

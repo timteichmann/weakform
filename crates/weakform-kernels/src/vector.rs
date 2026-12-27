@@ -1,6 +1,7 @@
 //! Operations on vectors.
 
 use crate::level::{Level, level};
+use crate::real::Real;
 
 /// Runs a function that is compiled for the best instructions of the processor.
 ///
@@ -27,12 +28,12 @@ macro_rules! for_all_levels {
     ($(#[$doc:meta])* $name:ident, $body:ident, ($($argument:ident: $kind:ty),*) $(-> $result:ty)?) => {
         $(#[$doc])*
         #[inline]
-        pub fn $name($($argument: $kind),*) $(-> $result)? {
+        pub fn $name<T: Real>($($argument: $kind),*) $(-> $result)? {
             #[cfg(target_arch = "x86_64")]
             {
                 #[target_feature(enable = "avx2,fma")]
-                fn wide($($argument: $kind),*) $(-> $result)? {
-                    $body::<true>($($argument),*)
+                fn wide<T: Real>($($argument: $kind),*) $(-> $result)? {
+                    $body::<true, T>($($argument),*)
                 }
                 if level() >= Level::Avx2 {
                     // SAFETY: The processor has these instructions.
@@ -40,75 +41,75 @@ macro_rules! for_all_levels {
                 }
             }
             let _: Level = level();
-            $body::<{ cfg!(target_arch = "aarch64") }>($($argument),*)
+            $body::<{ cfg!(target_arch = "aarch64") }, T>($($argument),*)
         }
     };
 }
 
 /// `a * b + c`, in a single instruction if there is one.
 #[inline(always)]
-fn multiply_add<const FUSED: bool>(a: f64, b: f64, c: f64) -> f64 {
+fn multiply_add<const FUSED: bool, T: Real>(a: T, b: T, c: T) -> T {
     if FUSED { a.mul_add(b, c) } else { a * b + c }
 }
 
 const LANES: usize = 16;
 
 #[inline(always)]
-fn dot_of<const FUSED: bool>(a: &[f64], b: &[f64]) -> f64 {
+fn dot_of<const FUSED: bool, T: Real>(a: &[T], b: &[T]) -> T {
     let count = a.len().min(b.len());
     let ((a_chunks, a_rest), (b_chunks, b_rest)) = (
         a[..count].as_chunks::<LANES>(),
         b[..count].as_chunks::<LANES>(),
     );
-    let mut sums = [0.0; LANES];
+    let mut sums = [T::ZERO; LANES];
     for (a, b) in a_chunks.iter().zip(b_chunks) {
         for i in 0..LANES {
-            sums[i] = multiply_add::<FUSED>(a[i], b[i], sums[i]);
+            sums[i] = multiply_add::<FUSED, T>(a[i], b[i], sums[i]);
         }
     }
-    let mut rest = 0.0;
+    let mut rest = T::ZERO;
     for (a, b) in a_rest.iter().zip(b_rest) {
-        rest = multiply_add::<FUSED>(*a, *b, rest);
+        rest = multiply_add::<FUSED, T>(*a, *b, rest);
     }
-    sums.iter().sum::<f64>() + rest
+    sums.into_iter().fold(rest, |sum, value| sum + value)
 }
 
 #[inline(always)]
-fn add_scaled_of<const FUSED: bool>(target: &mut [f64], factor: f64, values: &[f64]) {
+fn add_scaled_of<const FUSED: bool, T: Real>(target: &mut [T], factor: T, values: &[T]) {
     for (t, value) in target.iter_mut().zip(values) {
-        *t = multiply_add::<FUSED>(factor, *value, *t);
+        *t = multiply_add::<FUSED, T>(factor, *value, *t);
     }
 }
 
 #[inline(always)]
-fn gather_dot_of<const FUSED: bool>(values: &[f64], places: &[u32], x: &[f64]) -> f64 {
+fn gather_dot_of<const FUSED: bool, T: Real>(values: &[T], places: &[u32], x: &[T]) -> T {
     const LANES: usize = 4;
     let ((value_chunks, value_rest), (place_chunks, place_rest)) =
         (values.as_chunks::<LANES>(), places.as_chunks::<LANES>());
-    let mut sums = [0.0; LANES];
+    let mut sums = [T::ZERO; LANES];
     for (values, places) in value_chunks.iter().zip(place_chunks) {
         for i in 0..LANES {
-            sums[i] = multiply_add::<FUSED>(values[i], x[places[i] as usize], sums[i]);
+            sums[i] = multiply_add::<FUSED, T>(values[i], x[places[i] as usize], sums[i]);
         }
     }
-    let mut rest = 0.0;
+    let mut rest = T::ZERO;
     for (value, &place) in value_rest.iter().zip(place_rest) {
-        rest = multiply_add::<FUSED>(*value, x[place as usize], rest);
+        rest = multiply_add::<FUSED, T>(*value, x[place as usize], rest);
     }
-    sums.iter().sum::<f64>() + rest
+    sums.into_iter().fold(rest, |sum, value| sum + value)
 }
 
 for_all_levels! {
     /// The sum of the products of two vectors.
-    dot, dot_of, (a: &[f64], b: &[f64]) -> f64
+    dot, dot_of, (a: &[T], b: &[T]) -> T
 }
 for_all_levels! {
     /// Adds a multiple of `values` to `target`.
-    add_scaled, add_scaled_of, (target: &mut [f64], factor: f64, values: &[f64])
+    add_scaled, add_scaled_of, (target: &mut [T], factor: T, values: &[T])
 }
 for_all_levels! {
     /// The sum of the products of `values` with those at the `places` in `x`.
-    gather_dot, gather_dot_of, (values: &[f64], places: &[u32], x: &[f64]) -> f64
+    gather_dot, gather_dot_of, (values: &[T], places: &[u32], x: &[T]) -> T
 }
 
 #[cfg(test)]

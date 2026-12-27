@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use weakform_kernels::{add_scaled, dot, for_each_chunk, help_while, map, run, thread_count};
 
-use crate::dense::{BLOCK, Pivoting, factorize, factorize_symmetric};
+use crate::dense::{BLOCK, Pivoting, Precision, factorize, factorize_symmetric};
 use crate::ordering::{Graph, nested_dissection};
 use crate::{CsrMatrix, Preconditioner};
 
@@ -18,17 +18,57 @@ use crate::{CsrMatrix, Preconditioner};
 ///
 /// Matrices that are symmetric, apart from the signs of rows, are factorized as `L D Lᵀ` with
 /// half of the memory and work, unless that needs unsuitable pivots.
+///
+/// If the user corrects all solutions, see [`Analysis::with_corrections`], the factors of large
+/// matrices have single precision.
 pub struct SparseLu {
     analysis: Analysis,
+    factors: Factors,
+    replaced_pivots: usize,
+    /// Whether they were found without exchanges.
+    is_symmetric: bool,
+    /// Unset if a factorization without exchanges was given up.
+    is_whole: bool,
+    scales: Scales,
+}
+
+enum Factors {
+    Double(Fronts<f64>),
+    Single(Fronts<f32>),
+}
+
+/// All parts of the factors.
+struct Fronts<T> {
     /// Fronts of each subtree, with positions that are numbers within the subtree.
-    subtrees: Vec<Subtree>,
+    subtrees: Vec<Subtree<T>>,
     /// The other fronts, which are close to the root.
-    top: Vec<Front>,
+    top: Vec<Front<T>>,
     /// Numbers of the fronts in `top` that do not depend on each other, from those next to
     /// the subtrees up to the root.
     levels: Vec<Vec<usize>>,
-    replaced_pivots: usize,
-    scales: Scales,
+}
+
+/// Largest relative error of a solution that a few corrections make up for.
+const DOUBLE_TOLERANCE: f64 = 1e-6;
+/// The same for factors with single precision, where each correction has to gain two digits.
+/// That takes far less time than factors with double precision for a large matrix.
+const SINGLE_TOLERANCE: f64 = 1e-2;
+
+/// Numbers that factors can consist of.
+trait Entry: Precision {
+    fn collect(fronts: Fronts<Self>) -> Factors;
+}
+
+impl Entry for f64 {
+    fn collect(fronts: Fronts<f64>) -> Factors {
+        Factors::Double(fronts)
+    }
+}
+
+impl Entry for f32 {
+    fn collect(fronts: Fronts<f32>) -> Factors {
+        Factors::Single(fronts)
+    }
 }
 
 /// Factors for the rows and columns of a matrix that bring the largest entry of each
@@ -201,16 +241,16 @@ fn rounded_inverse(value: f64) -> f64 {
 
 /// The factorized part of a dense matrix that eliminates a few unknowns at once.
 #[derive(Default)]
-struct Front {
+struct Front<T> {
     pivots: usize,
     /// Positions of the rows that may contain pivots, before any exchange.
     sources: Vec<u32>,
     /// Positions of all columns, starting with those of the pivots.
     columns: Vec<u32>,
     /// Rows of the pivots over all columns, containing `U` and part of `L`.
-    upper: Vec<f64>,
+    upper: Vec<T>,
     /// Remaining rows over the pivot columns.
-    lower: Vec<f64>,
+    lower: Vec<T>,
     exchanges: Vec<usize>,
     /// If set, `upper` contains `D Lᵀ` and there is no `lower`, as in
     /// [`factorize_symmetric`].
@@ -218,8 +258,8 @@ struct Front {
 }
 
 /// Factors of a part of the unknowns that is independent of others like it.
-struct Subtree {
-    fronts: Vec<Front>,
+struct Subtree<T> {
+    fronts: Vec<Front<T>>,
     /// Positions of the unknowns that are eliminated here or are delayed.
     positions: Range<usize>,
     /// Positions outside that are coupled to them. They are numbered after the others.
@@ -238,6 +278,15 @@ pub struct Analysis {
     symbolic: Arc<Symbolic>,
     /// The signs of rows that make the matrix symmetric.
     signs: Option<Arc<Vec<f64>>>,
+    /// Whether the user corrects solutions, see [`Self::with_corrections`].
+    is_corrected: bool,
+}
+
+/// A kind of factors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Variant {
+    is_symmetric: bool,
+    is_single: bool,
 }
 
 /// Structure of the elimination, independent of the values.
@@ -263,6 +312,9 @@ struct Symbolic {
     subtrees: Vec<Range<usize>>,
     /// Set if a factorization for symmetric matrices has failed.
     needs_exchanges: AtomicBool,
+    /// Set if factors with single precision were not accurate enough: with exchanges, and
+    /// for symmetric matrices.
+    needs_double: [AtomicBool; 2],
 }
 
 const NONE: usize = usize::MAX;
@@ -318,6 +370,7 @@ impl Analysis {
             Analysis {
                 symbolic,
                 signs: signs.flatten(),
+                is_corrected: false,
             }
         };
         let known = known.map(|known| &known.symbolic);
@@ -333,6 +386,9 @@ impl Analysis {
                 symbolic.weak = weak;
                 let needs_exchanges = known.needs_exchanges.load(Ordering::Relaxed);
                 symbolic.needs_exchanges = needs_exchanges.into();
+                let needs_double = known.needs_double.each_ref();
+                symbolic.needs_double =
+                    needs_double.map(|needs| needs.load(Ordering::Relaxed).into());
                 return with_signs(Arc::new(symbolic));
             }
         }
@@ -345,27 +401,63 @@ impl Analysis {
 
     /// Number of values that the factors will have at least.
     pub fn value_count(&self) -> usize {
-        match self.signs {
-            Some(_) => self.symbolic.symmetric_value_count(),
-            None => self.symbolic.value_count(),
+        self.symbolic.value_count_of(self.variants()[0])
+    }
+
+    /// The same for a user who corrects all solutions for their errors, for instance by
+    /// iterations with the matrix.
+    ///
+    /// The factors of large matrices then have single precision, as long as few corrections
+    /// are needed.
+    pub fn with_corrections(self) -> Self {
+        Analysis {
+            is_corrected: true,
+            ..self
         }
+    }
+
+    /// The kinds of factors that may be suitable, from the smallest to the largest.
+    ///
+    /// Single precision saves half of the work for the factors, but correcting a solution
+    /// takes further ones and products with the matrix. This work is proportional to the
+    /// number of values, but memory limits its speed, so that each operation takes many times
+    /// longer.
+    fn variants(&self) -> Vec<Variant> {
+        /// Operations for each value of the factors above which single precision pays off.
+        const LEAST_WORK: f64 = 500.0;
+        let symbolic = &self.symbolic;
+        let is_large = symbolic.operation_count() > LEAST_WORK * symbolic.value_count() as f64;
+        let mut variants = Vec::new();
+        for is_symmetric in [true, false] {
+            if is_symmetric
+                && (self.signs.is_none() || symbolic.needs_exchanges.load(Ordering::Relaxed))
+            {
+                continue;
+            }
+            let needs_double = &symbolic.needs_double[usize::from(is_symmetric)];
+            if self.is_corrected && is_large && !needs_double.load(Ordering::Relaxed) {
+                variants.push(Variant {
+                    is_symmetric,
+                    is_single: true,
+                });
+            }
+            variants.push(Variant {
+                is_symmetric,
+                is_single: false,
+            });
+        }
+        variants
     }
 
     /// Memory for the factors in bytes, with what is needed on the way to them.
     pub fn memory(&self) -> f64 {
-        memory(self.value_count())
+        self.symbolic.memory(self.variants()[0])
     }
 
     /// Whether there is enough memory for the factors, as far as this is known.
     pub fn has_room(&self) -> bool {
         crate::available_memory().is_none_or(|available| self.memory() < available)
     }
-}
-
-fn memory(value_count: usize) -> f64 {
-    /// Parts that wait for others, compared to the factors.
-    const WAITING: f64 = 0.3;
-    (1.0 + WAITING) * 8.0 * value_count as f64
 }
 
 impl Symbolic {
@@ -482,11 +574,42 @@ impl Symbolic {
             transposed: transpose_structure(matrix),
             subtrees,
             needs_exchanges: false.into(),
+            needs_double: Default::default(),
         }
     }
 }
 
 impl Symbolic {
+    fn value_count_of(&self, variant: Variant) -> usize {
+        if variant.is_symmetric {
+            self.symmetric_value_count()
+        } else {
+            self.value_count()
+        }
+    }
+
+    /// See [`Analysis::memory`].
+    fn memory(&self, variant: Variant) -> f64 {
+        /// Parts that wait for others, compared to the factors.
+        const WAITING: f64 = 0.3;
+        let size = if variant.is_single {
+            size_of::<f32>()
+        } else {
+            size_of::<f64>()
+        };
+        (1.0 + WAITING) * (size * self.value_count_of(variant)) as f64
+    }
+
+    /// Remembers that a kind of factors does not suit matrices like this one.
+    fn exclude(&self, variant: Variant) {
+        let excluded = if variant.is_single {
+            &self.needs_double[usize::from(variant.is_symmetric)]
+        } else {
+            &self.needs_exchanges
+        };
+        excluded.store(true, Ordering::Relaxed);
+    }
+
     fn value_count(&self) -> usize {
         let fronts = self.fronts.iter();
         fronts
@@ -499,6 +622,15 @@ impl Symbolic {
         fronts
             .map(|(_, pivots, rest)| pivots * (pivots + rest.len()))
             .sum()
+    }
+
+    /// Number of additions and multiplications for factors that are not symmetric.
+    fn operation_count(&self) -> f64 {
+        let operations = |(_, pivots, rest): &FrontStructure| {
+            let (pivots, width) = (*pivots as f64, (pivots + rest.len()) as f64);
+            2.0 * pivots * (width * width - width * pivots + pivots * pivots / 3.0)
+        };
+        self.fronts.iter().map(operations).sum()
     }
 
     /// Numbers of the fronts outside of the subtrees, sorted by their distance to these.
@@ -611,29 +743,29 @@ fn postorder(graph: &Graph, order: Vec<usize>) -> (Vec<usize>, Vec<usize>) {
 }
 
 /// Rows and values that a front passes on to its parent.
-struct Contribution {
+struct Contribution<T> {
     positions: Vec<u32>,
     /// The number of positions, at the start, that should have been eliminated.
     delayed: usize,
     /// All rows, or the part of each row from the diagonal on if the matrix is symmetric.
-    values: Vec<f64>,
+    values: Vec<T>,
 }
 
 /// Buffers that are reused between fronts.
-struct Workspace {
+struct Workspace<T> {
     /// Row of each position in the current front.
     local: Vec<u32>,
-    front: Vec<f64>,
+    front: Vec<T>,
 }
 
 /// A matrix with everything that is needed to factorize it.
-struct Factorization<'a> {
+struct Factorization<'a, T> {
     matrix: &'a CsrMatrix,
     symbolic: &'a Symbolic,
     scales: Scales,
     /// Pivots have to be at least this large.
     smallest: f64,
-    contributions: Vec<Mutex<Option<Contribution>>>,
+    contributions: Vec<Mutex<Option<Contribution<T>>>>,
     replaced: AtomicUsize,
     /// If the matrix is symmetric, the number of replaced pivots after which it is given up.
     symmetric: Option<usize>,
@@ -641,21 +773,21 @@ struct Factorization<'a> {
     weak: AtomicUsize,
 }
 
-impl Factorization<'_> {
+impl<T: Entry> Factorization<'_, T> {
     /// Whether the matrix is given up, so that the results do not matter any more.
     fn has_failed(&self) -> bool {
         (self.symmetric).is_some_and(|limit| self.replaced.load(Ordering::Relaxed) > limit)
     }
 
     /// Eliminates the unknowns of one front.
-    fn process(&self, index: usize, workspace: &mut Workspace, parallel: bool) -> Front {
+    fn process(&self, index: usize, workspace: &mut Workspace<T>, parallel: bool) -> Front<T> {
         if self.has_failed() {
             return Front::default();
         }
         let symbolic = self.symbolic;
         let (first, pivots, rest) = &symbolic.fronts[index];
         let (first, pivots) = (*first, *pivots);
-        let received: Vec<Contribution> = symbolic.children[index]
+        let received: Vec<Contribution<T>> = symbolic.children[index]
             .iter()
             .map(|&child| {
                 self.contributions[child]
@@ -676,11 +808,11 @@ impl Factorization<'_> {
         // Large buffers would be a burden if every thread kept one.
         let mut large = Vec::new();
         let front = if width > PARALLEL_WIDTH {
-            large.resize(width * width, 0.0);
+            large.resize(width * width, T::ZERO);
             &mut large
         } else {
             workspace.front.clear();
-            workspace.front.resize(width * width, 0.0);
+            workspace.front.resize(width * width, T::ZERO);
             &mut workspace.front
         };
         let local = &mut workspace.local;
@@ -694,8 +826,8 @@ impl Factorization<'_> {
             for (&column, &value) in columns.iter().zip(values) {
                 let position = symbolic.positions[column as usize] as usize;
                 if position >= first {
-                    front[i * width + local[position] as usize] +=
-                        value * scale * self.scales.columns[column as usize];
+                    let scaled = value * scale * self.scales.columns[column as usize];
+                    front[i * width + local[position] as usize] += T::from_f64(scaled);
                 }
             }
             if self.symmetric.is_some() {
@@ -706,10 +838,9 @@ impl Factorization<'_> {
             for &(row, entry) in symbolic.transposed.column(vertex) {
                 let position = symbolic.positions[row as usize] as usize;
                 if position >= first + pivots {
-                    front[local[position] as usize * width + i] += self.matrix.values()
-                        [entry as usize]
-                        * scale
-                        * self.scales.rows[row as usize];
+                    let value = self.matrix.values()[entry as usize];
+                    let scaled = value * scale * self.scales.rows[row as usize];
+                    front[local[position] as usize * width + i] += T::from_f64(scaled);
                 }
             }
         }
@@ -737,8 +868,8 @@ impl Factorization<'_> {
             lower.extend_from_slice(&row[..pivots]);
         }
         if !rest.is_empty() {
-            let mut values = vec![0.0; remaining * remaining];
-            let copy = |first: usize, rows: &mut [f64]| {
+            let mut values = vec![T::ZERO; remaining * remaining];
+            let copy = |first: usize, rows: &mut [T]| {
                 let sources = below[first * width..].chunks_exact(width);
                 for (row, source) in rows.chunks_exact_mut(remaining).zip(sources) {
                     row.copy_from_slice(&source[pivots..]);
@@ -776,10 +907,10 @@ impl Factorization<'_> {
     fn eliminate_symmetric(
         &self,
         index: usize,
-        front: &mut [f64],
+        front: &mut [T],
         columns: Vec<u32>,
         parallel: bool,
-    ) -> Front {
+    ) -> Front<T> {
         let (_, pivots, rest) = &self.symbolic.fronts[index];
         let (pivots, width) = (*pivots, columns.len());
         let found = factorize_symmetric(front, width, pivots, self.smallest, parallel);
@@ -811,8 +942,8 @@ impl Factorization<'_> {
         }
     }
 
-    fn process_subtree(&self, range: Range<usize>, workspace: &mut Workspace) -> Subtree {
-        let mut fronts: Vec<Front> = range
+    fn process_subtree(&self, range: Range<usize>, workspace: &mut Workspace<T>) -> Subtree<T> {
+        let mut fronts: Vec<Front<T>> = range
             .clone()
             .map(|index| self.process(index, workspace, false))
             .collect();
@@ -851,10 +982,10 @@ impl Factorization<'_> {
 }
 
 /// Adds what the children of a front have left over.
-fn add_contributions(
-    front: &mut [f64],
+fn add_contributions<T: Entry>(
+    front: &mut [T],
     width: usize,
-    received: &[Contribution],
+    received: &[Contribution<T>],
     local: &[u32],
     parallel: bool,
 ) {
@@ -862,7 +993,7 @@ fn add_contributions(
         .iter()
         .map(|c| c.positions.iter().map(|&p| local[p as usize]).collect())
         .collect();
-    let add = |first: usize, rows: &mut [f64]| {
+    let add = |first: usize, rows: &mut [T]| {
         let range = first..first + rows.len() / width;
         for (contribution, places) in received.iter().zip(&places) {
             let sources = contribution.values.chunks(places.len());
@@ -872,7 +1003,7 @@ fn add_contributions(
                 }
                 let row = &mut rows[(row as usize - first) * width..][..width];
                 for (&column, value) in places.iter().zip(values) {
-                    row[column as usize] += value;
+                    row[column as usize] += *value;
                 }
             }
         }
@@ -886,10 +1017,10 @@ fn add_contributions(
 }
 
 /// The same for a symmetric matrix, of which only the part above the diagonal is stored.
-fn add_symmetric_contributions(
-    front: &mut [f64],
+fn add_symmetric_contributions<T: Entry>(
+    front: &mut [T],
     width: usize,
-    received: &[Contribution],
+    received: &[Contribution<T>],
     local: &[u32],
     parallel: bool,
 ) {
@@ -897,7 +1028,7 @@ fn add_symmetric_contributions(
         .iter()
         .map(|c| c.positions.iter().map(|&p| local[p as usize]).collect())
         .collect();
-    let add = |first: usize, rows: &mut [f64]| {
+    let add = |first: usize, rows: &mut [T]| {
         let end = first + rows.len() / width;
         for (contribution, places) in received.iter().zip(&places) {
             // The places increase, since both fronts are sorted.
@@ -912,7 +1043,7 @@ fn add_symmetric_contributions(
                 let before = i * (2 * count + 1 - i) / 2;
                 let values = &contribution.values[before..][..count - i];
                 for (&column, value) in places[i..].iter().zip(values) {
-                    row[column as usize] += value;
+                    row[column as usize] += *value;
                 }
             }
         }
@@ -930,40 +1061,79 @@ impl SparseLu {
         Self::with_analysis(matrix, &Analysis::new(matrix, None))
     }
 
+    /// Factors that are part of an approximate inverse, whose errors iterations correct.
+    pub fn for_iterations(matrix: &CsrMatrix) -> Self {
+        Self::with_analysis(matrix, &Analysis::new(matrix, None).with_corrections())
+    }
+
     /// Factorizes a matrix that has been analyzed.
     pub fn with_analysis(matrix: &CsrMatrix, analysis: &Analysis) -> Self {
+        /// This part of the unknowns may have a replaced pivot without exchanges.
+        const REPLACED_FRACTION: f64 = 1e-3;
         let symbolic = &*analysis.symbolic;
-        if let Some(signs) = &analysis.signs
-            && !symbolic.needs_exchanges.load(Ordering::Relaxed)
-        {
-            /// This part of the unknowns may have a replaced pivot.
-            const REPLACED_FRACTION: f64 = 1e-3;
-            let scales = || Scales::symmetric(matrix, signs);
-            let limit = 10 + (REPLACED_FRACTION * matrix.size() as f64) as usize;
-            let (factors, weak) = Self::with_scales(matrix, analysis, scales(), Some(limit));
-            let is_whole = factors.replaced_pivots <= limit;
-            if is_whole && (weak == 0 || factors.is_accurate(matrix)) {
+        let most_replaced = 10 + (REPLACED_FRACTION * matrix.size() as f64) as usize;
+        let variants = analysis.variants();
+        for (number, &variant) in variants.iter().enumerate() {
+            let Some(&next) = variants.get(number + 1) else {
+                break;
+            };
+            let (factors, weak) = Self::of_variant(matrix, analysis, variant, most_replaced);
+            let tolerance = if variant.is_single {
+                SINGLE_TOLERANCE
+            } else {
+                DOUBLE_TOLERANCE
+            };
+            let is_trusted = !variant.is_single && weak == 0;
+            if factors.is_whole && (is_trusted || factors.is_accurate(matrix, tolerance)) {
                 return factors;
             }
-            // Without enough memory for exchanges, inaccurate factors are better than none.
-            let needed = memory(symbolic.value_count()) - 8.0 * factors.entry_count() as f64;
-            if crate::available_memory().is_some_and(|available| needed > available) {
-                return if is_whole {
+            // Without enough memory for better ones, inaccurate factors are better than none.
+            if !factors.leaves_room(next) {
+                return if factors.is_whole {
                     factors
                 } else {
                     drop(factors);
-                    Self::with_scales(matrix, analysis, scales(), Some(usize::MAX)).0
+                    Self::of_variant(matrix, analysis, variant, usize::MAX).0
                 };
             }
-            symbolic.needs_exchanges.store(true, Ordering::Relaxed);
+            symbolic.exclude(variant);
         }
-        let scales = Scales::new(matrix, &symbolic.transposed);
-        Self::with_scales(matrix, analysis, scales, None).0
+        let last = variants[variants.len() - 1];
+        Self::of_variant(matrix, analysis, last, most_replaced).0
+    }
+
+    /// Whether there will be enough memory for other factors instead of these, as far as this
+    /// is known.
+    fn leaves_room(&self, other: Variant) -> bool {
+        let needed = self.analysis.symbolic.memory(other) - self.memory();
+        crate::available_memory().is_none_or(|available| needed <= available)
+    }
+
+    /// One kind of factors, and the number of pivots without exchanges that may cause errors.
+    ///
+    /// Without exchanges, they are given up if more than `most_replaced` pivots are too small.
+    fn of_variant(
+        matrix: &CsrMatrix,
+        analysis: &Analysis,
+        variant: Variant,
+        most_replaced: usize,
+    ) -> (Self, usize) {
+        let signs = analysis.signs.as_ref().filter(|_| variant.is_symmetric);
+        let scales = match signs {
+            Some(signs) => Scales::symmetric(matrix, signs),
+            None => Scales::new(matrix, &analysis.symbolic.transposed),
+        };
+        let limit = signs.map(|_| most_replaced);
+        if variant.is_single {
+            Self::with_scales::<f32>(matrix, analysis, scales, limit)
+        } else {
+            Self::with_scales::<f64>(matrix, analysis, scales, limit)
+        }
     }
 
     /// Factorizes a scaled matrix, and also returns the number of pivots without exchanges
     /// that may cause errors. `symmetric` is as in [`Factorization`].
-    fn with_scales(
+    fn with_scales<T: Entry>(
         matrix: &CsrMatrix,
         analysis: &Analysis,
         scales: Scales,
@@ -971,11 +1141,11 @@ impl SparseLu {
     ) -> (Self, usize) {
         let symbolic = &*analysis.symbolic;
         let count = symbolic.fronts.len();
-        let factorization = Factorization {
+        let factorization = Factorization::<T> {
             matrix,
             symbolic,
             scales,
-            smallest: f64::EPSILON.sqrt(),
+            smallest: T::EPSILON.sqrt(),
             contributions: (0..count).map(|_| Mutex::new(None)).collect(),
             replaced: AtomicUsize::new(0),
             symmetric,
@@ -983,9 +1153,13 @@ impl SparseLu {
         };
         let (subtrees, top) = factorization.process_all();
         let factors = SparseLu {
-            levels: symbolic.levels(),
-            subtrees,
-            top,
+            is_symmetric: symmetric.is_some(),
+            is_whole: !factorization.has_failed(),
+            factors: T::collect(Fronts {
+                levels: symbolic.levels(),
+                subtrees,
+                top,
+            }),
             replaced_pivots: factorization.replaced.into_inner(),
             scales: factorization.scales,
             analysis: analysis.clone(),
@@ -994,8 +1168,7 @@ impl SparseLu {
     }
 
     /// Whether the factors solve a system well enough for a few corrections to do the rest.
-    fn is_accurate(&self, matrix: &CsrMatrix) -> bool {
-        const TOLERANCE: f64 = 1e-6;
+    fn is_accurate(&self, matrix: &CsrMatrix, tolerance: f64) -> bool {
         let size = matrix.size();
         // Both sides belong to the matrix with a balanced scaling.
         let Scales { rows, columns } = &self.scales;
@@ -1014,7 +1187,7 @@ impl SparseLu {
             squares.sum::<f64>().sqrt()
         };
         let error = scaled(&mut image.iter().zip(&given_image).map(|(a, b)| a - b));
-        error <= TOLERANCE * scaled(&mut given_image.iter().copied())
+        error <= tolerance * scaled(&mut given_image.iter().copied())
     }
 
     /// Number of pivots that were too small and had to be replaced.
@@ -1026,14 +1199,39 @@ impl SparseLu {
 
     /// Number of stored values.
     pub fn entry_count(&self) -> usize {
-        let fronts = self.subtrees.iter().flat_map(|subtree| &subtree.fronts);
-        fronts.chain(&self.top).map(Front::entry_count).sum()
+        match &self.factors {
+            Factors::Double(fronts) => fronts.entry_count(),
+            Factors::Single(fronts) => fronts.entry_count(),
+        }
+    }
+
+    /// Memory for the stored values in bytes.
+    fn memory(&self) -> f64 {
+        let size = match self.factors {
+            Factors::Double(_) => size_of::<f64>(),
+            Factors::Single(_) => size_of::<f32>(),
+        };
+        (size * self.entry_count()) as f64
+    }
+
+    /// Lets the next factors with this analysis have a higher precision, since corrections of
+    /// solutions have failed. Returns whether this makes a difference.
+    pub fn need_precision(&self) -> bool {
+        let is_single = matches!(self.factors, Factors::Single(_));
+        if is_single {
+            let is_symmetric = self.is_symmetric;
+            self.analysis.symbolic.exclude(Variant {
+                is_symmetric,
+                is_single,
+            });
+        }
+        is_single && self.leaves_room(self.analysis.variants()[0])
     }
 }
 
-impl Factorization<'_> {
+impl<T: Entry> Factorization<'_, T> {
     /// Eliminates all fronts, several at a time if they do not depend on each other.
-    fn process_all(&self) -> (Vec<Subtree>, Vec<Front>) {
+    fn process_all(&self) -> (Vec<Subtree<T>>, Vec<Front<T>>) {
         let symbolic = self.symbolic;
         if symbolic.fronts.is_empty() {
             return (Vec::new(), Vec::new());
@@ -1065,9 +1263,9 @@ impl Factorization<'_> {
             .iter()
             .map(|children| AtomicUsize::new(children.len()))
             .collect();
-        let subtrees: Vec<Mutex<Option<Subtree>>> =
+        let subtrees: Vec<Mutex<Option<Subtree<T>>>> =
             symbolic.subtrees.iter().map(|_| Mutex::new(None)).collect();
-        let fronts: Vec<Mutex<Option<Front>>> = top.iter().map(|_| Mutex::new(None)).collect();
+        let fronts: Vec<Mutex<Option<Front<T>>>> = top.iter().map(|_| Mutex::new(None)).collect();
         // Fronts that can be processed, or the last ones of subtrees.
         let ready = (0..subtree_of.len()).rev().filter(|&index| {
             is_last(index) && (subtree_of[index] != NONE || symbolic.children[index].is_empty())
@@ -1128,17 +1326,17 @@ fn finished<T>(results: Vec<Mutex<Option<T>>>) -> Vec<T> {
 }
 
 /// Rows of a matrix that is multiplied with a vector.
-struct Rows<'a> {
-    values: &'a [f64],
+struct Rows<'a, T> {
+    values: &'a [T],
     stride: usize,
     /// The first of the columns that belong to the vector.
     first: usize,
 }
 
-impl Rows<'_> {
+impl<T: Entry> Rows<'_, T> {
     /// Subtracts the product with `x` from the `target`.
-    fn subtract_product(&self, x: &[f64], target: &mut [f64], parallel: bool) {
-        let subtract = |first: usize, target: &mut [f64]| {
+    fn subtract_product(&self, x: &[T], target: &mut [T], parallel: bool) {
+        let subtract = |first: usize, target: &mut [T]| {
             let rows = self.values[first * self.stride..].chunks(self.stride);
             for (t, row) in target.iter_mut().zip(rows) {
                 *t -= dot(&row[self.first..][..x.len()], x);
@@ -1159,10 +1357,10 @@ impl Rows<'_> {
 /// Number of pivots that are solved for at a time.
 const SOLUTION_BLOCK: usize = 64;
 
-impl Front {
+impl<T: Entry> Front<T> {
     /// Solves for the pivots with `L`. The result has the values of all rows that may
     /// contain pivots, followed by the updates of all rows that are not eliminated here.
-    fn solve_lower(&self, y: &[f64], work: &mut Vec<f64>, parallel: bool) {
+    fn solve_lower(&self, y: &[T], work: &mut Vec<T>, parallel: bool) {
         let (n, width) = (self.pivots, self.columns.len());
         work.clear();
         work.extend(self.sources.iter().map(|&p| y[p as usize]));
@@ -1184,14 +1382,15 @@ impl Front {
             rows.subtract_product(known, &mut rest[..end - start], parallel);
             for i in start + 1..end {
                 let row = &self.upper[i * width + start..][..i - start];
-                work[i] -= dot(row, &work[start..i]);
+                let known = dot(row, &work[start..i]);
+                work[i] -= known;
             }
         }
         if n == 0 || n == width {
             return;
         }
         let candidates = self.sources.len();
-        work.resize(candidates + width - n, 0.0);
+        work.resize(candidates + width - n, T::ZERO);
         let (known, updates) = work.split_at_mut(candidates);
         let rows = Rows {
             values: &self.lower,
@@ -1202,23 +1401,24 @@ impl Front {
     }
 
     /// The columns of `L` are rows of `D Lᵀ`, apart from the pivots.
-    fn solve_symmetric_lower(&self, work: &mut Vec<f64>, parallel: bool) {
+    fn solve_symmetric_lower(&self, work: &mut Vec<T>, parallel: bool) {
         let (n, width) = (self.pivots, self.columns.len());
-        work.resize(width, 0.0);
+        work.resize(width, T::ZERO);
         for start in (0..n).step_by(BLOCK) {
             let end = (start + BLOCK).min(n);
             for i in start + 1..end {
                 let row = &self.upper[i * width + start..][..i - start];
-                work[i] -= dot(row, &work[start..i]);
+                let known = dot(row, &work[start..i]);
+                work[i] -= known;
             }
             let (known, updates) = work.split_at_mut(end);
             let rows = self.upper[start * width..end * width].chunks_exact(width);
             let factors = known[start..].iter().zip(rows).enumerate();
-            let factors = factors.map(|(k, (value, row))| (value / row[start + k], &row[end..]));
-            let factors: Vec<(f64, &[f64])> = factors.collect();
-            let subtract = |first: usize, target: &mut [f64]| {
+            let factors = factors.map(|(k, (value, row))| (*value / row[start + k], &row[end..]));
+            let factors: Vec<(T, &[T])> = factors.collect();
+            let subtract = |first: usize, target: &mut [T]| {
                 for (factor, row) in &factors {
-                    add_scaled(target, -factor, &row[first..][..target.len()]);
+                    add_scaled(target, -*factor, &row[first..][..target.len()]);
                 }
             };
             if parallel && (end - start) * updates.len() > PARALLEL_ENTRIES {
@@ -1233,19 +1433,19 @@ impl Front {
     }
 
     /// Stores what [`Self::solve_lower`] has found.
-    fn store_lower(&self, y: &mut [f64], work: &[f64]) {
+    fn store_lower(&self, y: &mut [T], work: &[T]) {
         let (known, updates) = work.split_at(self.sources.len());
         for (value, &position) in known.iter().zip(&self.columns) {
             y[position as usize] = *value;
         }
         for (update, &position) in updates.iter().zip(&self.columns[self.pivots..]) {
-            y[position as usize] += update;
+            y[position as usize] += *update;
         }
     }
 
     /// Solves for the pivots with `U`, when all values that they depend on are known. They
     /// are at the start of the result.
-    fn solve_upper(&self, y: &[f64], work: &mut Vec<f64>, parallel: bool) {
+    fn solve_upper(&self, y: &[T], work: &mut Vec<T>, parallel: bool) {
         let (n, width) = (self.pivots, self.columns.len());
         work.clear();
         work.extend(self.columns.iter().map(|&p| y[p as usize]));
@@ -1269,7 +1469,7 @@ impl Front {
     }
 
     /// Stores what [`Self::solve_upper`] has found.
-    fn store_upper(&self, y: &mut [f64], work: &[f64]) {
+    fn store_upper(&self, y: &mut [T], work: &[T]) {
         for (value, &position) in work[..self.pivots].iter().zip(&self.columns) {
             y[position as usize] = *value;
         }
@@ -1280,14 +1480,14 @@ impl Front {
     }
 }
 
-impl SparseLu {
+impl<T: Entry> Fronts<T> {
     /// Solves for the fronts of a level, which do not depend on each other.
     fn solve_level(
         &self,
         level: &[usize],
-        y: &mut [f64],
-        solve: impl Fn(&Front, &[f64], &mut Vec<f64>, bool) + Sync,
-        store: impl Fn(&Front, &mut [f64], &[f64]),
+        y: &mut [T],
+        solve: impl Fn(&Front<T>, &[T], &mut Vec<T>, bool) + Sync,
+        store: impl Fn(&Front<T>, &mut [T], &[T]),
     ) {
         let entries = level.iter().map(|&index| self.top[index].entry_count());
         if level.len() > 1 && entries.sum::<usize>() > PARALLEL_ENTRIES {
@@ -1310,15 +1510,13 @@ impl SparseLu {
     }
 }
 
-impl Preconditioner for SparseLu {
-    fn apply(&self, x: &mut [f64]) {
-        let order = &self.analysis.symbolic.order;
-        let Scales { rows, columns } = &self.scales;
-        let mut y: Vec<f64> = order.iter().map(|&i| x[i] * rows[i]).collect();
+impl<T: Entry> Fronts<T> {
+    /// Replaces the values at all positions by the solution for them.
+    fn solve(&self, y: &mut [T]) {
         let mut solutions = map(self.subtrees.len(), |index| {
             let subtree = &self.subtrees[index];
             let mut values = y[subtree.positions.clone()].to_vec();
-            values.resize(values.len() + subtree.outer.len(), 0.0);
+            values.resize(values.len() + subtree.outer.len(), T::ZERO);
             let mut work = Vec::new();
             for front in &subtree.fronts {
                 front.solve_lower(&values, &mut work, false);
@@ -1331,14 +1529,14 @@ impl Preconditioner for SparseLu {
             let (own, updates) = values.split_at(subtree.positions.len());
             y[subtree.positions.clone()].copy_from_slice(own);
             for (update, &position) in updates.iter().zip(&subtree.outer) {
-                y[position as usize] += update;
+                y[position as usize] += *update;
             }
         }
         for level in &self.levels {
-            self.solve_level(level, &mut y, Front::solve_lower, Front::store_lower);
+            self.solve_level(level, y, Front::solve_lower, Front::store_lower);
         }
         for level in self.levels.iter().rev() {
-            self.solve_level(level, &mut y, Front::solve_upper, Front::store_upper);
+            self.solve_level(level, y, Front::solve_upper, Front::store_upper);
         }
         run(self.subtrees.len(), &|index| {
             let subtree = &self.subtrees[index];
@@ -1361,9 +1559,43 @@ impl Preconditioner for SparseLu {
             let positions = subtree.positions.clone();
             y[positions.clone()].copy_from_slice(&values[..positions.len()]);
         }
+    }
+
+    /// The same for other numbers.
+    fn solve_rounded(&self, values: &mut [f64]) {
+        // Only the ratio of the values has to be within the range of the numbers.
+        let largest = values.iter().fold(0.0_f64, |a, b| a.max(b.abs()));
+        let scale = rounded_inverse(largest);
+        let mut rounded: Vec<T> = values.iter().map(|x| T::from_f64(x * scale)).collect();
+        self.solve(&mut rounded);
+        for (value, rounded) in values.iter_mut().zip(rounded) {
+            *value = rounded.to_f64() / scale;
+        }
+    }
+
+    fn entry_count(&self) -> usize {
+        let fronts = self.subtrees.iter().flat_map(|subtree| &subtree.fronts);
+        fronts.chain(&self.top).map(Front::entry_count).sum()
+    }
+}
+
+impl Preconditioner for SparseLu {
+    fn apply(&self, x: &mut [f64]) {
+        let order = &self.analysis.symbolic.order;
+        let Scales { rows, columns } = &self.scales;
+        let mut y: Vec<f64> = order.iter().map(|&i| x[i] * rows[i]).collect();
+        match &self.factors {
+            Factors::Double(fronts) => fronts.solve(&mut y),
+            Factors::Single(fronts) => fronts.solve_rounded(&mut y),
+        }
         for (value, &i) in y.iter().zip(order) {
             x[i] = *value * columns[i];
         }
+    }
+
+    /// Rounding errors of single precision are large enough to matter.
+    fn is_variable(&self) -> bool {
+        matches!(self.factors, Factors::Single(_))
     }
 }
 
@@ -1403,7 +1635,7 @@ fn transpose_structure(matrix: &CsrMatrix) -> Columns {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::norm;
+    use crate::{GmresOptions, gmres, norm};
 
     /// Builds a matrix from entries given in any order.
     pub(crate) fn matrix(size: usize, mut entries: Vec<(usize, usize, f64)>) -> CsrMatrix {
@@ -1421,6 +1653,13 @@ pub(crate) mod tests {
             matrix.add(row, column, value);
         }
         matrix
+    }
+
+    fn double(factors: &SparseLu) -> &Fronts<f64> {
+        match &factors.factors {
+            Factors::Double(fronts) => fronts,
+            Factors::Single(_) => panic!("the factors have single precision"),
+        }
     }
 
     fn relative_error(matrix: &CsrMatrix) -> f64 {
@@ -1512,7 +1751,7 @@ pub(crate) mod tests {
         }
         let symmetric = matrix(2 * n * n, entries.clone());
         let factors = SparseLu::new(&symmetric);
-        assert!(factors.top[0].is_symmetric);
+        assert!(factors.is_symmetric);
         assert_eq!(factors.replaced_pivots(), 0);
         let error = relative_error(&symmetric);
         assert!(error < 1e-11, "{error:e}");
@@ -1521,7 +1760,7 @@ pub(crate) mod tests {
         let other = others.find(|entry| entry.0 == 2 * n * n - 2 && entry.1 < entry.0);
         other.expect("there is an entry").2 += 1e-6;
         let other = SparseLu::new(&matrix(2 * n * n, entries));
-        assert!(!other.top[0].is_symmetric);
+        assert!(!other.is_symmetric);
         assert!((factors.entry_count() as f64) < 0.7 * other.entry_count() as f64);
     }
 
@@ -1623,32 +1862,84 @@ pub(crate) mod tests {
         assert!(image.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-10));
     }
 
+    /// Differences between neighbors on a cube with `n³` unknowns, whose values on the
+    /// diagonal are `more` than needed for a zero sum in each row.
+    fn cube(n: usize, more: f64) -> CsrMatrix {
+        let mut entries = Vec::new();
+        for i in 0..n * n * n {
+            entries.push((i, i, 6.0 + more));
+            for (stride, position) in [(1, i % n), (n, i / n % n), (n * n, i / (n * n))] {
+                if position > 0 {
+                    entries.push((i, i - stride, -1.0));
+                    entries.push((i - stride, i, -1.0));
+                }
+            }
+        }
+        matrix(n * n * n, entries)
+    }
+
+    /// Number of corrections for a solution with the full accuracy.
+    fn iterations(matrix: &CsrMatrix, factors: &SparseLu) -> usize {
+        let b: Vec<f64> = (0..matrix.size()).map(|i| (i as f64).sin()).collect();
+        let options = GmresOptions {
+            tolerance: 1e-13,
+            ..GmresOptions::default()
+        };
+        let outcome = gmres(matrix, factors, &b, &mut vec![0.0; b.len()], &options);
+        assert!(outcome.converged, "{}", outcome.relative_residual);
+        outcome.iterations
+    }
+
+    #[test]
+    fn corrected_factors_have_single_precision() {
+        let matrix = cube(30, 0.1);
+        let analysis = Analysis::new(&matrix, None);
+        let exact = SparseLu::with_analysis(&matrix, &analysis);
+        let factors = SparseLu::with_analysis(&matrix, &analysis.clone().with_corrections());
+        assert_eq!(factors.entry_count(), exact.entry_count());
+        assert!(factors.memory() < 0.51 * exact.memory());
+        assert!(iterations(&matrix, &factors) <= 3);
+        // A user can ask for more, which is remembered.
+        assert!(factors.need_precision() && !exact.need_precision());
+        let next = Analysis::new(&matrix, Some(&analysis)).with_corrections();
+        double(&SparseLu::with_analysis(&matrix, &next));
+    }
+
+    #[test]
+    fn the_smallest_suitable_factors_are_found() {
+        // Like those of waves, these matrices are not definite. Without exchanges, their factors
+        // have large values that cost digits.
+        for (more, is_symmetric, is_single) in [(-2.0, true, false), (-5.0, false, true)] {
+            let matrix = cube(30, more);
+            let analysis = Analysis::new(&matrix, None).with_corrections();
+            let factors = SparseLu::with_analysis(&matrix, &analysis);
+            let found = Variant {
+                is_symmetric: factors.is_symmetric,
+                is_single: factors.is_variable(),
+            };
+            let expected = Variant {
+                is_symmetric,
+                is_single,
+            };
+            assert_eq!(found, expected);
+            // The others are not tried again.
+            assert_eq!(analysis.variants()[0], expected);
+            assert!(iterations(&matrix, &factors) <= 10);
+        }
+    }
+
     /// Prints timings; run with `--ignored --nocapture`.
     #[test]
     #[ignore = "benchmark"]
     fn benchmark_three_dimensional_grid() {
         for n in [20, 30, 45] {
-            let mut entries = Vec::new();
-            for i in 0..n * n * n {
-                entries.push((i, i, 6.1));
-                for (stride, position) in [(1, i % n), (n, i / n % n), (n * n, i / (n * n))] {
-                    if position > 0 {
-                        entries.push((i, i - stride, -1.0));
-                        entries.push((i - stride, i, -1.0));
-                    }
-                }
-            }
-            let matrix = matrix(n * n * n, entries);
+            let matrix = cube(n, 0.1);
             let start = std::time::Instant::now();
             let known = Analysis::new(&matrix, None);
             let analysis = start.elapsed();
             let symbolic = &known.symbolic;
             let largest = symbolic.fronts.iter().map(|f| f.1 + f.2.len()).max();
-            let operations = |(_, pivots, rest): &FrontStructure| {
-                let (p, w) = (*pivots as f64, (pivots + rest.len()) as f64);
-                2.0 * p * (w * w - w * p + p * p / 3.0) / 1e9
-            };
-            let operations: f64 = symbolic.fronts.iter().map(operations).sum();
+            let operations = symbolic.operation_count() / 1e9;
             let start = std::time::Instant::now();
             let lu = SparseLu::with_analysis(&matrix, &known);
             let time = start.elapsed();
@@ -1662,8 +1953,8 @@ pub(crate) mod tests {
                  GFlop, solution {:?}, {} entries, largest front {largest:?}, {} subtrees, {} others",
                 start.elapsed() / 10,
                 lu.entry_count(),
-                lu.subtrees.len(),
-                lu.top.len()
+                double(&lu).subtrees.len(),
+                double(&lu).top.len()
             );
         }
     }

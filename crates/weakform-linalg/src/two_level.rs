@@ -53,7 +53,7 @@ impl TwoLevel {
             smoother,
             aggregates,
             offsets,
-            coarse: SparseLu::new(&coarse),
+            coarse: SparseLu::for_iterations(&coarse),
         }
     }
 }
