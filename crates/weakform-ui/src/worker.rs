@@ -12,8 +12,8 @@ use weakform_fem::State;
 use weakform_mesh::Mesh;
 use weakform_model::{
     Cut, Display, History, ImportedDrawing, Meshes, ModelError, OscillatingResult, Progress,
-    Simulation, Solution, Suggestion, mesh_scene, plain_results, read_drawing, read_mesh,
-    read_optimization, read_quantities, read_sweep,
+    Simulation, Solution, Suggestion, TimeSteps, mesh_scene, plain_results, read_drawing,
+    read_mesh, read_optimization, read_quantities, read_sweep,
 };
 use weakform_render::{Curves, Picture, Scene};
 
@@ -704,13 +704,16 @@ fn solve(
     let write = |text: String| report(News::Text(text));
     let Source { text, directory } = source;
     let mut fixed = Values::new();
+    let mut time_steps = None;
     if let Some(optimization) = read_optimization(text, &[])? {
+        let time_steps = time_steps.insert(TimeSteps::default());
         let mut count = 0;
         let best = optimization.run(|varied| -> Result<_, ModelError> {
             count += 1;
             let values = describe_values(varied);
             write(format!("Evaluation {count}: {values}"));
             let mut simulation = prepare(text, directory, varied, (signal, meshes))?;
+            simulation.share_time_steps(time_steps);
             let (solutions, _) = simulation.run(None, |_| ())?;
             plain_results(&simulation, &solutions)
         })?;
@@ -737,6 +740,10 @@ fn solve(
             overrides.push((name.clone(), value));
         }
         let mut simulation = prepare(text, directory, &overrides, (signal, meshes))?;
+        // The results should be those that the optimization has found.
+        if let Some(steps) = time_steps.as_ref().filter(|_| value.is_none()) {
+            simulation.share_time_steps(steps);
+        }
         let unknowns = simulation.problem().dof_count();
         write(match overrides.is_empty() {
             true => format!("Solving: {unknowns} DOF"),

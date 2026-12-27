@@ -16,7 +16,7 @@ use weakform_mesh::{
 };
 use weakform_model::{
     History, MATERIAL_LIBRARY, Meshes, Optimization, OscillatingResult, Progress, Simulation,
-    Solution, draw_mesh, plain_results, read_mesh, read_optimization, read_sweep,
+    Solution, TimeSteps, draw_mesh, plain_results, read_mesh, read_optimization, read_sweep,
 };
 use weakform_msh::read_msh;
 use weakform_render::write_png;
@@ -277,6 +277,8 @@ struct RunCommand {
     timings: bool,
     /// Those of the solution before.
     meshes: Meshes,
+    /// Those of an optimization.
+    time_steps: Option<TimeSteps>,
 }
 
 impl RunCommand {
@@ -306,6 +308,7 @@ impl RunCommand {
             overrides,
             timings,
             meshes: Meshes::default(),
+            time_steps: None,
         })
     }
 
@@ -315,7 +318,8 @@ impl RunCommand {
         let directory = Path::new(&self.file).parent().unwrap_or(Path::new(""));
         let optimization = read_optimization(&text, &self.overrides).map_err(|e| in_file(&e))?;
         if let Some(optimization) = optimization {
-            let best = self.optimize(&text, directory, &optimization)?;
+            let time_steps = TimeSteps::default();
+            let best = self.optimize(&text, directory, &optimization, &time_steps)?;
             let overrides = [&self.overrides[..], &best].concat();
             let file = self.file.clone();
             RunCommand {
@@ -323,6 +327,7 @@ impl RunCommand {
                 overrides,
                 timings: self.timings,
                 meshes: self.meshes.clone(),
+                time_steps: Some(time_steps),
             }
             .solve(&text, directory, &[], None)?;
             return Ok(());
@@ -364,6 +369,7 @@ impl RunCommand {
         text: &str,
         directory: &Path,
         optimization: &Optimization,
+        time_steps: &TimeSteps,
     ) -> Result<Vec<(String, f64)>, Box<dyn Error>> {
         let list = |values: &[(String, f64)]| {
             let texts = values
@@ -380,6 +386,7 @@ impl RunCommand {
             let results = Simulation::with_meshes(text, directory, &overrides, &self.meshes)
                 .and_then(|mut simulation| {
                     simulation.write_no_files();
+                    simulation.share_time_steps(time_steps);
                     let (solutions, _) = simulation.run(None, |_| ())?;
                     plain_results(&simulation, &solutions)
                 });
@@ -420,6 +427,9 @@ impl RunCommand {
         let overrides = [&self.overrides, varied].concat();
         let mut simulation = Simulation::with_meshes(text, directory, &overrides, &self.meshes)
             .map_err(|e| in_file(&e))?;
+        if let Some(steps) = &self.time_steps {
+            simulation.share_time_steps(steps);
+        }
         for (name, value) in varied {
             simulation.add_to_file_names(&format!("_{name}={value}"));
         }

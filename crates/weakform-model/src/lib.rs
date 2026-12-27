@@ -43,6 +43,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use weakform_fem::{
     Coordinates, Decision, DomainId, EigenOptions, Element, Error, Field, LinearSolver,
@@ -109,6 +110,20 @@ pub struct Simulation {
     /// See [`Report::fluctuation`].
     fluctuation: Option<f64>,
     source: Source,
+    time_steps: Option<TimeSteps>,
+}
+
+/// The time steps that several solutions with slightly different parameters share.
+///
+/// Each of them only divides these steps further where it needs to. Its results then change
+/// smoothly with the parameters, while other numbers of steps would let them jump.
+#[derive(Clone, Default)]
+pub struct TimeSteps(Arc<Mutex<Vec<f64>>>);
+
+impl TimeSteps {
+    fn lock(&self) -> MutexGuard<'_, Vec<f64>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// What a simulation is made of, to create it again with another mesh.
@@ -355,6 +370,7 @@ impl Simulation {
             goal: None,
             fluctuation: None,
             source,
+            time_steps: None,
         };
         if let Some(signal) = simulation.source.signal {
             simulation.stop_with(signal);
@@ -535,6 +551,11 @@ impl Simulation {
 
     fn is_transient(&self) -> bool {
         matches!(self.kind, Kind::Transient(_))
+    }
+
+    /// Uses the time steps of similar solutions, unless the mesh changes in time.
+    pub fn share_time_steps(&mut self, steps: &TimeSteps) {
+        self.time_steps = Some(steps.clone());
     }
 
     /// Solves the model without writing any files.
@@ -969,6 +990,9 @@ impl Simulation {
         recorder.record(self, &state)?;
         let mut problem_with_files = None;
         let mut evolution = self.problem.evolution(state, options);
+        if let Some(steps) = &self.time_steps {
+            evolution.follow(steps.lock().clone());
+        }
         self.problem
             .continue_transient(&mut evolution, options, |state| {
                 progress(state);
@@ -978,6 +1002,9 @@ impl Simulation {
                 Decision::Continue
             })
             .map_err(|error| self.failed_at(error, evolution.state()))?;
+        if let Some(steps) = &self.time_steps {
+            *steps.lock() = evolution.times().to_vec();
+        }
         let (state, report) = (evolution.state().clone(), evolution.report);
         if let Some(error) = problem_with_files {
             return Err(error);

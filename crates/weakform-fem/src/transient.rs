@@ -69,6 +69,10 @@ pub struct Evolution {
     step: f64,
     /// The rest of a step of given length that is taken in several parts.
     parts: Option<Parts>,
+    /// The ends of all steps so far.
+    times: Vec<f64>,
+    /// Where steps should end, see [`Self::follow`].
+    guide: Vec<f64>,
     pub report: TransientReport,
 }
 
@@ -84,6 +88,30 @@ impl Evolution {
     /// The solution so far.
     pub fn state(&self) -> &State {
         &self.previous[0]
+    }
+
+    /// The ends of all steps so far.
+    pub fn times(&self) -> &[f64] {
+        &self.times
+    }
+
+    /// Lets adaptive steps end at the same times as those of a similar problem.
+    ///
+    /// Only where they are not accurate enough, they are divided further. Without this, errors
+    /// in time change suddenly from one problem to another, because the number of steps does.
+    pub fn follow(&mut self, times: Vec<f64>) {
+        self.guide = times;
+    }
+
+    /// The end of the next step according to the guide, without the end of the last step.
+    fn guided_end(&self, end: f64) -> Option<f64> {
+        /// Rounding errors of the times that are given.
+        const SAME: f64 = 1e-12;
+        let now = self.previous[0].time;
+        let after = now + SAME * (end - self.start);
+        let times = self.guide.iter().copied();
+        let next = times.filter(|&time| time > after).fold(end, f64::min);
+        (self.guide.last().is_some_and(|&last| last > after)).then_some(next)
     }
 
     pub fn has_ended(&self, options: &TransientOptions) -> bool {
@@ -142,6 +170,8 @@ impl Problem {
             previous: vec![state],
             step: options.first_step,
             parts: None,
+            times: Vec::new(),
+            guide: Vec::new(),
             report: TransientReport::default(),
         }
     }
@@ -158,18 +188,35 @@ impl Problem {
         let mut system = System::new(self)?;
         let dynamic = self.dynamic_fields(false);
         let with_rates = self.fields_with_rates(false);
+        // Whether the last step was not accurate enough.
+        let mut is_repeated = false;
         while !evolution.has_ended(options) {
+            let guided =
+                (evolution.guided_end(options.end)).filter(|_| options.tolerance.is_some());
             let Evolution {
                 previous,
                 largest,
                 start,
                 step,
                 parts,
+                times,
                 report,
+                ..
             } = evolution;
             let start = *start;
             let now = previous[0].time;
             let remaining = options.end - now;
+            if let Some(end) = guided {
+                let growing = previous[1..]
+                    .first()
+                    .map(|last| LARGEST_GROWTH * (now - last.time));
+                let whole = end - now;
+                if !is_repeated {
+                    // Rounding errors must not divide a step.
+                    *step = growing.map_or(whole, |largest| (largest * (1.0 + 1e-9)).min(whole));
+                }
+            }
+            let remaining = guided.map_or(remaining, |end| end - now);
             // Two similar steps at the end are better than a tiny last one.
             let current = if let Some(parts) = parts {
                 parts.length
@@ -180,7 +227,11 @@ impl Problem {
             } else {
                 *step
             };
-            let mut next = extrapolate(previous, now + current);
+            let time = match guided {
+                Some(end) if current == remaining => end,
+                _ => now + current,
+            };
+            let mut next = extrapolate(previous, time);
             next.time_step = current;
             let predicted = next.values.clone();
             // Before the first step, fields without a rate may have any values.
@@ -229,6 +280,7 @@ impl Problem {
                 // A different step may help, but not with equations that have no solution.
                 Err(error) if error.is_failed_search() && options.tolerance.is_some() => {
                     report.rejected_steps += 1;
+                    is_repeated = true;
                     *step = current / 4.0;
                     if *step < 1e-12 * (options.end - start) {
                         return Err(Error::StepTooSmall { time: now });
@@ -292,6 +344,7 @@ impl Problem {
                 let growth = 0.85 * error.max(1e-10).powf(-1.0 / (order + 1.0));
                 if error > 1.5 {
                     report.rejected_steps += 1;
+                    is_repeated = true;
                     *step = current * growth.clamp(0.1, 0.8);
                     if *step < 1e-12 * (options.end - start) {
                         return Err(Error::StepTooSmall { time: now });
@@ -309,6 +362,8 @@ impl Problem {
             for (largest, size) in largest.iter_mut().zip(self.field_sizes(&next.values)) {
                 *largest = size.max(*largest);
             }
+            is_repeated = false;
+            times.push(next.time);
             report.steps += 1;
             previous.insert(0, next);
             previous.truncate(3);
@@ -873,7 +928,47 @@ mod tests {
     use weakform_mesh::interval_mesh;
 
     use super::*;
-    use crate::Element;
+    use crate::{Element, Region};
+
+    #[test]
+    fn similar_problems_share_their_steps() {
+        // Something approaches a wave in time.
+        let solve = |rate: f64, guide: &[f64]| {
+            let mut problem = Problem::new(interval_mesh(0.0, 1.0, 1));
+            let field = problem.add_field("value", 1, Element::Linear);
+            let excess = field.value(0) - (10.0 * time()).sin();
+            let sum = field.rate(0) + rate * excess;
+            problem.add_term(Region::Volume, field.value_slot(0), sum);
+            let options = TransientOptions::until(1.0);
+            let mut evolution = problem.evolution(problem.zero_state(), &options);
+            evolution.follow(guide.to_vec());
+            problem
+                .continue_transient(&mut evolution, &options, |_| Decision::Continue)
+                .unwrap();
+            let end = evolution.state().values[0];
+            let [r, w] = [rate, 10.0];
+            let forced = r * (r * w.sin() - w * w.cos()) + r * w * (-r).exp();
+            let error = end - forced / (r * r + w * w);
+            (evolution.times().to_vec(), error)
+        };
+        let (times, error) = solve(5.0, &[]);
+        assert!(error.abs() < 1e-2, "{error}");
+        let (same, same_error) = solve(5.0, &times);
+        assert_eq!(times, same);
+        assert!((error - same_error).abs() < 1e-9);
+        // The error hardly depends on small changes.
+        for change in [1e-4, 1e-3, 1e-2] {
+            let (_, other) = solve(5.0 + change, &times);
+            assert!(
+                (other - error).abs() < 0.1 * change,
+                "{change}: {other}, {error}"
+            );
+        }
+        // Steps that are too long for a much faster problem are divided.
+        let (more, error) = solve(100.0, &times);
+        assert!(more.len() > times.len() && error.abs() < 1e-2, "{error}");
+        assert!(times.iter().all(|time| more.contains(time)));
+    }
 
     #[test]
     fn slow_fluctuations_need_a_longer_mean() {
