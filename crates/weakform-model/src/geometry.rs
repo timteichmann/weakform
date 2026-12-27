@@ -510,7 +510,7 @@ fn sweep(
     // Each triangle becomes three tetrahedra in every division.
     let check = |count: usize| match 3.0 * base.cell_count() as f64 * count as f64 {
         cells if cells > MOST_CELLS as f64 => {
-            let error = MeshError::TooLarge { shortest: 0.0 };
+            let error = MeshError::too_large(0.0);
             Err(ModelError::new(geometry.line, error.to_string()))
         }
         _ => Ok(()),
@@ -725,7 +725,7 @@ fn fitting_grid(
     if let Some(entry) = options.and_then(|options| options.get("size")) {
         let size = entry.positive(names)?;
         if cells(size, 1.0) > MOST_CELLS as f64 {
-            return Err(entry.error(MeshError::TooLarge { shortest: 0.0 }));
+            return Err(entry.error(MeshError::too_large(0.0)));
         }
         return Ok(build(size, 1.0));
     }

@@ -7,7 +7,7 @@
 //! Edges and faces are recovered by flips. Removing an edge triangulates the ring around it by
 //! dynamic programming, here with the fewest crossings.
 
-use weakform_geometry::hash::{HashMap, HashSet};
+use weakform_geometry::hash::HashSet;
 use weakform_geometry::vector::Point;
 
 use crate::predicates::orient3;
@@ -168,8 +168,10 @@ impl Recovery<'_> {
                 for v in face {
                     for cell in self.incident[v].iter().filter_map(|&c| self.cells[c]) {
                         let pairs = EDGE_VERTICES.map(|pair| pair.map(|i| cell[i]));
-                        let is_apart = |edge: &[usize; 2]| !edge.iter().any(|v| face.contains(v));
-                        edges.extend(pairs.into_iter().filter(is_apart));
+                        let may_cross = |&edge: &[usize; 2]| {
+                            !edge.iter().any(|v| face.contains(v)) && !self.are_apart(face, edge)
+                        };
+                        edges.extend(pairs.into_iter().filter(may_cross));
                     }
                 }
             }
@@ -188,9 +190,22 @@ impl Recovery<'_> {
         (faces, edges)
     }
 
+    /// Whether the boxes around a triangle and an edge do not touch.
+    fn are_apart(&self, face: [usize; 3], edge: [usize; 2]) -> bool {
+        (0..3).any(|axis| {
+            let [a, b, c] = face.map(|v| self.points[v][axis]);
+            let [p, q] = edge.map(|v| self.points[v][axis]);
+            p.max(q) < a.min(b).min(c) || p.min(q) > a.max(b).max(c)
+        })
+    }
+
     /// Whether a triangle and an edge without common corners meet.
     fn crosses(&self, [a, b, c]: [usize; 3], [p, q]: [usize; 2]) -> bool {
         if [a, b, c].iter().any(|&v| v == p || v == q) {
+            return false;
+        }
+        // Most are apart along an axis, which takes far less time to find out.
+        if self.are_apart([a, b, c], [p, q]) {
             return false;
         }
         let ends = [p, q].map(|end| self.orient([a, b, c, end]));
@@ -235,28 +250,30 @@ impl Recovery<'_> {
             return false;
         }
         // Each cell leads from one vertex of the ring to the next one.
-        let mut next = HashMap::default();
-        for &index in &around {
+        let mut steps = [[usize::MAX; 2]; MAX_RING];
+        for (step, &index) in steps.iter_mut().zip(&around) {
             let cell = self.cells[index].unwrap_or_default();
             let mut others = cell.into_iter().filter(|&v| v != p && v != q);
             let (Some(s), Some(t)) = (others.next(), others.next()) else {
                 return false;
             };
-            let [s, t] = if self.orient([p, q, s, t]) > 0.0 {
+            *step = if self.orient([p, q, s, t]) > 0.0 {
                 [s, t]
             } else {
                 [t, s]
             };
-            next.insert(s, t);
         }
-        let mut ring: Vec<usize> = next.keys().min().copied().into_iter().collect();
+        let steps = &steps[..count];
+        let next = |v: usize| steps.iter().find(|step| step[0] == v).map(|step| step[1]);
+        let mut ring: Vec<usize> = steps.iter().map(|step| step[0]).min().into_iter().collect();
         while ring.len() < count {
-            let Some(&following) = next.get(&ring[ring.len() - 1]) else {
+            let Some(following) = next(ring[ring.len() - 1]) else {
                 return false;
             };
             ring.push(following);
         }
-        if next.len() != count || next.get(&ring[count - 1]) != Some(&ring[0]) {
+        let is_unique = (1..count).all(|i| !ring[..i].contains(&ring[i]));
+        if !is_unique || next(ring[count - 1]) != Some(ring[0]) {
             return false;
         }
         // The best triangles between the vertices `i` to `j` of the ring, by the crossings

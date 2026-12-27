@@ -114,6 +114,23 @@ impl SizeField {
         }
     }
 
+    /// Whether the size at a point is smaller than a limit. This is faster than the size.
+    pub fn is_smaller(&self, point: Point, limit: f64) -> bool {
+        self.maximum < limit || !self.is_uniform() && self.has_smaller(0, point, limit)
+    }
+
+    fn has_smaller(&self, group: usize, point: Point, limit: f64) -> bool {
+        self.bound(group, point) < limit
+            && match &self.groups[group].content {
+                Content::Sources(range) => self.sources[range.clone()]
+                    .iter()
+                    .any(|source| source.size_at(point, self.growth) < limit),
+                &Content::Groups(parts) => {
+                    (parts.into_iter()).any(|part| self.has_smaller(part, point, limit))
+                }
+            }
+    }
+
     /// The least size that the sources of a group allow in its surroundings.
     fn bound(&self, group: usize, point: Point) -> f64 {
         let Group {
@@ -183,7 +200,9 @@ mod tests {
         field.set_sources(sources.clone());
         for i in 1000..1500 {
             let sizes = sources.iter().map(|source| source.size_at(point(i), 0.4));
-            assert_eq!(field.at(point(i)), sizes.fold(2.0, f64::min));
+            let size = sizes.fold(2.0, f64::min);
+            assert_eq!(field.at(point(i)), size);
+            assert!(!field.is_smaller(point(i), size) && field.is_smaller(point(i), 1.001 * size));
         }
     }
 }

@@ -89,6 +89,8 @@ pub enum MeshError {
     TooLarge {
         /// The shortest edge on the surface, or 0 if it was not meshed.
         shortest: f64,
+        /// The same happens again if fewer vertices than this are allowed.
+        needed: usize,
     },
     /// Layers along walls do not fit into the mesh.
     NoRoom,
@@ -103,6 +105,16 @@ pub enum MeshError {
     Inconsistent,
     /// Openings of a surface are too wide to be closed by wrapping.
     Open,
+}
+
+impl MeshError {
+    /// More than a certain number of vertices would be needed.
+    pub fn too_large(needed: f64) -> Self {
+        MeshError::TooLarge {
+            shortest: 0.0,
+            needed: needed.ceil() as usize,
+        }
+    }
 }
 
 impl std::fmt::Display for MeshError {
@@ -163,7 +175,13 @@ pub fn mesh_solid_with(
     options: &MeshOptions,
     wishes: &Wishes,
 ) -> Result<Mesh, MeshError> {
-    draft_solid(solid, pairs, options, wishes)?.finish()
+    match draft_solid(solid, pairs, options, wishes)? {
+        Progress::Done(draft) => draft.finish(),
+        Progress::Stopped(making) => Err(MeshError::TooLarge {
+            shortest: making.shortest,
+            needed: 0,
+        }),
+    }
 }
 
 /// Cells of a solid with the wanted sizes, but not yet with the best shapes.
@@ -180,18 +198,29 @@ pub(crate) struct Draft<'a> {
     middles: HashMap<[usize; 2], Point>,
 }
 
+/// How far the first part of [`mesh_solid_with`] got.
+pub(crate) enum Progress<'a> {
+    Done(Draft<'a>),
+    /// More vertices than allowed are needed.
+    Stopped(Box<Making<'a>>),
+}
+
 /// The first part of [`mesh_solid_with`].
 pub(crate) fn draft_solid<'a>(
     solid: &'a Solid,
     pairs: &[[String; 2]],
     options: &MeshOptions,
     wishes: &Wishes,
-) -> Result<Draft<'a>, MeshError> {
+) -> Result<Progress<'a>, MeshError> {
     const ATTEMPTS: usize = 3;
     options.validate()?;
     solid.validate().map_err(MeshError::InvalidSolid)?;
     let mut options = *options;
-    let mut result = draft_with(solid, pairs, &options, wishes);
+    let start = |options: &MeshOptions| {
+        let making = Making::new(solid, pairs, options, wishes)?;
+        Box::new(making).go_on(wishes.limit)
+    };
+    let mut result = start(&options);
     for _ in 1..ATTEMPTS {
         if !matches!(result, Err(MeshError::NoTermination)) {
             break;
@@ -199,62 +228,113 @@ pub(crate) fn draft_solid<'a>(
         // Faces that almost touch are only told apart by small elements.
         options.size /= 2.0;
         options.max_angle /= 1.5;
-        result = draft_with(solid, pairs, &options, wishes);
+        result = start(&options);
     }
     result
 }
 
-fn draft_with<'a>(
+/// A draft that is being made. If it needs more vertices than allowed, it can go on later as
+/// if more had been allowed from the beginning.
+pub(crate) struct Making<'a> {
     solid: &'a Solid,
-    pairs: &[[String; 2]],
-    options: &MeshOptions,
-    wishes: &Wishes,
-) -> Result<Draft<'a>, MeshError> {
-    let mut surface = SurfaceMesh::new(solid, &[], pairs, options, wishes)?;
-    let mut body_of = vec![0; solid.faces.len()];
-    for (index, body) in solid.bodies.iter().enumerate() {
-        body.faces.iter().for_each(|&face| body_of[face] = index);
-    }
-    let shortest = surface.shortest_edge();
-    let too_large = MeshError::TooLarge { shortest };
-    let Some(mut volume) = embed(&mut surface, &body_of, wishes.limit)? else {
-        return Err(too_large);
-    };
-    let faces: HashMap<[usize; 3], Option<usize>> = surface
-        .triangles()
-        .map(|(vertices, faces)| {
-            let single = (faces.len() == 1).then_some(faces[0]);
-            (sorted3(vertices), single)
+    is_curved: bool,
+    wishes: Wishes,
+    surface: SurfaceMesh,
+    /// The shortest edge on the surface at first.
+    pub shortest: f64,
+    /// The body of each face.
+    body_of: Vec<usize>,
+    embedding: Embedding,
+    filling: Option<Filling>,
+}
+
+/// The triangles that all cells have to respect, and the cells to look at.
+struct Filling {
+    fixed: usize,
+    faces: HashMap<[usize; 3], Option<usize>>,
+    queue: Vec<(usize, [usize; 4])>,
+}
+
+impl<'a> Making<'a> {
+    fn new(
+        solid: &'a Solid,
+        pairs: &[[String; 2]],
+        options: &MeshOptions,
+        wishes: &Wishes,
+    ) -> Result<Self, MeshError> {
+        let surface = SurfaceMesh::new(solid, &[], pairs, options, wishes)?;
+        let mut body_of = vec![0; solid.faces.len()];
+        for (index, body) in solid.bodies.iter().enumerate() {
+            body.faces.iter().for_each(|&face| body_of[face] = index);
+        }
+        Ok(Making {
+            solid,
+            is_curved: options.curved,
+            wishes: wishes.clone(),
+            shortest: surface.shortest_edge(),
+            embedding: Embedding::new(&surface),
+            surface,
+            body_of,
+            filling: None,
         })
-        .collect();
-    let fixed = surface.points.len();
-    if wishes.grades_from_faces {
-        surface.grade_from_faces();
-    }
-    if !fill(&mut volume, &surface, wishes) {
-        return Err(too_large);
     }
 
-    let cells = volume
-        .cells()
-        .filter(|&cell| volume.is_inside(cell))
-        .map(|cell| {
-            let vertices = volume.vertices(cell).map(|v| v - ENCLOSING);
-            (vertices, volume.body(cell))
-        })
-        .collect();
-    let middles = match options.curved {
-        true => surface.edge_middles(),
-        false => HashMap::default(),
-    };
-    Ok(Draft {
-        solid,
-        points: volume.points()[ENCLOSING..].to_vec(),
-        cells,
-        fixed,
-        faces,
-        middles,
-    })
+    /// Continues with at most `limit` vertices.
+    pub fn go_on(mut self: Box<Self>, limit: usize) -> Result<Progress<'a>, MeshError> {
+        self.wishes.limit = limit;
+        self.surface.limit_points(limit);
+        let filling = match &mut self.filling {
+            Some(filling) => filling,
+            None => {
+                if !self
+                    .embedding
+                    .finish(&mut self.surface, &self.body_of, limit)?
+                {
+                    return Ok(Progress::Stopped(self));
+                }
+                let triangles = self.surface.triangles();
+                let faces = triangles.map(|(vertices, faces)| {
+                    let single = (faces.len() == 1).then_some(faces[0]);
+                    (sorted3(vertices), single)
+                });
+                let filling = Filling {
+                    fixed: self.surface.points.len(),
+                    faces: faces.collect(),
+                    queue: Vec::new(),
+                };
+                if self.wishes.grades_from_faces {
+                    self.surface.grade_from_faces();
+                }
+                let volume = &self.embedding.volume;
+                let inner = volume.cells().filter(|&cell| volume.is_inside(cell));
+                let queue = inner.map(|cell| (cell, volume.vertices(cell))).collect();
+                self.filling.insert(Filling { queue, ..filling })
+            }
+        };
+        let volume = &mut self.embedding.volume;
+        if !fill(volume, &self.surface, &self.wishes, &mut filling.queue) {
+            return Ok(Progress::Stopped(self));
+        }
+        let cells = volume
+            .cells()
+            .filter(|&cell| volume.is_inside(cell))
+            .map(|cell| {
+                let vertices = volume.vertices(cell).map(|v| v - ENCLOSING);
+                (vertices, volume.body(cell))
+            })
+            .collect();
+        Ok(Progress::Done(Draft {
+            solid: self.solid,
+            points: volume.points()[ENCLOSING..].to_vec(),
+            cells,
+            fixed: filling.fixed,
+            faces: std::mem::take(&mut filling.faces),
+            middles: match self.is_curved {
+                true => self.surface.edge_middles(),
+                false => HashMap::default(),
+            },
+        }))
+    }
 }
 
 impl Draft<'_> {
@@ -312,94 +392,117 @@ const RECOVERY: usize = 3;
 /// Rounds after which refinement ends if it does not get closer to a mesh with all triangles.
 const PATIENCE: usize = 5;
 
-/// Connects the vertices of the surface with tetrahedra, refining it until all
-/// its triangles are among their faces.
-///
-/// Returns `None` if that would need more than `most` vertices.
-fn embed(
-    surface: &mut SurfaceMesh,
-    body_of: &[usize],
-    most: usize,
-) -> Result<Option<Delaunay3>, MeshError> {
-    let bound = |start: f64, choose: fn(f64, f64) -> f64| {
-        std::array::from_fn(|i| surface.points.iter().map(|p| p[i]).fold(start, choose))
-    };
-    let mut volume = Delaunay3::new(
-        bound(f64::INFINITY, f64::min),
-        bound(f64::NEG_INFINITY, f64::max),
-    );
-    let limit = 20 * surface.points.len() + 10_000;
-    let mut rounds = 0;
-    // Of triangles that are not recovered, and the round of refinement.
-    let mut fewest = (usize::MAX, 0);
-    loop {
-        let present = volume.points().len() - ENCLOSING;
-        if !volume.insert_all(&surface.points[present..]) {
-            return Err(MeshError::NoTermination);
+/// Tetrahedra between the vertices of a surface.
+struct Embedding {
+    volume: Delaunay3,
+    /// The number of vertices beyond which this seems to have no end.
+    endless: usize,
+    rounds: usize,
+    /// The fewest triangles that were not recovered, and the round of refinement.
+    fewest: (usize, usize),
+}
+
+impl Embedding {
+    fn new(surface: &SurfaceMesh) -> Self {
+        let bound = |start: f64, choose: fn(f64, f64) -> f64| {
+            std::array::from_fn(|i| surface.points.iter().map(|p| p[i]).fold(start, choose))
+        };
+        Embedding {
+            volume: Delaunay3::new(
+                bound(f64::INFINITY, f64::min),
+                bound(f64::NEG_INFINITY, f64::max),
+            ),
+            endless: 20 * surface.points.len() + 10_000,
+            rounds: 0,
+            fewest: (usize::MAX, 0),
         }
-        if surface.points.len() > limit {
-            return Err(MeshError::NoTermination);
-        }
-        if surface.points.len() > most {
-            return Ok(None);
-        }
-        let shifted = surface
-            .numbered_segments()
-            .map(|(key, segment)| (key, segment.map(|v| v + ENCLOSING)));
-        let missing = volume.missing_edges(shifted);
-        if !missing.is_empty() {
-            surface.split_segments(missing)?;
-            surface.recover_segments()?;
-            continue;
-        }
-        let shifted = surface
-            .numbered_triangles()
-            .map(|(key, triangle)| (key, triangle.map(|v| v + ENCLOSING)));
-        let missing = volume.missing_faces(shifted);
-        if missing.is_empty() {
-            if surface.separate_faces() {
+    }
+
+    /// Connects the vertices of the surface with tetrahedra, refining it until all
+    /// its triangles are among their faces.
+    ///
+    /// Returns whether `most` vertices were enough.
+    fn finish(
+        &mut self,
+        surface: &mut SurfaceMesh,
+        body_of: &[usize],
+        most: usize,
+    ) -> Result<bool, MeshError> {
+        let Embedding {
+            volume,
+            endless,
+            rounds,
+            fewest,
+        } = self;
+        loop {
+            let present = volume.points().len() - ENCLOSING;
+            if !volume.insert_all(&surface.points[present..]) {
+                return Err(MeshError::NoTermination);
+            }
+            if surface.points.len() > *endless {
+                return Err(MeshError::NoTermination);
+            }
+            if surface.points.len() > most {
+                return Ok(false);
+            }
+            let shifted = surface
+                .numbered_segments()
+                .map(|(key, segment)| (key, segment.map(|v| v + ENCLOSING)));
+            let missing = volume.missing_edges(shifted);
+            if !missing.is_empty() {
+                surface.split_segments(missing)?;
+                surface.recover_segments()?;
                 continue;
             }
-            break;
-        }
-        rounds += 1;
-        if rounds < RECOVERY || surface.separate_faces() {
-            surface.refine_triangles(missing)?;
+            let shifted = surface
+                .numbered_triangles()
+                .map(|(key, triangle)| (key, triangle.map(|v| v + ENCLOSING)));
+            let missing = volume.missing_faces(shifted);
+            if missing.is_empty() {
+                if surface.separate_faces() {
+                    continue;
+                }
+                break;
+            }
+            *rounds += 1;
+            if *rounds < RECOVERY || surface.separate_faces() {
+                surface.refine_triangles(missing)?;
+                surface.recover_segments()?;
+                continue;
+            }
+            // Where surfaces almost touch, more points would never be enough.
+            let (keys, wanted): (Vec<_>, Vec<_>) = surface
+                .numbered_triangles()
+                .map(|(key, triangle)| (key, triangle.map(|v| v + ENCLOSING)))
+                .unzip();
+            let missing: HashSet<_> = missing.into_iter().collect();
+            let missing: Vec<usize> = (0..keys.len())
+                .filter(|&i| missing.contains(&keys[i]))
+                .collect();
+            let open = volume.recover(&wanted, &missing);
+            if open.is_empty() {
+                break;
+            }
+            if open.len() < fewest.0 {
+                *fewest = (open.len(), *rounds);
+            } else if *rounds > fewest.1 + PATIENCE {
+                return Err(MeshError::NoTermination);
+            }
+            surface.refine_triangles(open.into_iter().map(|i| keys[i]).collect())?;
             surface.recover_segments()?;
-            continue;
         }
-        // Where surfaces almost touch, more points would never be enough.
-        let (keys, wanted): (Vec<_>, Vec<_>) = surface
-            .numbered_triangles()
-            .map(|(key, triangle)| (key, triangle.map(|v| v + ENCLOSING)))
-            .unzip();
-        let missing: HashSet<_> = missing.into_iter().collect();
-        let missing: Vec<usize> = (0..keys.len())
-            .filter(|&i| missing.contains(&keys[i]))
+        volume.walls = surface
+            .triangles()
+            .map(|(vertices, faces)| {
+                let bodies = faces.iter().map(|&face| body_of[face]).collect();
+                (sorted3(vertices.map(|v| v + ENCLOSING)), bodies)
+            })
             .collect();
-        let open = volume.recover(&wanted, &missing);
-        if open.is_empty() {
-            break;
+        if volume.classify() {
+            Ok(true)
+        } else {
+            Err(MeshError::Inconsistent)
         }
-        if open.len() < fewest.0 {
-            fewest = (open.len(), rounds);
-        } else if rounds > fewest.1 + PATIENCE {
-            return Err(MeshError::NoTermination);
-        }
-        surface.refine_triangles(open.into_iter().map(|i| keys[i]).collect())?;
-        surface.recover_segments()?;
-    }
-    volume.walls = surface
-        .triangles()
-        .map(|(vertices, faces)| {
-            let bodies = faces.iter().map(|&face| body_of[face]).collect();
-            (sorted3(vertices.map(|v| v + ENCLOSING)), bodies)
-        })
-        .collect();
-    if volume.classify() {
-        Ok(Some(volume))
-    } else {
-        Err(MeshError::Inconsistent)
     }
 }
 
@@ -418,20 +521,19 @@ fn circumsphere([a, b, c, d]: [Point; 4]) -> (Point, f64) {
 ///
 /// They are the centers of the spheres around bad cells.
 ///
-/// Returns whether the allowed number of vertices was enough.
-fn fill(volume: &mut Delaunay3, surface: &SurfaceMesh, wishes: &Wishes) -> bool {
-    let size = |point: Point, cell: usize, volume: &Delaunay3| {
-        let ceiling = wishes.bodies.get(volume.body(cell)).copied();
-        surface
-            .sizes
-            .at(point)
-            .min(ceiling.unwrap_or(f64::INFINITY))
+/// The `queue` has the cells to look at. Returns whether the allowed number of vertices was
+/// enough.
+fn fill(
+    volume: &mut Delaunay3,
+    surface: &SurfaceMesh,
+    wishes: &Wishes,
+    queue: &mut Vec<(usize, [usize; 4])>,
+) -> bool {
+    // Whether the size at a point in a cell is smaller than a limit.
+    let is_smaller = |point: Point, cell: usize, volume: &Delaunay3, limit: f64| {
+        let ceiling = wishes.bodies.get(volume.body(cell));
+        ceiling.is_some_and(|&ceiling| ceiling < limit) || surface.sizes.is_smaller(point, limit)
     };
-    let mut queue: Vec<(usize, [usize; 4])> = volume
-        .cells()
-        .filter(|&cell| volume.is_inside(cell))
-        .map(|cell| (cell, volume.vertices(cell)))
-        .collect();
     while let Some((cell, vertices)) = queue.pop() {
         if !volume.exists(cell, vertices) {
             continue;
@@ -447,19 +549,24 @@ fn fill(volume: &mut Delaunay3, surface: &SurfaceMesh, wishes: &Wishes) -> bool 
             .fold(f64::INFINITY, f64::min);
         let middle = scale(corners.into_iter().fold([0.0; 3], add), 0.25);
         // A regular tetrahedron has a radius of 0.61 times its edge length.
-        if radius <= 2.0 * shortest && radius <= 0.75 * size(middle, cell, volume) {
+        if radius <= 2.0 * shortest && !is_smaller(middle, cell, volume, radius / 0.75) {
             continue;
         }
         let Some(cavity) = volume.cavity_near(cell, center) else {
             continue;
         };
         // Points close to the surface would create flat elements.
-        let clearance = 0.4 * size(center, cell, volume).min(radius);
+        const CLEARANCE: f64 = 0.4;
         // Beyond a wall, a point would not remove the cell.
-        if !cavity.replaces(cell) || volume.wall_distance(&cavity) < clearance {
+        if !cavity.replaces(cell) {
+            continue;
+        }
+        let room = volume.wall_distance(&cavity) / CLEARANCE;
+        if room < radius && !is_smaller(center, cell, volume, room) {
             continue;
         }
         if volume.points().len() > wishes.limit {
+            queue.push((cell, vertices));
             return false;
         }
         let created = volume.fill(cavity);

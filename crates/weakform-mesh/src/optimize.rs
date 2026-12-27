@@ -38,6 +38,8 @@ pub(crate) struct Optimizer {
     points: Vec<Point>,
     /// Removed cells are `None`.
     cells: Vec<Option<[usize; 4]>>,
+    /// The quality of each cell.
+    qualities: Vec<f64>,
     /// The body that each cell belongs to.
     bodies: Vec<usize>,
     /// Cells around each vertex.
@@ -66,7 +68,11 @@ impl Optimizer {
         for (index, (cell, _)) in cells.iter().enumerate() {
             cell.iter().for_each(|&v| incident[v].push(index));
         }
+        let qualities = cells
+            .iter()
+            .map(|(cell, _)| quality(cell.map(|v| points[v])));
         Optimizer {
+            qualities: qualities.collect(),
             clock: 1,
             changed: vec![1; points.len()],
             tried: vec![0; cells.len()],
@@ -85,8 +91,8 @@ impl Optimizer {
         for _ in 0..INSERTION_ROUNDS {
             let mut has_changed = false;
             for index in 0..self.cells.len() {
-                let is_poor = |cell| self.quality_of(cell) < POOR;
-                has_changed |= self.cells[index].is_some_and(is_poor) && self.divide(index);
+                let is_poor = self.cells[index].is_some() && self.qualities[index] < POOR;
+                has_changed |= is_poor && self.divide(index);
             }
             if !has_changed {
                 return;
@@ -105,9 +111,9 @@ impl Optimizer {
                     let changed = cell
                         .iter()
                         .filter(|&&v| self.changed[v] > self.tried[index]);
-                    changed.count() >= 2 && self.quality_of(cell) < GOOD
+                    changed.count() >= 2
                 };
-                if self.cells[index].is_some_and(is_due) {
+                if self.qualities[index] < GOOD && self.cells[index].is_some_and(is_due) {
                     self.tried[index] = self.clock;
                     self.clock += 1;
                     changes += usize::from(self.reconnect(index));
@@ -157,6 +163,12 @@ impl Optimizer {
             .fold(f64::INFINITY, f64::min)
     }
 
+    /// The same for cells that exist.
+    fn worst_of(&self, cells: &[usize]) -> f64 {
+        let qualities = cells.iter().map(|&index| self.qualities[index]);
+        qualities.fold(f64::INFINITY, f64::min)
+    }
+
     fn cell(&self, index: usize) -> [usize; 4] {
         self.cells[index].expect("incident cells exist")
     }
@@ -176,12 +188,14 @@ impl Optimizer {
                 Some(&index) => index,
                 None => {
                     self.cells.push(None);
+                    self.qualities.push(0.0);
                     self.bodies.push(body);
                     self.tried.push(0);
                     self.cells.len() - 1
                 }
             };
             self.cells[index] = Some(cell);
+            self.qualities[index] = self.quality_of(cell);
             self.tried[index] = 0;
             cell.iter().for_each(|&v| self.incident[v].push(index));
         }
@@ -241,7 +255,7 @@ impl Optimizer {
         {
             return false;
         }
-        let current = self.worst(around.iter().map(|&c| self.cell(c)));
+        let current = self.worst_of(&around);
         let count = ring.len();
         let cells = |apex: usize| {
             (1..count - 1).flat_map(move |i| {
@@ -298,7 +312,7 @@ impl Optimizer {
             if !is_inside {
                 continue;
             }
-            let current = self.worst(around.iter().map(|&c| self.cell(c)));
+            let current = self.worst_of(&around);
             let vertex = self.points.len();
             let middle = scale(add(self.points[a], self.points[b]), 0.5);
             self.points.push(middle);
@@ -363,7 +377,7 @@ impl Optimizer {
             [below, above, b, c],
             [below, above, c, a],
         ];
-        let current = self.worst([self.cell(index), self.cell(other)]);
+        let current = self.worst_of(&[index, other]);
         if self.worst(cells) <= current + 1e-6 {
             return false;
         }
@@ -373,6 +387,9 @@ impl Optimizer {
 
     /// Moves an inner vertex to improve the worst cell around it.
     fn smooth(&mut self, vertex: usize) -> bool {
+        if self.worst_of(&self.incident[vertex]) >= GOOD {
+            return false;
+        }
         let cells: Vec<[usize; 4]> = self.incident[vertex]
             .iter()
             .map(|&c| self.cell(c))
@@ -382,6 +399,10 @@ impl Optimizer {
         }
         let improved = self.settle(vertex, &cells);
         if improved {
+            for (index, &cell) in cells.iter().enumerate() {
+                let index = self.incident[vertex][index];
+                self.qualities[index] = self.quality_of(cell);
+            }
             for v in cells.into_iter().flatten() {
                 self.changed[v] = self.clock;
             }

@@ -11,7 +11,7 @@ use weakform_geometry::{Sketch, Solid};
 
 use crate::optimize::{POOR, quality};
 use crate::repeat::root;
-use crate::volume::{Draft, draft_solid};
+use crate::volume::{Draft, Making, Progress, draft_solid};
 use crate::{
     BoundaryId, DomainId, Mesh, MeshError, MeshOptions, SizeSource, Wishes, facet_vertices,
     mesh_periodic_solid, mesh_sketch_with,
@@ -133,6 +133,8 @@ pub struct Meshes(Arc<Mutex<Known>>);
 #[derive(Default)]
 struct Known {
     first: Option<(String, First)>,
+    /// The last mesh with additional sizes.
+    fine: Option<(String, Arc<Mesh>)>,
     last: Option<(String, Mesh, Vec<SizeNote>)>,
 }
 
@@ -189,10 +191,46 @@ impl Meshes {
     }
 }
 
+impl<'a> Raw<'a> {
+    /// Separates a mesh from an attempt that may go on.
+    fn or_failure(
+        result: Result<Progress<'a>, MeshError>,
+    ) -> Result<Raw<'a>, (MeshError, Option<Failure<'a>>)> {
+        match result {
+            Ok(Progress::Done(draft)) => Ok(Raw::Draft(Box::new(draft))),
+            Ok(Progress::Stopped(making)) => {
+                let shortest = making.shortest;
+                let error = MeshError::TooLarge {
+                    shortest,
+                    needed: 0,
+                };
+                Err((error, Some(Failure::Stopped(making))))
+            }
+            Err(error) => Err(Self::failure(error)),
+        }
+    }
+
+    fn failure(error: MeshError) -> (MeshError, Option<Failure<'a>>) {
+        let failure = match error {
+            MeshError::TooLarge { needed, .. } => Some(Failure::Needs(needed)),
+            _ => None,
+        };
+        (error, failure)
+    }
+}
+
 /// A mesh that may still need better cells.
 enum Raw<'a> {
     Draft(Box<Draft<'a>>),
     Mesh(Box<Mesh>),
+}
+
+/// What is known from an attempt that needed too many vertices.
+enum Failure<'a> {
+    /// Fewer vertices than this are not enough.
+    Needs(usize),
+    /// It can go on.
+    Stopped(Box<Making<'a>>),
 }
 
 impl Raw<'_> {
@@ -230,7 +268,9 @@ fn mesh_automatically(
         match shape {
             Shape::Sketch(sketch) => {
                 wishes.faces = ceilings.to_vec();
-                mesh_sketch_with(sketch, options, &wishes).map(|mesh| Raw::Mesh(Box::new(mesh)))
+                let mesh = mesh_sketch_with(sketch, options, &wishes);
+                mesh.map(|mesh| Raw::Mesh(Box::new(mesh)))
+                    .map_err(Raw::failure)
             }
             Shape::Solid(solid, pairs) => {
                 wishes.faces = vec![f64::INFINITY; solid.faces.len()];
@@ -244,7 +284,7 @@ fn mesh_automatically(
                     wishes.faces.fill(only.unwrap_or(f64::INFINITY));
                 }
                 wishes.bodies = ceilings.to_vec();
-                draft_solid(solid, pairs, options, &wishes).map(|draft| Raw::Draft(Box::new(draft)))
+                Raw::or_failure(draft_solid(solid, pairs, options, &wishes))
             }
         }
     };
@@ -259,8 +299,27 @@ fn mesh_automatically(
     // Whether more cells than allowed were needed with any of the sizes.
     let mut is_limited = false;
     let mut raw = None;
+    // Attempts that needed too many cells, by their sizes.
+    let mut failures: Vec<([f64; 2], Failure)> = Vec::new();
     while known.is_none() && raw.is_none() {
-        let result = generate(&none, Vec::new(), &options, curve_floor, most);
+        let sizes = [options.size, curve_floor];
+        let same = failures.iter().position(|failure| failure.0 == sizes);
+        let repeat = || generate(&none, Vec::new(), &options, curve_floor, most);
+        let result = match same.map(|index| failures.swap_remove(index).1) {
+            Some(Failure::Needs(needed)) if needed > most / share => {
+                Err(Raw::failure(MeshError::too_large(needed as f64)))
+            }
+            Some(Failure::Stopped(making)) => match making.go_on(most / share) {
+                // Smaller sizes may help.
+                Err(MeshError::NoTermination) => repeat(),
+                progress => Raw::or_failure(progress),
+            },
+            _ => repeat(),
+        };
+        let result = result.map_err(|(error, failure)| {
+            failures.extend(failure.map(|failure| (sizes, failure)));
+            error
+        });
         is_limited |= matches!(result, Err(MeshError::TooLarge { .. }));
         match result {
             // Without the finest details, places where surfaces almost touch can be easier.
@@ -268,7 +327,7 @@ fn mesh_automatically(
                 if curve_floor < options.size / 3.0 =>
             {
                 let shortest = match result {
-                    Err(MeshError::TooLarge { shortest }) => shortest,
+                    Err(MeshError::TooLarge { shortest, .. }) => shortest,
                     _ => 0.0,
                 };
                 curve_floor *= 2.0 * COARSER;
@@ -291,6 +350,7 @@ fn mesh_automatically(
             result => raw = Some(result?),
         }
     }
+    drop(failures);
     let first = known.unwrap_or_else(|| {
         let mesh = Arc::new(match &raw {
             Some(Raw::Draft(draft)) => draft.sketch(),
@@ -308,7 +368,7 @@ fn mesh_automatically(
             options,
             curve_floor,
         };
-        meshes.known().first = Some((key, first.clone()));
+        meshes.known().first = Some((key.clone(), first.clone()));
         first
     });
     let First {
@@ -320,7 +380,9 @@ fn mesh_automatically(
     // The first mesh with better cells. If it was made earlier, this repeats it.
     let finish_first = |raw: Option<Raw>| match raw {
         Some(raw) => raw.finish(),
-        None => generate(&none, Vec::new(), &options, curve_floor, usize::MAX)?.finish(),
+        None => generate(&none, Vec::new(), &options, curve_floor, usize::MAX)
+            .map_err(|(error, _)| error)?
+            .finish(),
     };
     let demands = find_demands(&first, sizing, &options);
     if demands.is_empty() && sizing.sources.is_empty() {
@@ -363,7 +425,14 @@ fn mesh_automatically(
             return Ok((finish_first(raw)?, notes(&demands, floor, &options)));
         }
         let most = (1.5 * limit) as usize;
-        match generate(&ceilings, sources, &options, curve_floor, most) {
+        // Other wishes often lead to the same sizes.
+        let key = format!("{key} {options:?} {curve_floor} {ceilings:?} {sources:?} {most}");
+        let known = meshes.known().fine.clone();
+        if let Some((_, mesh)) = known.filter(|(own, _)| *own == key) {
+            return Ok((Mesh::clone(&mesh), notes(&demands, floor, &options)));
+        }
+        let result = generate(&ceilings, sources, &options, curve_floor, most);
+        match result.map_err(|(error, _)| error) {
             // The estimate was too low, or cells next to each other differ too much.
             Err(MeshError::TooLarge { .. } | MeshError::NoTermination) if floor < options.size => {
                 floor *= COARSER;
@@ -371,7 +440,11 @@ fn mesh_automatically(
             Err(MeshError::TooLarge { .. } | MeshError::NoTermination) => {
                 return Ok((finish_first(raw)?, notes(&demands, floor, &options)));
             }
-            result => return Ok((result?.finish()?, notes(&demands, floor, &options))),
+            result => {
+                let mesh = result?.finish()?;
+                meshes.known().fine = Some((key, Arc::new(mesh.clone())));
+                return Ok((mesh, notes(&demands, floor, &options)));
+            }
         }
     }
 }

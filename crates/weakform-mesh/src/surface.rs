@@ -473,6 +473,11 @@ impl SurfaceMesh {
         Ok(mesh)
     }
 
+    /// Changes the number of vertices that is allowed.
+    pub fn limit_points(&mut self, limit: usize) {
+        self.wishes.limit = limit;
+    }
+
     /// Pairs of consecutive vertices along all edges.
     pub fn segments(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.edges
@@ -564,8 +569,9 @@ impl SurfaceMesh {
         };
         let size = size.min(average);
         let count = (curve.length() / size).ceil().max(1.0);
-        if count + self.points.len() as f64 > self.wishes.limit as f64 {
-            return Err(MeshError::TooLarge { shortest: 0.0 });
+        let needed = count + self.points.len() as f64;
+        if needed > self.wishes.limit as f64 {
+            return Err(MeshError::too_large(needed));
         }
         let count = count as usize;
         let count = if start == end { count.max(4) } else { count };
@@ -767,7 +773,7 @@ impl SurfaceMesh {
                 return Ok(());
             }
             if self.points.len() > self.wishes.limit {
-                return Err(MeshError::TooLarge { shortest: 0.0 });
+                return Err(MeshError::too_large(self.points.len() as f64));
             }
         }
     }
@@ -1317,8 +1323,9 @@ impl SurfaceMesh {
             let size = self.wanted_size(face, face.middle(vertices));
             area / (3_f64.sqrt() / 4.0 * size * size)
         });
-        if expected.sum::<f64>() / 2.0 > 2.0 * self.wishes.limit as f64 {
-            return Err(MeshError::TooLarge { shortest: 0.0 });
+        let needed = expected.sum::<f64>() / 4.0;
+        if needed > self.wishes.limit as f64 {
+            return Err(MeshError::too_large(needed));
         }
         while let Some((triangle, vertices)) = queue.pop() {
             let face = &self.faces[index];
@@ -1347,7 +1354,7 @@ impl SurfaceMesh {
                 continue;
             }
             if self.points.len() > self.wishes.limit {
-                return Err(MeshError::TooLarge { shortest: 0.0 });
+                return Err(MeshError::too_large(self.points.len() as f64));
             }
             if let Some(created) = self.insert_in_face(index, center) {
                 let face = &self.faces[index];

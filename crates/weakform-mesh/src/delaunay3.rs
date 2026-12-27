@@ -2,7 +2,9 @@
 //!
 //! A new point replaces all cells whose spheres contain it.
 
-use weakform_geometry::hash::{HashMap, HashSet};
+use std::cell::RefCell;
+
+use weakform_geometry::hash::HashMap;
 use weakform_geometry::vector::{Point, cross, dot, norm, sub};
 
 use crate::FACE_VERTICES;
@@ -46,6 +48,37 @@ pub(crate) struct Delaunay3 {
     pub walls: HashMap<[usize; 3], Vec<usize>>,
     /// What happened at each vertex since `missing_edges` and `missing_faces` were called.
     changes: Vec<[Change; 2]>,
+    marks: RefCell<Marks>,
+    /// Sides of new cells without a neighbor yet, by the edge that they share. This is empty
+    /// between insertions.
+    open_sides: HashMap<[usize; 2], (usize, usize)>,
+}
+
+/// Which cells belong to a set. Another set begins without any work for the last one.
+#[derive(Default)]
+struct Marks {
+    set: u32,
+    /// The last set that each cell belonged to.
+    sets: Vec<u32>,
+}
+
+impl Marks {
+    /// Starts an empty set of up to `count` cells.
+    fn restart(&mut self, count: usize) {
+        self.sets.resize(count.max(self.sets.len()), 0);
+        self.set = self.set.checked_add(1).unwrap_or_else(|| {
+            self.sets.fill(0);
+            1
+        });
+    }
+
+    fn insert(&mut self, cell: usize) {
+        self.sets[cell] = self.set;
+    }
+
+    fn contains(&self, cell: usize) -> bool {
+        cell != NONE && self.sets[cell] == self.set
+    }
 }
 
 /// The space that a new point would be connected to.
@@ -128,6 +161,8 @@ impl Delaunay3 {
             recent: 0,
             walls: HashMap::default(),
             changes: vec![[Change::New; 2]; ENCLOSING],
+            marks: RefCell::default(),
+            open_sides: HashMap::default(),
         }
     }
 
@@ -201,7 +236,9 @@ impl Delaunay3 {
     /// Like [`Self::cavity`] for a point that no wall separates from a cell.
     pub fn cavity_near(&self, cell: usize, point: Point) -> Option<Cavity> {
         let start = self.locate(cell, point)?;
-        let mut members = HashSet::from_iter([start]);
+        let mut members = self.marks.borrow_mut();
+        members.restart(self.cells.len());
+        members.insert(start);
         let mut cells = vec![start];
         let mut faces = Vec::new();
         let mut next = 0;
@@ -210,7 +247,7 @@ impl Delaunay3 {
             next += 1;
             for i in 0..4 {
                 let neighbor = cell.neighbors[i];
-                if members.contains(&neighbor) {
+                if members.contains(neighbor) {
                     continue;
                 }
                 let face = FACE_VERTICES[i].map(|v| cell.vertices[v]);
@@ -227,11 +264,11 @@ impl Delaunay3 {
         }
         faces.retain(|(face, neighbor)| {
             // A neighbor that joined later makes this an inner face, not a wall.
-            !members.contains(neighbor) || self.is_wall(*face)
+            !members.contains(*neighbor) || self.is_wall(*face)
         });
         let valid = faces.iter().all(|&(face, neighbor)| {
             let [a, b, c] = face.map(|v| self.points[v]);
-            !members.contains(&neighbor) && orient3(a, b, c, point) < 0.0
+            !members.contains(neighbor) && orient3(a, b, c, point) < 0.0
         });
         valid.then(|| Cavity {
             point,
@@ -294,7 +331,7 @@ impl Delaunay3 {
             self.free.push(cell);
         }
         let mut created = Vec::with_capacity(cavity.faces.len());
-        let mut open_faces: HashMap<[usize; 2], (usize, usize)> = HashMap::default();
+        let mut open_faces = std::mem::take(&mut self.open_sides);
         for ([a, b, c], neighbor) in cavity.faces {
             let cell = Cell {
                 vertices: [a, c, b, vertex],
@@ -334,6 +371,7 @@ impl Delaunay3 {
             created.push(index);
         }
         debug_assert!(open_faces.is_empty());
+        self.open_sides = open_faces;
         self.recent = created[0];
         created
     }

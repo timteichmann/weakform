@@ -287,7 +287,7 @@ impl LooseSurface {
         let mut metrics = vec![metric; mesh.vertices().len()];
         mesh.limit_metrics(&mut metrics, options.growth);
         if count_cells(&mesh, &metrics) > MOST_CELLS as f64 {
-            return Err(MeshError::TooLarge { shortest: 0.0 });
+            return Err(MeshError::too_large(0.0));
         }
         Ok(mesh.remeshed_with(&metrics, turn))
     }
@@ -419,7 +419,7 @@ impl Wrap {
         };
         let count = counts.iter().try_fold(1usize, |n, &c| n.checked_mul(c));
         if count.is_none_or(|count| count > LARGEST_LATTICE) {
-            return Err(MeshError::TooLarge { shortest: 0.0 });
+            return Err(MeshError::too_large(0.0));
         }
         let mut parts = Vec::new();
         for triangle in &surface.triangles {

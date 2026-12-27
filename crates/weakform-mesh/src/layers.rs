@@ -79,7 +79,7 @@ impl Mesh {
         let share = if self.dimension() == 3 { 3 } else { 2 };
         let added = (share * builder.sides.len()).saturating_mul(layers.heights.len());
         if self.cell_count() + added > MOST_CELLS {
-            return Err(MeshError::TooLarge { shortest: 0.0 });
+            return Err(MeshError::too_large(0.0));
         }
         builder.build(&layers.heights)
     }
