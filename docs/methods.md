@@ -96,7 +96,7 @@ Files without a directory are in that of the row above.
 | Distance from walls | `distance.rs` | boxes of facets instead of points | `distances_in_a_box` |
 | Wrapping of open or crossing surfaces | `wrap.rs` | cubic lattice of six tetrahedra per cube; limits | `round_shapes_with_holes_are_closed`, `torn_and_crossing_faces_do_no_harm` |
 | Periodic meshes | `repeat.rs` | points of both boundaries are matched by translation | `periodic_meshes_stay_periodic`, `opposite_sides_get_the_same_triangles` |
-| Boolean operations on solids | `weakform-solids/src/combine.rs`, `join.rs` | twelve directions of rays, places that tell where a face is, cuts of closed surfaces away from contacts, merging of vertices, tolerances | `round_shapes`, `parts_of_a_round_body`, `holes_and_cavities` |
+| Boolean operations on solids | `weakform-solids/src/combine.rs`, `join.rs` | twelve directions of rays, places that tell where a face is, cuts of closed surfaces away from contacts, merging of vertices, removal of edges with the same plane face on both sides, tolerances | `round_shapes`, `parts_of_a_round_body`, `holes_and_cavities`, `rounded_corners_end_in_a_plane` |
 | Intersection of surfaces | `weakform-solids/src/intersect.rs` | seeds, control of steps, recognition of lines and ellipses, secant steps with halving every third time | `round_shapes`, `edges_can_be_hyperbolas` |
 | Areas between curves on surfaces (spread of points) | `weakform-solids/src/region.rs`, `weakform-dxf/src/regions.rs` | paths with bends that avoid corners | `round_shapes`, `regions_follow_from_loose_curves` |
 | STEP files | `weakform-step` | names from products, tolerance from the file | `topology_and_units_are_read`, `curved_surfaces_are_read` |

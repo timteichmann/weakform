@@ -10,6 +10,7 @@ mod parallel;
 mod prepare;
 mod region;
 mod shapes;
+mod undivide;
 
 pub use combine::{combine, difference, intersection, together, union};
 pub use copies::{PartCopy, find_copies};

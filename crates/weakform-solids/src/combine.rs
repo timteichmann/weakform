@@ -17,6 +17,7 @@ use crate::join::Joiner;
 use crate::parallel::parallel;
 use crate::prepare::{Part, simplify};
 use crate::region::{Place, Region};
+use crate::undivide::undivide;
 
 /// What belongs to any of several solids, as a single body.
 pub fn union(name: &str, solids: &[&Solid]) -> Result<Solid, String> {
@@ -121,7 +122,7 @@ pub fn combine(
         reach: 2.0 * size,
         tolerance,
     };
-    let mut faces: Vec<Vec<Face>> = vec![Vec::new(); names.len()];
+    let mut faces: Vec<Vec<(usize, Face)>> = vec![Vec::new(); names.len()];
     let places = parallel(samples.len(), |index| {
         let part = &prepared.parts[index];
         let own: HashSet<usize> = part.faces.iter().map(|&face| body_of[face]).collect();
@@ -167,12 +168,13 @@ pub fn combine(
         for target in targets.into_iter().flatten() {
             let own_name = |&&face: &&usize| all.bodies[body_of[face]].name == names[target];
             let face = part.faces.iter().find(own_name).unwrap_or(&part.faces[0]);
-            faces[target].push(Face {
+            let own = Face {
                 name: all.faces[*face].name.clone(),
                 surface: part.surface.clone(),
                 loops: part.loops.clone(),
                 mesh_size: all.faces[*face].mesh_size,
-            });
+            };
+            faces[target].push((*face, own));
         }
     }
     let mut result = Solid {
@@ -180,17 +182,22 @@ pub fn combine(
         edges: prepared.edges,
         ..Solid::default()
     };
+    let mut origins = Vec::new();
     for (name, faces) in names.iter().zip(faces) {
         if faces.is_empty() {
             return Err(format!("Empty result for \"{name}\""));
         }
         let first = result.faces.len();
-        result.faces.extend(faces);
+        for (origin, face) in faces {
+            origins.push(origin);
+            result.faces.push(face);
+        }
         result.bodies.push(Body {
             name: name.clone(),
             faces: (first..result.faces.len()).collect(),
         });
     }
+    undivide(&mut result, &origins);
     remove_unused(&mut result);
     result
         .validate()

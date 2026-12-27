@@ -170,6 +170,20 @@ fn tangent_surfaces() {
     assert_close(volume(&mesh(&inner, 0.3)), exact, 5e-3);
 }
 
+/// A rounded corner that ends in the plane in which the air around it ends as well.
+#[test]
+fn rounded_corners_end_in_a_plane() {
+    let slab = block("slab", [0.0, -2.0, 0.0], [2.0, 1.0, 1.0]).unwrap();
+    let wide = block("wide", [-1.0, -2.0, 0.0], [2.0, 0.0, 1.0]).unwrap();
+    let corner = cylinder("corner", [0.0; 3], [0.0, 0.0, 1.0], 1.0).unwrap();
+    let part = union("part", &[&slab, &wide, &corner]).unwrap();
+    let air = block("air", [-5.0, -5.0, 0.0], [5.0; 3]).unwrap();
+    let scene = mesh(&together(&[&part, &air]).unwrap(), 0.5);
+    assert_close(domain_volume(&scene, "part"), 8.0 + PI / 4.0, 2e-3);
+    let worst = (0..scene.cell_count()).map(|c| quality(scene.cell_points(c)));
+    assert!(worst.fold(1.0, f64::min) > 0.1);
+}
+
 /// Cones that keep their tip, although something else cuts into their side.
 #[test]
 fn cones_with_openings() {
