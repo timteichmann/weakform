@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 
+use weakform_kernels::add_scaled;
 use weakform_linalg::{CsrMatrix, GmresOptions, Multigrid, MultigridOptions, Nodes, gmres, norm};
 use weakform_symbolic::{Expr, Symbol};
 
+use crate::assembly::Kernel;
 use crate::solve::System;
 use crate::{Error, Problem, State};
 
@@ -78,6 +80,9 @@ fn complex_parts(samples: &[Vec<f64>]) -> Result<[Vec<f64>; 2], Error> {
     Ok([REAL, IMAGINARY].map(|weights| weighted_sum(samples, weights)))
 }
 
+/// Kernels that do not depend on the imaginary unit, those that are linear in it, and others.
+type Degrees = [Vec<Kernel>; 3];
+
 /// The real matrix of twice the size that acts on alternating real and imaginary parts.
 fn interleave(real: &CsrMatrix, imaginary: &CsrMatrix) -> CsrMatrix {
     let size = real.size();
@@ -133,6 +138,56 @@ impl Problem {
         }
     }
 
+    /// Assembles the matrix and the sources at rest, each with a real and an imaginary part.
+    fn sample_harmonic(
+        &self,
+        [real, linear, others]: &Degrees,
+        factor: f64,
+        pattern: &mut CsrMatrix,
+    ) -> Result<[[Vec<f64>; 2]; 2], Error> {
+        let sizes = [pattern.values().len(), self.dof_count()];
+        let mut sums = sizes.map(|size| [vec![0.0; size], vec![0.0; size]]);
+        let mut assemble = |kernels: &[Kernel], time: f64| {
+            let state = State {
+                time,
+                ..self.zero_state()
+            };
+            pattern.set_zero();
+            let factors = vec![factor; self.fields.len()];
+            let residual = self.assemble(kernels, &state, &factors, Some(pattern));
+            [pattern.values().to_vec(), residual.values]
+        };
+        for kernels in [real, linear]
+            .into_iter()
+            .filter(|kernels| !kernels.is_empty())
+        {
+            let start = assemble(kernels, 0.0);
+            for (sum, start) in sums.iter_mut().zip(&start) {
+                add_scaled(&mut sum[0], 1.0, start);
+            }
+            if std::ptr::eq(kernels, linear) {
+                let end = assemble(kernels, 1.0);
+                for ((sum, start), end) in sums.iter_mut().zip(&start).zip(&end) {
+                    add_scaled(&mut sum[1], 1.0, end);
+                    add_scaled(&mut sum[1], -1.0, start);
+                }
+            }
+        }
+        if !others.is_empty() {
+            let samples = SAMPLES.map(|time| assemble(others, time));
+            let (matrices, sources): (Vec<_>, Vec<_>) = samples
+                .into_iter()
+                .map(|[matrix, source]| (matrix, source))
+                .unzip();
+            for (sum, samples) in sums.iter_mut().zip([matrices, sources]) {
+                for (sum, part) in sum.iter_mut().zip(complex_parts(&samples)?) {
+                    add_scaled(sum, 1.0, &part);
+                }
+            }
+        }
+        Ok(sums)
+    }
+
     /// Solves linear equations whose sources oscillate with the same frequency.
     ///
     /// Sources, prescribed values and material properties are complex numbers,
@@ -154,32 +209,44 @@ impl Problem {
             prescribed.push(state.values);
         }
         let prescribed = complex_parts(&prescribed)?;
-        let mut assemble = |state: &State, factor: f64| {
-            pattern.set_zero();
-            let matrix = Some(&mut pattern);
-            let residual = self.assemble(&kernels, state, &vec![factor; self.fields.len()], matrix);
-            (pattern.values().to_vec(), residual.values)
-        };
-        let mut sample = |factor: f64| {
-            let states = SAMPLES.map(|time| State {
-                time,
-                ..self.zero_state()
-            });
-            let samples = states.iter().map(|state| assemble(state, factor));
-            let (matrices, sources): (Vec<_>, Vec<_>) = samples.unzip();
-            Ok((complex_parts(&matrices)?, complex_parts(&sources)?))
-        };
-        // Rates are the values times `i ω`. They enter linearly, so their part is
-        // the difference to the matrices without them.
-        let (stiffness, source) = sample(0.0)?;
-        let (total, _) = sample(angular_frequency)?;
+        // Kernels that are linear in the imaginary unit, which are nearly all, need no more
+        // than two samples, and only those with rates depend on the frequency.
+        let is_special = !self.distant.is_empty();
+        let mut steady = Degrees::default();
+        let mut changing = Degrees::default();
+        for kernel in kernels {
+            let index = match kernel.time_degree {
+                Some(degree @ 0..=1) if !is_special => degree as usize,
+                _ => 2,
+            };
+            let has_rates = is_special || kernel.uses_rates();
+            let group = if has_rates {
+                &mut changing
+            } else {
+                &mut steady
+            };
+            group[index].push(kernel);
+        }
+        let mut sample =
+            |kernels: &Degrees, factor: f64| self.sample_harmonic(kernels, factor, &mut pattern);
+        let [mut stiffness, mut source] = sample(&steady, 0.0)?;
+        let [without, more] = sample(&changing, 0.0)?;
+        let [mut rates, _] = sample(&changing, angular_frequency)?;
+        for part in 0..2 {
+            add_scaled(&mut stiffness[part], 1.0, &without[part]);
+            add_scaled(&mut source[part], 1.0, &more[part]);
+            // Rates enter linearly, so their part is the difference to the matrices without them.
+            add_scaled(&mut rates[part], -1.0, &without[part]);
+        }
+        drop(without);
+        // They are the values times `i ω`.
         let mut real = pattern.clone();
         let mut imaginary = pattern.clone();
         for (index, value) in real.values_mut().iter_mut().enumerate() {
-            *value = stiffness[0][index] - (total[1][index] - stiffness[1][index]);
+            *value = stiffness[0][index] - rates[1][index];
         }
         for (index, value) in imaginary.values_mut().iter_mut().enumerate() {
-            *value = stiffness[1][index] + (total[0][index] - stiffness[0][index]);
+            *value = stiffness[1][index] + rates[0][index];
         }
 
         for (row, fixed) in fixed.iter_mut().enumerate() {
@@ -192,7 +259,7 @@ impl Problem {
         let mut damped = uses_grids.then(|| {
             let mut damping = imaginary.clone();
             let values = damping.values_mut().iter_mut().enumerate();
-            values.for_each(|(i, value)| *value += DAMPING * (total[1][i] - stiffness[1][i]));
+            values.for_each(|(i, value)| *value += DAMPING * rates[1][i]);
             interleave(&real, &damping)
         });
         let mut matrix = interleave(&real, &imaginary);
@@ -279,19 +346,23 @@ impl Problem {
             imaginary: part(1),
         };
         // In a linear problem the matrices do not depend on the solution.
-        let matrix_at = |state: &State| {
-            let mut matrix = pattern.clone();
-            matrix.set_zero();
-            self.assemble(&kernels, state, &self.no_rates(), Some(&mut matrix));
-            matrix.values().to_vec()
-        };
-        let reference = matrix_at(&self.zero_state());
-        let size = reference.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
-        for phase in [0.0, 1.0] {
-            let changed = matrix_at(&result.at_phase(phase));
-            let mut pairs = changed.iter().zip(&reference);
-            if pairs.any(|(a, b)| (a - b).abs() > 1e-6 * size) {
-                return Err(Error::NotLinear);
+        let is_suspect = |kernel: &Kernel| is_special || !kernel.is_linear;
+        let all = steady.into_iter().chain(changing).flatten();
+        let suspects: Vec<Kernel> = all.filter(is_suspect).collect();
+        if !suspects.is_empty() {
+            let mut matrix_at = |state: &State| {
+                pattern.set_zero();
+                self.assemble(&suspects, state, &self.no_rates(), Some(&mut pattern));
+                pattern.values().to_vec()
+            };
+            let reference = matrix_at(&self.zero_state());
+            let size = reference.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
+            for phase in [0.0, 1.0] {
+                let changed = matrix_at(&result.at_phase(phase));
+                let mut pairs = changed.iter().zip(&reference);
+                if pairs.any(|(a, b)| (a - b).abs() > 1e-6 * size) {
+                    return Err(Error::NotLinear);
+                }
             }
         }
         Ok(result)

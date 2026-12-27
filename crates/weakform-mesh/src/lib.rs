@@ -27,7 +27,7 @@ mod sweep;
 mod volume;
 mod wrap;
 
-pub use automatic::{DomainSizing, Gap, Reason, Shape, SizeNote, Sizing, mesh_automatically};
+pub use automatic::{DomainSizing, Gap, Meshes, Reason, Shape, SizeNote, Sizing};
 pub use distance::NearestFacet;
 pub use generate::{box_mesh, interval_mesh, rectangle_mesh};
 pub use layers::BoundaryLayers;

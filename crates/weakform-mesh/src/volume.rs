@@ -163,11 +163,35 @@ pub fn mesh_solid_with(
     options: &MeshOptions,
     wishes: &Wishes,
 ) -> Result<Mesh, MeshError> {
+    draft_solid(solid, pairs, options, wishes)?.finish()
+}
+
+/// Cells of a solid with the wanted sizes, but not yet with the best shapes.
+pub(crate) struct Draft<'a> {
+    solid: &'a Solid,
+    points: Vec<Point>,
+    /// The vertices and the body of each cell.
+    cells: Vec<([usize; 4], usize)>,
+    /// The first points, which are on the surface.
+    fixed: usize,
+    /// All triangles on the surface with their face if there is only one.
+    faces: HashMap<[usize; 3], Option<usize>>,
+    /// Middles of curved edges.
+    middles: HashMap<[usize; 2], Point>,
+}
+
+/// The first part of [`mesh_solid_with`].
+pub(crate) fn draft_solid<'a>(
+    solid: &'a Solid,
+    pairs: &[[String; 2]],
+    options: &MeshOptions,
+    wishes: &Wishes,
+) -> Result<Draft<'a>, MeshError> {
     const ATTEMPTS: usize = 3;
     options.validate()?;
     solid.validate().map_err(MeshError::InvalidSolid)?;
     let mut options = *options;
-    let mut result = mesh_with(solid, pairs, &options, wishes);
+    let mut result = draft_with(solid, pairs, &options, wishes);
     for _ in 1..ATTEMPTS {
         if !matches!(result, Err(MeshError::NoTermination)) {
             break;
@@ -175,17 +199,17 @@ pub fn mesh_solid_with(
         // Faces that almost touch are only told apart by small elements.
         options.size /= 2.0;
         options.max_angle /= 1.5;
-        result = mesh_with(solid, pairs, &options, wishes);
+        result = draft_with(solid, pairs, &options, wishes);
     }
     result
 }
 
-fn mesh_with(
-    solid: &Solid,
+fn draft_with<'a>(
+    solid: &'a Solid,
     pairs: &[[String; 2]],
     options: &MeshOptions,
     wishes: &Wishes,
-) -> Result<Mesh, MeshError> {
+) -> Result<Draft<'a>, MeshError> {
     let mut surface = SurfaceMesh::new(solid, &[], pairs, options, wishes)?;
     let mut body_of = vec![0; solid.faces.len()];
     for (index, body) in solid.bodies.iter().enumerate() {
@@ -219,30 +243,68 @@ fn mesh_with(
             (vertices, volume.body(cell))
         })
         .collect();
-    let points = volume.points()[ENCLOSING..].to_vec();
-    let surface_faces = faces.keys().copied().collect();
-    let mut optimizer = Optimizer::new(points, cells, fixed, surface_faces);
-    optimizer.run();
-    let (points, cells, bodies) = optimizer.finish();
-    let positive = |cell: &[usize; 4]| signed_volume(cell.map(|v| points[v])) > 0.0;
-    if cells.is_empty() || !cells.iter().all(positive) {
-        return Err(MeshError::Inconsistent);
+    let middles = match options.curved {
+        true => surface.edge_middles(),
+        false => HashMap::default(),
+    };
+    Ok(Draft {
+        solid,
+        points: volume.points()[ENCLOSING..].to_vec(),
+        cells,
+        fixed,
+        faces,
+        middles,
+    })
+}
+
+impl Draft<'_> {
+    /// Improves the shapes of the cells and makes a mesh of them.
+    pub fn finish(self) -> Result<Mesh, MeshError> {
+        let surface = self.faces.keys().copied().collect();
+        let mut optimizer = Optimizer::new(self.points, self.cells, self.fixed, surface);
+        optimizer.run();
+        let (points, cells, bodies) = optimizer.finish();
+        let positive = |cell: &[usize; 4]| signed_volume(cell.map(|v| points[v])) > 0.0;
+        if cells.is_empty() || !cells.iter().all(positive) {
+            return Err(MeshError::Inconsistent);
+        }
+        Ok(name_parts(
+            (points, cells, bodies),
+            self.solid,
+            &self.faces,
+            &self.middles,
+        ))
     }
+
+    /// A mesh to measure the shape with, whose cells may be flat.
+    pub fn sketch(&self) -> Mesh {
+        let (cells, bodies) = self.cells.iter().copied().unzip();
+        let parts = (self.points.clone(), cells, bodies);
+        name_parts(parts, self.solid, &self.faces, &self.middles)
+    }
+}
+
+/// Makes a mesh of points, cells and their bodies with the names of a solid.
+fn name_parts(
+    (points, cells, bodies): (Vec<Point>, Vec<[usize; 4]>, Vec<usize>),
+    solid: &Solid,
+    faces: &HashMap<[usize; 3], Option<usize>>,
+    middles: &HashMap<[usize; 2], Point>,
+) -> Mesh {
     let names = solid.faces.iter().map(|face| face.name.clone()).collect();
     let mut mesh = Mesh::new(points, cells, names, |face| {
         faces.get(face).copied().flatten()
     });
-    if options.curved {
-        mesh.bend_edges(&surface.edge_middles());
+    if !middles.is_empty() {
+        mesh.bend_edges(middles);
     }
     if solid.bodies.is_empty() {
-        return Ok(mesh.with_united_boundaries());
+        return mesh.with_united_boundaries();
     }
     let names = solid.bodies.iter().map(|body| body.name.clone()).collect();
-    Ok(mesh
-        .with_domains(names, &bodies)
+    mesh.with_domains(names, &bodies)
         .with_interfaces()
-        .with_united_boundaries())
+        .with_united_boundaries()
 }
 
 /// Number of the round of refinement from which on connections are changed instead.

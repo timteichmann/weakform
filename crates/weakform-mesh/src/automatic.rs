@@ -3,18 +3,22 @@
 //! A first mesh is made with sizes for the whole and for curved parts. It tells how thick
 //! walls and gaps are and how large each domain is. The final mesh takes that into account.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use weakform_geometry::hash::HashMap;
 use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, sub};
 use weakform_geometry::{Sketch, Solid};
 
+use crate::optimize::{POOR, quality};
 use crate::repeat::root;
+use crate::volume::{Draft, draft_solid};
 use crate::{
     BoundaryId, DomainId, Mesh, MeshError, MeshOptions, SizeSource, Wishes, facet_vertices,
-    mesh_sketch_with, mesh_solid_with,
+    mesh_periodic_solid, mesh_sketch_with,
 };
 
 /// What is meshed.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Shape<'a> {
     /// A solid with pairs of boundaries that get the same triangles.
     Solid(&'a Solid, &'a [[String; 2]]),
@@ -119,10 +123,91 @@ impl Demand {
     }
 }
 
-/// Makes a mesh whose sizes suit the shape.
-pub fn mesh_automatically(
+/// Meshes that were made last, for models that differ in something else than their shape.
+///
+/// Everything that a mesh depends on is compared, so that one that is used again is the same
+/// as a new one.
+#[derive(Clone, Default)]
+pub struct Meshes(Arc<Mutex<Known>>);
+
+#[derive(Default)]
+struct Known {
+    first: Option<(String, First)>,
+    last: Option<(String, Mesh, Vec<SizeNote>)>,
+}
+
+/// A mesh for the shape alone.
+#[derive(Clone)]
+struct First {
+    mesh: Arc<Mesh>,
+    /// The number of cells without flat ones, most of which vanish as shapes improve.
+    cells: usize,
+    options: MeshOptions,
+    curve_floor: f64,
+}
+
+impl Meshes {
+    /// Makes a mesh whose sizes suit the shape.
+    pub fn automatic(
+        &self,
+        shape: Shape<'_>,
+        sizing: &Sizing,
+    ) -> Result<(Mesh, Vec<SizeNote>), MeshError> {
+        self.find(format!("{shape:?} {sizing:?}"), || {
+            mesh_automatically(shape, sizing, self)
+        })
+    }
+
+    /// Like [`mesh_periodic_solid`].
+    pub fn periodic_solid(
+        &self,
+        solid: &Solid,
+        pairs: &[[String; 2]],
+        options: &MeshOptions,
+    ) -> Result<Mesh, MeshError> {
+        let found = self.find(format!("{solid:?} {pairs:?} {options:?}"), || {
+            Ok((mesh_periodic_solid(solid, pairs, options)?, Vec::new()))
+        });
+        found.map(|(mesh, _)| mesh)
+    }
+
+    fn known(&self) -> std::sync::MutexGuard<'_, Known> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn find(
+        &self,
+        key: String,
+        make: impl FnOnce() -> Result<(Mesh, Vec<SizeNote>), MeshError>,
+    ) -> Result<(Mesh, Vec<SizeNote>), MeshError> {
+        if let Some((_, mesh, notes)) = self.known().last.as_ref().filter(|last| last.0 == key) {
+            return Ok((mesh.clone(), notes.clone()));
+        }
+        let (mesh, notes) = make()?;
+        self.known().last = Some((key, mesh.clone(), notes.clone()));
+        Ok((mesh, notes))
+    }
+}
+
+/// A mesh that may still need better cells.
+enum Raw<'a> {
+    Draft(Box<Draft<'a>>),
+    Mesh(Mesh),
+}
+
+impl Raw<'_> {
+    fn finish(self) -> Result<Mesh, MeshError> {
+        match self {
+            Raw::Draft(draft) => draft.finish(),
+            Raw::Mesh(mesh) => Ok(mesh),
+        }
+    }
+}
+
+fn mesh_automatically(
     shape: Shape<'_>,
     sizing: &Sizing,
+    meshes: &Meshes,
 ) -> Result<(Mesh, Vec<SizeNote>), MeshError> {
     let mut options = sizing.options;
     // Each inner vertex has about that many cells of its own.
@@ -145,7 +230,7 @@ pub fn mesh_automatically(
         match shape {
             Shape::Sketch(sketch) => {
                 wishes.faces = ceilings.to_vec();
-                mesh_sketch_with(sketch, options, &wishes)
+                mesh_sketch_with(sketch, options, &wishes).map(Raw::Mesh)
             }
             Shape::Solid(solid, pairs) => {
                 wishes.faces = vec![f64::INFINITY; solid.faces.len()];
@@ -159,18 +244,22 @@ pub fn mesh_automatically(
                     wishes.faces.fill(only.unwrap_or(f64::INFINITY));
                 }
                 wishes.bodies = ceilings.to_vec();
-                mesh_solid_with(solid, pairs, options, &wishes)
+                draft_solid(solid, pairs, options, &wishes).map(|draft| Raw::Draft(Box::new(draft)))
             }
         }
     };
     // The shape alone.
     let none = vec![f64::INFINITY; sizing.domains.len()];
+    let key = format!("{shape:?} {options:?} {} {}", none.len(), sizing.most);
+    let known = meshes.known().first.clone();
+    let known = known.filter(|(own, _)| *own == key).map(|(_, first)| first);
     let mut most = sizing.most;
     let last = MOST_FOR_DETAILS * most;
     let mut curve_floor = DETAIL * options.size;
     // Whether more cells than allowed were needed with any of the sizes.
     let mut is_limited = false;
-    let first = loop {
+    let mut raw = None;
+    while known.is_none() && raw.is_none() {
         let result = generate(&none, Vec::new(), &options, curve_floor, most);
         is_limited |= matches!(result, Err(MeshError::TooLarge { .. }));
         match result {
@@ -199,17 +288,48 @@ pub fn mesh_automatically(
                 options.size = sizing.options.size;
                 curve_floor = DETAIL * options.size;
             }
-            result => break result?,
+            result => raw = Some(result?),
         }
+    }
+    let first = known.unwrap_or_else(|| {
+        let mesh = Arc::new(match &raw {
+            Some(Raw::Draft(draft)) => draft.sketch(),
+            Some(Raw::Mesh(mesh)) => mesh.clone(),
+            None => unreachable!("the loop ends with a mesh"),
+        });
+        let is_flat = |&cell: &usize| quality(mesh.cell_points(cell)) < POOR;
+        let flat = match mesh.dimension() {
+            3 => (0..mesh.cell_count()).filter(is_flat).count(),
+            _ => 0,
+        };
+        let first = First {
+            cells: mesh.cell_count() - flat,
+            mesh,
+            options,
+            curve_floor,
+        };
+        meshes.known().first = Some((key, first.clone()));
+        first
+    });
+    let First {
+        mesh: first,
+        cells: first_cells,
+        options,
+        curve_floor,
+    } = first;
+    // The first mesh with better cells. If it was made earlier, this repeats it.
+    let finish_first = |raw: Option<Raw>| match raw {
+        Some(raw) => raw.finish(),
+        None => generate(&none, Vec::new(), &options, curve_floor, usize::MAX)?.finish(),
     };
     let demands = find_demands(&first, sizing, &options);
     if demands.is_empty() && sizing.sources.is_empty() {
-        return Ok((first, Vec::new()));
+        return Ok((finish_first(raw)?, Vec::new()));
     }
-    let limit = sizing.cells.max(first.cell_count() * 13 / 10) as f64;
+    let limit = sizing.cells.max(first_cells * 13 / 10) as f64;
     let estimate = |floor: f64| {
         let cells = |demand: &Demand| demand.cells(floor, dimension, options.growth);
-        demands.iter().map(cells).sum::<f64>() + first.cell_count() as f64
+        demands.iter().map(cells).sum::<f64>() + first_cells as f64
     };
     // Below all wanted sizes, it would have no effect.
     let wanted = demands.iter().map(|demand| demand.size);
@@ -237,6 +357,11 @@ pub fn mesh_automatically(
         for source in &mut sources {
             source.size = source.size.max(floor);
         }
+        let is_larger = |&ceiling: &f64| ceiling >= options.size;
+        if sources.is_empty() && ceilings.iter().all(is_larger) {
+            // This would be the first mesh again.
+            return Ok((finish_first(raw)?, notes(&demands, floor, &options)));
+        }
         let most = (1.5 * limit) as usize;
         match generate(&ceilings, sources, &options, curve_floor, most) {
             // The estimate was too low, or cells next to each other differ too much.
@@ -244,9 +369,9 @@ pub fn mesh_automatically(
                 floor *= COARSER;
             }
             Err(MeshError::TooLarge { .. } | MeshError::NoTermination) => {
-                return Ok((first, notes(&demands, floor, &options)));
+                return Ok((finish_first(raw)?, notes(&demands, floor, &options)));
             }
-            result => return Ok((result?, notes(&demands, floor, &options))),
+            result => return Ok((result?.finish()?, notes(&demands, floor, &options))),
         }
     }
 }
@@ -637,8 +762,9 @@ mod tests {
     fn thin_walls_get_enough_cells() {
         let wall = 0.02;
         let sketch = slotted(wall);
-        let (mesh, notes) =
-            mesh_automatically(Shape::Sketch(&sketch), &sizing(0.1, 1, 3.0)).unwrap();
+        let (mesh, notes) = Meshes::default()
+            .automatic(Shape::Sketch(&sketch), &sizing(0.1, 1, 3.0))
+            .unwrap();
         assert!(notes.iter().any(|note| {
             matches!(note.reason, Reason::Thickness(t) if (t / wall - 1.0).abs() < 1e-9)
         }));
@@ -657,11 +783,36 @@ mod tests {
     }
 
     #[test]
+    fn meshes_used_again_are_the_same() {
+        let solid = cylinder("pin", [0.0; 3], [0.0, 0.0, 1.0], 0.3).unwrap();
+        let shape = Shape::Solid(&solid, &[]);
+        let meshes = Meshes::default();
+        let coarse = sizing(0.5, 1, 1.0);
+        let fine = sizing(0.5, 1, 4.0);
+        let vertices = |meshes: &Meshes, sizing: &Sizing| {
+            meshes
+                .automatic(shape, sizing)
+                .unwrap()
+                .0
+                .vertices()
+                .to_vec()
+        };
+        // The first mesh suits all, the last one only the same sizes.
+        let expected = [&coarse, &fine].map(|sizing| vertices(&Meshes::default(), sizing));
+        assert_ne!(expected[0].len(), expected[1].len());
+        for (index, sizing) in [(0, &coarse), (1, &fine), (1, &fine), (0, &coarse)] {
+            assert_eq!(vertices(&meshes, sizing), expected[index]);
+        }
+    }
+
+    #[test]
     fn the_number_of_cells_stays_within_its_limit() {
         let sketch = slotted(1e-3);
         let mut sizing = sizing(0.1, 1, 4.0);
         sizing.cells = 3000;
-        let (mesh, notes) = mesh_automatically(Shape::Sketch(&sketch), &sizing).unwrap();
+        let (mesh, notes) = Meshes::default()
+            .automatic(Shape::Sketch(&sketch), &sizing)
+            .unwrap();
         assert!(mesh.cell_count() < 3500, "{}", mesh.cell_count());
         assert_eq!(notes.last().unwrap().reason, Reason::Budget);
     }
@@ -679,7 +830,9 @@ mod tests {
         let solid = together(&bodies.iter().collect::<Vec<_>>()).unwrap();
         let mut sizing = sizing(0.5, 10, 1.0);
         (sizing.cells, sizing.most) = (40, 200);
-        let (mesh, _) = mesh_automatically(Shape::Solid(&solid, &[]), &sizing).unwrap();
+        let (mesh, _) = Meshes::default()
+            .automatic(Shape::Solid(&solid, &[]), &sizing)
+            .unwrap();
         let pins = (0..mesh.cell_count()).filter(|&cell| mesh.cell_domain(cell).0 > 0);
         let volume: f64 = pins.map(|cell| mesh.cell_measure(cell)).sum();
         // They remain at least hexagons.
@@ -704,7 +857,9 @@ mod tests {
         let corners = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]];
         let sides = sketch.polygon(&corners, &["low", "right", "high", "left"]);
         sketch.domain("channel", &[&sides]);
-        let (mesh, _) = mesh_automatically(Shape::Sketch(&sketch), &sizing(0.2, 1, 1.0)).unwrap();
+        let (mesh, _) = Meshes::default()
+            .automatic(Shape::Sketch(&sketch), &sizing(0.2, 1, 1.0))
+            .unwrap();
         let layers = mean(&mesh, ["low", "high"]);
         assert!((5.0..6.5).contains(&layers), "{layers}");
     }

@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use weakform_fem::State;
 use weakform_mesh::Mesh;
 use weakform_model::{
-    Cut, Display, History, ImportedDrawing, ModelError, OscillatingResult, Progress, Simulation,
-    Solution, Suggestion, mesh_scene, plain_results, read_drawing, read_mesh, read_optimization,
-    read_quantities, read_sweep,
+    Cut, Display, History, ImportedDrawing, Meshes, ModelError, OscillatingResult, Progress,
+    Simulation, Solution, Suggestion, mesh_scene, plain_results, read_drawing, read_mesh,
+    read_optimization, read_quantities, read_sweep,
 };
 use weakform_render::{Curves, Picture, Scene};
 
@@ -160,6 +160,9 @@ impl Worker {
         let (sender, messages) = channel();
         let (checks, sources) = channel::<Source>();
         let (tasks, orders) = channel::<Task>();
+        // Checking and solving a model need the same mesh.
+        let meshes = Meshes::default();
+        let known = meshes.clone();
         let send = move |sender: &Sender<Message>, message: Message| {
             // Without a receiver, the program is about to end.
             let _ = sender.send(message);
@@ -172,7 +175,7 @@ impl Worker {
                 while let Ok(newer) = sources.try_recv() {
                     source = newer;
                 }
-                let result = guarded(|| check(source.clone()));
+                let result = guarded(|| check(source.clone(), &known));
                 let message = result.unwrap_or_else(|problem| Message::Checked {
                     source,
                     view: None,
@@ -195,7 +198,7 @@ impl Worker {
                     } => {
                         state = None;
                         match guarded(|| {
-                            solve(&source, signal, &|news| {
+                            solve(&source, signal, &meshes, &|news| {
                                 report(match news {
                                     News::Text(text) => Message::Progress(number, text),
                                     News::Mesh(view) => Message::Refined(number, view),
@@ -395,9 +398,9 @@ fn quantities_in_spite_of(
     Vec::new()
 }
 
-fn check(source: Source) -> Message {
+fn check(source: Source, meshes: &Meshes) -> Message {
     let Source { text, directory } = &source;
-    let simulation = Simulation::new(text, directory, &[]);
+    let simulation = Simulation::with_meshes(text, directory, &[], meshes);
     let mut axes: &[&str] = &["x", "y", "z"];
     let mut quantities = Vec::new();
     let mut notes = Vec::new();
@@ -692,6 +695,7 @@ enum News {
 fn solve(
     source: &Source,
     signal: &'static AtomicBool,
+    meshes: &Meshes,
     report: &impl Fn(News),
 ) -> Result<(Solved, Kept), Problem> {
     /// How often meshes are shown that change in time.
@@ -706,7 +710,7 @@ fn solve(
             count += 1;
             let values = describe_values(varied);
             write(format!("Evaluation {count}: {values}"));
-            let mut simulation = prepare(text, directory, varied, signal)?;
+            let mut simulation = prepare(text, directory, varied, (signal, meshes))?;
             let (solutions, _) = simulation.run(None, |_| ())?;
             plain_results(&simulation, &solutions)
         })?;
@@ -732,7 +736,7 @@ fn solve(
         if let (Some(value), Some(name)) = (value, &kept.parameter) {
             overrides.push((name.clone(), value));
         }
-        let mut simulation = prepare(text, directory, &overrides, signal)?;
+        let mut simulation = prepare(text, directory, &overrides, (signal, meshes))?;
         let unknowns = simulation.problem().dof_count();
         write(match overrides.is_empty() {
             true => format!("Solving: {unknowns} DOF"),
@@ -831,9 +835,9 @@ fn prepare(
     text: &str,
     directory: &Path,
     overrides: &[(String, f64)],
-    signal: &'static AtomicBool,
+    (signal, meshes): (&'static AtomicBool, &Meshes),
 ) -> Result<Simulation, ModelError> {
-    let mut simulation = Simulation::new(text, directory, overrides)?;
+    let mut simulation = Simulation::with_meshes(text, directory, overrides, meshes)?;
     simulation.write_no_files();
     simulation.stop_with(signal);
     Ok(simulation)

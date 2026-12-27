@@ -36,6 +36,10 @@ pub(crate) struct Kernel {
     pub ahead: Vec<(usize, Trial)>,
     /// For [`Symbol::Exchange`]: a flux in the cells, with one component per axis.
     pub exchanges: Vec<(Slot, Program)>,
+    /// Whether the Jacobian is the same for all values of the fields.
+    pub is_linear: bool,
+    /// The degree as a polynomial of the time, if it is one.
+    pub time_degree: Option<u32>,
     /// Set if the region consists of control volumes or of the faces between them.
     pub volumes: Option<Arc<ControlVolumes>>,
     /// Quadrature points, which are found when they are needed for the first time.
@@ -50,6 +54,15 @@ impl Kernel {
     /// Number of values that the program computes.
     pub fn output_count(&self) -> usize {
         self.tests.len() + self.jacobian.len() + self.ahead.len()
+    }
+
+    /// Whether something depends on the rates of the fields.
+    pub fn uses_rates(&self) -> bool {
+        let is_rate = |symbol: &Symbol| match symbol {
+            Symbol::Field(slot) | Symbol::Neighbor(slot) => slot.part.is_rate(),
+            _ => false,
+        };
+        self.program.symbols().iter().any(is_rate)
     }
 }
 
@@ -748,6 +761,13 @@ impl Problem {
                 }
                 outputs.extend(later);
                 let program = graph.compile(&outputs);
+                let is_field =
+                    |symbol: &Symbol| matches!(symbol, Symbol::Field(_) | Symbol::Neighbor(_));
+                let derivatives = graph.compile(&outputs[residuals.len()..]);
+                // Where bodies meet and what passes volumes depends on more than the formulas.
+                let is_linear = !derivatives.symbols().iter().any(is_field)
+                    && !matches!(region, Region::Meeting(..))
+                    && region.volumes_of().is_none();
                 self.check_symbols(&program, region)?;
                 let used = program.symbols().iter().filter_map(|symbol| match symbol {
                     Symbol::Field(slot) | Symbol::Neighbor(slot) => Some(*slot),
@@ -769,6 +789,8 @@ impl Problem {
                     tests,
                     jacobian,
                     ahead,
+                    is_linear,
+                    time_degree: graph.degree(&outputs, Symbol::Time),
                     volumes,
                     rules: OnceLock::new(),
                     pieces: OnceLock::new(),

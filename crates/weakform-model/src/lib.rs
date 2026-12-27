@@ -72,6 +72,7 @@ use setup::{Check, ContactCheck, Setup, axis_names, check_name, read_parameters}
 use suggestions::FlowChoice;
 pub use suggestions::Suggestion;
 use weakform_mesh::Mesh;
+pub use weakform_mesh::Meshes;
 use weakform_render::{Curves, Picture};
 use weakform_symbolic::Expr;
 
@@ -118,6 +119,7 @@ struct Source {
     overrides: Vec<(String, f64)>,
     /// Tells the solver to stop.
     signal: Option<&'static AtomicBool>,
+    meshes: Meshes,
 }
 
 /// What a simulation reports while it runs.
@@ -240,11 +242,22 @@ impl Simulation {
         directory: &Path,
         overrides: &[(String, f64)],
     ) -> Result<Self, ModelError> {
+        Self::with_meshes(text, directory, overrides, &Meshes::default())
+    }
+
+    /// Like [`Simulation::new`], but uses the mesh of the model before if it would be the same.
+    pub fn with_meshes(
+        text: &str,
+        directory: &Path,
+        overrides: &[(String, f64)],
+        meshes: &Meshes,
+    ) -> Result<Self, ModelError> {
         let source = Source {
             text: text.to_owned(),
             directory: directory.to_owned(),
             overrides: overrides.to_owned(),
             signal: None,
+            meshes: meshes.clone(),
         };
         Simulation::create(source, None)
     }
@@ -253,7 +266,12 @@ impl Simulation {
         let is_refined = refined.is_some();
         let mut document = Document::parse(&source.text)?;
         complete_materials(&mut document)?;
-        let mut setup = Setup::new(&document, &source.overrides, &source.directory, refined)?;
+        let mut setup = Setup::new(
+            &document,
+            &source.overrides,
+            (&source.directory, &source.meshes),
+            refined,
+        )?;
         if let Some(section) = document.section("mesh")
             && let Some(entry) = section.get("coefficient_degree")
         {
@@ -1287,7 +1305,7 @@ fn read_study(
 pub fn read_mesh(text: &str, directory: &Path) -> Result<(Mesh, Vec<String>), ModelError> {
     let mut document = Document::parse(text)?;
     complete_materials(&mut document)?;
-    let setup = Setup::new(&document, &[], directory, None)?;
+    let setup = Setup::new(&document, &[], (directory, &Meshes::default()), None)?;
     Ok((setup.problem.mesh().clone(), setup.mesh_notes))
 }
 
@@ -1302,6 +1320,7 @@ pub fn read_quantities(
         directory: directory.to_owned(),
         overrides: Vec::new(),
         signal: None,
+        meshes: Meshes::default(),
     };
     Simulation::create(source, Some(mesh.clone())).map(|simulation| simulation.quantities())
 }

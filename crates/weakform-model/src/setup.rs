@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use weakform_fem::{Element, Field, Measure, Problem, Region, imaginary_unit, time};
-use weakform_mesh::{BoundaryId, DomainId, Mesh};
+use weakform_mesh::{BoundaryId, DomainId, Mesh, Meshes};
 use weakform_physics::{LinearFlow, MovingDomains, Tensor, VolumeFlow, diagonal, turned};
 use weakform_symbolic::{Expr, Symbol, sum};
 
@@ -283,7 +283,7 @@ impl<'a> Setup<'a> {
     pub fn new(
         document: &'a Document,
         overrides: &[(String, f64)],
-        directory: &Path,
+        (directory, meshes): (&Path, &Meshes),
         refined: Option<Mesh>,
     ) -> Result<Self, ModelError> {
         let axisymmetric = match document
@@ -300,7 +300,7 @@ impl<'a> Setup<'a> {
         let mut mesh_notes = Vec::new();
         let mut mesh = match refined {
             Some(mesh) => mesh,
-            None => build_mesh(document, &given, directory, &mut mesh_notes)?,
+            None => build_mesh(document, &given, (directory, meshes), &mut mesh_notes)?,
         };
         let mut axis = Vec::new();
         if let Some(entry) = axisymmetric {

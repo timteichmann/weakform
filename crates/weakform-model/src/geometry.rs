@@ -7,8 +7,7 @@ use weakform_dxf::{Selection, read_chains, read_dxf};
 use weakform_geometry::{Sketch, Solid};
 use weakform_mesh::{
     BoundaryId, BoundaryLayers, Layer, LooseSurface, MOST_CELLS, Mesh, MeshError, MeshOptions,
-    Shape, box_mesh, extrude, interval_mesh, mesh_automatically, mesh_periodic_solid, mesh_sketch,
-    rectangle_mesh, revolve,
+    Meshes, Shape, box_mesh, extrude, interval_mesh, mesh_sketch, rectangle_mesh, revolve,
 };
 use weakform_msh::read_msh;
 
@@ -30,10 +29,10 @@ struct Chain {
 pub(crate) fn build_mesh(
     document: &Document,
     names: &Names,
-    directory: &Path,
+    (directory, meshes): (&Path, &Meshes),
     notes: &mut Vec<String>,
 ) -> Result<Mesh, ModelError> {
-    let mut mesh = mesh_geometry(document, names, directory, notes)?;
+    let mut mesh = mesh_geometry(document, names, (directory, meshes), notes)?;
     if let Some(section) = document.section("boundaries") {
         let mut groups = Vec::new();
         for entry in section.all() {
@@ -164,7 +163,7 @@ fn name_part(mesh: &mut Mesh, entry: &Entry, groups: &[&str]) -> Result<(), Mode
 fn mesh_geometry(
     document: &Document,
     names: &Names,
-    directory: &Path,
+    (directory, meshes): (&Path, &Meshes),
     notes: &mut Vec<String>,
 ) -> Result<Mesh, ModelError> {
     let geometry = document
@@ -199,7 +198,14 @@ fn mesh_geometry(
         }
         (None, Some(section)) => {
             let sketch = build_sketch(section, document, names)?;
-            mesh_drawing(&sketch, section.line, geometry, document, names, notes)
+            mesh_drawing(
+                (&sketch, section.line),
+                geometry,
+                document,
+                names,
+                meshes,
+                notes,
+            )
         }
         (Some(entry), None) if entry.key == "msh" => {
             let path = directory.join(&entry.value);
@@ -219,11 +225,18 @@ fn mesh_geometry(
         }
         (Some(entry), None) if entry.key == "dxf" => {
             let sketch = import_drawing(entry, geometry, document, names, directory)?;
-            mesh_drawing(&sketch, entry.line, geometry, document, names, notes)
+            mesh_drawing(
+                (&sketch, entry.line),
+                geometry,
+                document,
+                names,
+                meshes,
+                notes,
+            )
         }
         (Some(entry), None) if entry.key == "shapes" => {
             let solid = build_shapes(entry, document, names, directory, notes)?;
-            mesh_part(&solid, document, names, notes)?.map_err(|error| entry.error(error))
+            mesh_part(&solid, document, names, meshes, notes)?.map_err(|error| entry.error(error))
         }
         (Some(entry), None) if ["step", "stl"].contains(&entry.key.as_str()) => {
             if let Some(wrap) = geometry.get("wrap") {
@@ -232,7 +245,7 @@ fn mesh_geometry(
                 return wrap_part(&surface, wrap, width, document, names, notes);
             }
             let solid = import(entry, geometry, names, directory, notes)?;
-            mesh_part(&solid, document, names, notes)?.map_err(|error| match error {
+            mesh_part(&solid, document, names, meshes, notes)?.map_err(|error| match error {
                 MeshError::InvalidOptions | MeshError::TooLarge { .. } | MeshError::NoRoom => {
                     entry.error(error)
                 }
@@ -263,6 +276,7 @@ fn mesh_part(
     solid: &Solid,
     document: &Document,
     names: &Names,
+    meshes: &Meshes,
     notes: &mut Vec<String>,
 ) -> Result<Result<Mesh, MeshError>, ModelError> {
     let accuracy = read_accuracy(document)?;
@@ -275,7 +289,7 @@ fn mesh_part(
     )?;
     let pairs = periodic_names(document);
     let Some(accuracy) = accuracy else {
-        return Ok(mesh_periodic_solid(solid, &pairs, &options));
+        return Ok(meshes.periodic_solid(solid, &pairs, &options));
     };
     let mut domains: Vec<String> = solid.bodies.iter().map(|body| body.name.clone()).collect();
     if domains.is_empty() {
@@ -283,7 +297,7 @@ fn mesh_part(
     }
     let demands = Demands::new(document, names, &domains, 3, accuracy);
     let shape = Shape::Solid(solid, &pairs);
-    let result = mesh_automatically(shape, &demands.sizing(options));
+    let result = meshes.automatic(shape, &demands.sizing(options));
     Ok(result.map(|(mesh, found)| {
         notes.extend(demands.describe(&found));
         mesh
@@ -314,11 +328,11 @@ fn wrap_part(
 
 /// Meshes a sketch and extrudes or revolves it if asked for.
 fn mesh_drawing(
-    sketch: &Sketch,
-    line: usize,
+    (sketch, line): (&Sketch, usize),
     geometry: &Section,
     document: &Document,
     names: &Names,
+    meshes: &Meshes,
     notes: &mut Vec<String>,
 ) -> Result<Mesh, ModelError> {
     let is_swept = is_swept(geometry, document);
@@ -353,7 +367,7 @@ fn mesh_drawing(
         // Three tetrahedra for each triangle, and at least that many layers of them.
         sizing.cells /= 3 * demands.across() as usize;
     }
-    let result = mesh_automatically(Shape::Sketch(sketch), &sizing);
+    let result = meshes.automatic(Shape::Sketch(sketch), &sizing);
     let (mesh, found) = result.map_err(failed)?;
     notes.extend(demands.describe(&found));
     if is_swept {
@@ -1120,7 +1134,13 @@ mod tests {
              [mesh]\nsize = 0.4\n[domains]\nchip = 0, 0, 1, 0.1, h, 1.1";
         let document = Document::parse(text).unwrap();
         let names = crate::setup::read_parameters(&document, &[]).unwrap();
-        let mesh = build_mesh(&document, &names, Path::new(""), &mut Vec::new()).unwrap();
+        let mesh = build_mesh(
+            &document,
+            &names,
+            (Path::new(""), &Meshes::default()),
+            &mut Vec::new(),
+        )
+        .unwrap();
         // 3 + 1 + 3, 1 + 2 and 1 + 3 blocks with 6 cells each
         assert_eq!(mesh.cell_count(), 6 * 7 * 3 * 4);
         assert_eq!(mesh.domain_names(), ["rest", "chip"]);

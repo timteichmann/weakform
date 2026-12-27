@@ -15,8 +15,8 @@ use weakform_mesh::{
     BoundaryId, LooseSurface, Mesh, MeshOptions, mesh_sketch, mesh_solid, quality,
 };
 use weakform_model::{
-    History, MATERIAL_LIBRARY, Optimization, OscillatingResult, Progress, Simulation, Solution,
-    draw_mesh, plain_results, read_mesh, read_optimization, read_sweep,
+    History, MATERIAL_LIBRARY, Meshes, Optimization, OscillatingResult, Progress, Simulation,
+    Solution, draw_mesh, plain_results, read_mesh, read_optimization, read_sweep,
 };
 use weakform_msh::read_msh;
 use weakform_render::write_png;
@@ -275,6 +275,8 @@ struct RunCommand {
     file: String,
     overrides: Vec<(String, f64)>,
     timings: bool,
+    /// Those of the solution before.
+    meshes: Meshes,
 }
 
 impl RunCommand {
@@ -303,6 +305,7 @@ impl RunCommand {
             file: file.ok_or("model FILE required")?,
             overrides,
             timings,
+            meshes: Meshes::default(),
         })
     }
 
@@ -315,11 +318,11 @@ impl RunCommand {
             let best = self.optimize(&text, directory, &optimization)?;
             let overrides = [&self.overrides[..], &best].concat();
             let file = self.file.clone();
-            let timings = self.timings;
             RunCommand {
                 file,
                 overrides,
-                timings,
+                timings: self.timings,
+                meshes: self.meshes.clone(),
             }
             .solve(&text, directory, &[], None)?;
             return Ok(());
@@ -374,8 +377,8 @@ impl RunCommand {
             print!("{count}: {}", list(varied));
             std::io::stdout().flush()?;
             let overrides = [&self.overrides, varied].concat();
-            let results =
-                Simulation::new(text, directory, &overrides).and_then(|mut simulation| {
+            let results = Simulation::with_meshes(text, directory, &overrides, &self.meshes)
+                .and_then(|mut simulation| {
                     simulation.write_no_files();
                     let (solutions, _) = simulation.run(None, |_| ())?;
                     plain_results(&simulation, &solutions)
@@ -415,8 +418,8 @@ impl RunCommand {
         let start = Instant::now();
         let in_file = |error: &dyn Error| format!("{}: {error}", self.file);
         let overrides = [&self.overrides, varied].concat();
-        let mut simulation =
-            Simulation::new(text, directory, &overrides).map_err(|e| in_file(&e))?;
+        let mut simulation = Simulation::with_meshes(text, directory, &overrides, &self.meshes)
+            .map_err(|e| in_file(&e))?;
         for (name, value) in varied {
             simulation.add_to_file_names(&format!("_{name}={value}"));
         }

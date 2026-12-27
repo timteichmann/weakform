@@ -29,7 +29,7 @@ const MAX_PASSES: usize = 6;
 /// Least gain of quality for which a vertex is moved. Smaller steps would go on for long.
 const LEAST_GAIN: f64 = 0.01;
 /// Cells that are worse than this may get additional vertices.
-const POOR: f64 = 0.15;
+pub(crate) const POOR: f64 = 0.15;
 const INSERTION_ROUNDS: usize = 3;
 /// Longest ring of elements around an edge that is reconnected.
 const MAX_RING: usize = 8;

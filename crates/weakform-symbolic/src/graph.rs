@@ -254,6 +254,34 @@ impl Graph {
         derivatives[root.0]
     }
 
+    /// The largest degree of some nodes as polynomials of a symbol, or `None` if one of them
+    /// is no polynomial.
+    pub fn degree(&self, roots: &[NodeId], symbol: Symbol) -> Option<u32> {
+        let mut degrees: Vec<Option<u32>> = Vec::with_capacity(self.operations.len());
+        for operation in &self.operations {
+            let degree = |id: NodeId| degrees[id.0];
+            let own = match *operation {
+                Operation::Constant(_) => Some(0),
+                Operation::Symbol(own) => Some(u32::from(own == symbol)),
+                Operation::Unary(_, x) | Operation::Table(_, _, x) => {
+                    degree(x).filter(|&degree| degree == 0)
+                }
+                Operation::Power(x, bits) => match (degree(x), f64::from_bits(bits)) {
+                    (Some(0), _) => Some(0),
+                    (Some(degree), power) if (1.0..=9.0).contains(&power) => {
+                        (power.fract() == 0.0).then_some(degree.saturating_mul(power as u32))
+                    }
+                    _ => None,
+                },
+                Operation::Add(a, b) => degree(a).zip(degree(b)).map(|(a, b)| a.max(b)),
+                Operation::Mul(a, b) => degree(a).zip(degree(b)).map(|(a, b)| a.saturating_add(b)),
+            };
+            degrees.push(own);
+        }
+        let mut roots = roots.iter().map(|root| degrees[root.0]);
+        roots.try_fold(0, |largest, degree| Some(largest.max(degree?)))
+    }
+
     /// Converts a node back into a standalone expression.
     pub fn expression(&self, root: NodeId) -> Expr {
         let needed = self.mark_needed(&[root]);
@@ -528,6 +556,23 @@ mod tests {
         program.evaluate_lanes(&lanes, &mut Vec::new(), &mut several);
         assert_eq!(several[0], [output[0]; LANES]);
         output[0]
+    }
+
+    #[test]
+    fn degrees_of_polynomials() {
+        let [x, y] = [0, 1].map(Expr::coordinate);
+        for (expr, degree) in [
+            (y.sin(), Some(0)),
+            (2.0 * &x * y.exp() + 3.0, Some(1)),
+            ((1.0 + &x * &y).pow(2.0) * &x, Some(3)),
+            ((&y + 1.0).pow(0.5) / &y, Some(0)),
+            (&y / (1.0 + &x), None),
+            (&y + x.sin(), None),
+        ] {
+            let mut graph = Graph::default();
+            let root = graph.insert(&expr);
+            assert_eq!(graph.degree(&[root], Symbol::Coordinate(0)), degree);
+        }
     }
 
     #[test]
