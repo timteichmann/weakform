@@ -4082,6 +4082,41 @@ fn volumes_describe_flow_that_bends_a_flap() {
     assert!((force / 14.295 - 1.0).abs() < 0.03);
 }
 
+/// The flap of the case before, without the liquid and bent far by its weight.
+#[test]
+fn a_flap_bends_under_its_weight() {
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        center = point 0.2, 0.2
+        p = point 0.2489897949, 0.19
+        q = point 0.6, 0.19
+        r = point 0.6, 0.21
+        s = point 0.2489897949, 0.21
+        surface = line p, q, r, s
+        root = arc center, p, s
+        flap = domain surface, root
+        [mesh]
+        size = 0.004
+        [material.rubber]
+        youngs_modulus = 1.4e6
+        poisson_ratio = 0.4
+        [solid]
+        large_deformation
+        force = 0, -2000
+        [solid.root]
+        fixed
+        [results]
+        tip_x = at(0.599999, 0.2): ux
+        tip_y = at(0.599999, 0.2): uy
+        ",
+    );
+    // From the case CSM1 of ref. Turek2006. Its material law differs at large strains.
+    check(&results, "tip_x", -7.187e-3, 0.01);
+    check(&results, "tip_y", -66.10e-3, 0.01);
+}
+
 #[test]
 fn liquid_turns_with_the_outer_of_two_cylinders() {
     // The cells along the curved walls are much flatter than the walls bulge between

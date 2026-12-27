@@ -116,6 +116,8 @@ Files without a directory are in that of the row above.
 | Exact flow behind a grid | `flow_behind_grid_converges` | exact solution of Kovasznay | satisfies the equations, checked by the test |
 | Shock tube | `shock_tube_approaches_exact_solution` | exact, case of Sod | exact solution of the equations of a gas |
 | Beam behind a cylinder, 2.27e-5 m and 8.209e-4 m | `beam_behind_cylinder_matches_benchmark` | Turek2006 | stationary case FSI1, displacement of the tip along and across the flow |
+| Beam bent by its weight, -7.187e-3 m and -66.10e-3 m | `a_flap_bends_under_its_weight` | Turek2006 | stationary case CSM1, displacement of the tip along and across the beam. The material law there is that of St. Venant and Kirchhoff |
+| Beam swinging in a flow: tip, drag, lift and frequencies | `scripts/validate.py` with `examples/flutter.model` | Turek2006 for the setup, Turek2010 for the results | case FSI3, finest results of method 3 in table 3 |
 | Drag of an array of cylinders, 51.53 | `slow_flow_through_an_array_of_cylinders` | value usually quoted, by Sangani and Acrivos | square array. The drag is a multiple of viscosity and mean velocity |
 | Drag of an array of spheres | `spheres_in_a_cubic_array_resist_a_flow` | value usually quoted, by Zick and Homsy | simple cubic array. The spheres fill 1/8 of the volume |
 | Friction of a plate in turbulent flow, 0.00271 | `friction_of_a_plate_matches_reference` | NasaTurbulence2026 | 0.0027054, computed with the same model on fine meshes for the plate described there, Reynolds number 4.85 million |
@@ -152,3 +154,4 @@ Files without a directory are in that of the row above.
 - **Matula1979**: R. A. Matula, "Electrical resistivity of copper, gold, palladium, and silver", J. Phys. Chem. Ref. Data 8 (1979) 1147-1298, doi:10.1063/1.555614
 - **NasaTurbulence2026**: NASA Langley Research Center, "Turbulence modeling resource", https://tmbwg.github.io/turbmodels (read in December 2026)
 - **Turek2006**: S. Turek, J. Hron, "Proposal for numerical benchmarking of fluid-structure interaction between an elastic object and laminar incompressible flow", in Fluid-Structure Interaction, Springer (2006) 371-385, doi:10.1007/3-540-34596-5_15
+- **Turek2010**: S. Turek, J. Hron, M. Razzaq, H. Wobker, M. Schäfer, "Numerical benchmarking of fluid-structure interaction: a comparison of different discretization and solution approaches", in Fluid Structure Interaction II, Springer (2010) 413-424, doi:10.1007/978-3-642-14206-2_15

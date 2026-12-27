@@ -1,0 +1,101 @@
+# A flexible flap behind a cylinder in a fast flow, which makes it swing to and fro.
+# This is the case FSI3 of a benchmark for fluids that move solids; scripts/validate.py
+# compares it with published results. Takes several minutes.
+
+[parameters]
+mean_velocity = 2
+height = 0.41
+flap_density = 1000
+stiffness = 5.6e6
+# Below 1, all cells at the surfaces and far away are smaller.
+coarseness = 1
+duration = 6.5
+time_step = 0.002
+
+[geometry]
+
+[sketch]
+a = point 0, 0
+b = point 2.5, 0
+c = point 2.5, height
+d = point 0, height
+wall = line a, b
+outlet = line b, c
+top = line c, d
+inlet = line d, a
+center = point 0.2, 0.2
+p = point 0.2489897949, 0.19
+q = point 0.6, 0.19
+r = point 0.6, 0.21
+s = point 0.2489897949, 0.21
+surface = line p, q, r, s
+root = arc center, p, s
+cylinder = arc center, s, p
+liquid = domain wall, outlet, top, inlet; cylinder, surface
+flap = domain surface, root
+
+[mesh]
+size = 0.05*coarseness
+growth = 0.15
+
+[mesh.curves]
+surface = 0.006*coarseness
+cylinder = 0.006*coarseness
+
+[material.water]
+domains = liquid
+density = 1000
+viscosity = 1
+
+[material.rubber]
+domains = flap
+density = flap_density
+youngs_modulus = stiffness
+poisson_ratio = 0.4
+
+[flow]
+domains = liquid
+deforms
+
+[flow.walls]
+boundaries = wall, top, cylinder
+wall
+
+# The flow starts smoothly within two seconds.
+[flow.inlet]
+velocity = 6*mean_velocity*y*(height - y)/height^2*(1 - cos(pi*min(t, 2)/2))/2, 0
+
+[solid]
+domains = flap
+large_deformation
+inertia
+
+[solid.root]
+fixed
+
+[study]
+end = duration
+step = time_step
+
+[results]
+tip_x = at(0.599999, 0.2): ux
+tip_y = at(0.599999, 0.2): uy
+drag_of_cylinder = integral(cylinder): friction_x + p*nx
+drag_of_flap = integral(surface, liquid): friction_x + p*nx
+drag = drag_of_cylinder + drag_of_flap
+lift_of_cylinder = integral(cylinder): friction_y + p*ny
+lift_of_flap = integral(surface, liquid): friction_y + p*ny
+lift = lift_of_cylinder + lift_of_flap
+
+[output]
+table = flutter.csv
+
+[graph.flutter_tip]
+title = Movement of the tip in m
+results = tip_x, tip_y
+
+[plot.flutter]
+title = Speed in m/s
+color = speed
+size = 1600, 500
+deformation = 1
