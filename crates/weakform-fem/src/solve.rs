@@ -94,6 +94,9 @@ const SMALLEST_DAMPING: f64 = 1.0 / 64.0;
 const FAR_OFF: f64 = 4.0;
 /// How often a step is shortened to find a small range in which the equations hold.
 const MOST_TRIALS: usize = 12;
+/// Trials where the Jacobian leaves something out. Its steps have only roughly the right
+/// direction, so much shorter ones do not come closer, but a new Jacobian does.
+const MOST_TRIALS_OF_INCOMPLETE: usize = 3;
 /// Force along a step that may point back at its end, compared to that at its start.
 const LARGEST_REVERSAL: f64 = 0.5;
 /// Fraction below which a step is much shortened.
@@ -1213,12 +1216,17 @@ impl Problem {
             let mut best: Option<(f64, f64)> = None;
             let mut is_far_off = false;
             let mut trials = 0;
+            let most_trials = if system.leaves_out {
+                MOST_TRIALS_OF_INCOMPLETE
+            } else {
+                MOST_TRIALS
+            };
             let next_step = loop {
                 advance(state, &old, &step, &scale, damping);
                 rates.update(self, state);
                 residual = self.residual(system, state, &rates.factors, &fixed);
                 let mut next_step = right_hand_side(&residual, 1.0 - damping);
-                let is_last = trials >= MOST_TRIALS;
+                let is_last = trials >= most_trials;
                 trials += 1;
                 if has_energy == Some(true) && !is_last {
                     let rest = dot(&next_step, &step) / slope;
@@ -1260,8 +1268,8 @@ impl Problem {
                 }
                 damping = search.next(damping, rest);
                 let is_lost = !search.has_turned() && damping < SMALLEST_DAMPING;
-                if is_lost || trials == MOST_TRIALS || search.is_narrow() {
-                    trials = MOST_TRIALS;
+                if is_lost || trials == most_trials || search.is_narrow() {
+                    trials = most_trials;
                     // The end of the range is better than the closest point if equations change
                     // in many places, where others would keep the steps short.
                     damping = if search.range[0].0 > 0.0 && !is_lost && !is_far_off {

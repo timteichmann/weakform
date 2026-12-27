@@ -16,7 +16,7 @@ Files without a directory are in that of the row above.
 | Quadrature | `quadrature.rs` | degree | `monomials_are_integrated_exactly` |
 | Exact derivatives of all equations | `weakform-symbolic/src/graph.rs` | - | `derivatives_match_finite_differences` |
 | Interpolation in tables | `weakform-symbolic/src/table.rs` | - | `curves_are_smooth_and_do_not_overshoot` |
-| Newton's method with damping | `weakform-fem/src/solve.rs` | when to stop, when to keep a Jacobian, earlier steps improve only those with an old or incomplete Jacobian, slope of the energy as a measure where the Jacobian is symmetric | `iterations_for_a_pressure_do_not_grow`, `strong_saturation_is_no_obstacle`, `steps_double_the_correct_digits` |
+| Newton's method with damping | `weakform-fem/src/solve.rs` | when to stop, when to keep a Jacobian, earlier steps improve only those with an old or incomplete Jacobian, slope of the energy as a measure where the Jacobian is symmetric, fewer trials of the damping where it is incomplete | `iterations_for_a_pressure_do_not_grow`, `strong_saturation_is_no_obstacle`, `steps_double_the_correct_digits` |
 | Stationary solutions by steps in time | `transient.rs` `solve_gradually`, `stabilized.rs` `delay` | local steps, growth of the steps | `drag_and_lift_of_cylinder_match_benchmark` |
 | Steps in time of second order with error control | `transient.rs` | growth by at most 2 | `time_steps_converge_with_second_order`, `adaptive_steps_control_the_error` |
 | Eigenvalues | `eigen.rs` | size of the blocks, start vectors | `eigenvalues.rs` |
