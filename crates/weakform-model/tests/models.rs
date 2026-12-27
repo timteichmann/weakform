@@ -1027,6 +1027,33 @@ top = max: T";
 }
 
 #[test]
+fn curves_of_the_library_follow_the_temperature() {
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 0.01
+        [mesh]
+        divisions = 20
+        [material.wafer]
+        like = silicon
+        temperature_dependent
+        [heat]
+        [heat.x_min]
+        temperature = 600
+        [heat.x_max]
+        temperature = 300
+        [results]
+        inflow = reaction(x_min): T
+        ",
+    );
+    // The flux follows from the integral of the conductivity over the temperature, here with
+    // straight lines between the values at 300, 350, 400, 500 and 600 K.
+    let integral =
+        50.0 * (148.0 / 2.0 + 119.0 + 98.9 / 2.0) + 100.0 * (98.9 / 2.0 + 76.2 + 61.9 / 2.0);
+    check(&results, "inflow", integral / 0.01, 0.01);
+}
+
+#[test]
 fn plastic_work_heats_a_bar() {
     let text = "
         [geometry]

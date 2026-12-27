@@ -176,12 +176,18 @@ fn relative(path: &Path, directory: &Path) -> String {
 /// Names of known materials, with their kind and density.
 pub fn library() -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
+    let mut is_material = false;
     for line in MATERIAL_LIBRARY.lines() {
         let (text, comment) = line.split_once('#').unwrap_or((line, ""));
         let text = text.trim();
         if let Some(name) = text.strip_prefix('[') {
-            rows.push(Row::new(name.trim_end_matches(']'), comment.trim()));
-        } else if let Some(density) = text.strip_prefix("density = ")
+            // Tables and curves have a dot in their names.
+            is_material = !name.contains('.');
+            if is_material {
+                rows.push(Row::new(name.trim_end_matches(']'), comment.trim()));
+            }
+        } else if is_material
+            && let Some(density) = text.strip_prefix("density = ")
             && let Some(row) = rows.last_mut()
         {
             let comma = if row.remark.is_empty() { "" } else { ", " };
@@ -543,7 +549,7 @@ mod tests {
         let dense = rows.iter().filter(|row| row.remark.ends_with("kg/m³"));
         assert_eq!(
             dense.count(),
-            MATERIAL_LIBRARY.matches("\ndensity = ").count()
+            MATERIAL_LIBRARY.matches("\ndensity = ").count() - 2
         );
     }
 

@@ -385,6 +385,7 @@ domains. With an empty list it is not used.
 | Property | Meaning |
 |---|---|
 | `like = steel` | Takes all other properties from a library |
+| `temperature_dependent` | Takes curves over the temperature `T` from the library where it has them |
 | `density` | Mass per volume, in kg/m³ |
 | `conductivity` | Thermal conductivity, in W/(m K), also one value for each axis |
 | `heat_capacity` | Heat per mass and temperature, in J/(kg K) |
@@ -424,6 +425,23 @@ domains = shaft
 like = steel
 yield_stress = 355e6
 ```
+
+With the switch `temperature_dependent`, which needs a temperature `T`, for example from
+`[heat]`, the properties of some materials follow curves:
+
+```
+[material.wire]
+like = copper
+temperature_dependent
+```
+
+They exist for aluminium_pure, copper, gold, iron, magnesium, molybdenum, silicon, silver,
+titanium_pure, tungsten, zinc, alumina and steel (stiffness and yield stress), and for air
+and water at 101325 Pa. Beyond the ends of a curve its last value holds. `[flow]` stays
+incompressible: a `density` that varies only changes weight and inertia. Values given besides
+`like` can use the tables too, such as `yield_stress = 355e6*steel_strength(T)`.
+
+`like = magnetic_steel` is mild steel that saturates in `[magnetic]`.
 
 ## Physics
 

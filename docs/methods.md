@@ -162,9 +162,15 @@ Files without a directory are in that of the row above.
 | Density, heat capacity and speed of sound of gases and liquids at 20 °C and 101325 Pa | library of materials | Arp1998, WebBook2026 | equations of state, as evaluated by the NIST Chemistry WebBook. Helium: tables between 280 and 300 K |
 | Viscosity of gases and liquids at 20 °C and 101325 Pa | library of materials | Arp1998, WebBook2026, Friend1989 | as evaluated by the NIST Chemistry WebBook. Methane and helium: tables of the reports, within 10 % for helium |
 | Conductivity of gases and liquids at 20 °C and 101325 Pa | library of materials | Arp1998, WebBook2026, Friend1989 | as evaluated by the NIST Chemistry WebBook. Helium: tables between 280 and 300 K |
-| Air at 20 °C | library of materials | typical values | density from the law of ideal gases |
+| Air at 20 °C | library of materials | Stephan1985 | 0.0257 W/(m K) between 280 and 300 K at 1 bar. Density from the law of ideal gases; the other values are typical ones |
 | Glass except its permittivity | library of materials | typical values | soda-lime silicate glass |
 | Permittivity of water at 20 °C | library of materials | typical value | 80.2 |
+| Curves of thermal conductivity | library of materials | Ho1972, Powell1966, WebBook2026, Stephan1985 | recommended values for metals and silicon; alumina 99.5 % pure and 98 % dense; water; air at 1 bar |
+| Curves of electrical conductivity | library of materials | Matula1979, DesaiJames1984, Desai1984, Chi1979 | resistivities of copper, aluminium, zinc and magnesium from tables, of molybdenum from the polynomial above 250 K. Copper is corrected for its thermal expansion, aluminium and zinc are not |
+| Curves of heat capacity | library of materials | WebBook2026 | equations of the NIST Chemistry WebBook evaluated at a few temperatures. Iron only up to 1000 K, below its peak at 1042 K |
+| Stiffness and strength of hot steel | library of materials | Seif2016 (NIST) | equations for structural steel relative to 20 °C, evaluated between 20 and 900 °C. Without creep |
+| Density of water and viscosities over the temperature | library of materials | WebBook2026 | water: NIST Chemistry WebBook at a few temperatures; air: usual equation for a dilute gas, 18.523e-6 Pa s at 300 K |
+| Saturation of `magnetic_steel` | library of materials | Compumag2026 | the curve of TEAM problem 13 |
 | All other values of the library | library of materials | typical values of handbooks | rounded, without an individual reference. Check them for anything that matters |
 | Limits, tolerances and factors of the methods above | when to stop or to choose | - | checked by the tests of each method |
 | Rule for triangles, 7 points, degree 5: weights 9/40, (155 ± √15)/1200, coordinates (6 ± √15)/21 | areas of curved facets | usual rule | exact for degree 5 and not for 6, computed for all monomials |
@@ -211,7 +217,9 @@ Files without a directory are in that of the row above.
 - **NasaTurbulence2026**: NASA Langley Research Center, "Turbulence modeling resource", https://tmbwg.github.io/turbmodels (read in December 2026)
 - **Powell1966**: R. W. Powell, C. Y. Ho, P. E. Liley, "Thermal conductivity of selected materials", National Bureau of Standards, NSRDS-NBS 8 (1966), doi:10.6028/nbs.nsrds.8
 - **Rosenberg1968**: S. J. Rosenberg, "Nickel and its alloys", National Bureau of Standards, Monograph 106 (1968), doi:10.6028/nbs.mono.106
+- **Seif2016**: M. Seif, J. Main, J. Weigand, F. Sadek, L. Choe, C. Zhang, J. Gross, W. Luecke, D. McColskey, "Temperature-dependent material modeling for structural steels: Formulation and application", National Institute of Standards and Technology, Technical Note 1907 (2016), doi:10.6028/NIST.TN.1907
 - **Simon1992**: N. J. Simon, E. S. Drexler, R. P. Reed, "Properties of copper and copper alloys at cryogenic temperatures", National Institute of Standards and Technology, Monograph 177 (1992), doi:10.6028/nist.mono.177
+- **Stephan1985**: K. Stephan, A. Laesecke, "The thermal conductivity of fluid air", J. Phys. Chem. Ref. Data 14 (1985) 227-234, doi:10.1063/1.555749
 - **Swanson1953**: H. E. Swanson et al., "Standard X-ray diffraction powder patterns", National Bureau of Standards, Circular 539, volumes 1 to 5 (1953-1955), doi:10.6028/nbs.circ.539v1
 - **Swenson1983**: C. A. Swenson, "Recommended values for the thermal expansivity of silicon from 0 to 1000 K", J. Phys. Chem. Ref. Data 12 (1983) 179-182, doi:10.1063/1.555681
 - **Tryon1975**: M. Tryon, "Thermal properties of selected plastic piping used in housing", National Bureau of Standards, NBSIR 74-629 (1975), doi:10.6028/nbs.ir.74-629

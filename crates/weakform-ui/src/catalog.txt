@@ -120,6 +120,7 @@ displacement | Displacement | given v m
 [material.*] Material | materials | list
 domains | Domains | domains | all
 like | Library material | material
+temperature_dependent | Temperature-dependent library values | sw
 density | Density | n kg/m³
 conductivity | Thermal conductivity | n W/(m·K) | | Anisotropic: one value per axis
 heat_capacity | Specific heat capacity | n J/(kg·K)
@@ -161,6 +162,7 @@ diffusivity | Diffusion coefficient | n m²/s
 boundaries | Boundaries | boundaries
 thickness | Thickness | n m | !1e-5
 like | Library material | material
+temperature_dependent | Temperature-dependent library values | sw
 source | Heat source | n W/m³
 prestress | Prestress | n Pa
 density | Density | n kg/m³
@@ -277,6 +279,7 @@ boundaries | Shell boundaries | boundaries | | Not required for surface models
 domains | Domains | domains | all
 thickness | Thickness | n m | !0.001
 like | Library material | material
+temperature_dependent | Temperature-dependent library values | sw
 youngs_modulus | Young's modulus | n Pa
 poisson_ratio | Poisson's ratio | n
 density | Density | n kg/m³
