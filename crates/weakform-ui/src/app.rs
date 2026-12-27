@@ -3214,6 +3214,40 @@ mod tests {
     }
 
     #[test]
+    fn what_creates_a_place_refers_to_it() {
+        // Drawn curves, layers with and without names, and groups
+        let sketch = "[geometry]\n[sketch]\na = point 0, 0\nb = point 1, 0\n\
+            c = point 1, 1\nd = point 0, 1\nrim = line a, b, c, d, a\nplate = domain rim\n\
+            [layer.low]\nthickness = 1\n[layer.high]\nthickness = 1\nnames = cover\n\
+            [boundaries]\nlid = high_top of cover\n[mesh]\nsize = 1";
+        // Only the surfaces remain.
+        let shell = "[geometry]\nshapes = pipe\nsurfaces = pipe_side\n[shape.pipe]\n\
+            cylinder = 0, 0, 0, 0, 0, 1, 0.5\n[mesh]\nsize = 0.5";
+        for (text, place, name, expected) in [
+            (sketch, Place::Domain, "plate", "sketch, layer.low"),
+            (sketch, Place::Domain, "cover", "layer.high, boundaries"),
+            (sketch, Place::Boundary, "lid", "boundaries"),
+            (shell, Place::Domain, "pipe_side", "geometry, shape.pipe"),
+        ] {
+            let mut user = User::new();
+            let lines = text.lines().map(|line| line.trim().to_owned()).collect();
+            user.app.model.editor.set_lines(lines);
+            wait(&mut user.app, |app| {
+                let model = &app.model;
+                !model.named(Some(place), &[name.to_owned()]).is_empty()
+            });
+            let name = name.to_owned();
+            user.app.model.picked = vec![Picked { place, name }];
+            user.app.frame([], SIZE, 1.0);
+            assert_eq!(user.app.model.referring.join(", "), expected);
+            // Nothing in particular is drawn.
+            user.app.model.picked.clear();
+            user.app.model.select("sketch".to_owned());
+            assert!(user.app.model.marked().is_empty());
+        }
+    }
+
+    #[test]
     fn domains_of_a_plane_are_picked() {
         let mut user = plate();
         // Close to the middle of the picture, where there is no boundary.

@@ -163,7 +163,8 @@ impl Model {
             }
             let place = match setting.input {
                 Input::Domains => Place::Domain,
-                Input::Boundaries => Place::Boundary,
+                // Curves have the names of their layers in the drawing.
+                Input::Boundaries | Input::Layers => Place::Boundary,
                 _ => continue,
             };
             let Some(names) = list(setting.key) else {
@@ -180,6 +181,41 @@ impl Model {
         // A picture of everything is about nothing in particular.
         if has_all_domains && !has_place && topic.group != RESULTS {
             found.add(mesh, Place::Domain, |_| true);
+        }
+        found.sorted()
+    }
+
+    /// All domains and boundaries that a section needs or creates, which may be more than what
+    /// stands out for it.
+    fn uses(&self, mesh: &MeshView, part: &Part) -> References {
+        let made = self.made_by(mesh, part);
+        let mut found = made.unwrap_or_else(|| self.references(part));
+        let Some(topic) = self.topic_of(part) else {
+            return found;
+        };
+        let mut add = |names: &str| {
+            for name in split_list(names) {
+                found.add_name(mesh, Place::Domain, &name);
+                found.add_name(mesh, Place::Boundary, &name);
+            }
+        };
+        for item in &part.items {
+            match topic.form {
+                Form::Table(Table::Sketch) => add(&item.key),
+                Form::Table(Table::Groups) => {
+                    let (boundaries, domains) =
+                        item.value.split_once(" of ").unwrap_or((&item.value, ""));
+                    add(boundaries);
+                    add(domains);
+                }
+                _ => {
+                    let mut settings = topic.settings.iter();
+                    let is_kept = |input: &Input| *input == Input::Surfaces;
+                    if settings.any(|setting| setting.key == item.key && is_kept(&setting.input)) {
+                        add(&item.value);
+                    }
+                }
+            }
         }
         found.sorted()
     }
@@ -273,12 +309,25 @@ impl Model {
             ("layer", Some(name)) => {
                 let front = format!("{name}_");
                 made.add(mesh, Place::Boundary, |other| other.starts_with(&front));
-                let names = part.items.iter().find(|item| item.key == "names");
-                for name in names
-                    .map(|item| split_list(&item.value))
-                    .unwrap_or_default()
-                {
-                    made.add_name(mesh, Place::Domain, &name);
+                let list = |part: &Part, key: &str| {
+                    let item = part.items.iter().find(|item| item.key == key);
+                    item.map(|item| split_list(&item.value))
+                };
+                // Without own names, its domains are called as in the sketch.
+                if let Some(names) = list(part, "names").or_else(|| list(part, "domains")) {
+                    made.add(mesh, Place::Domain, |other| {
+                        names.iter().any(|name| name == other)
+                    });
+                } else {
+                    let layers = self.parts().into_iter();
+                    let layers = layers.filter(|part| part.path[0] == "layer");
+                    let others: Vec<String> = layers
+                        .filter_map(|part| list(&part, "names"))
+                        .flatten()
+                        .collect();
+                    made.add(mesh, Place::Domain, |other| {
+                        others.iter().all(|name| name != other)
+                    });
                 }
             }
             _ => return None,
@@ -414,10 +463,7 @@ impl Model {
         if chosen.is_empty() {
             return Default::default();
         }
-        let refers = |part: &&Part| {
-            let made = self.made_by(mesh, part);
-            made.unwrap_or_else(|| self.references(part)).meets(&chosen)
-        };
+        let refers = |part: &&Part| self.uses(mesh, part).meets(&chosen);
         let selected = self.selected_section.as_ref();
         let others = parts
             .iter()
