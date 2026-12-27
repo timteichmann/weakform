@@ -594,10 +594,14 @@ impl Model {
         paint_grid(ui, area, screen, grid);
         let selected = self.sketcher.selected.as_deref();
         let mesh = self.visible_mesh();
-        let marked: Vec<&String> = self
-            .marked()
-            .into_iter()
-            .filter_map(|index| mesh?.boundaries.get(index as usize))
+        let marked = self.marked();
+        let boundaries = marked.boundaries.iter();
+        let marked_curves: Vec<&String> = boundaries
+            .filter_map(|&index| mesh?.boundaries.get(index as usize))
+            .collect();
+        let domains = marked.domains.iter();
+        let marked_domains: Vec<&String> = domains
+            .filter_map(|&index| mesh?.domains.get(index))
             .collect();
         for (name, loops) in &drawing.domains {
             let shape = drawing.shape(loops);
@@ -605,11 +609,12 @@ impl Model {
                 .iter()
                 .map(|points| points.iter().map(|point| screen.of(*point)).collect())
                 .collect();
-            let cover = if selected == Some(name) { 0.35 } else { 0.13 };
+            let is_selected = selected == Some(name) || marked_domains.contains(&name);
+            let cover = if is_selected { 0.35 } else { 0.13 };
             ui.paint.tint(&shape, theme.accent, cover);
         }
         for curve in &drawing.curves {
-            let is_selected = selected == Some(&curve.name) || marked.contains(&&curve.name);
+            let is_selected = selected == Some(&curve.name) || marked_curves.contains(&&curve.name);
             let (color, width) = match is_selected {
                 true => (theme.accent, 3.0),
                 false => (theme.ink, 1.6),

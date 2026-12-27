@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use weakform_fem::State;
 use weakform_mesh::Mesh;
 use weakform_model::{
-    Cut, Display, History, ImportedDrawing, ModelError, OscillatingResult, Progress, Simulation,
-    Solution, Suggestion, boundary_lines, mesh_scene, plain_results, read_drawing, read_mesh,
-    read_optimization, read_quantities, read_sweep,
+    Cut, Display, History, ImportedDrawing, InnerFace, ModelError, OscillatingResult, Progress,
+    Simulation, Solution, Suggestion, boundary_lines, inner_faces, mesh_scene, plain_results,
+    read_drawing, read_mesh, read_optimization, read_quantities, read_sweep,
 };
 use weakform_render::{Curves, Picture, Scene};
 
@@ -42,6 +42,10 @@ pub struct MeshView {
     /// Number of coordinates.
     pub dimension: usize,
     pub is_volume: bool,
+    /// Faces of solids that others hide.
+    pub inner: Vec<InnerFace>,
+    /// The domains next to each boundary.
+    sides: Vec<Vec<usize>>,
     /// The lowest and the highest corner of a box around it.
     pub limits: [[f64; 3]; 2],
     /// Names that formulas can use, if the model has no mistakes.
@@ -318,10 +322,37 @@ impl MeshView {
             error: None,
             dimension: mesh.axes(),
             is_volume: mesh.dimension() == 3,
+            inner: inner_faces(mesh),
+            sides: sides(mesh),
             limits: limits(mesh),
             quantities: Vec::new(),
         }
     }
+}
+
+impl MeshView {
+    /// The names of the domains next to a boundary.
+    pub fn domains_at(&self, boundary: &str) -> Vec<String> {
+        let index = self.boundaries.iter().position(|name| name == boundary);
+        let sides = index.and_then(|index| self.sides.get(index));
+        let sides = sides.into_iter().flatten();
+        let names = sides.filter_map(|&domain| self.domains.get(domain));
+        names.filter(|name| !name.is_empty()).cloned().collect()
+    }
+}
+
+fn sides(mesh: &Mesh) -> Vec<Vec<usize>> {
+    let mut sides = vec![Vec::new(); mesh.boundary_names().len()];
+    for facet in mesh.boundary_facets() {
+        let known: &mut Vec<usize> = &mut sides[facet.boundary.0];
+        for (cell, _) in mesh.facet_sides(facet) {
+            let domain = mesh.cell_domain(cell).0;
+            if !known.contains(&domain) {
+                known.push(domain);
+            }
+        }
+    }
+    sides
 }
 
 /// Sections that are evaluated after a solution.

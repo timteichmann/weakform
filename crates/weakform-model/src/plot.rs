@@ -730,6 +730,8 @@ impl Plot {
             reach: None,
             parts: Vec::new(),
             marked: Vec::new(),
+            marked_parts: Vec::new(),
+            inner: Vec::new(),
             lines: Vec::new(),
             labels: Vec::new(),
             look: self.look,
@@ -1024,6 +1026,8 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
         reach: None,
         parts: mesh.domain_names().to_vec(),
         marked: Vec::new(),
+        marked_parts: Vec::new(),
+        inner: Vec::new(),
         lines: Vec::new(),
         labels,
         look: plot.look,
@@ -1061,6 +1065,50 @@ fn add_strip(mesh: &Mesh, domain: DomainId, surface: &mut Surface) {
             surface.add(corners, sides, NO_BOUNDARY);
         }
     }
+}
+
+/// A triangle inside of a mesh of solids that cannot be seen in its picture.
+#[derive(Clone, Copy, Debug)]
+pub struct InnerFace {
+    pub corners: [Point; 3],
+    /// Its boundary, if it belongs to one.
+    pub boundary: Option<u32>,
+    /// The domains on both sides.
+    pub domains: [usize; 2],
+}
+
+/// The faces between domains, and those of boundaries within one.
+pub fn inner_faces(mesh: &Mesh) -> Vec<InnerFace> {
+    if mesh.dimension() != 3 {
+        return Vec::new();
+    }
+    let boundaries: HashMap<(usize, usize), BoundaryId> = mesh
+        .boundary_facets()
+        .iter()
+        .flat_map(|f| mesh.facet_sides(f).map(move |side| (side, f.boundary)))
+        .collect();
+    let mut faces = Vec::new();
+    for cell in 0..mesh.cell_count() {
+        for facet in 0..4 {
+            // Both sides are the same face.
+            let Some(other) = mesh.neighbor(cell, facet).filter(|&other| other > cell) else {
+                continue;
+            };
+            let domains = [cell, other].map(|cell| mesh.cell_domain(cell).0);
+            let boundary = boundaries.get(&(cell, facet)).map(|id| id.0 as u32);
+            if boundary.is_none() && domains[0] == domains[1] {
+                continue;
+            }
+            let vertices = mesh.cell_vertices(cell);
+            let corners = facet_vertices(3, facet);
+            faces.push(InnerFace {
+                corners: std::array::from_fn(|i| mesh.vertices()[vertices[corners[i]]]),
+                boundary,
+                domains,
+            });
+        }
+    }
+    faces
 }
 
 /// Lines along the boundaries of a mesh in one or two dimensions, each with the number

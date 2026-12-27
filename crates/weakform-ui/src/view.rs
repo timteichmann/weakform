@@ -2,13 +2,15 @@
 
 use std::time::{Duration, Instant};
 
-use weakform_model::NO_BOUNDARY;
+use weakform_model::{InnerFace, NO_BOUNDARY};
 use weakform_render::{
     Curves, Image, Look, Picture, Placement, SAMPLING, Scene, Style, View, short, short_among,
 };
 
+use crate::catalog::Place;
 use crate::controls::{Pointer, TEXT, Ui, id};
 use crate::paint::Rect;
+use crate::references::{Picked, References};
 use crate::worker::MeshView;
 
 /// From where a scene is seen, as far as it differs from what the scene asks for.
@@ -27,7 +29,7 @@ struct Key {
     size: [usize; 2],
     scale: f64,
     sampling: usize,
-    marked: Vec<u32>,
+    marked: References,
     look: Look,
     reach: Option<[[f64; 2]; 3]>,
     pins: Vec<Pin>,
@@ -123,8 +125,8 @@ pub struct Exhibit<'a> {
     pub reach: Option<[[f64; 2]; 3]>,
     /// Its mesh, if boundaries can be picked.
     pub mesh: Option<&'a MeshView>,
-    /// Boundaries that stand out.
-    pub marked: &'a [u32],
+    /// Domains and boundaries that stand out.
+    pub marked: References,
     pub pins: &'a mut Pins,
 }
 
@@ -153,7 +155,7 @@ impl Viewer {
         self.cache.as_ref().map(|(key, ..)| (key.size, key.scale))
     }
 
-    /// Shows a picture. Returns the boundary that was clicked if they can be picked.
+    /// Shows a picture. Returns what was clicked if domains and boundaries can be picked.
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -168,7 +170,7 @@ impl Viewer {
             marked,
             pins,
         }: Exhibit<'_>,
-    ) -> Option<Option<u32>> {
+    ) -> Option<Option<Picked>> {
         let control = id("view");
         let scale = ui.paint.scale();
         let size = [area.width(), area.height()].map(|x| (x * scale).round() as usize);
@@ -208,9 +210,21 @@ impl Viewer {
                 shown = scene.look;
                 scene.reach = reach;
                 scene.lines.clear();
-                scene.marked = marked.to_vec();
+                scene.marked.clone_from(&marked.boundaries);
+                scene.marked_parts.clone_from(&marked.domains);
+                scene.inner.clear();
                 if let Some(mesh) = boundaries {
-                    let is_marked = |line: &&(u32, _)| marked.contains(&line.0);
+                    let is_shown = |face: &&InnerFace| {
+                        let is_marked = |index| marked.boundaries.contains(&index);
+                        face.boundary.is_some_and(is_marked)
+                            || face
+                                .domains
+                                .iter()
+                                .any(|side| marked.domains.contains(side))
+                    };
+                    let inner = mesh.inner.iter().filter(is_shown);
+                    scene.inner = inner.map(|face| face.corners).collect();
+                    let is_marked = |line: &&(u32, _)| marked.boundaries.contains(&line.0);
                     let lines = mesh.lines.iter().filter(is_marked);
                     scene.lines = lines.map(|(_, line)| *line).collect();
                 }
@@ -224,8 +238,8 @@ impl Viewer {
                     && response.is_hovered
                     && (is_still || response.is_clicked)
                 {
-                    let picked = boundary_at(scene, mesh, at);
-                    name = picked.and_then(|index| mesh.boundaries.get(index as usize).cloned());
+                    let picked = place_at(scene, mesh, at);
+                    name = picked.as_ref().map(|picked| picked.name.clone());
                     let moved = ui.input.travelled;
                     if response.is_clicked && moved < 3.0 {
                         clicked = Some(picked);
@@ -266,7 +280,7 @@ impl Viewer {
             } else {
                 SAMPLING
             },
-            marked: marked.to_vec(),
+            marked,
             look: shown,
             reach,
             pins: pinned,
@@ -407,6 +421,22 @@ fn visible_labels(scene: &Scene, mesh: &MeshView) -> Vec<Label> {
     };
     let visible = labels.filter(is_visible);
     visible.map(|(name, at)| (name.clone(), at)).collect()
+}
+
+/// The boundary at a place in the picture, or the domain if there is none.
+fn place_at(scene: &Scene, mesh: &MeshView, at: [f64; 2]) -> Option<Picked> {
+    if let Some(index) = boundary_at(scene, mesh, at) {
+        return Some(Picked {
+            place: Place::Boundary,
+            name: mesh.boundaries.get(index as usize)?.clone(),
+        });
+    }
+    let (triangle, _) = scene.triangle_at(at)?;
+    let domain = scene.triangles[triangle].values[0] as usize;
+    Some(Picked {
+        place: Place::Domain,
+        name: mesh.domains.get(domain)?.clone(),
+    })
 }
 
 fn boundary_at(scene: &Scene, mesh: &MeshView, at: [f64; 2]) -> Option<u32> {

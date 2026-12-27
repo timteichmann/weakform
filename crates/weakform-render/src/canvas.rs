@@ -38,6 +38,14 @@ enum Shape {
         high: [f64; 2],
         color: Color,
     },
+    /// Part of a veil over surfaces that are closer than it by more than a tolerance.
+    Veil {
+        corners: [Corner; 3],
+        tolerance: f64,
+        /// The color with its share. Without one, the places where nothing is closer are
+        /// kept free.
+        color: Option<(Color, f64)>,
+    },
 }
 
 impl Shape {
@@ -49,7 +57,9 @@ impl Shape {
             [low - margin, high + margin]
         };
         match self {
-            Shape::Triangle { corners, .. } => limits(&corners.map(|c| c.position[1]), 0.0),
+            Shape::Triangle { corners, .. } | Shape::Veil { corners, .. } => {
+                limits(&corners.map(|c| c.position[1]), 0.0)
+            }
             Shape::Line { ends, radius, .. } => limits(&ends.map(|e| e.position[1]), *radius),
             Shape::Rectangle { low, high, .. } => [low[1], high[1]],
         }
@@ -62,6 +72,8 @@ struct Band {
     width: usize,
     samples: Vec<Color>,
     depths: Vec<f32>,
+    /// Samples that a veil already covers or must not cover, if there is one.
+    veiled: Vec<bool>,
 }
 
 /// A picture on which shapes are drawn. They cover what was there before.
@@ -195,24 +207,23 @@ impl Band {
                     let start = (row - self.first) * self.width;
                     self.samples[start + columns.start..start + columns.end].fill(*color);
                 }
+                Shape::Veil {
+                    corners,
+                    tolerance,
+                    color,
+                } => self.veil(row, y, corners, *tolerance, *color),
             }
         }
     }
 
-    fn fill(
-        &mut self,
-        row: usize,
-        y: f64,
-        corners: &[Corner; 3],
-        shades: &[f64; 3],
-        palette: &[Color],
-    ) {
+    /// The samples of a row that a triangle covers. The part of each corner at a position is
+    /// `start + slope * x`.
+    fn span(&self, y: f64, corners: &[Corner; 3]) -> Option<(Parts, std::ops::Range<usize>)> {
         let [a, b, c] = corners.map(|corner| corner.position);
         let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
         if area == 0.0 || !area.is_finite() {
-            return;
+            return None;
         }
-        // The part of each corner at a position is `start + slope * x`.
         let part = |p: [f64; 2], q: [f64; 2]| {
             let slope = (p[1] - q[1]) / area;
             ((p[0] * (q[1] - y) - (p[1] - y) * q[0]) / area, slope)
@@ -227,9 +238,55 @@ impl Band {
             } else if slope < 0.0 {
                 high = high.min(limit);
             } else if start < -1e-9 {
-                return;
+                return None;
             }
         }
+        Some((parts, covered(low, high, 0, self.width)))
+    }
+
+    fn veil(
+        &mut self,
+        row: usize,
+        y: f64,
+        corners: &[Corner; 3],
+        tolerance: f64,
+        color: Option<(Color, f64)>,
+    ) {
+        let Some((parts, columns)) = self.span(y, corners) else {
+            return;
+        };
+        self.veiled.resize(self.samples.len(), false);
+        let start = (row - self.first) * self.width;
+        for index in columns.clone().map(|column| start + column) {
+            let x = (index - start) as f64 + 0.5;
+            let depth: f64 = corners
+                .iter()
+                .zip(parts)
+                .map(|(corner, (start, slope))| corner.depth * (start + slope * x))
+                .sum();
+            let is_visible = (depth + tolerance) as f32 >= self.depths[index];
+            match color {
+                None if is_visible => self.veiled[index] = true,
+                Some((color, share)) if !self.veiled[index] => {
+                    self.veiled[index] = true;
+                    self.samples[index] = color::mix(self.samples[index], color, share);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn fill(
+        &mut self,
+        row: usize,
+        y: f64,
+        corners: &[Corner; 3],
+        shades: &[f64; 3],
+        palette: &[Color],
+    ) {
+        let Some((parts, columns)) = self.span(y, corners) else {
+            return;
+        };
         let sum = |get: fn(&Corner) -> f64| {
             let terms = corners.iter().zip(parts);
             terms.fold((0.0, 0.0), |(start, slope), (corner, part)| {
@@ -244,7 +301,7 @@ impl Band {
         });
         let last = palette.len() - 1;
         let start = (row - self.first) * self.width;
-        for column in covered(low, high, 0, self.width) {
+        for column in columns {
             let x = column as f64 + 0.5;
             let depth = (depth + depth_slope * x) as f32;
             let index = start + column;
@@ -301,6 +358,9 @@ impl Band {
     }
 }
 
+/// The parts of the corners along a row, each as its start and slope.
+type Parts = [(f64, f64); 3];
+
 impl Canvas {
     /// An empty picture with a size in pixels, of which `scale` are as long as one unit of
     /// the positions of shapes. More `sampling` makes edges smoother.
@@ -324,6 +384,7 @@ impl Canvas {
                 width: columns,
                 samples: vec![surface; count],
                 depths: vec![f32::NEG_INFINITY; count],
+                veiled: Vec::new(),
             })
         });
         Canvas {
@@ -351,6 +412,20 @@ impl Canvas {
     pub fn triangle(&mut self, corners: [Corner; 3], shades: [f64; 3]) {
         let corners = corners.map(|corner| self.scaled(corner));
         self.shapes.push(Shape::Triangle { corners, shades });
+    }
+
+    /// Lets triangles shine through what is in front of them. Where one of them is visible or
+    /// several are behind each other, the color does not become stronger.
+    pub fn veil(&mut self, triangles: &[[Corner; 3]], color: Color, share: f64, tolerance: f64) {
+        for color in [None, Some((color, share))] {
+            for corners in triangles {
+                self.shapes.push(Shape::Veil {
+                    corners: corners.map(|corner| self.scaled(corner)),
+                    tolerance,
+                    color,
+                });
+            }
+        }
     }
 
     fn add_line(&mut self, ends: [Corner; 2], width: f64, color: Color, tolerance: Option<f64>) {
@@ -586,5 +661,37 @@ impl Canvas {
             text.draw(&mut image, scale);
         }
         image
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_veil_covers_only_what_hides_it_and_only_once() {
+        let mut canvas = Canvas::new([30, 10], 1.0, 1, vec![[0, 0, 200]], [255; 3]);
+        let square = |[left, right]: [f64; 2], depth: f64| {
+            let corner = |x: f64, y: f64| Corner {
+                position: [x, y],
+                depth,
+                value: 0.0,
+            };
+            [
+                [corner(left, 0.0), corner(right, 0.0), corner(right, 10.0)],
+                [corner(left, 0.0), corner(right, 10.0), corner(left, 10.0)],
+            ]
+        };
+        for corners in square([0.0, 20.0], 5.0) {
+            canvas.triangle(corners, [1.0; 3]);
+        }
+        // Two layers behind a surface, of which the first one is visible beside it
+        let layers = [square([10.0, 30.0], 0.0), square([10.0, 20.0], -5.0)];
+        canvas.veil(&layers.concat(), [200, 0, 0], 0.5, 1.0);
+        let image = canvas.finish();
+        let at = |x: usize| image.pixels[5 * image.width + x];
+        assert_eq!(at(5), [0, 0, 200]);
+        assert_eq!(at(15), color::mix([0, 0, 200], [200, 0, 0], 0.5));
+        assert_eq!(at(25), [255; 3]);
     }
 }

@@ -22,6 +22,7 @@ use crate::outline::{self, Item, Part, styles};
 use crate::paint::{Paint, Rect};
 use crate::popup::{Popup, Purpose};
 use crate::quantities::{describe, unit_of_result};
+use crate::references::{Picked, References};
 use crate::settings;
 use crate::sketcher::Sketcher;
 use crate::start::Start;
@@ -175,7 +176,9 @@ pub(crate) struct Model {
     pub mesh_camera: Camera,
     plot_camera: Camera,
     pins: Pins,
-    pub picked: Option<String>,
+    pub picked: Option<Picked>,
+    /// Sections that refer to what is selected in the picture.
+    referring: Vec<String>,
     pub popup: Option<Popup>,
     page: Page,
     /// The sections that were selected on the pages when they were left.
@@ -264,6 +267,7 @@ impl App {
             plot_camera: Camera::default(),
             pins: Pins::default(),
             picked: None,
+            referring: Vec::new(),
             popup: None,
             page: Page::Model,
             left_sections: Default::default(),
@@ -1552,6 +1556,7 @@ impl Model {
                 }
             }
         }
+        self.referring = self.referring(&parts);
         for (group, title) in groups {
             let mut head = rows.take_top(ROW);
             let button = head.take_right(ROW);
@@ -1573,7 +1578,9 @@ impl Model {
     fn offer_button(&mut self, ui: &mut Ui, place: Rect, group: &str) {
         let hint = format!("Add: {group}");
         let control = id(("add", group));
-        let is_possible = group != CONDITIONS || self.has_conditions();
+        let is_possible = group != CONDITIONS
+            || self.has_conditions(Place::Boundary)
+            || self.has_conditions(Place::Domain);
         if ui.tool_button(control, place.inset(2.0), Icon::Add, &hint, is_possible) {
             let at = [place.left, place.bottom + 2.0];
             match group {
@@ -1623,17 +1630,24 @@ impl Model {
         let theme = ui.theme;
         let name = part.name();
         let is_selected = self.shown_section() == Some(name.as_str());
-        let is_picked = part.path.len() > 1 && part.path.last() == self.picked_name();
+        let is_referring = self.referring.contains(&name);
         let is_over = ui.is_over(place);
         let ground = Rect {
             top: place.top + 1.0,
             bottom: place.bottom - 1.0,
             ..place
         };
-        if is_selected || is_picked {
+        if is_selected {
             ui.paint.fill_round(ground, CORNER, theme.selected);
-        } else if is_over {
+        } else if is_over || is_referring {
             ui.paint.fill_round(ground, CORNER, theme.hover);
+        }
+        if is_referring {
+            let bar = Rect {
+                right: ground.left + 3.0,
+                ..ground
+            };
+            ui.paint.fill_round(bar, 1.5, theme.accent);
         }
         let mut head = place;
         let cross = head.take_right(ROW);
@@ -1711,8 +1725,8 @@ impl Model {
             let known = parts.iter().find(|part| part.name() == name).cloned();
             known.or_else(|| self.implied(name))
         });
-        match (selected, self.picked_name()) {
-            (_, Some(name)) => self.boundary_panel(ui, area, &parts, &name.clone()),
+        match (selected, self.picked().cloned()) {
+            (_, Some(picked)) => self.picked_panel(ui, area, &parts, &picked),
             (Some(part), None) => self.section_panel(ui, area, &part),
             (None, None) if self.page == Page::Results => match self.has_tab(Tab::Quantity) {
                 true => self.display_panel(ui, area),
@@ -1740,64 +1754,90 @@ impl Model {
         row
     }
 
-    /// Conditions at the boundary that was clicked.
-    fn boundary_panel(&mut self, ui: &mut Ui, mut area: Rect, parts: &[Part], name: &str) {
+    /// What the model says about the domain or boundary that was clicked.
+    fn picked_panel(&mut self, ui: &mut Ui, mut area: Rect, parts: &[Part], picked: &Picked) {
         let theme = ui.theme;
+        let Picked { place, name } = picked;
         let shown = if name.is_empty() { "Unnamed" } else { name };
-        let title = format!("Boundary: {shown}");
-        Self::heading(ui, &mut area, (Icon::Boundary, 0), &title);
+        let (icon, title) = match place {
+            Place::Boundary => (Icon::Boundary, "Boundary"),
+            Place::Domain => (Icon::Cube, "Domain"),
+        };
+        Self::heading(ui, &mut area, (icon, 0), &format!("{title}: {shown}"));
         area.left += 12.0;
         area.right -= 12.0;
+        let row_place = |row: Rect| Rect {
+            left: row.left - 6.0,
+            right: row.right + 6.0,
+            ..row
+        };
+        if *place == Place::Boundary {
+            let domains = self.visible_mesh().map(|mesh| mesh.domains_at(name));
+            let domains = domains.unwrap_or_default();
+            if !domains.is_empty() {
+                ui.title("Adjacent Domains", area.take_top(32.0), theme.soft);
+            }
+            for domain in domains {
+                let mut row = area.take_top(ROW);
+                if Self::plain_row(ui, id(("adjacent", &domain)), row_place(row), false) {
+                    self.picked = Some(Picked {
+                        place: Place::Domain,
+                        name: domain.clone(),
+                    });
+                }
+                let sign = row.take_left(26.0);
+                let at = [sign.left + 8.0, sign.middle()[1]];
+                ui.paint.icon(Icon::Cube, at, 17.0, theme.kinds[0]);
+                ui.short_label(&domain, row, theme.ink);
+            }
+            area.take_top(6.0);
+        }
         if name.is_empty() {
             return;
         }
         let mut head = area.take_top(32.0);
         let button = head.take_right(26.0);
-        ui.title("Conditions", head, theme.soft);
+        ui.title("Referenced By", head, theme.soft);
         let (control, sign) = (id("condition"), button.inset(1.0));
-        if ui.tool_button(
-            control,
-            sign,
-            Icon::Add,
-            "Add Condition",
-            self.has_conditions(),
-        ) {
-            self.offer_conditions(Some(name), [button.left, button.bottom + 4.0]);
+        let has_conditions = self.has_conditions(*place);
+        if ui.tool_button(control, sign, Icon::Add, "Add Condition", has_conditions) {
+            self.offer_conditions(Some(picked), [button.left, button.bottom + 4.0]);
         }
-        let applies = |part: &&Part| {
-            self.place_of(part) == Some(Place::Boundary)
-                && match part.items.iter().find(|item| item.key == "boundaries") {
-                    Some(list) => list.value.split(',').any(|other| other.trim() == name),
-                    None => part.path.last().is_some_and(|last| last == name),
-                }
-        };
-        let known: Vec<&Part> = parts.iter().filter(applies).collect();
-        for part in known {
+        for part in parts
+            .iter()
+            .filter(|part| self.referring.contains(&part.name()))
+        {
             let mut row = area.take_top(ROW);
-            let place = Rect {
-                left: row.left - 6.0,
-                right: row.right + 6.0,
-                ..row
-            };
-            if Self::plain_row(ui, id(("known", part.name())), place, false) {
+            if Self::plain_row(ui, id(("known", part.name())), row_place(row), false) {
                 self.select(part.name());
+                return;
             }
             let (icon, kind) = section_icon(&part.path[0]);
             let sign = row.take_left(26.0);
             let at = [sign.left + 8.0, sign.middle()[1]];
             ui.paint.icon(icon, at, 17.0, theme.kinds[kind]);
             let topic = self.topic_of(part);
-            let texts = part.items.iter().filter_map(|item| {
-                let label = topic?.setting(&item.key)?.label;
-                Some(match item.value.as_str() {
-                    "" => label.to_owned(),
-                    value => format!("{label}: {value}"),
-                })
-            });
+            let is_condition = topic.is_some_and(|topic| topic.place.is_some());
+            let texts = part
+                .items
+                .iter()
+                .filter(|_| is_condition)
+                .filter_map(|item| {
+                    let label = topic?.setting(&item.key)?.label;
+                    Some(match item.value.as_str() {
+                        "" => label.to_owned(),
+                        value => format!("{label}: {value}"),
+                    })
+                });
             let texts: Vec<String> = texts.collect();
-            let text = match texts.is_empty() {
-                true => self.physics_title(&part.path[..part.path.len() - 1]),
-                false => texts.join("; "),
+            let text = match topic {
+                _ if !texts.is_empty() => texts.join("; "),
+                Some(_) if is_condition => self.physics_title(&part.path[..part.path.len() - 1]),
+                Some(topic) if topic.has_name() => {
+                    format!("{} {}", topic.title, part.path[1..].join("."))
+                }
+                Some(topic) => topic.title.to_owned(),
+                None => part.name(),
             };
             ui.short_label(&text, row, theme.ink);
         }
@@ -1893,46 +1933,9 @@ impl Model {
         &self.directory
     }
 
-    /// The boundary that was clicked, as long as there is one with its name.
-    pub fn picked_name(&self) -> Option<&String> {
-        let known = &self.visible_mesh()?.boundaries;
-        self.picked.as_ref().filter(|name| known.contains(name))
-    }
-
     /// The mesh in the picture.
     pub fn visible_mesh(&self) -> Option<&MeshView> {
         self.refined.as_deref().or(self.mesh.as_deref())
-    }
-
-    /// Boundaries that the selected section is about, or the one that was clicked.
-    pub fn marked(&self) -> Vec<u32> {
-        let Some(mesh) = self.visible_mesh() else {
-            return Vec::new();
-        };
-        let numbers = |names: &[&str]| -> Vec<u32> {
-            let boundaries = mesh.boundaries.iter().zip(0..);
-            let found = boundaries.filter(|(name, _)| names.contains(&name.as_str()));
-            found.map(|(_, index)| index).collect()
-        };
-        if let Some(picked) = self.picked_name() {
-            return numbers(&[picked]);
-        }
-        let Some(selected) = &self.selected_section else {
-            return Vec::new();
-        };
-        let parts = self.parts();
-        let Some(part) = parts.iter().find(|part| part.name() == *selected) else {
-            return Vec::new();
-        };
-        let list = part.items.iter().find(|item| item.key == "boundaries");
-        let names: Vec<&str> = match list {
-            Some(item) => item.value.split(',').map(str::trim).collect(),
-            None if self.place_of(part) == Some(Place::Boundary) => {
-                part.path.last().map(String::as_str).into_iter().collect()
-            }
-            None => Vec::new(),
-        };
-        numbers(&names)
     }
 
     fn middle(&mut self, ui: &mut Ui, mut area: Rect) {
@@ -2087,7 +2090,11 @@ impl Model {
             look,
             reach,
             mesh: mesh.filter(|_| boundaries),
-            marked: if boundaries { &marked } else { &[] },
+            marked: if boundaries {
+                marked
+            } else {
+                References::default()
+            },
             pins: &mut self.pins,
         };
         let clicked = self.viewer.show(ui, area, exhibit);
@@ -2097,8 +2104,7 @@ impl Model {
         }
         if let Some(picked) = clicked {
             self.show_page(Page::Model);
-            let name = |index| self.visible_mesh()?.boundaries.get(index as usize).cloned();
-            self.picked = picked.and_then(name);
+            self.picked = picked;
             self.selected_section = None;
         }
     }
@@ -3098,6 +3104,107 @@ mod tests {
         let click = [Event::Pressed(Button::Left), Event::Released(Button::Left)];
         app.frame(click, size, 1.0);
         assert!(app.take_command().is_none() && app.has_quit());
+    }
+
+    /// Two blocks in a box, with conditions of all kinds.
+    fn blocks() -> User {
+        let mut user = User::new();
+        let text = [
+            "[geometry]",
+            "shapes = core, core_ring, air",
+            "[shape.core]",
+            "box = 0.4, 0.4, 0.4, 0.6, 0.6, 0.6",
+            "[shape.core_ring]",
+            "box = 0.1, 0.1, 0.1, 0.2, 0.2, 0.2",
+            "[shape.air]",
+            "box = 0, 0, 0, 1, 1, 1",
+            "[mesh]",
+            "size = 0.3",
+            "[material.steel]",
+            "domains = core",
+            "conductivity = 50",
+            "[material.gas]",
+            "domains = air, core_ring",
+            "conductivity = 1",
+            "[heat]",
+            "[heat.sides]",
+            "boundaries = air_x_min, air_x_max",
+            "temperature = 300",
+            "[heat.air_z_min]",
+            "temperature = 400",
+            "[heat.core]",
+            "source = 5",
+        ];
+        let lines = text.map(str::to_owned).to_vec();
+        user.app.model.editor.set_lines(lines);
+        wait(&mut user.app, |app| !app.model.known.is_empty());
+        user.app.frame([], SIZE, 1.0);
+        user
+    }
+
+    #[test]
+    fn the_picture_shows_what_a_section_is_about() {
+        let mut user = blocks();
+        for (section, domains, boundaries) in [
+            ("material.steel", "core", ""),
+            ("material.gas", "core_ring, air", ""),
+            ("heat", "core, core_ring, air", ""),
+            ("heat.core", "core", ""),
+            ("heat.sides", "", "air_x_max, air_x_min"),
+            ("heat.air_z_min", "", "air_z_min"),
+            ("shape.core", "core", ""),
+            ("mesh", "", ""),
+        ] {
+            user.app.model.select(section.to_owned());
+            user.app.frame([], SIZE, 1.0);
+            let model = &user.app.model;
+            let (marked, mesh) = (model.marked(), model.visible_mesh().unwrap());
+            let found = marked.domains.iter().map(|&i| mesh.domains[i].as_str());
+            assert_eq!(found.collect::<Vec<_>>().join(", "), domains, "{section}");
+            let found = marked
+                .boundaries
+                .iter()
+                .map(|&i| &mesh.boundaries[i as usize]);
+            let mut found: Vec<&str> = found.map(String::as_str).collect();
+            found.sort_unstable();
+            assert_eq!(found.join(", "), boundaries, "{section}");
+        }
+    }
+
+    #[test]
+    fn the_list_shows_what_refers_to_a_place() {
+        let mut user = blocks();
+        let mut referring = |place: Place, name: &str| {
+            let model = &mut user.app.model;
+            model.selected_section = None;
+            model.picked = Some(Picked {
+                place,
+                name: name.to_owned(),
+            });
+            user.app.frame([], SIZE, 1.0);
+            user.app.model.referring.join(", ")
+        };
+        let found = referring(Place::Boundary, "air_x_min");
+        assert_eq!(found, "shape.air, heat.sides");
+        let found = referring(Place::Domain, "core");
+        assert_eq!(found, "shape.core, material.steel, heat, heat.core");
+        // The neighbor of a shape has nothing to do with it.
+        user.app.model.select("shape.core".to_owned());
+        user.app.frame([], SIZE, 1.0);
+        let found = user.app.model.referring.join(", ");
+        assert_eq!(found, "material.steel, heat, heat.core");
+    }
+
+    #[test]
+    fn domains_of_a_plane_are_picked() {
+        let mut user = plate();
+        // Close to the middle of the picture, where there is no boundary.
+        user.click_at([660.0, 380.0]);
+        user.app.frame([], SIZE, 1.0);
+        let picked = user.app.model.picked().expect("a domain");
+        assert_eq!(picked.place, Place::Domain);
+        assert!(has_text(&user, "Domain: "));
+        assert_eq!(user.app.model.referring.join(", "), "material.solid, heat");
     }
 
     #[test]

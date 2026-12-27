@@ -26,6 +26,7 @@ mod outline;
 mod paint;
 mod popup;
 mod quantities;
+mod references;
 mod settings;
 mod sketch;
 mod sketcher;

@@ -13,6 +13,7 @@ use crate::list::Row;
 use crate::outline::{Item, Part, with_value};
 use crate::paint::Rect;
 use crate::popup::{Popup, Purpose, Target, library};
+use crate::references::Picked;
 use crate::worker::number;
 
 /// Height of a row with a field.
@@ -624,11 +625,11 @@ impl Model {
     }
 
     /// Whether something in the model can have conditions.
-    pub(crate) fn has_conditions(&self) -> bool {
+    pub(crate) fn has_conditions(&self, place: Place) -> bool {
         let parts = self.parts();
         parts
             .iter()
-            .any(|part| !self.condition_places(part).is_empty())
+            .any(|part| self.condition_places(part).contains(&place))
     }
 
     /// What the conditions of a section can belong to.
@@ -639,9 +640,9 @@ impl Model {
         }
     }
 
-    /// Opens a list of all conditions of the model. Without a boundary, another list asks
+    /// Opens a list of all conditions of the model. If nothing is picked, another list asks
     /// for the place.
-    pub(crate) fn offer_conditions(&mut self, boundary: Option<&str>, at: [f64; 2]) {
+    pub(crate) fn offer_conditions(&mut self, picked: Option<&Picked>, at: [f64; 2]) {
         let mut rows = Vec::new();
         for part in self.parts() {
             let mut path = part.path.clone();
@@ -650,7 +651,7 @@ impl Model {
                 let Some(topic) = catalog::topic(&path, Some(place)) else {
                     continue;
                 };
-                if boundary.is_some() && place == Place::Domain {
+                if picked.is_some_and(|picked| picked.place != place) {
                     continue;
                 }
                 let title = self.physics_title(&part.path);
@@ -669,7 +670,7 @@ impl Model {
                 }));
             }
         }
-        let boundary = boundary.map(str::to_owned);
+        let picked = picked.cloned();
         self.popup = Some(Popup::menu(rows, at, move |model, choice| {
             let mut choice = choice.split('/').map(str::to_owned);
             let (Some(section), Some(place), Some(key)) =
@@ -681,14 +682,14 @@ impl Model {
                 true => Place::Domain,
                 false => Place::Boundary,
             };
-            if let Some(name) = &boundary {
-                model.add_condition(&section, place, name, &key);
+            if let Some(picked) = &picked {
+                model.add_condition(&section, place, &picked.name, &key);
                 return;
             }
             let mut rows = model.place_rows(place);
-            // The boundary that was clicked comes first.
-            let picked = model.picked_name();
-            rows.sort_by_key(|row| Some(&row.value) != picked);
+            // What was clicked comes first.
+            let picked = model.picked().filter(|picked| picked.place == place);
+            rows.sort_by_key(|row| Some(&row.value) != picked.map(|picked| &picked.name));
             model.popup = Some(Popup::menu(rows, at, move |model, name| {
                 model.add_condition(&section, place, name, &key);
             }));
@@ -1989,7 +1990,7 @@ fn names_of(text: &str) -> Vec<String> {
 }
 
 /// The entry that lists places.
-fn key_of(place: Place) -> &'static str {
+pub(crate) fn key_of(place: Place) -> &'static str {
     match place {
         Place::Boundary => "boundaries",
         Place::Domain => "domains",

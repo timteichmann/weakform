@@ -33,6 +33,11 @@ const AXES: [Color; 3] = [[0xe0, 0x3e, 0x3e], [0x2f, 0x9e, 0x44], [0x2b, 0x6c, 0
 const PALETTE: usize = 512;
 /// The color of what stands out.
 const MARK: Color = [0xf4, 0x72, 0x30];
+/// Its share in the colors of parts that stand out, and in front of what is hidden.
+const MARKED_PART: f64 = 0.85;
+const VEIL: f64 = 0.55;
+/// How much the other parts fade next to them.
+const FADED: f64 = 0.6;
 /// Pixels to the right of the drawing for the scale.
 const SCALE_WIDTH: f64 = 130.0;
 
@@ -222,6 +227,11 @@ pub struct Scene {
     pub parts: Vec<String>,
     /// Parts of the surface, by the tags of their triangles, that stand out.
     pub marked: Vec<u32>,
+    /// Values of triangles that stand out less strongly, if there are names of parts.
+    pub marked_parts: Vec<usize>,
+    /// Triangles inside of the shape that shine through, like those that stand out and are
+    /// behind others.
+    pub inner: Vec<[[f64; 3]; 3]>,
     /// Lines that stand out.
     pub lines: Vec<[[f64; 3]; 2]>,
     /// Texts at positions on the surface.
@@ -327,6 +337,8 @@ impl Default for Scene {
             reach: None,
             parts: Vec::new(),
             marked: Vec::new(),
+            marked_parts: Vec::new(),
+            inner: Vec::new(),
             lines: Vec::new(),
             labels: Vec::new(),
             look: Look::default(),
@@ -342,6 +354,10 @@ impl Default for Scene {
 }
 
 impl Scene {
+    fn is_in_marked_part(&self, triangle: &Triangle) -> bool {
+        !self.parts.is_empty() && self.marked_parts.contains(&(triangle.values[0] as usize))
+    }
+
     /// The top left and the bottom right corner of the room for the drawing.
     /// Places in the picture are in pixels divided by its scale.
     pub fn frame(&self) -> [[f64; 2]; 2] {
@@ -484,6 +500,15 @@ impl Scene {
         };
         let marked = palette.len();
         palette.push(MARK);
+        let tinted = palette.len();
+        if !self.parts.is_empty() && !self.marked_parts.is_empty() {
+            let marks = palette[..marked].iter().map(|&c| mix(c, MARK, MARKED_PART));
+            let marks: Vec<Color> = marks.collect();
+            for color in &mut palette[..marked] {
+                *color = mix(*color, surface, FADED);
+            }
+            palette.extend(marks);
+        }
         let mut canvas = Canvas::new(self.size, self.scale, self.sampling, palette, surface);
         let projection = self.projection();
         let Projection {
@@ -526,6 +551,8 @@ impl Scene {
             let mut corners = [0, 1, 2].map(|i| corner(triangle, i));
             if self.marked.contains(&triangle.tag) {
                 corners.iter_mut().for_each(|c| c.value = marked as f64);
+            } else if self.is_in_marked_part(triangle) {
+                corners.iter_mut().for_each(|c| c.value += tinted as f64);
             }
             canvas.triangle(corners, shades);
         }
@@ -581,6 +608,17 @@ impl Scene {
             }
         }
         self.draw_tips(&mut canvas, &scale, is_wireframe, end);
+        if !is_plane {
+            let is_marked = |triangle: &&Triangle| {
+                self.marked.contains(&triangle.tag) || self.is_in_marked_part(triangle)
+            };
+            let marked = self.triangles.iter().filter(is_marked).map(|t| t.corners);
+            let veil: Vec<[Corner; 3]> = marked
+                .chain(self.inner.iter().copied())
+                .map(|corners| corners.map(end))
+                .collect();
+            canvas.veil(&veil, MARK, VEIL, 3.0);
+        }
         for line in &self.lines {
             canvas.line(line.map(project), 3.5, MARK);
         }
@@ -1395,6 +1433,8 @@ mod tests {
             placement: Placement::Fitting,
             parts: Vec::new(),
             marked: Vec::new(),
+            marked_parts: Vec::new(),
+            inner: Vec::new(),
             lines: Vec::new(),
             labels: Vec::new(),
             size: [400, 300],

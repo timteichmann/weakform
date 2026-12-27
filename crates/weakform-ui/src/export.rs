@@ -174,6 +174,8 @@ impl Model {
                 (scene.size, scene.scale, scene.style) = (size, scale, style);
                 scene.sampling = SAMPLING;
                 scene.marked.clear();
+                scene.marked_parts.clear();
+                scene.inner.clear();
                 scene.lines.clear();
             }
             Picture::Curves(curves) => {
