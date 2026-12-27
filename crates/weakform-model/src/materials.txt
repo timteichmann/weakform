@@ -1,6 +1,7 @@
 # Typical properties at room temperature in SI units. Real materials differ, in
 # particular in their yield stress, so check them for anything that matters. The references are
 # listed in docs/methods.md. Values without one are typical ones of handbooks.
+# Densities of pure metals are those of the lattice without pores.
 
 [steel]                      # structural
 conductivity = 50
@@ -19,17 +20,17 @@ density = 7900
 heat_capacity = 470          # ref. Cryogenics2026
 youngs_modulus = 200e9       # ref. Cryogenics2026
 poisson_ratio = 0.29
-expansion = 17e-6
+expansion = 15.9e-6          # ref. Corruccini1961
 yield_stress = 215e6
 electrical_conductivity = 1.4e6
 
 [iron]
 conductivity = 80            # ref. Ho1972
-density = 7870
+density = 7874               # ref. Swanson1953
 heat_capacity = 450          # ref. WebBook2026
-youngs_modulus = 211e9
-poisson_ratio = 0.29
-expansion = 11.8e-6
+youngs_modulus = 205e9       # ref. Ledbetter1973
+poisson_ratio = 0.282        # ref. Ledbetter1973
+expansion = 11.6e-6          # ref. Corruccini1961
 electrical_conductivity = 1e7
 relative_permeability = 4000 # linear range
 
@@ -45,10 +46,10 @@ electrical_conductivity = 2.5e7
 
 [copper]                     # annealed
 conductivity = 401           # ref. Ho1972
-density = 8960
+density = 8932               # ref. Swanson1953
 heat_capacity = 385          # ref. WebBook2026
-youngs_modulus = 120e9
-poisson_ratio = 0.34
+youngs_modulus = 124e9       # ref. Ledbetter1974
+poisson_ratio = 0.35         # ref. Ledbetter1974
 expansion = 16.6e-6          # ref. Cryogenics2026
 yield_stress = 70e6
 electrical_conductivity = 5.96e7 # ref. Matula1979
@@ -59,7 +60,7 @@ density = 8500
 heat_capacity = 380
 youngs_modulus = 100e9
 poisson_ratio = 0.34
-expansion = 19e-6
+expansion = 19e-6            # ref. Corruccini1961
 electrical_conductivity = 1.5e7
 
 [titanium]                   # Ti-6Al-4V
@@ -74,34 +75,34 @@ electrical_conductivity = 5.8e5
 
 [tungsten]
 conductivity = 173           # ref. Ho1972
-density = 19300
+density = 19265              # ref. Swanson1953
 heat_capacity = 132          # ref. WebBook2026
 youngs_modulus = 411e9
 poisson_ratio = 0.28
-expansion = 4.5e-6
+expansion = 4.49e-6          # ref. Corruccini1961
 electrical_conductivity = 1.89e7 # ref. Desai1984
 
 [silver]
 conductivity = 429           # ref. Ho1972
-density = 10490
-heat_capacity = 235
+density = 10500              # ref. Swanson1953
+heat_capacity = 236          # ref. Corruccini1960
 youngs_modulus = 83e9
 poisson_ratio = 0.37
-expansion = 18.9e-6
+expansion = 19.2e-6          # ref. Corruccini1961
 electrical_conductivity = 6.3e7 # ref. Matula1979
 
 [gold]
 conductivity = 318           # ref. Ho1972
-density = 19300
-heat_capacity = 129
+density = 19302              # ref. Swanson1953
+heat_capacity = 129          # ref. Corruccini1960
 youngs_modulus = 78e9
 poisson_ratio = 0.44
-expansion = 14.2e-6
+expansion = 14.1e-6          # ref. Corruccini1961
 electrical_conductivity = 4.52e7 # ref. Matula1979
 
 [silicon]                    # polycrystalline
 conductivity = 148           # ref. Ho1972
-density = 2330
+density = 2328               # ref. Swanson1953
 heat_capacity = 712          # ref. WebBook2026
 youngs_modulus = 160e9
 poisson_ratio = 0.22
@@ -170,11 +171,13 @@ conductivity = 201           # ref. Cryogenics2026
 conductivity = 11.5          # ref. Cryogenics2026
 heat_capacity = 467          # ref. Cryogenics2026
 youngs_modulus = 191e9       # ref. Cryogenics2026
+expansion = 14.5e-6          # ref. Corruccini1961
 
 [stainless_steel_316]
 conductivity = 15.1          # ref. Cryogenics2026
 heat_capacity = 485          # ref. Cryogenics2026
 youngs_modulus = 195e9       # ref. Cryogenics2026
+expansion = 15.7e-6          # ref. Corruccini1961
 
 [nickel_steel_3]             # 3.25 % nickel
 conductivity = 34.3          # ref. Cryogenics2026
@@ -194,17 +197,28 @@ youngs_modulus = 152e9       # ref. Cryogenics2026
 conductivity = 5.91          # ref. Cryogenics2026
 
 [lead]
-conductivity = 35.4          # ref. Cryogenics2026
+conductivity = 35.3          # ref. Ho1972
+density = 11341              # ref. Swanson1953
+heat_capacity = 130          # ref. Corruccini1960
+expansion = 29e-6            # ref. Corruccini1961
 
 [molybdenum]
-conductivity = 139           # ref. Cryogenics2026
+conductivity = 138           # ref. Ho1972
+density = 10220              # ref. Swanson1953
+heat_capacity = 246          # ref. Corruccini1960
+expansion = 5.07e-6          # ref. Corruccini1961
+electrical_conductivity = 1.87e7 # ref. Desai1984
 
 [platinum]
-conductivity = 69.3          # ref. Cryogenics2026
-heat_capacity = 128          # ref. Cryogenics2026
+conductivity = 71.6          # ref. Ho1972
+density = 21472              # ref. Swanson1953
+heat_capacity = 133          # ref. Corruccini1960
+expansion = 8.9e-6           # ref. Corruccini1961
 
 [indium]
-heat_capacity = 229          # ref. Cryogenics2026
+density = 7286               # ref. Swanson1953
+heat_capacity = 233          # ref. Corruccini1960
+expansion = 32e-6            # ref. Corruccini1961
 
 [nylon]                      # polyamide
 conductivity = 0.338         # ref. Cryogenics2026
@@ -216,3 +230,183 @@ heat_capacity = 1016         # ref. Cryogenics2026
 
 [polyimide]                  # film
 conductivity = 0.191         # ref. Cryogenics2026
+
+[aluminium_pure]
+conductivity = 237           # ref. Ho1972
+density = 2697               # ref. Swanson1953
+heat_capacity = 902          # ref. Corruccini1960
+expansion = 23e-6            # ref. Corruccini1961
+electrical_conductivity = 3.77e7 # ref. DesaiJames1984
+
+[beryllium]
+conductivity = 201           # ref. Ho1972
+heat_capacity = 1970         # ref. Corruccini1960
+expansion = 11.2e-6          # ref. Corruccini1961
+
+[cadmium]
+conductivity = 96.9          # ref. Ho1972
+density = 8642               # ref. Swanson1953
+heat_capacity = 230          # ref. Corruccini1960
+expansion = 31.1e-6          # ref. Corruccini1961
+
+[chromium]                   # expansion changes strongly near 38 °C
+conductivity = 93.9          # ref. Ho1972
+density = 7200               # ref. Swanson1953
+heat_capacity = 450          # ref. Corruccini1960
+expansion = 5.1e-6           # ref. Corruccini1961
+
+[germanium]
+conductivity = 60.2          # ref. Ho1972
+density = 5325               # ref. Swanson1953
+heat_capacity = 322          # ref. Corruccini1960
+expansion = 5.67e-6          # ref. Corruccini1961
+
+[magnesium]
+conductivity = 156           # ref. Ho1972
+density = 1737               # ref. Swanson1953
+heat_capacity = 1021         # ref. Corruccini1960
+expansion = 25.4e-6          # ref. Corruccini1961
+
+[nickel]                     # modulus without a magnetic field
+conductivity = 90.9          # ref. Ho1972
+density = 8907               # ref. Swanson1953
+heat_capacity = 445          # ref. Corruccini1960
+youngs_modulus = 197e9       # ref. Ledbetter1973
+poisson_ratio = 0.296        # ref. Ledbetter1973
+expansion = 12.6e-6          # ref. Corruccini1961
+
+[niobium]
+conductivity = 53.7          # ref. Ho1972
+heat_capacity = 268          # ref. Corruccini1960
+expansion = 7e-6             # ref. Corruccini1961
+
+[palladium]
+conductivity = 71.8          # ref. Ho1972
+density = 12040              # ref. Swanson1953
+heat_capacity = 243          # ref. Corruccini1960
+expansion = 11.6e-6          # ref. Corruccini1961
+
+[tantalum]
+conductivity = 57.5          # ref. Ho1972
+density = 16626              # ref. Swanson1953
+heat_capacity = 140          # ref. Corruccini1960
+expansion = 6.6e-6           # ref. Corruccini1961
+electrical_conductivity = 7.6e6 # ref. Desai1984
+
+[tin]                        # white
+conductivity = 66.8          # ref. Ho1972
+density = 7286               # ref. Swanson1953
+heat_capacity = 222          # ref. Corruccini1960
+expansion = 20.5e-6          # ref. Corruccini1961
+
+[titanium_pure]
+conductivity = 21.9          # ref. Ho1972
+density = 4503               # ref. Swanson1953
+heat_capacity = 522          # ref. Corruccini1960
+expansion = 8.3e-6           # ref. Corruccini1961
+
+[zinc]
+conductivity = 116           # ref. Ho1972
+density = 7134               # ref. Swanson1953
+heat_capacity = 390          # ref. Corruccini1960
+expansion = 29.9e-6          # ref. Corruccini1961
+electrical_conductivity = 1.68e7 # ref. Desai1984
+
+[zirconium]
+conductivity = 22.7          # ref. Ho1972
+density = 6505               # ref. Swanson1953
+
+# Gases at 20 °C and 101325 Pa.
+
+[argon]
+conductivity = 0.0175        # ref. WebBook2026
+density = 1.662              # ref. WebBook2026
+heat_capacity = 522          # ref. WebBook2026
+viscosity = 2.23e-5          # ref. WebBook2026
+sound_speed = 319            # ref. WebBook2026
+
+[carbon_dioxide]
+conductivity = 0.0163        # ref. WebBook2026
+density = 1.839              # ref. WebBook2026
+heat_capacity = 846          # ref. WebBook2026
+viscosity = 1.47e-5          # ref. WebBook2026
+sound_speed = 267            # ref. WebBook2026
+
+[helium]
+conductivity = 0.154         # ref. Arp1998
+density = 0.1663             # ref. Arp1998
+heat_capacity = 5193         # ref. Arp1998
+viscosity = 1.96e-5          # ref. Arp1998
+sound_speed = 1008           # ref. Arp1998
+
+[hydrogen]
+conductivity = 0.183         # ref. WebBook2026
+density = 0.08375            # ref. WebBook2026
+heat_capacity = 14290        # ref. WebBook2026
+viscosity = 8.8e-6           # ref. WebBook2026
+sound_speed = 1305           # ref. WebBook2026
+
+[methane]
+conductivity = 0.0333        # ref. Friend1989
+density = 0.668              # ref. WebBook2026
+heat_capacity = 2221         # ref. WebBook2026
+viscosity = 1.1e-5           # ref. Friend1989
+sound_speed = 445            # ref. WebBook2026
+
+[nitrogen]
+conductivity = 0.0255        # ref. WebBook2026
+density = 1.165              # ref. WebBook2026
+heat_capacity = 1041         # ref. WebBook2026
+viscosity = 1.76e-5          # ref. WebBook2026
+sound_speed = 349            # ref. WebBook2026
+
+[oxygen]
+conductivity = 0.0259        # ref. WebBook2026
+density = 1.331              # ref. WebBook2026
+heat_capacity = 919          # ref. WebBook2026
+viscosity = 2.03e-5          # ref. WebBook2026
+sound_speed = 326            # ref. WebBook2026
+
+[propane]
+conductivity = 0.0178        # ref. WebBook2026
+density = 1.865              # ref. WebBook2026
+heat_capacity = 1664         # ref. WebBook2026
+viscosity = 7.99e-6          # ref. WebBook2026
+sound_speed = 247            # ref. WebBook2026
+
+[r134a]                      # refrigerant
+conductivity = 0.013         # ref. WebBook2026
+density = 4.336              # ref. WebBook2026
+heat_capacity = 844          # ref. WebBook2026
+viscosity = 1.16e-5          # ref. WebBook2026
+sound_speed = 160            # ref. WebBook2026
+
+[sulfur_hexafluoride]
+conductivity = 0.0126        # ref. WebBook2026
+density = 6.145              # ref. WebBook2026
+heat_capacity = 661          # ref. WebBook2026
+viscosity = 1.5e-5           # ref. WebBook2026
+sound_speed = 134            # ref. WebBook2026
+
+# Liquids at 20 °C and 101325 Pa.
+
+[dodecane]
+conductivity = 0.137         # ref. WebBook2026
+density = 749                # ref. WebBook2026
+heat_capacity = 2196         # ref. WebBook2026
+viscosity = 1.49e-3          # ref. WebBook2026
+sound_speed = 1301           # ref. WebBook2026
+
+[methanol]
+conductivity = 0.201         # ref. WebBook2026
+density = 791                # ref. WebBook2026
+heat_capacity = 2505         # ref. WebBook2026
+viscosity = 5.85e-4          # ref. WebBook2026
+sound_speed = 1116           # ref. WebBook2026
+
+[toluene]
+conductivity = 0.132         # ref. WebBook2026
+density = 867                # ref. WebBook2026
+heat_capacity = 1685         # ref. WebBook2026
+viscosity = 5.87e-4          # ref. WebBook2026
+sound_speed = 1324           # ref. WebBook2026

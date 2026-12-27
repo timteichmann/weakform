@@ -130,13 +130,22 @@ Files without a directory are in that of the row above.
 | Friction of a plate in turbulent flow, 0.00271 | `friction_of_a_plate_matches_reference` | NasaTurbulence2026 | 0.0027054, computed with the same model on fine meshes for the plate described there, Reynolds number 4.85 million |
 | Curvature of a wafer | `thin_films_carry_loads` | formula of Stoney | formula |
 | Electrical conductivity of copper, silver and gold | library of materials | Matula1979 | resistivities 1.678, 1.587 and 2.214e-8 Ωm at 293 K |
-| Electrical conductivity of tungsten | library of materials | Desai1984 | resistivity 5.28e-8 Ωm at 293 K |
+| Electrical conductivity of tungsten, molybdenum, tantalum and zinc | library of materials | Desai1984 | resistivities 5.28, 5.35, 13.15 and 5.964e-8 Ωm at 293 K |
+| Electrical conductivity of pure aluminium | library of materials | DesaiJames1984 | resistivity 2.650e-8 Ωm at 293 K |
 | Thermal conductivity of copper, silver, gold, iron, silicon and tungsten | library of materials | Ho1972 | recommended values 401 and 429 W/(m K) at 300 K, 318 and 80.4 at 298 K, 148 at 300 K and 173 at 298 K |
+| Thermal conductivity of the other pure metals and of germanium | library of materials | Ho1972 | recommended values at 298 K, zirconium at 300 K. Beryllium within 10 % |
+| Density of pure metals, silicon and germanium | library of materials | Swanson1953 | from the lattice, measured with X-rays at 25 °C. Cast or sintered parts with pores are lighter |
+| Heat capacity of pure metals and germanium, where marked | library of materials | Corruccini1960 (NBS) | tables, at 300 K |
+| Thermal expansion of metals and germanium, where marked | library of materials | Corruccini1961 (NBS) | tables, slope at 293 K. The usual mean values between 20 and 100 °C or more are larger |
+| Young's modulus and Poisson's ratio of iron, nickel and copper | library of materials | Ledbetter1973, Ledbetter1974 | recommended values for polycrystals: 205 GPa and 0.282; 197 GPa without a magnetic field and 0.296; 123.5 GPa and 0.350 |
 | Heat capacity of iron, copper, tungsten and silicon | library of materials | WebBook2026 | 449.4, 385.1, 132.2 and 711.8 J/(kg K) at 298.15 K, from the equations of the NIST Chemistry WebBook that are based on the JANAF tables |
 | Young's modulus and Poisson's ratio of polycrystalline silicon | library of materials | typical values | 160 GPa and 0.22 |
 | Stainless steel 304, aluminium 6061-T6, copper and Ti-6Al-4V, where marked | library of materials | Cryogenics2026 | the fits of NIST at 293 K: 304: 15.1 W/(m K), 470.5 J/(kg K), 199.5 GPa; 6061: 154 W/(m K), 70.4 GPa; copper: expansion of 16.6e-6; titanium: 7.37 W/(m K) |
-| Materials from `aluminium_1100` to `polyimide` | library of materials | Cryogenics2026 | the fits of NIST at 293 K, only where the data reach 290 K and the fit gives a plausible value. Left out: the heat capacity of polyimide, where the fit gives 747 J/(kg K), which seems too low |
+| Other alloys and plastics, where marked | library of materials | Cryogenics2026 | the fits of NIST at 293 K, only where the data reach 290 K and the fit gives a plausible value. Left out: the heat capacity of polyimide, where the fit gives 747 J/(kg K), which seems too low |
 | Water at 20 °C and 101325 Pa except its permittivity | library of materials | WebBook2026 | 998.21 kg/m³, 4184.1 J/(kg K), 1482.3 m/s; 1.0016e-3 Pa s; 0.598 W/(m K), as evaluated by the NIST Chemistry WebBook |
+| Density, heat capacity and speed of sound of gases and liquids at 20 °C and 101325 Pa | library of materials | Arp1998, WebBook2026 | equations of state, as evaluated by the NIST Chemistry WebBook. Helium: tables between 280 and 300 K |
+| Viscosity of gases and liquids at 20 °C and 101325 Pa | library of materials | Arp1998, WebBook2026, Friend1989 | as evaluated by the NIST Chemistry WebBook. Methane and helium: tables of the reports, within 10 % for helium |
+| Conductivity of gases and liquids at 20 °C and 101325 Pa | library of materials | Arp1998, WebBook2026, Friend1989 | as evaluated by the NIST Chemistry WebBook. Helium: tables between 280 and 300 K |
 | Air at 20 °C | library of materials | typical values | density from the law of ideal gases |
 | Glass except its permittivity | library of materials | typical values | soda-lime silicate glass |
 | Permittivity of water at 20 °C | library of materials | typical value | 80.2 |
@@ -157,13 +166,21 @@ Files without a directory are in that of the row above.
 
 ## Bibliography
 
+- **Arp1998**: V. D. Arp, R. D. McCarty, D. G. Friend, "Thermophysical properties of helium-4 from 0.8 to 1500 K with pressures to 2000 MPa", National Institute of Standards and Technology, Technical Note 1334 (revised, 1998), doi:10.6028/nist.tn.1334
 - **Compumag2026**: International Compumag Society, "TEAM problems", descriptions of the problems 7, 13 and 30a with their results, https://www.compumag.org (read in December 2026)
+- **Corruccini1960**: R. J. Corruccini, J. J. Gniewek, "Specific heats and enthalpies of technical solids at low temperatures", National Bureau of Standards, Monograph 21 (1960), doi:10.6028/nbs.mono.21
+- **Corruccini1961**: R. J. Corruccini, J. J. Gniewek, "Thermal expansion of technical solids at low temperatures", National Bureau of Standards, Monograph 29 (1961), doi:10.6028/nbs.mono.29
 - **Cryogenics2026**: National Institute of Standards and Technology, "Cryogenic material properties", https://trc.nist.gov/cryogenics (read in December 2026)
 - **Desai1984**: P. D. Desai, T. K. Chu, H. M. James, C. Y. Ho, "Electrical resistivity of selected elements", J. Phys. Chem. Ref. Data 13 (1984) 1069-1096, doi:10.1063/1.555723
+- **DesaiJames1984**: P. D. Desai, H. M. James, C. Y. Ho, "Electrical resistivity of aluminum and manganese", J. Phys. Chem. Ref. Data 13 (1984) 1131-1172, doi:10.1063/1.555725
+- **Friend1989**: D. G. Friend, J. F. Ely, H. Ingham, "Tables for the thermophysical properties of methane", National Institute of Standards and Technology, Technical Note 1325 (1989), doi:10.6028/nist.tn.1325
 - **Ho1972**: C. Y. Ho, R. W. Powell, P. E. Liley, "Thermal conductivity of the elements", J. Phys. Chem. Ref. Data 1 (1972) 279-421, doi:10.1063/1.3253100
 - **Hysing2009**: S. Hysing, S. Turek, D. Kuzmin, N. Parolini, E. Burman, S. Ganesan, L. Tobiska, "Quantitative benchmark computations of two-dimensional bubble dynamics", Int. J. Numer. Methods Fluids 60 (2009) 1259-1288, doi:10.1002/fld.1934, read as its report "Proposal for quantitative benchmark computations of bubble dynamics"
+- **Ledbetter1973**: H. M. Ledbetter, R. P. Reed, "Elastic properties of metals and alloys, I. Iron, nickel, and iron-nickel alloys", J. Phys. Chem. Ref. Data 2 (1973) 531-618, doi:10.1063/1.3253127
+- **Ledbetter1974**: H. M. Ledbetter, E. R. Naimon, "Elastic properties of metals and alloys. II. Copper", J. Phys. Chem. Ref. Data 3 (1974) 897-935, doi:10.1063/1.3253150
 - **Matula1979**: R. A. Matula, "Electrical resistivity of copper, gold, palladium, and silver", J. Phys. Chem. Ref. Data 8 (1979) 1147-1298, doi:10.1063/1.555614
 - **NasaTurbulence2026**: NASA Langley Research Center, "Turbulence modeling resource", https://tmbwg.github.io/turbmodels (read in December 2026)
+- **Swanson1953**: H. E. Swanson et al., "Standard X-ray diffraction powder patterns", National Bureau of Standards, Circular 539, volumes 1 to 5 (1953-1955), doi:10.6028/nbs.circ.539v1
 - **Turek2006**: S. Turek, J. Hron, "Proposal for numerical benchmarking of fluid-structure interaction between an elastic object and laminar incompressible flow", in Fluid-Structure Interaction, Springer (2006) 371-385, doi:10.1007/3-540-34596-5_15
 - **Turek2010**: S. Turek, J. Hron, M. Razzaq, H. Wobker, M. Schäfer, "Numerical benchmarking of fluid-structure interaction: a comparison of different discretization and solution approaches", in Fluid Structure Interaction II, Springer (2010) 413-424, doi:10.1007/978-3-642-14206-2_15
 - **WebBook2026**: P. J. Linstrom, W. G. Mallard (editors), "NIST Chemistry WebBook", National Institute of Standards and Technology, Standard Reference Database 69, https://webbook.nist.gov (read in December 2026)
