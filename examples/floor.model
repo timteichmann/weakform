@@ -25,12 +25,15 @@ poisson_ratio = 0.2
 density = 2400
 
 [plate]
+load = -3000                          # people, everywhere
+
+[plate.floor]
 thickness = 0.16
-load = -2400 * 9.81 * 0.16 - 3000     # own weight and people
+load = -2400 * 9.81 * 0.16            # own weight
 
 [plate.head]
 thickness = 0.3
-load = -2400 * 9.81 * 0.3 - 3000
+load = -2400 * 9.81 * 0.3
 
 [plate.walls]
 boundaries = south, west, north

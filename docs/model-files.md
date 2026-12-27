@@ -439,13 +439,20 @@ tiny steps and cells. `typical_size` in the section of a physics, such as 1 m/s 
 
 Conditions follow in sections below it. `[heat.NAME]` applies to the boundary or
 domain with that name. Any other name can be used together with an entry
-`boundaries = a, b` or `domains = a, b`. At the points and edges where boundaries with
-prescribed values meet, the last one counts.
+`boundaries = a, b` or `domains = a, b`.
 
-Several conditions can apply to the same boundary. Loads such as `flux` and `convection` add
-up. A value can only be prescribed once, though different components of a vector can be in
-different sections. A second value, and a load that has no effect next to a prescribed value,
-are errors.
+One rule applies to all values in a model:
+
+- Loads and sources add up. `source` in `[heat]` acts everywhere, and that in `[heat.chip]`
+  comes on top of it.
+- Everything else, such as a prescribed value or a thickness, is given once for each place:
+  either in the section of the physics or in those below it. A second value is an error, even
+  if it is the same, and so is a load without any effect next to a prescribed value.
+  Different components of a vector can be in different sections.
+
+Nothing depends on the order of the sections. At the points and edges where boundaries with
+different prescribed values meet, the mean value applies, or that between the lowest and the
+highest one if there are more than two.
 
 Structures that repeat need only one period of them. A section such as
 `[periodic.x]` with `boundaries = left, right` continues all fields from one
@@ -487,6 +494,9 @@ heat. Hidden surfaces and reflections are taken into account:
 ```
 [radiation.oven]
 boundaries = wall, heater, plate
+
+[radiation.oven.black]
+boundaries = wall, heater
 emissivity = 0.8
 
 [radiation.oven.plate]
@@ -496,7 +506,7 @@ emissivity = 0.3
 | Entry | Meaning |
 |---|---|
 | `boundaries` | All surfaces that exchange heat, which must be closed around the space |
-| `emissivity` | What a surface emits compared to a black one, from 0 to 1. Sections below set it for some of them |
+| `emissivity` | What a surface emits compared to a black one, from 0 to 1, either for all surfaces here or for each of them in sections below |
 | `surroundings = 293` | Temperature seen through openings, for spaces that are not closed |
 | `domains = air` | The radiation passes through these domains instead of empty space |
 | `mirror_x = 0` | The space continues symmetrically beyond the plane `x = 0`; also for the other axes |
@@ -684,8 +694,10 @@ such as the wall of a tank with a fluid inside or the skin of a foam core:
 ```
 [shell]
 boundaries = wall, lid
-thickness = 2e-3
 like = steel
+
+[shell.wall]
+thickness = 2e-3
 
 [shell.lid]
 thickness = 4e-3
@@ -695,7 +707,7 @@ clamped
 ```
 
 - The material belongs to `[shell]`, with the properties of `[material.NAME]` or `like`. In a
-  model of `surfaces`, that of the domain counts where `[shell]` has no value.
+  model of `surfaces`, a property is given either there or in the material of the domain.
 - A section below that names faces of the shell applies to these parts. It can contain
   everything in the table for domains and other properties of the material.
 - A section that names any other face applies to the edge where it meets the shell. Supports
@@ -1104,8 +1116,9 @@ they carry is not added by itself: `charge_density = 96485*(a - b)`.
 
 Formulas may contain every unknown, so equations can depend on each other and on
 all physics. A section `[equation.NAME.BOUNDARY]` prescribes the `value` or the
-`inflow`, which is the flux towards the inside. In `[equation.NAME.DOMAIN]`,
-`flux`, `source` and `storage` replace the general ones.
+`inflow`, which is the flux towards the inside. `[equation.NAME.DOMAIN]` can contain
+`flux`, `source` and `storage`. Sources add up; `flux` and `storage` are given either there or
+for all domains.
 
 ### Global unknowns
 

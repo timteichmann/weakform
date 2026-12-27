@@ -180,6 +180,7 @@ fn add_exchange(
     };
     let target = Target::Boundaries(setup.boundary_list(surfaces)?);
     let ids = boundaries(surfaces, &target)?.to_vec();
+    // Either for all surfaces or for each of them, see `check_overlaps`
     let general = section.get("emissivity");
     let general = general.map(|entry| emissivity(setup, entry)).transpose()?;
     let mut special: HashMap<BoundaryId, f64> = HashMap::new();

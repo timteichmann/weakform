@@ -75,6 +75,17 @@ convection = 10, 293
 
 [radiation.inside]
 boundaries = floor, wall, ceiling, below, around, above, heater_1, heater_2, heater_3
+
+[radiation.inside.casing]
+boundaries = floor, wall, ceiling
+emissivity = 0.8
+
+[radiation.inside.heaters]
+boundaries = heater_1, heater_2, heater_3
+emissivity = 0.8
+
+[radiation.inside.ends]
+boundaries = below, above
 emissivity = 0.8
 
 [radiation.inside.around]

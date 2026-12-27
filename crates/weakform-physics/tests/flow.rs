@@ -337,7 +337,7 @@ fn stabilization_confines_thin_layers() {
 #[test]
 fn fast_flow_in_cavity_matches_benchmark() {
     // Finer towards the walls.
-    let n = 24;
+    let n = 32;
     let square = rectangle_mesh([0.0; 2], [1.0; 2], [n, n]);
     let closer = |x: f64| 0.5 - 0.5 * (PI * x).cos();
     let vertices = square.vertices().iter();

@@ -2008,7 +2008,7 @@ fn equations_of_the_user() {
     let behind = 0.5 + 0.5 * (0.05 / (4.0 * 0.02_f64)).tanh();
     check(&results, "behind", behind, 2e-3);
 
-    // Entries for a domain replace the general ones.
+    // Sources add up, and the flux is given for each domain.
     let results = solve(
         "
         [geometry]
@@ -2019,11 +2019,13 @@ fn equations_of_the_user() {
         [mesh]
         divisions = 4
         [equation.u]
+        source = 2
+        [equation.u.left]
         flux = -u_x
-        source = 6
+        source = 4
         [equation.u.right]
         flux = -3*u_x
-        source = 0
+        source = -2
         [equation.u.x_min]
         inflow = 2 - u
         [equation.u.x_max]
@@ -5559,7 +5561,7 @@ fn heat_and_substances_in_a_growing_region() {
         heat_capacity = 1
         [flow]
         [flow.x_min]
-        velocity = 0, 0
+        velocity = 0, free
         [flow.y_min]
         velocity = free, 0
         [flow.y_max]
@@ -6191,6 +6193,7 @@ const GRAY_GAP: &str = "
     temperature = 300
     [radiation.gap]
     boundaries = inside, outside
+    [radiation.gap.inside]
     emissivity = 0.8
     [radiation.gap.outside]
     emissivity = 0.5
@@ -6436,6 +6439,7 @@ fn a_rod_grows_until_it_radiates_all_heat() {
         temperature = 300
         [radiation.gap]
         boundaries = core, inside
+        [radiation.gap.core]
         emissivity = 0.8
         [radiation.gap.inside]
         emissivity = 0.5
@@ -8655,6 +8659,11 @@ fn contradicting_conditions_are_refused() {
             "[solid]\n[solid.x_min]\nfixed\n[solid.b]\nboundaries = x_min\ndisplacement = free, 0",
             "Boundary \"x_min\": already defined in [solid.x_min]",
         ),
+        // A property for all domains and for one of them, even with the same value
+        (
+            "[plate]\nthickness = 1\n[plate.domain_1]\nthickness = 1",
+            "already defined in [plate]",
+        ),
         // Loads that change nothing
         (
             "[heat]\n[heat.x_min]\ntemperature = 1\n[heat.b]\nboundaries = x_min\nflux = 2",
@@ -8918,4 +8927,65 @@ fn a_body_that_nothing_holds_is_an_error() {
     // Friction holds it, and nothing has to if no force acts in this direction.
     run("100", "\n        friction = 0.5").unwrap();
     run("0", "").unwrap();
+}
+
+#[test]
+fn loads_of_plates_and_beams_add_up() {
+    // 100 everywhere, 1000 on the right half and 10 there once more
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 2
+        [domains]
+        left = 0, 1
+        right = 1, 2
+        [mesh]
+        divisions = 4
+        [material.any]
+        youngs_modulus = 1e9
+        poisson_ratio = 0.3
+        [beam]
+        width = 0.1
+        height = 0.1
+        load = 100
+        [beam.right]
+        load = 1000
+        [beam.again]
+        domains = right
+        load = 10
+        [beam.x_min]
+        clamped
+        [results]
+        held = reaction(x_min): w
+        ",
+    );
+    check(&results, "held", -1210.0, 1e-9);
+}
+
+#[test]
+fn corners_do_not_depend_on_the_order() {
+    let corner = |first: &str, second: &str| {
+        let text = format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 1
+            [mesh]
+            divisions = 2, 2
+            [material.any]
+            conductivity = 1
+            [heat]
+            {first}
+            {second}
+            [results]
+            corner = at(0, 0): T
+            "
+        );
+        solve(&text)
+    };
+    let [left, below] = [
+        "[heat.x_min]\ntemperature = 100",
+        "[heat.y_min]\ntemperature = 20",
+    ];
+    check(&corner(left, below), "corner", 60.0, 1e-12);
+    check(&corner(below, left), "corner", 60.0, 1e-12);
 }

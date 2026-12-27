@@ -1,7 +1,8 @@
 //! Conditions that contradict each other in the same place.
 //!
-//! Conditions such as heat fluxes add up. A value can only be prescribed once, so a second
-//! one is an error instead of a silent choice between both.
+//! Loads and sources add up, wherever they are given. Everything else can only be given once
+//! for a place, in the section of a physics or in one below it. A second value is an error
+//! instead of a silent choice between both.
 
 use weakform_mesh::{BoundaryId, DomainId};
 
@@ -97,14 +98,11 @@ const RULES: [Rule; 18] = [
     rule("equation", &["value"], &["inflow"], &[]),
 ];
 
-/// Entries that do not add up, so that each of them can be there only once.
+/// Entries that do not add up, so that each of them can be there only once for a place.
 const UNIQUE: [(&str, &[&str]); 11] = [
     ("heat", &["contact_conductance"]),
     ("radiation", &["emissivity"]),
-    (
-        "plate",
-        &["thickness", "load", "tension", "temperature_difference"],
-    ),
+    ("plate", &["thickness", "tension", "temperature_difference"]),
     (
         "beam",
         &[
@@ -112,21 +110,17 @@ const UNIQUE: [(&str, &[&str]); 11] = [
             "height",
             "area",
             "second_moment",
-            "load",
             "tension",
             "temperature_difference",
         ],
     ),
-    (
-        "shell",
-        &["thickness", "load", "pressure", "temperature_difference"],
-    ),
+    ("shell", &["thickness", "temperature_difference"]),
     ("electric", &["contact_conductance"]),
     ("flow", &["pressure", "mesh_displacement"]),
     ("moving_mesh", &["displacement"]),
     ("phases", &["contact_angle"]),
     ("species", &["membrane"]),
-    ("equation", &["flux", "source", "storage"]),
+    ("equation", &["flux", "storage"]),
 ];
 
 /// Physics whose sections have a name of their own, such as `[equation.u]`.
@@ -196,6 +190,13 @@ pub(crate) fn check_overlaps(setup: &Setup<'_>) -> Result<(), ModelError> {
                 Target::Domains(ids) => ids.into_iter().map(Place::Domain).collect(),
             };
             let condition = Condition { section, places };
+            let is_known = |entry: &&Entry| physics.peek(&entry.key).is_some();
+            let twice = condition.entries(&unique).find(is_known);
+            if let Some(entry) = twice
+                && let Some(place) = condition.places.first()
+            {
+                return Err(defined(setup, *place, entry, physics));
+            }
             for other in &conditions {
                 if let Some(place) = condition.shared(other) {
                     check_twice(setup, &rules, &unique, place, [other, &condition])?;
@@ -240,8 +241,12 @@ fn check_twice(
     let Some(entry) = rules.iter().find_map(known).or(same) else {
         return Ok(());
     };
-    let (title, name) = (title(setup, place), first.section.name());
-    Err(entry.error(format!("{title}: already defined in [{name}]")))
+    Err(defined(setup, place, entry, first.section))
+}
+
+fn defined(setup: &Setup<'_>, place: Place, entry: &Entry, section: &Section) -> ModelError {
+    let (title, name) = (title(setup, place), section.name());
+    entry.error(format!("{title}: already defined in [{name}]"))
 }
 
 /// Finds loads where all of the unknown is prescribed.

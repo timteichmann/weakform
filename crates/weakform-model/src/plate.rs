@@ -205,20 +205,31 @@ pub(crate) fn add_plate(
     load_plate(setup, active, &plate, &bending)
 }
 
-/// An entry of a domain, or else of the whole plate.
+/// The entries for a domain, in the section of the whole plate and in those of its parts.
+/// They add up.
+pub(crate) fn find_all<'a>(
+    setup: &Setup<'a>,
+    section: &'a Section,
+    domain: DomainId,
+    key: &str,
+) -> Vec<&'a Entry> {
+    let own = setup.document.sections_below(&section.path);
+    let own = own.filter(|part| match setup.target(part) {
+        Ok(Target::Domains(ids)) => ids.contains(&domain),
+        _ => false,
+    });
+    let sections = [section].into_iter().chain(own);
+    sections.filter_map(|part| part.get(key)).collect()
+}
+
+/// An entry of which there can be only one for a domain, see `check_overlaps`.
 pub(crate) fn find<'a>(
     setup: &Setup<'a>,
     section: &'a Section,
     domain: DomainId,
     key: &str,
 ) -> Option<&'a Entry> {
-    let own = setup.document.sections_below(&section.path);
-    let own = own.filter(|part| match setup.target(part) {
-        Ok(Target::Domains(ids)) => ids.contains(&domain),
-        _ => false,
-    });
-    let own = own.filter_map(|part| part.get(key)).last();
-    own.or_else(|| section.get(key))
+    find_all(setup, section, domain, key).pop()
 }
 
 fn read_shape(setup: &Setup<'_>, section: &Section, domain: DomainId) -> Result<Shape, ModelError> {
@@ -329,7 +340,7 @@ fn load_plate(
     let section = active.deflection.section;
     let dimension = setup.problem.dimension();
     for &domain in &active.deflection.domains {
-        if let Some(entry) = find(setup, section, domain, "load") {
+        for entry in find_all(setup, section, domain, "load") {
             let load = entry.formula(&setup.names)?;
             let region = Region::Domain(domain);
             add_source(&mut setup.problem, region, plate.deflection, &load);

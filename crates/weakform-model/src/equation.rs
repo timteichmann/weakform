@@ -54,29 +54,26 @@ fn add_equation(
     for section in setup.document.sections_below(&unknown.section.path) {
         parts.push((section, setup.target(section)?));
     }
-    // Entries for a domain replace those for all domains.
+    // Those for all domains and for one of them add up.
     let mut storage_used = false;
     for &domain in &unknown.domains {
-        let own = parts.iter().find_map(|(section, target)| match target {
+        let own = parts.iter().filter_map(|(section, target)| match target {
             Target::Domains(ids) if ids.contains(&domain) => Some(*section),
             _ => None,
         });
-        let entry = |key: &str| {
-            // Both are looked up, so that neither counts as misspelled.
-            let general = unknown.section.get(key);
-            own.and_then(|section| section.get(key)).or(general)
-        };
+        let sections: Vec<&Section> = [unknown.section].into_iter().chain(own).collect();
+        let entries = |key| sections.iter().filter_map(move |section| section.get(key));
         let region = Region::Domain(domain);
-        if let Some(entry) = entry("flux") {
+        for entry in entries("flux") {
             let flux = entry.formulas(&setup.names, dimension)?;
             let inward: Vec<Expr> = flux.iter().map(|f| -f).collect();
             add_flux(&mut setup.problem, region, field, 0, &inward);
         }
-        if let Some(entry) = entry("source") {
+        for entry in entries("source") {
             let source = entry.formula(&setup.names)?;
             add_source(&mut setup.problem, region, field, &source);
         }
-        if let Some(entry) = entry("storage") {
+        for entry in entries("storage") {
             let storage = entry.formula(&setup.names)?;
             storage_used = true;
             if has_rates {

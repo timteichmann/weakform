@@ -957,7 +957,8 @@ impl Problem {
 
     /// Prescribes a component on a boundary as a function of coordinates and time.
     ///
-    /// Where boundaries meet, the constraint added last takes precedence.
+    /// Where boundaries with different values meet, the middle between the lowest and the
+    /// highest one counts, whatever their order.
     ///
     /// # Panics
     /// If the field is not continuous.
@@ -1257,6 +1258,23 @@ impl Problem {
     /// Writes the prescribed values into `state` and returns which entries are fixed.
     pub(crate) fn apply_constraints(&self, state: &mut State) -> Result<Vec<bool>, Error> {
         let mut fixed = vec![false; self.dof_count()];
+        // The lowest and highest value where there are several
+        let mut ranges: HashMap<usize, [f64; 2]> = HashMap::new();
+        let mut prescribe = |state: &mut State, dof: usize, value: f64| {
+            if !std::mem::replace(&mut fixed[dof], true) {
+                state.values[dof] = value;
+                return;
+            }
+            let first = state.values[dof];
+            let [low, high] = ranges.entry(dof).or_insert([first; 2]);
+            if value < *low || value.is_nan() {
+                *low = value;
+            }
+            if value > *high {
+                *high = value;
+            }
+            state.values[dof] = *low + 0.5 * (*high - *low);
+        };
         let time = state.time;
         for constraint in &self.constraints {
             match constraint {
@@ -1279,8 +1297,7 @@ impl Problem {
                     for node in nodes {
                         let dof = data.offset + node * data.stride + component;
                         let position = self.node_position(data, node);
-                        fixed[dof] = true;
-                        state.values[dof] = function.evaluate(position, time);
+                        prescribe(state, dof, function.evaluate(position, time));
                     }
                 }
                 Constraint::Tangential {
@@ -1299,8 +1316,7 @@ impl Problem {
                         })
                     };
                     for (dof, value) in self.tangential_values(data, *boundary, &vector) {
-                        fixed[dof] = true;
-                        state.values[dof] = value;
+                        prescribe(state, dof, value);
                     }
                 }
                 Constraint::Point {
@@ -1321,8 +1337,8 @@ impl Problem {
                         .expect("a field exists somewhere");
                     let dof = data.offset + node * data.stride + component;
                     let position = self.node_position(data, node);
-                    fixed[dof] = true;
-                    state.values[dof] = PointFunction::new(value)?.evaluate(position, time);
+                    let value = PointFunction::new(value)?.evaluate(position, time);
+                    prescribe(state, dof, value);
                 }
             }
         }

@@ -12,7 +12,7 @@ use crate::physics::{
     Active, Body, Initial, StudyKind, conditions, create_field, create_motion, no_condition,
     prescribe, read_initial, touches,
 };
-use crate::plate::{SHEAR_FACTOR, find};
+use crate::plate::{SHEAR_FACTOR, find_all};
 use crate::setup::{PROPERTIES, Setup, Target, check_property, components};
 
 /// The unknowns of a shell.
@@ -42,10 +42,11 @@ impl Part {
         }
     }
 
-    /// An entry of this part, or else of the whole shell.
-    fn find<'a>(self, setup: &Setup<'a>, section: &'a Section, key: &str) -> Option<&'a Entry> {
+    /// The entries for this part, in the section of the whole shell and in those of its
+    /// parts. They add up.
+    fn find_all<'a>(self, setup: &Setup<'a>, section: &'a Section, key: &str) -> Vec<&'a Entry> {
         let boundary = match self {
-            Part::Domain(domain) => return find(setup, section, domain, key),
+            Part::Domain(domain) => return find_all(setup, section, domain, key),
             Part::Boundary(boundary) => boundary,
         };
         let own = setup.document.sections_below(&section.path);
@@ -53,11 +54,16 @@ impl Part {
             Ok(Target::Boundaries(ids)) => ids.contains(&boundary),
             _ => false,
         });
-        let own = own.filter_map(|part| part.get(key)).last();
-        own.or_else(|| section.get(key))
+        let sections = [section].into_iter().chain(own);
+        sections.filter_map(|part| part.get(key)).collect()
     }
 
-    /// A property of the material, which is that of the shell or else of the domain.
+    /// An entry of which there can be only one for this part, see `check_overlaps`.
+    fn find<'a>(self, setup: &Setup<'a>, section: &'a Section, key: &str) -> Option<&'a Entry> {
+        self.find_all(setup, section, key).pop()
+    }
+
+    /// A property of the material, which is given for the shell or for the domain.
     fn optional_property(
         self,
         setup: &Setup<'_>,
@@ -67,6 +73,13 @@ impl Part {
     ) -> Result<Option<Expr>, ModelError> {
         match (self.find(setup, section, key), self) {
             (Some(entry), _) => {
+                if let Part::Domain(domain) = self
+                    && setup.has_property(domain, key)?
+                {
+                    let name = &setup.problem.mesh().domain_names()[domain.0];
+                    let message = format!("Domain \"{name}\": already defined in its material");
+                    return Err(entry.error(message));
+                }
                 let value = entry.formula(names)?;
                 check_property(entry, &value)?;
                 Ok(Some(value))
@@ -505,11 +518,11 @@ fn load_shell(
     let is_volume = !active.displacement.boundaries.is_empty();
     for part in active.parts_of_surface() {
         let region = part.region();
-        if let Some(entry) = part.find(setup, section, "load") {
+        for entry in part.find_all(setup, section, "load") {
             let load = entry.formulas(names, 3)?;
             add_force(&mut setup.problem, region, displacement, &load);
         }
-        if let Some(entry) = part.find(setup, section, "pressure") {
+        for entry in part.find_all(setup, section, "pressure") {
             let pressure = entry.formula(names)?;
             let load = [0, 1, 2].map(|i| -&pressure * Expr::normal(i));
             add_force(&mut setup.problem, region, displacement, &load);
