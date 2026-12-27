@@ -3,8 +3,9 @@ use std::sync::{Arc, PoisonError};
 
 use weakform_kernels::add_scaled;
 use weakform_linalg::{
-    Analysis, BlockIlu0, CsrMatrix, GmresOptions, Inner, Multigrid, MultigridOptions, Nested,
-    Operator, Overlay, Phase, Preconditioner, Schwarz, SparseLu, TwoLevel, dot, gmres, norm, timed,
+    Analysis, BlockIlu0, Border, CsrMatrix, GmresOptions, Inner, Multigrid, MultigridOptions,
+    Nested, Operator, Overlay, Phase, Preconditioner, Schwarz, SparseLu, TwoLevel, dot, gmres,
+    norm, timed,
 };
 use weakform_symbolic::Symbol;
 
@@ -1559,6 +1560,33 @@ impl Problem {
         self.is_linear() || self.solved_fields().all(|f| f.element.is_nodal()) && is_positive()
     }
 
+    /// Whether there are unknowns that are the same everywhere, besides others.
+    pub(crate) fn has_single_unknowns(&self) -> bool {
+        let is_single = |field: &FieldData| field.element == Element::Uniform;
+        self.solved_fields().any(is_single) && !self.solved_fields().all(is_single)
+    }
+
+    /// Combines a solver for all fields that depend on the place with the elimination of
+    /// the others.
+    pub(crate) fn border(
+        &self,
+        matrix: &CsrMatrix,
+        fixed: &[bool],
+        scale: &[f64],
+        solve: impl FnOnce(
+            &Problem,
+            &Arc<CsrMatrix>,
+            &[bool],
+            &[f64],
+        ) -> Option<Box<dyn Preconditioner>>,
+    ) -> Option<Box<dyn Preconditioner>> {
+        let (part, unknowns) = self.part(|field| field.element != Element::Uniform);
+        let fixed: Vec<bool> = unknowns.iter().map(|&i| fixed[i as usize]).collect();
+        let scale: Vec<f64> = unknowns.iter().map(|&i| scale[i as usize]).collect();
+        let solve = |matrix| solve(&part, &matrix, &fixed, &scale);
+        Some(Box::new(Border::new(matrix, unknowns, solve)?))
+    }
+
     /// Combines solutions on small parts, exact or not, with those for smooth changes.
     pub(crate) fn divided_solver(
         &self,
@@ -1567,6 +1595,13 @@ impl Problem {
         scale: &[f64],
         uses_corners: bool,
     ) -> Box<dyn Preconditioner> {
+        if self.has_single_unknowns() {
+            let solve = |part: &Problem, matrix: &_, fixed: &[bool], scale: &[f64]| {
+                Some(part.divided_solver(matrix, fixed, scale, uses_corners))
+            };
+            let solver = self.border(matrix, fixed, scale, solve);
+            return solver.expect("it always applies");
+        }
         let solve_part = |part: &Problem, unknowns: &[u32], matrix: CsrMatrix| {
             let pick = |values: &[f64]| -> Vec<f64> {
                 unknowns.iter().map(|&i| values[i as usize]).collect()
@@ -1627,10 +1662,7 @@ impl Problem {
             return solver;
         }
         // Often sufficient, and it needs the least memory.
-        let is_simple = self
-            .fields
-            .iter()
-            .all(|f| f.element.is_nodal() || f.element == Element::Uniform)
+        let is_simple = self.fields.iter().all(|f| f.element.is_nodal())
             && self.terms.iter().all(|t| !t.region.is_inner())
             && (0..matrix.size()).all(|row| matrix.get(row, row) != 0.0);
         let incomplete =
@@ -1659,7 +1691,9 @@ impl Problem {
             return self.mesh.dimension() == 3;
         }
         // Fields on boundaries are solved exactly.
-        let mut fields = self.solved_fields().filter(|field| field.facets.is_none());
+        let is_single = |field: &FieldData| field.element == Element::Uniform;
+        let fields = self.solved_fields().filter(|field| field.facets.is_none());
+        let mut fields = fields.filter(|field| !is_single(field));
         fields.clone().all(|f| f.element.is_nodal())
             && fields.clone().any(|f| f.element == Element::Quadratic)
             && fields.any(|f| self.dof_range(f).any(|row| matrix.get(row, row) <= 0.0))

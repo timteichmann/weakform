@@ -339,6 +339,12 @@ impl Problem {
         fixed: &[bool],
         scale: &[f64],
     ) -> Option<Box<dyn Preconditioner>> {
+        if self.has_single_unknowns() {
+            let solve = |part: &Problem, matrix: &_, fixed: &[bool], scale: &[f64]| {
+                part.edge_solver(matrix, fixed, scale)
+            };
+            return self.border(matrix, fixed, scale, solve);
+        }
         let fields = self.gauges(matrix, fixed)?;
         match *fields.as_slice() {
             [field] => self.single_solver(matrix, fixed, scale, field, |_| false),
