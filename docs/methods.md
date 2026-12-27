@@ -118,6 +118,8 @@ Files without a directory are in that of the row above.
 | Beam behind a cylinder, 2.27e-5 m and 8.209e-4 m | `beam_behind_cylinder_matches_benchmark` | Turek2006 | stationary case FSI1, displacement of the tip along and across the flow |
 | Beam bent by its weight, -7.187e-3 m and -66.10e-3 m | `a_flap_bends_under_its_weight` | Turek2006 | stationary case CSM1, displacement of the tip along and across the beam. The material law there is that of St. Venant and Kirchhoff |
 | Beam swinging in a flow: tip, drag, lift and frequencies | `scripts/validate.py` with `examples/flutter.model` | Turek2006 for the setup, Turek2010 for the results | case FSI3, finest results of method 3 in table 3 |
+| Contact of a ball and a plane | `a_ball_is_flattened_on_a_plate` | formulas of Hertz | formulas for the radius of the contact and the largest pressure |
+| Waves scattered by a ball of glass | `a_ball_scatters_waves` | series of Mie | series for a permittivity of 4 and a circumference of 1.5 wavelengths, summed with a separate script, which gives the same for scattering and extinction |
 | Drag of an array of cylinders, 51.53 | `slow_flow_through_an_array_of_cylinders` | value usually quoted, by Sangani and Acrivos | square array. The drag is a multiple of viscosity and mean velocity |
 | Drag of an array of spheres | `spheres_in_a_cubic_array_resist_a_flow` | value usually quoted, by Zick and Homsy | simple cubic array. The spheres fill 1/8 of the volume |
 | Friction of a plate in turbulent flow, 0.00271 | `friction_of_a_plate_matches_reference` | NasaTurbulence2026 | 0.0027054, computed with the same model on fine meshes for the plate described there, Reynolds number 4.85 million |

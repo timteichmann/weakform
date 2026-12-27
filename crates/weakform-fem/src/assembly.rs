@@ -17,6 +17,9 @@ use crate::meeting::Meetings;
 use crate::problem::{Coordinates, Term};
 use crate::{Error, Field, Problem, Region, State, quadrature};
 
+/// How far quantities on the axis of symmetry are evaluated beside it, compared to the cell.
+const AXIS_DISTANCE: f64 = 1e-7;
+
 /// Where the trial function of a Jacobian coefficient lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Trial {
@@ -1538,7 +1541,7 @@ impl Problem {
         // points are moved slightly into the cells there.
         let shift = match self.coordinates {
             Coordinates::Cartesian => 0.0,
-            Coordinates::Axisymmetric => 1e-7,
+            Coordinates::Axisymmetric => AXIS_DISTANCE,
         };
         let points: Vec<(Point, Tables)> = reference_nodes(dimension)
             .into_iter()
@@ -1641,11 +1644,20 @@ impl Problem {
             };
             last = Some(cell);
             let mut side = self.side(cell);
-            let reference = side.shape.unmap(position);
+            let mut reference = side.shape.unmap(position);
+            // Expressions may contain a division by the distance from the axis.
+            let is_on_axis = self.coordinates == Coordinates::Axisymmetric
+                && position[0] < AXIS_DISTANCE * side.shape.size();
+            if is_on_axis {
+                for value in &mut reference[..dimension] {
+                    *value += AXIS_DISTANCE * (1.0 / (dimension + 1) as f64 - *value);
+                }
+            }
             let tables = Tables::reference(dimension, reference);
-            let (_, geometry) = side.shape.at(reference, &tables);
+            let (shifted, geometry) = side.shape.at(reference, &tables);
             side.tables = geometry.physical_tables(&tables);
             let normal = side.shape.normal(&geometry);
+            let position = if is_on_axis { shifted } else { position };
             let location = self.location(&side.shape, (cell, None), position, normal, &geometry);
             let mut values = Vec::new();
             for program in &programs {

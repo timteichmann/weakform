@@ -5044,6 +5044,121 @@ fn rubber_stretches_without_a_change_of_volume() {
 }
 
 #[test]
+fn a_ball_is_flattened_on_a_plate() {
+    // The ball touches the plate where its round shape takes it.
+    let results = solve(
+        "
+        [geometry]
+        axisymmetric
+        [sketch]
+        a = point 0, -1
+        b = point 1, -1
+        c = point 1, 0
+        d = point 0.1, 0
+        o = point 0, 0
+        low = point 0, 1e-6
+        side = point 1, 1.000001
+        top = point 0, 1.000001
+        near = point 0.1, 0.005013562893380
+        below = line a, b
+        right = line b, c
+        far = line c, d
+        face = line d, o
+        axis = line o, a
+        tip = arc top, low, near
+        round = arc top, near, side
+        lid = line side, top
+        middle = line top, low
+        plate = domain below, right, far, face, axis
+        ball = domain tip, round, lid, middle
+        [mesh]
+        size = 0.1
+        [mesh.curves]
+        face = 0.004
+        tip = 0.004
+        [material.steel]
+        youngs_modulus = 2e11
+        poisson_ratio = 0.3
+        [solid]
+        [solid.below]
+        fixed
+        [solid.lid]
+        displacement = 0, -0.004
+        [solid.tip]
+        contact_with = face
+        [results]
+        force = integral(tip): contact_pressure
+        moment = integral(tip): contact_pressure*r^2
+        pressure = max(tip): contact_pressure
+        stress = at(0, 0): -szz
+        ",
+    );
+    // Contact of two elastic bodies, a ball with a radius of 1 m and a plane.
+    let (force, moment) = (results[0].1, results[1].1);
+    let compliance = 2.0 * (1.0 - 0.3 * 0.3) / 2e11;
+    let radius = (0.75 * force * compliance).cbrt();
+    let pressure = 1.5 * force / (PI * radius * radius);
+    assert!(((2.5 * moment / force).sqrt() / radius - 1.0).abs() < 0.02);
+    check(&results, "pressure", pressure, 0.02);
+    check(&results, "stress", pressure, 0.02);
+}
+
+#[test]
+fn a_ball_scatters_waves() {
+    let results = oscillate(
+        "
+        [parameters]
+        k = 1.5                # radians per radius of the ball
+        permittivity = 4
+        light = 299792458
+        near = 1.5
+        far = 3.3
+        [geometry]
+        shapes = ball, inside, outside
+        [shape.whole]
+        sphere = 0, 0, 0, 1
+        [shape.quarter]
+        box = 0, 0, -2, 2, 2, 2
+        [shape.ball]
+        intersection = whole, quarter
+        size = 0.16
+        [shape.inside]
+        box = 0, 0, -near, near, near, near
+        size = 0.6
+        [shape.outside]
+        box = 0, 0, -far, far, far, far
+        [mesh]
+        size = 0.7
+        [material.glass]
+        domains = ball
+        relative_permittivity = permittivity
+        [material.air]
+        domains = inside, outside
+        [waves]
+        [waves.outside]
+        absorbing
+        [waves.symmetry]
+        boundaries = quarter_x_min, inside_x_min, outside_x_min
+        conductor
+        # The unknown is the scattered wave. A plane wave of 1 V/m along z causes it.
+        [waves.ball]
+        current_density = k*light*8.8541878128e-12*(permittivity - 1), 0, 0
+        phase = 90 - k*z*180/pi
+        [study]
+        frequency = k*light/(2*pi)
+        [results]
+        power = integral(ball/inside): Sx*x + Sy*y + Sz*z
+        ",
+    );
+    // Power scattered by the whole ball compared to what meets its cross section.
+    let incoming = PI / (2.0 * 376.730_313);
+    let exact = 4.231_488 * incoming / 4.0;
+    let [mean, ..] = results[0].1;
+    println!("{mean} instead of {exact}");
+    assert!((mean / exact - 1.0).abs() < 0.01);
+}
+
+#[test]
 fn ice_melts_from_a_warm_wall() {
     let model = |study: &str| {
         format!(
