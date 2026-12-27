@@ -192,14 +192,14 @@ impl Meshes {
 /// A mesh that may still need better cells.
 enum Raw<'a> {
     Draft(Box<Draft<'a>>),
-    Mesh(Mesh),
+    Mesh(Box<Mesh>),
 }
 
 impl Raw<'_> {
     fn finish(self) -> Result<Mesh, MeshError> {
         match self {
             Raw::Draft(draft) => draft.finish(),
-            Raw::Mesh(mesh) => Ok(mesh),
+            Raw::Mesh(mesh) => Ok(*mesh),
         }
     }
 }
@@ -230,7 +230,7 @@ fn mesh_automatically(
         match shape {
             Shape::Sketch(sketch) => {
                 wishes.faces = ceilings.to_vec();
-                mesh_sketch_with(sketch, options, &wishes).map(Raw::Mesh)
+                mesh_sketch_with(sketch, options, &wishes).map(|mesh| Raw::Mesh(Box::new(mesh)))
             }
             Shape::Solid(solid, pairs) => {
                 wishes.faces = vec![f64::INFINITY; solid.faces.len()];
@@ -294,7 +294,7 @@ fn mesh_automatically(
     let first = known.unwrap_or_else(|| {
         let mesh = Arc::new(match &raw {
             Some(Raw::Draft(draft)) => draft.sketch(),
-            Some(Raw::Mesh(mesh)) => mesh.clone(),
+            Some(Raw::Mesh(mesh)) => Mesh::clone(mesh),
             None => unreachable!("the loop ends with a mesh"),
         });
         let is_flat = |&cell: &usize| quality(mesh.cell_points(cell)) < POOR;

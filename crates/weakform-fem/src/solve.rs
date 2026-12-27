@@ -61,6 +61,10 @@ const ROUNDED_DIAGONAL: f64 = 1e-6;
 const CANCELLED_DIAGONAL: f64 = 1e-6;
 /// Largest ratio of two steps with the same factors, above which new ones are faster.
 const SLOW_CONVERGENCE: f64 = 0.8;
+/// The same if linear systems are solved by iteration. A step with earlier factors then takes
+/// nearly as many iterations as one with new factors, which comes closer to the solution by
+/// [`ITERATIVE_TOLERANCE`]. With this ratio, that takes 8 steps with earlier factors.
+const SLOW_ITERATIVE_CONVERGENCE: f64 = 0.3;
 /// Accuracy of linear systems that are solved with an earlier Jacobian by iteration. The
 /// steps after it correct for the rest.
 const REUSED_TOLERANCE: f64 = 1e-3;
@@ -172,6 +176,9 @@ pub(crate) struct System {
     meetings: Meetings,
     /// Whether terms can use values at the beginning of a step.
     has_delay: bool,
+    /// Whether the Jacobian leaves out how derivatives in control volumes depend on their
+    /// neighbors.
+    leaves_out: bool,
     /// The Jacobian of a long step on that way, which guides iterations with `matrix`.
     guide: Option<Arc<CsrMatrix>>,
     /// What the matrix does not contain of the current Jacobian.
@@ -400,10 +407,10 @@ struct Mixing {
 
 impl Mixing {
     /// Replaces a step by a better one.
-    fn improve(&mut self, step: &mut Vec<f64>) {
+    fn improve(&mut self, step: &mut [f64]) {
         /// Changes that depend on earlier ones up to this fraction say nothing new.
         const LEAST_NEW: f64 = 1e-6;
-        let original = step.clone();
+        let original = step.to_vec();
         if let Some((last, mut moved)) = self.last.take() {
             let mut change: Vec<f64> = step.iter().zip(&last).map(|(a, b)| a - b).collect();
             let whole = norm(&change);
@@ -428,7 +435,7 @@ impl Mixing {
             add_scaled(step, -part, change);
             add_scaled(step, -part, moved);
         }
-        self.last = Some((original, step.clone()));
+        self.last = Some((original, step.to_vec()));
     }
 }
 
@@ -572,6 +579,7 @@ impl System {
         let has_delay = symbols.any(|&symbol| symbol == Symbol::Approach);
         Ok(System {
             has_delay,
+            leaves_out: kernels.iter().any(|kernel| kernel.volumes.is_some()),
             guide: None,
             residual_kernels: problem.compile_kernels(false)?,
             matrix: Arc::new(problem.create_matrix(&kernels, &Meetings::new())),
@@ -1177,7 +1185,8 @@ impl Problem {
             }
             // Of a step that is mostly rounding errors, only the size matters.
             let is_reliable = outcome.relative_residual <= 1e-4;
-            if is_guided && is_constrained {
+            // Where nothing is left out, steps already are as good as they can be.
+            if is_guided && is_constrained && system.leaves_out {
                 delays.improve(&mut step, &scale, &old);
             }
             let is_limited = self.limit_changes(&mut step, &scale);
@@ -1375,6 +1384,10 @@ impl Problem {
             residual,
             taken,
         } = known;
+        let slow_convergence = match factors.solver {
+            Solver::Direct(_) => SLOW_CONVERGENCE,
+            Solver::Iterative(_) => SLOW_ITERATIVE_CONVERGENCE,
+        };
         let mut mixing = Mixing {
             last: taken.map(|step| (step.clone(), step)),
             ..Mixing::default()
@@ -1407,13 +1420,13 @@ impl Problem {
                 return Ok(Reuse::Failed);
             }
             mixing.improve(&mut step);
-            let is_slow = last.is_some_and(|last| current > SLOW_CONVERGENCE * last)
+            let is_slow = last.is_some_and(|last| current > slow_convergence * last)
                 || self.limit_changes(&mut step, &factors.scale);
             if is_worse || is_slow || iteration == LARGEST_REUSE {
                 return Ok(Reuse::Slow);
             }
             // Further steps would become shorter by this factor each time.
-            let convergence = last.map_or(SLOW_CONVERGENCE, |last| current / last);
+            let convergence = last.map_or(slow_convergence, |last| current / last);
             let rest = convergence / (1.0 - convergence);
             last = Some(current);
             let old = state.values.clone();

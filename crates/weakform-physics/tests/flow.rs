@@ -37,9 +37,8 @@ fn difference(problem: &Problem, state: &State, field: Field, exact: &[Expr]) ->
         .sqrt()
 }
 
-/// Errors of velocity and pressure behind a grid at a Reynolds number of 40.
-fn kovasznay_errors(n: usize) -> [f64; 2] {
-    let reynolds = 40.0;
+/// Errors of velocity and pressure behind a grid, and the number of steps to the solution.
+fn kovasznay_flow(reynolds: f64, n: usize, options: &SolveOptions) -> ([f64; 2], usize) {
     let decay = reynolds / 2.0 - f64::sqrt(reynolds * reynolds / 4.0 + 4.0 * PI * PI);
     let mesh = rectangle_mesh([-0.5, 0.0], [0.5, 1.0], [n, n]);
     let mut problem = Problem::new(mesh);
@@ -59,20 +58,35 @@ fn kovasznay_errors(n: usize) -> [f64; 2] {
     let corner = [-0.5, 0.0, 0.0];
     problem.constrain_point(p, 0, corner, pressure.clone());
     let mut state = problem.zero_state();
-    problem.solve(&mut state, &SolveOptions::default()).unwrap();
-    [
+    let report = problem.solve(&mut state, options).unwrap();
+    let errors = [
         difference(&problem, &state, u, &exact),
         difference(&problem, &state, p, &[pressure]),
-    ]
+    ];
+    (errors, report.newton_iterations)
 }
 
 /// The exact solution of Kovasznay.
 #[test]
 fn flow_behind_grid_converges() {
-    let [coarse, fine] = [10, 20].map(kovasznay_errors);
+    let [coarse, fine] = [10, 20].map(|n| kovasznay_flow(40.0, n, &SolveOptions::default()).0);
     let rates = [0, 1].map(|i| (coarse[i] / fine[i]).log2());
     println!("rates {rates:?}, errors {fine:?}");
     assert!(rates[0] > 2.7 && rates[1] > 1.8, "{rates:?}");
+}
+
+/// Newton's method doubles the number of correct digits with each step, as long as nothing is
+/// missing in the Jacobian and nothing else changes its steps.
+#[test]
+fn steps_double_the_correct_digits() {
+    let options = SolveOptions {
+        reuse: false,
+        tolerance: 1e-11,
+        ..SolveOptions::default()
+    };
+    let (_, steps) = kovasznay_flow(400.0, 10, &options);
+    println!("{steps} steps");
+    assert!(steps <= 7, "{steps}");
 }
 
 /// Error of the velocity in a flow without vortices through a cube, and the number of
