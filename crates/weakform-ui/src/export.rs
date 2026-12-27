@@ -176,8 +176,6 @@ impl Model {
                 scene.marked.clear();
                 scene.marked_parts.clear();
                 scene.has_legend = true;
-                scene.inner.clear();
-                scene.lines.clear();
             }
             Picture::Curves(curves) => {
                 (curves.size, curves.scale, curves.style) = (size, scale, style);
@@ -221,6 +219,7 @@ mod tests {
             values: [1.0, 2.0, f64::NAN],
             sides: [weakform_render::Side::Hidden; 3],
             tag: 0,
+            part: 0,
         };
         let scene = Scene {
             title: "T".to_owned(),

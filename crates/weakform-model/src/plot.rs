@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use weakform_fem::{Problem, Region, State};
 use weakform_mesh::{BoundaryId, DomainId, EDGE_VERTICES, Mesh, Point, facet_vertices};
 use weakform_render::{
-    Arrow, Coloring, Curves, Image, Look, Map, Normals, Picture, Placement, SAMPLING, Scene,
-    Series, Side, Style, Triangle, View,
+    Arrow, Coloring, Curves, Image, InnerFace, Look, Map, Picture, Scene, Series, Side, Style,
+    Triangle, View,
 };
 use weakform_symbolic::{Expr, Symbol, sum};
 
@@ -618,6 +618,7 @@ impl Plot {
             components.collect::<Result<Vec<_>, _>>()
         };
         let mut surface = Surface::default();
+        let mut borders = boundary_lines(mesh);
         let mut arrows = Vec::new();
         let mut parts = Vec::new();
         let mut curves = Vec::new();
@@ -638,7 +639,10 @@ impl Plot {
             }
             match mesh.dimension() {
                 1 => curves.extend(curve(&nodes, domain)),
-                2 => self.add_plane(&nodes, domain, &mut surface),
+                2 => {
+                    self.add_plane(&nodes, domain, &mut surface);
+                    move_borders(&nodes, domain, &mut borders);
+                }
                 _ => self.add_surface(&nodes, domain, &mut surface),
             }
             if self.arrows.is_some() && mesh.axes() == 2 {
@@ -671,7 +675,9 @@ impl Plot {
             true => Vec::new(),
             false => lines_along(mesh, &parts, self.density),
         };
-        Ok(self.scene(surface.triangles, (arrows, 0.9 * spacing), lines))
+        let mut scene = self.scene(surface, (arrows, 0.9 * spacing), lines, mesh);
+        scene.borders = borders;
+        Ok(Picture::Scene(scene))
     }
 
     /// How much displacements are exaggerated.
@@ -714,36 +720,27 @@ impl Plot {
 
     fn scene(
         &self,
-        triangles: Vec<Triangle>,
+        surface: Surface,
         (arrows, arrow_length): (Vec<Arrow>, f64),
         streamlines: Vec<Vec<([f64; 3], f64)>>,
-    ) -> Picture {
-        Picture::Scene(Scene {
+        mesh: &Mesh,
+    ) -> Scene {
+        Scene {
             title: self.title.clone(),
-            triangles,
+            triangles: surface.triangles,
             arrows,
             arrow_length,
             streamlines,
             axes: self.axes.clone(),
             view: self.view,
-            placement: Placement::Fitting,
-            reach: None,
-            parts: Vec::new(),
-            has_legend: true,
-            marked: Vec::new(),
-            marked_parts: Vec::new(),
-            inner: Vec::new(),
-            lines: Vec::new(),
-            labels: Vec::new(),
+            tag_names: mesh.boundary_names().to_vec(),
+            part_names: mesh.domain_names().to_vec(),
+            inner: surface.inner,
             look: self.look,
             is_deformed: self.deformation.is_some(),
-            pins: Vec::new(),
             size: self.size,
-            scale: 1.0,
-            sampling: SAMPLING,
-            style: Style::default(),
-            normals: Normals::default(),
-        })
+            ..Scene::default()
+        }
     }
 
     /// Shows some boundaries of volumes.
@@ -804,7 +801,8 @@ impl Plot {
             let tag = |_, _| face.boundary.0 as u32;
             self.add_facets(&nodes, facets, &meeting, &tag, &mut surface);
         }
-        Ok(self.scene(surface.triangles, (Vec::new(), 0.0), Vec::new()))
+        let scene = self.scene(surface, (Vec::new(), 0.0), Vec::new(), mesh);
+        Ok(Picture::Scene(scene))
     }
 
     fn add_plane(&self, nodes: &Nodes<'_>, domain: DomainId, surface: &mut Surface) {
@@ -818,7 +816,7 @@ impl Plot {
             let own = nodes.of_cell(cell);
             let own = std::array::from_fn(|i| own[i]);
             subdivide(nodes, own, sides, parts, &mut |corners, sides| {
-                surface.add(corners, sides, NO_BOUNDARY);
+                surface.add(corners, sides, (NO_BOUNDARY, domain));
             });
         }
     }
@@ -837,7 +835,16 @@ impl Plot {
         for cell in cells_of(mesh, domain) {
             for facet in 0..4 {
                 let neighbor = mesh.neighbor(cell, facet);
-                if neighbor.is_some_and(|other| mesh.cell_domain(other) == domain) {
+                // Contacts with other parts are inside of the model.
+                let is_hidden =
+                    neighbor.is_some_and(|other| self.domains.contains(&mesh.cell_domain(other)));
+                let is_within = neighbor.is_some_and(|other| mesh.cell_domain(other) == domain);
+                let is_face = !is_within || faces.contains_key(&(cell, facet));
+                // Both sides are the same face.
+                if is_hidden && is_face && neighbor.is_some_and(|other| cell < other) {
+                    self.add_inner(nodes, (cell, facet), &faces, surface);
+                }
+                if is_within {
                     continue;
                 }
                 let edges = facet_edges(facet).map(|edge| mesh.cell_edges(cell)[edge]);
@@ -845,9 +852,6 @@ impl Plot {
                 for edge in edges {
                     meeting.entry(edge).or_default().push(face);
                 }
-                // Contacts with other parts are inside of the model.
-                let is_hidden =
-                    neighbor.is_some_and(|other| self.domains.contains(&mesh.cell_domain(other)));
                 if !is_hidden || self.deformation.is_some() {
                     visible.push((cell, facet, edges));
                 }
@@ -860,11 +864,40 @@ impl Plot {
         self.add_facets(nodes, visible, &meeting, &tag, surface);
         if let Some(height) = self.height() {
             let mut add = |corners: [Sample; 3], sides: [Side; 3]| {
-                surface.add(corners, sides, NO_BOUNDARY);
+                surface.add(corners, sides, (NO_BOUNDARY, domain));
             };
             for cell in cells_of(mesh, domain) {
                 section(nodes, cell, &height, &mut add);
             }
+        }
+    }
+
+    /// Adds a face that cannot be seen, given by a cell and its number there.
+    fn add_inner(
+        &self,
+        nodes: &Nodes<'_>,
+        (cell, facet): (usize, usize),
+        faces: &HashMap<(usize, usize), BoundaryId>,
+        surface: &mut Surface,
+    ) {
+        let mesh = nodes.mesh;
+        let domain = |cell: usize| mesh.cell_domain(cell).0 as u32;
+        let parts = [cell, mesh.neighbor(cell, facet).unwrap_or(cell)].map(domain);
+        let boundary = faces.get(&(cell, facet));
+        let tag = boundary.map_or(NO_BOUNDARY, |boundary| boundary.0 as u32);
+        let vertices = mesh.cell_vertices(cell);
+        let corners = facet_vertices(3, facet);
+        let corners = std::array::from_fn(|i| nodes.sample(vertices[corners[i]]));
+        let mut add = |corners: [Sample; 3], _| {
+            surface.inner.push(InnerFace {
+                corners: corners.map(|sample| sample.position),
+                tag,
+                parts,
+            });
+        };
+        match self.height() {
+            Some(height) => clip(corners, [Side::Hidden; 3], &height, &mut add),
+            None => add(corners, [Side::Hidden; 3]),
         }
     }
 
@@ -902,7 +935,7 @@ impl Plot {
         for (cell, facet, edges) in visible {
             let tag = tag(cell, facet);
             let mut add = |corners: [Sample; 3], sides: [Side; 3]| {
-                surface.add(corners, sides, tag);
+                surface.add(corners, sides, (tag, mesh.cell_domain(cell)));
             };
             let corners = facet_vertices(3, facet);
             let first = mesh.vertices().len();
@@ -1018,28 +1051,17 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
     Scene {
         title: plot.title,
         triangles: surface.triangles,
-        arrows: Vec::new(),
-        arrow_length: 0.0,
-        streamlines: Vec::new(),
         axes: plot.axes,
         view: plot.view,
-        placement: Placement::Fitting,
-        reach: None,
         parts: mesh.domain_names().to_vec(),
-        has_legend: true,
-        marked: Vec::new(),
-        marked_parts: Vec::new(),
-        inner: Vec::new(),
-        lines: Vec::new(),
+        tag_names: mesh.boundary_names().to_vec(),
+        part_names: mesh.domain_names().to_vec(),
+        inner: surface.inner,
+        borders: boundary_lines(mesh),
         labels,
         look: plot.look,
-        is_deformed: false,
-        pins: Vec::new(),
         size: plot.size,
-        scale: 1.0,
-        sampling: SAMPLING,
-        style: Style::default(),
-        normals: Normals::default(),
+        ..Scene::default()
     }
 }
 
@@ -1064,58 +1086,14 @@ fn add_strip(mesh: &Mesh, domain: DomainId, surface: &mut Surface) {
         for [a, b, c] in [[0, 1, 2], [2, 3, 0]] {
             let corners = [a, b, c].map(|i: usize| corners[i]);
             let sides = [Side::Outline, Side::Mesh, Side::Hidden];
-            surface.add(corners, sides, NO_BOUNDARY);
+            surface.add(corners, sides, (NO_BOUNDARY, domain));
         }
     }
-}
-
-/// A triangle inside of a mesh of solids that cannot be seen in its picture.
-#[derive(Clone, Copy, Debug)]
-pub struct InnerFace {
-    pub corners: [Point; 3],
-    /// Its boundary, if it belongs to one.
-    pub boundary: Option<u32>,
-    /// The domains on both sides.
-    pub domains: [usize; 2],
-}
-
-/// The faces between domains, and those of boundaries within one.
-pub fn inner_faces(mesh: &Mesh) -> Vec<InnerFace> {
-    if mesh.dimension() != 3 {
-        return Vec::new();
-    }
-    let boundaries: HashMap<(usize, usize), BoundaryId> = mesh
-        .boundary_facets()
-        .iter()
-        .flat_map(|f| mesh.facet_sides(f).map(move |side| (side, f.boundary)))
-        .collect();
-    let mut faces = Vec::new();
-    for cell in 0..mesh.cell_count() {
-        for facet in 0..4 {
-            // Both sides are the same face.
-            let Some(other) = mesh.neighbor(cell, facet).filter(|&other| other > cell) else {
-                continue;
-            };
-            let domains = [cell, other].map(|cell| mesh.cell_domain(cell).0);
-            let boundary = boundaries.get(&(cell, facet)).map(|id| id.0 as u32);
-            if boundary.is_none() && domains[0] == domains[1] {
-                continue;
-            }
-            let vertices = mesh.cell_vertices(cell);
-            let corners = facet_vertices(3, facet);
-            faces.push(InnerFace {
-                corners: std::array::from_fn(|i| mesh.vertices()[vertices[corners[i]]]),
-                boundary,
-                domains,
-            });
-        }
-    }
-    faces
 }
 
 /// Lines along the boundaries of a mesh in one or two dimensions, each with the number
 /// of its boundary.
-pub fn boundary_lines(mesh: &Mesh) -> Vec<(u32, [Point; 2])> {
+fn boundary_lines(mesh: &Mesh) -> Vec<(u32, [Point; 2])> {
     if mesh.dimension() == 3 {
         return Vec::new();
     }
@@ -1129,21 +1107,48 @@ pub fn boundary_lines(mesh: &Mesh) -> Vec<(u32, [Point; 2])> {
         });
         return lines.collect();
     }
-    let facets = mesh.boundary_facets().iter();
-    let lines = facets.flat_map(|facet| {
-        let corners = facet_vertices(2, facet.facet);
-        let ends = [corners[0], corners[1]];
-        let edge = EDGE_VERTICES
-            .iter()
-            .position(|edge| edge.iter().all(|end| ends.contains(end)))
-            .expect("two corners are joined by an edge");
-        let middle = mesh.edge_middle(mesh.cell_edges(facet.cell)[edge]);
-        let vertices = mesh.cell_vertices(facet.cell);
-        let [start, end] = ends.map(|corner| mesh.vertices()[vertices[corner]]);
-        let boundary = facet.boundary.0 as u32;
-        [(boundary, [start, middle]), (boundary, [middle, end])]
+    let first = mesh.vertices().len();
+    let position = |node: usize| match node.checked_sub(first) {
+        None => mesh.vertices()[node],
+        Some(edge) => mesh.edge_middle(edge),
+    };
+    let lines = mesh.boundary_facets().iter().flat_map(|facet| {
+        let [start, middle, end] = border(mesh, facet.cell, facet.facet).map(position);
+        [[start, middle], [middle, end]].map(|line| (facet.boundary.0 as u32, line))
     });
     lines.collect()
+}
+
+/// The nodes along a side of a cell in a plane: its ends with the middle between them.
+fn border(mesh: &Mesh, cell: usize, side: usize) -> [usize; 3] {
+    let corners = facet_vertices(2, side);
+    let ends = [corners[0], corners[1]];
+    let edge = EDGE_VERTICES
+        .iter()
+        .position(|edge| edge.iter().all(|end| ends.contains(end)))
+        .expect("two corners are joined by an edge");
+    let [start, end] = ends.map(|corner| mesh.cell_vertices(cell)[corner]);
+    let middle = mesh.vertices().len() + mesh.cell_edges(cell)[edge];
+    [start, middle, end]
+}
+
+/// Moves the lines along boundaries with the domain next to them.
+fn move_borders(nodes: &Nodes<'_>, domain: DomainId, borders: &mut [(u32, [Point; 2])]) {
+    if nodes.displacement.is_empty() {
+        return;
+    }
+    let mesh = nodes.mesh;
+    // There are two lines for each facet.
+    for (facet, lines) in mesh.boundary_facets().iter().zip(borders.chunks_mut(2)) {
+        let mut sides = mesh.facet_sides(facet);
+        if let Some((cell, side)) = sides.find(|(cell, _)| mesh.cell_domain(*cell) == domain) {
+            let points = border(mesh, cell, side).map(|node| nodes.sample(node).position);
+            if points.iter().flatten().all(|x| x.is_finite()) {
+                let [start, middle, end] = points;
+                (lines[0].1, lines[1].1) = ([start, middle], [middle, end]);
+            }
+        }
+    }
 }
 
 /// A point on a boundary close to its middle.
@@ -1194,12 +1199,16 @@ struct Surface {
     triangles: Vec<Triangle>,
     /// The vectors for arrows at the corners of each triangle.
     vectors: Vec<[Point; 3]>,
+    /// Faces between and inside of domains.
+    inner: Vec<InnerFace>,
 }
 
 impl Surface {
-    fn add(&mut self, corners: [Sample; 3], sides: [Side; 3], tag: u32) {
+    /// Adds a triangle with the number of its boundary and its domain.
+    fn add(&mut self, corners: [Sample; 3], sides: [Side; 3], (tag, domain): (u32, DomainId)) {
         self.triangles.push(Triangle {
             tag,
+            part: domain.0 as u32,
             corners: corners.map(|sample| sample.position),
             values: corners.map(|sample| sample.value),
             sides,

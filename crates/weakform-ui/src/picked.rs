@@ -2,7 +2,7 @@
 
 use weakform_render::MARK;
 
-use crate::app::Model;
+use crate::app::{Model, Page};
 use crate::catalog::{CONDITIONS, Place};
 use crate::change::{Draft, split_list};
 use crate::controls::{Pointer, Ui, id, width};
@@ -12,7 +12,7 @@ use crate::list::{ROW, Row};
 use crate::outline::Part;
 use crate::paint::Rect;
 use crate::popup::{Popup, library};
-use crate::references::Picked;
+use crate::references::{Picked, Target};
 
 const MATERIALS: &str = "materials";
 
@@ -60,7 +60,10 @@ impl Model {
             self.adjacent_domains(ui, &mut rows, &names);
         }
         // Nothing can refer to a place without a name.
-        if names.iter().all(|name| !name.is_empty()) {
+        let has_names = names.iter().all(|name| !name.is_empty());
+        if has_names && self.page() == Page::Results {
+            self.evaluations(ui, &mut rows, parts, (place, &names));
+        } else if has_names {
             let head = rows.take_top(32.0);
             ui.title("Referenced By", head, theme.soft);
             let referring = parts.iter();
@@ -109,6 +112,12 @@ impl Model {
                 right: row.right + 6.0,
                 ..row
             };
+            if ui.is_over(ground) {
+                self.point_at(
+                    ui,
+                    self.named(Some(Place::Domain), std::slice::from_ref(&name)),
+                );
+            }
             if Self::plain_row(ui, id(("adjacent", &name)), ground, false) {
                 self.places.owner = Some(name.clone());
                 self.picked = vec![Picked {
@@ -130,7 +139,7 @@ impl Model {
     }
 
     /// A section that can be unfolded to change its settings.
-    fn card(
+    pub(crate) fn card(
         &mut self,
         ui: &mut Ui,
         rows: &mut Rect,
@@ -155,6 +164,9 @@ impl Model {
         ui.paint.fill(line, theme.edge);
         rows.take_top(4.0);
         let mut head = rows.take_top(ROW);
+        if ui.is_over(head) {
+            self.point_at(ui, self.references(part));
+        }
         if can_change {
             let mut tool = |ui: &mut Ui, icon: Icon, hint: &str| {
                 let button = head.take_right(ROW).inset(2.0);
@@ -181,14 +193,7 @@ impl Model {
         if response.is_clicked {
             self.unfolded.insert(section.clone(), !is_open);
         }
-        let arrow = if is_open { Icon::Down } else { Icon::Right };
-        let sign = head.take_left(18.0);
-        let at = [sign.left + 6.0, sign.middle()[1]];
-        ui.paint.icon(arrow, at, 15.0, theme.soft);
-        let (icon, kind) = section_icon(&part.path[0]);
-        let sign = head.take_left(26.0);
-        ui.paint.icon(icon, sign.middle(), 17.0, theme.kinds[kind]);
-        head.take_left(4.0);
+        Self::card_signs(ui, &mut head, &part.path[0], is_open);
         let (title, remark) = self.card_title(part, is_open);
         ui.title(&title, head, theme.ink);
         head.take_left(width(&title) + 16.0);
@@ -208,6 +213,19 @@ impl Model {
             self.section_form(ui, rows, part, topic);
         }
         rows.take_top(4.0);
+    }
+
+    /// Whether a card is open, and to what its settings belong.
+    pub(crate) fn card_signs(ui: &mut Ui, head: &mut Rect, root: &str, is_open: bool) {
+        let arrow = if is_open { Icon::Down } else { Icon::Right };
+        let sign = head.take_left(18.0);
+        let at = [sign.left + 6.0, sign.middle()[1]];
+        ui.paint.icon(arrow, at, 15.0, ui.theme.soft);
+        let (icon, kind) = section_icon(root);
+        let sign = head.take_left(26.0);
+        ui.paint
+            .icon(icon, sign.middle(), 17.0, ui.theme.kinds[kind]);
+        head.take_left(4.0);
     }
 
     fn card_note(&self, ui: &mut Ui, rows: &mut Rect, text: &str) {
@@ -341,6 +359,7 @@ impl Model {
         let own = parts.iter().filter(|part| is_material(part));
         let own = own.map(|part| Row {
             icon: Some((Icon::Layers, 1)),
+            target: Some(Target::Section(part.name())),
             ..Row::titled(&format!("{OWN}{}", part.path[1]), &part.path[1], "In Model")
         });
         let mut rows: Vec<Row> = own.collect();

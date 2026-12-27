@@ -10,6 +10,7 @@ use crate::list::Row;
 use crate::outline::Part;
 use crate::popup::library;
 use crate::quantities::describe;
+use crate::references::Target;
 use crate::worker::number;
 
 /// What a field can refer to.
@@ -308,7 +309,10 @@ impl Model {
 
     fn outcome_rows(&self) -> Vec<Row> {
         let names = self.keys("results");
-        let rows = names.iter().map(|name| Row::new(name, "Derived value"));
+        let rows = names.iter().map(|name| Row {
+            target: Some(Target::Value(name.clone())),
+            ..Row::new(name, "Derived value")
+        });
         rows.collect()
     }
 
@@ -344,11 +348,15 @@ impl Model {
             Place::Domain => (mesh.map(|mesh| &mesh.domains), "Domain"),
         };
         let names = names.into_iter().flatten().filter(|name| !name.is_empty());
-        let mut rows: Vec<Row> = names.map(|name| Row::new(name, remark)).collect();
+        let row = |name: &String| Row {
+            target: Some(Target::Place(place, name.clone())),
+            ..Row::new(name, remark)
+        };
+        let mut rows: Vec<Row> = names.map(row).collect();
         // New groups exist before there is a mesh with them.
         if place == Place::Boundary {
             let groups = self.keys("boundaries");
-            rows.extend(groups.iter().map(|name| Row::new(name, remark)));
+            rows.extend(groups.iter().map(row));
         }
         let mut known = std::collections::HashSet::new();
         rows.retain(|row| known.insert(row.value.clone()));

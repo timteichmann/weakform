@@ -596,7 +596,7 @@ impl Model {
         paint_grid(ui, area, screen, grid);
         let selected = self.sketcher.selected.as_deref();
         let mesh = self.visible_mesh();
-        let marked = self.marked();
+        let marked = self.preview.clone().unwrap_or_else(|| self.marked());
         let boundaries = marked.boundaries.iter();
         let marked_curves: Vec<&String> = boundaries
             .filter_map(|&index| mesh?.boundaries.get(index as usize))

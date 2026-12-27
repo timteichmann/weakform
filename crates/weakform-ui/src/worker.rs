@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use weakform_fem::State;
 use weakform_mesh::Mesh;
 use weakform_model::{
-    Cut, Display, History, ImportedDrawing, InnerFace, ModelError, OscillatingResult, Progress,
-    Simulation, Solution, Suggestion, boundary_lines, inner_faces, mesh_scene, plain_results,
-    read_drawing, read_mesh, read_optimization, read_quantities, read_sweep,
+    Cut, Display, History, ImportedDrawing, ModelError, OscillatingResult, Progress, Simulation,
+    Solution, Suggestion, mesh_scene, plain_results, read_drawing, read_mesh, read_optimization,
+    read_quantities, read_sweep,
 };
 use weakform_render::{Curves, Picture, Scene};
 
@@ -29,8 +29,6 @@ pub struct Source {
 /// What the mesh of a model looks like.
 pub struct MeshView {
     pub scene: Scene,
-    /// Boundaries of planar meshes.
-    pub lines: Vec<(u32, [[f64; 3]; 2])>,
     pub boundaries: Vec<String>,
     pub domains: Vec<String>,
     pub cells: usize,
@@ -41,9 +39,6 @@ pub struct MeshView {
     pub error: Option<f64>,
     /// Number of coordinates.
     pub dimension: usize,
-    pub is_volume: bool,
-    /// Faces of solids that others hide.
-    pub inner: Vec<InnerFace>,
     /// The domains next to each boundary.
     sides: Vec<Vec<usize>>,
     /// The lowest and the highest corner of a box around it.
@@ -313,7 +308,6 @@ impl MeshView {
         }
         MeshView {
             scene,
-            lines: boundary_lines(mesh),
             boundaries: mesh.boundary_names().to_vec(),
             domains: mesh.domain_names().to_vec(),
             cells: mesh.cell_count(),
@@ -321,8 +315,6 @@ impl MeshView {
             suggestions: Vec::new(),
             error: None,
             dimension: mesh.axes(),
-            is_volume: mesh.dimension() == 3,
-            inner: inner_faces(mesh),
             sides: sides(mesh),
             limits: limits(mesh),
             quantities: Vec::new(),

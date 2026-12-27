@@ -42,9 +42,7 @@ enum Shape {
     Veil {
         corners: [Corner; 3],
         tolerance: f64,
-        /// The color with its share. Without one, the places where nothing is closer are
-        /// kept free.
-        color: Option<(Color, f64)>,
+        kind: Veiling,
     },
 }
 
@@ -64,6 +62,23 @@ impl Shape {
             Shape::Rectangle { low, high, .. } => [low[1], high[1]],
         }
     }
+}
+
+/// What a layer over surfaces does. It only counts where no layer did anything before.
+#[derive(Clone, Copy, Debug)]
+enum Veiling {
+    /// Keeps places free where nothing is closer than the layer.
+    Free,
+    /// Mixes a color in with its share.
+    Tint(Color, f64),
+    Stripes {
+        color: Color,
+        share: f64,
+        /// The distance between stripes along a row, and how much of it they cover.
+        size: [f64; 2],
+        /// Whether they are also where something is closer.
+        is_through: bool,
+    },
 }
 
 /// Some rows of samples.
@@ -210,8 +225,8 @@ impl Band {
                 Shape::Veil {
                     corners,
                     tolerance,
-                    color,
-                } => self.veil(row, y, corners, *tolerance, *color),
+                    kind,
+                } => self.veil(row, y, corners, *tolerance, *kind),
             }
         }
     }
@@ -244,14 +259,7 @@ impl Band {
         Some((parts, covered(low, high, 0, self.width)))
     }
 
-    fn veil(
-        &mut self,
-        row: usize,
-        y: f64,
-        corners: &[Corner; 3],
-        tolerance: f64,
-        color: Option<(Color, f64)>,
-    ) {
+    fn veil(&mut self, row: usize, y: f64, corners: &[Corner; 3], tolerance: f64, kind: Veiling) {
         let Some((parts, columns)) = self.span(y, corners) else {
             return;
         };
@@ -265,13 +273,29 @@ impl Band {
                 .map(|(corner, (start, slope))| corner.depth * (start + slope * x))
                 .sum();
             let is_visible = (depth + tolerance) as f32 >= self.depths[index];
-            match color {
-                None if is_visible => self.veiled[index] = true,
-                Some((color, share)) if !self.veiled[index] => {
+            if self.veiled[index] {
+                continue;
+            }
+            let (color, share) = match kind {
+                Veiling::Free if is_visible => {
                     self.veiled[index] = true;
-                    self.samples[index] = color::mix(self.samples[index], color, share);
+                    continue;
                 }
-                _ => {}
+                Veiling::Tint(color, share) => (color, share),
+                Veiling::Stripes {
+                    color,
+                    share,
+                    size: [distance, width],
+                    is_through,
+                } if is_visible || is_through => {
+                    let is_between = (x + y).rem_euclid(distance) >= width;
+                    (color, if is_between { 0.0 } else { share })
+                }
+                _ => continue,
+            };
+            self.veiled[index] = true;
+            if share > 0.0 {
+                self.samples[index] = color::mix(self.samples[index], color, share);
             }
         }
     }
@@ -417,14 +441,32 @@ impl Canvas {
     /// Lets triangles shine through what is in front of them. Where one of them is visible or
     /// several are behind each other, the color does not become stronger.
     pub fn veil(&mut self, triangles: &[[Corner; 3]], color: Color, share: f64, tolerance: f64) {
-        for color in [None, Some((color, share))] {
-            for corners in triangles {
-                self.shapes.push(Shape::Veil {
-                    corners: corners.map(|corner| self.scaled(corner)),
-                    tolerance,
-                    color,
-                });
-            }
+        for kind in [Veiling::Free, Veiling::Tint(color, share)] {
+            self.add_layer(triangles, tolerance, kind);
+        }
+    }
+
+    /// Covers triangles with slanted stripes, between which everything remains visible. They
+    /// are closer to each other where the triangles are behind something else.
+    pub fn hatch(&mut self, triangles: &[[Corner; 3]], color: Color, share: f64, tolerance: f64) {
+        for (size, is_through) in [([20.0, 2.0], false), ([8.0, 2.4], true)] {
+            let kind = Veiling::Stripes {
+                color,
+                share,
+                size: size.map(|x: f64| x * self.factor),
+                is_through,
+            };
+            self.add_layer(triangles, tolerance, kind);
+        }
+    }
+
+    fn add_layer(&mut self, triangles: &[[Corner; 3]], tolerance: f64, kind: Veiling) {
+        for corners in triangles {
+            self.shapes.push(Shape::Veil {
+                corners: corners.map(|corner| self.scaled(corner)),
+                tolerance,
+                kind,
+            });
         }
     }
 
@@ -693,5 +735,35 @@ mod tests {
         assert_eq!(at(5), [0, 0, 200]);
         assert_eq!(at(15), color::mix([0, 0, 200], [200, 0, 0], 0.5));
         assert_eq!(at(25), [255; 3]);
+    }
+
+    #[test]
+    fn hatching_is_closer_behind_other_surfaces() {
+        let mut canvas = Canvas::new([80, 10], 1.0, 1, vec![[0, 0, 200]], [255; 3]);
+        let layer = |right: f64, depth: f64| {
+            [[0.0, 0.0], [right, 0.0], [right, 1e3]].map(|position| Corner {
+                position,
+                depth,
+                value: 0.0,
+            })
+        };
+        // The first half is hidden. A second layer does not make the stripes stronger.
+        canvas.triangle(layer(40.0, 5.0), [1.0; 3]);
+        canvas.hatch(
+            &[layer(80.0, 0.0), layer(80.0, -9.0)],
+            [200, 0, 0],
+            0.5,
+            1.0,
+        );
+        let image = canvas.finish();
+        let row = &image.pixels[..80];
+        let count = |part: &[Color], below: Color| {
+            let mixed = color::mix(below, [200, 0, 0], 0.5);
+            assert!(part.iter().all(|color| [below, mixed].contains(color)));
+            part.iter().filter(|color| **color == mixed).count()
+        };
+        let hidden = count(&row[..40], [0, 0, 200]);
+        assert!((10..=15).contains(&hidden));
+        assert_eq!(count(&row[40..], [255; 3]), 4);
     }
 }

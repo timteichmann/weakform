@@ -3,6 +3,7 @@
 use crate::controls::{CORNER, Id, Ui, id};
 use crate::icons::Icon;
 use crate::paint::Rect;
+use crate::references::Target;
 
 /// A row of a list.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -13,6 +14,8 @@ pub struct Row {
     pub remark: String,
     /// A sign with the number of its color.
     pub icon: Option<(Icon, usize)>,
+    /// What stands out in the picture while the pointer is on the row.
+    pub target: Option<Target>,
 }
 
 impl Row {
@@ -22,6 +25,7 @@ impl Row {
             title: value.to_owned(),
             remark: remark.to_owned(),
             icon: None,
+            target: None,
         }
     }
 
@@ -79,6 +83,9 @@ pub fn list(
                 ui.theme.hover
             };
             ui.paint.fill_round(row, CORNER, color);
+        }
+        if response.is_hovered {
+            ui.memory.pointed.clone_from(&content.target);
         }
         if response.is_clicked {
             clicked = Some(index);

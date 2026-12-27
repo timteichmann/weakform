@@ -6,8 +6,9 @@ use weakform_model::{Cut, DENSITIES};
 use weakform_render::{Coloring, Look, Map, Picture, Scale, View};
 
 use crate::app::{Model, Tab};
+use crate::catalog::Place;
 use crate::controls::{Entry, Style, Ui, id};
-use crate::forms::{LINE, MARGIN, inner, plain, readable};
+use crate::forms::{LINE, MARGIN, inner, key_of, plain, readable};
 use crate::icons::Icon;
 use crate::list::Row;
 use crate::paint::Rect;
@@ -252,7 +253,10 @@ impl Model {
     fn show_instead(&mut self, wish: Wish, picture: Picture) {
         self.number += 1;
         self.complaint = None;
-        if let Some((wish, picture)) = self.shown.replace((wish, picture)) {
+        // A picture from before an evaluation belongs to no outcome.
+        if let Some((wish, picture)) = self.shown.replace((wish, picture))
+            && wish.outcome != usize::MAX
+        {
             self.gallery.keep(wish, picture);
         }
     }
@@ -358,7 +362,7 @@ impl Model {
             text,
             Style::Normal,
         ) {
-            self.add_display();
+            self.add_display(None);
         }
         let clip = ui.paint.set_clip(area);
         let offset = ui.scroll(id("display"), area, self.display_height);
@@ -388,7 +392,7 @@ impl Model {
         ui.paint.set_clip(clip);
     }
 
-    fn mesh_dimension(&self) -> usize {
+    pub(crate) fn mesh_dimension(&self) -> usize {
         self.visible_mesh().map_or(2, |mesh| mesh.dimension)
     }
 
@@ -662,14 +666,16 @@ impl Model {
     }
 
     /// Makes what is visible a part of the model.
-    fn add_display(&mut self) {
+    pub(crate) fn add_display(&mut self, selection: Option<(Place, &[String])>) {
         let Some(solved) = &self.solved else { return };
         let quantity = self.quantity.clone();
         let places = solved.places.get(&quantity).cloned().unwrap_or_default();
         let look = self.look();
         let mut entries = vec![("color", quantity.clone())];
         let mut add = |key: &'static str, value: String| entries.push((key, value));
-        if !places.is_empty() {
+        if let Some((place, names)) = selection {
+            add(key_of(place), names.join(", "));
+        } else if !places.is_empty() {
             add("boundaries", places.join(", "));
         }
         if look.range != [None; 2] {
@@ -731,7 +737,11 @@ impl Model {
             }
         }
         let mut draft = self.draft();
-        let name = crate::change::clean_name(&quantity);
+        let name = match selection {
+            Some((_, [name])) => format!("{quantity}_{name}"),
+            _ => quantity.clone(),
+        };
+        let name = crate::change::clean_name(&name);
         let section = match draft.part(&format!("plot.{name}")) {
             None => format!("plot.{name}"),
             Some(_) => draft.free_section(&format!("plot.{name}_")),

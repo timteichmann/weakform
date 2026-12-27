@@ -82,8 +82,19 @@ pub struct Triangle {
     pub values: [f64; 3],
     /// Side `i` is opposite to corner `i`.
     pub sides: [Side; 3],
-    /// A number that tells the caller what the triangle belongs to.
+    /// The number of the face that it belongs to.
     pub tag: u32,
+    /// The number of the part that it belongs to.
+    pub part: u32,
+}
+
+/// A triangle between two parts of a shape or inside of one, which others hide.
+#[derive(Clone, Copy, Debug)]
+pub struct InnerFace {
+    pub corners: [[f64; 3]; 3],
+    pub tag: u32,
+    /// The parts on both sides.
+    pub parts: [u32; 2],
 }
 
 /// Directions that are perpendicular to a surface at each corner of its triangles.
@@ -225,17 +236,20 @@ pub struct Scene {
     /// Names of parts. If there are any, the values are the indices of parts, which
     /// decide on the colors.
     pub parts: Vec<String>,
-    /// Parts of the surface, by the tags of their triangles, that stand out.
-    pub marked: Vec<u32>,
     /// Whether the names are written next to their colors.
     pub has_legend: bool,
-    /// Values of triangles that stand out less strongly, if there are names of parts.
-    pub marked_parts: Vec<usize>,
-    /// Triangles inside of the shape that shine through, like those that stand out and are
-    /// behind others.
-    pub inner: Vec<[[f64; 3]; 3]>,
-    /// Lines that stand out.
-    pub lines: Vec<[[f64; 3]; 2]>,
+    /// What the tags and the parts of triangles are called.
+    pub tag_names: Vec<String>,
+    pub part_names: Vec<String>,
+    /// Faces that stand out by their tags. In colors that stand for values, they are only
+    /// hatched. Those that are behind others shine through.
+    pub marked: Vec<u32>,
+    /// Parts that stand out in the same way.
+    pub marked_parts: Vec<u32>,
+    /// What can only be seen if it stands out.
+    pub inner: Vec<InnerFace>,
+    /// Lines along the faces of a plane shape, with their tags.
+    pub borders: Vec<(u32, [[f64; 3]; 2])>,
     /// Texts at positions on the surface.
     pub labels: Vec<([f64; 3], String)>,
     pub look: Look,
@@ -339,10 +353,12 @@ impl Default for Scene {
             reach: None,
             parts: Vec::new(),
             has_legend: true,
+            tag_names: Vec::new(),
+            part_names: Vec::new(),
             marked: Vec::new(),
             marked_parts: Vec::new(),
             inner: Vec::new(),
-            lines: Vec::new(),
+            borders: Vec::new(),
             labels: Vec::new(),
             look: Look::default(),
             is_deformed: false,
@@ -357,8 +373,48 @@ impl Default for Scene {
 }
 
 impl Scene {
-    fn is_in_marked_part(&self, triangle: &Triangle) -> bool {
-        !self.parts.is_empty() && self.marked_parts.contains(&(triangle.values[0] as usize))
+    fn is_marked(&self, triangle: &Triangle) -> bool {
+        self.marked.contains(&triangle.tag) || self.marked_parts.contains(&triangle.part)
+    }
+
+    /// Shows what stands out without hiding colors that belong to parts or values.
+    fn draw_marks(&self, canvas: &mut Canvas, end: impl Fn([f64; 3]) -> Corner) {
+        /// The width of lines.
+        const WIDTH: f64 = 3.5;
+        const HATCHING: f64 = 0.8;
+        if self.marked.is_empty() && self.marked_parts.is_empty() {
+            return;
+        }
+        let is_plane = self.view == View::Plane;
+        let has_values = self.parts.is_empty();
+        let marked = self.triangles.iter().filter(|t| self.is_marked(t));
+        if !is_plane {
+            let is_shown = |face: &&InnerFace| {
+                let mut parts = face.parts.iter();
+                self.marked.contains(&face.tag) || parts.any(|i| self.marked_parts.contains(i))
+            };
+            let inner = self.inner.iter().filter(is_shown).map(|face| face.corners);
+            let all = marked.clone().map(|triangle| triangle.corners).chain(inner);
+            let all: Vec<[Corner; 3]> = all.map(|corners| corners.map(&end)).collect();
+            match has_values {
+                true => canvas.hatch(&all, MARK, HATCHING, 3.0),
+                false => canvas.veil(&all, MARK, VEIL, 3.0),
+            }
+        }
+        if has_values {
+            for triangle in marked {
+                for (i, side) in triangle.sides.iter().enumerate() {
+                    if *side == Side::Outline {
+                        let ends = [(i + 1) % 3, (i + 2) % 3].map(|i| triangle.corners[i]);
+                        canvas.hidden_line(ends.map(&end), WIDTH, MARK, 3.0);
+                    }
+                }
+            }
+        }
+        let borders = self.borders.iter();
+        for (_, line) in borders.filter(|(tag, _)| self.marked.contains(tag)) {
+            canvas.line(line.map(|position| end(position).position), WIDTH, MARK);
+        }
     }
 
     /// The top left and the bottom right corner of the room for the drawing.
@@ -552,9 +608,11 @@ impl Scene {
                 self.brightness(triangle, normals, light, front)
             });
             let mut corners = [0, 1, 2].map(|i| corner(triangle, i));
-            if self.marked.contains(&triangle.tag) {
+            if self.parts.is_empty() {
+                // The colors belong to the values.
+            } else if self.marked.contains(&triangle.tag) {
                 corners.iter_mut().for_each(|c| c.value = marked as f64);
-            } else if self.is_in_marked_part(triangle) {
+            } else if self.marked_parts.contains(&triangle.part) {
                 corners.iter_mut().for_each(|c| c.value += tinted as f64);
             }
             canvas.triangle(corners, shades);
@@ -611,20 +669,7 @@ impl Scene {
             }
         }
         self.draw_tips(&mut canvas, &scale, is_wireframe, end);
-        if !is_plane {
-            let is_marked = |triangle: &&Triangle| {
-                self.marked.contains(&triangle.tag) || self.is_in_marked_part(triangle)
-            };
-            let marked = self.triangles.iter().filter(is_marked).map(|t| t.corners);
-            let veil: Vec<[Corner; 3]> = marked
-                .chain(self.inner.iter().copied())
-                .map(|corners| corners.map(end))
-                .collect();
-            canvas.veil(&veil, MARK, VEIL, 3.0);
-        }
-        for line in &self.lines {
-            canvas.line(line.map(project), 3.5, MARK);
-        }
+        self.draw_marks(&mut canvas, end);
         self.draw_arrows(&mut canvas, right, up, factor * self.arrow_length, end);
         if self.placement != Placement::Fitting {
             // The drawing may be larger than its frame, but not cover the rest.
@@ -1424,6 +1469,7 @@ mod tests {
                 values: [value; 3],
                 sides: [Side::Hidden; 3],
                 tag: 0,
+                part: 0,
             })
         };
         let mut scene = Scene {
@@ -1439,7 +1485,6 @@ mod tests {
             marked: Vec::new(),
             marked_parts: Vec::new(),
             inner: Vec::new(),
-            lines: Vec::new(),
             labels: Vec::new(),
             size: [400, 300],
             scale: 1.0,
@@ -1473,6 +1518,7 @@ mod tests {
                 values: [0.0; 3],
                 sides: [Side::Hidden; 3],
                 tag: 0,
+                part: 0,
             }
         };
         let normals = Normals::default();
@@ -1510,6 +1556,7 @@ mod tests {
             values: corners.map(|corner| corner[0]),
             sides: [Side::Mesh; 3],
             tag: 0,
+            part: 0,
         });
         Scene {
             triangles: triangles.to_vec(),

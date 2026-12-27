@@ -24,7 +24,7 @@ use crate::paint::{Paint, Rect};
 use crate::places::Places;
 use crate::popup::{Popup, Purpose};
 use crate::quantities::{describe, unit_of_result};
-use crate::references::{Picked, References};
+use crate::references::{Picked, References, Target};
 use crate::settings;
 use crate::sketcher::Sketcher;
 use crate::start::Start;
@@ -67,7 +67,7 @@ pub enum Tab {
 
 impl Tab {
     /// Whether it needs a solution.
-    fn is_result(self) -> bool {
+    pub(crate) fn is_result(self) -> bool {
         matches!(self, Tab::Quantity | Tab::Plot(_) | Tab::History(_))
     }
 }
@@ -177,9 +177,11 @@ pub(crate) struct Model {
     pub viewer: Viewer,
     pub mesh_camera: Camera,
     plot_camera: Camera,
-    pins: Pins,
+    pub pins: Pins,
     /// Domains or boundaries that were clicked.
     pub picked: Vec<Picked>,
+    /// What stands out while the pointer is on something that is about it.
+    pub preview: Option<References>,
     /// Sections in the panel of picked places that are open or not, unlike usually.
     pub unfolded: HashMap<String, bool>,
     pub places: Places,
@@ -273,6 +275,7 @@ impl App {
             plot_camera: Camera::default(),
             pins: Pins::default(),
             picked: Vec::new(),
+            preview: None,
             unfolded: HashMap::new(),
             places: Places::default(),
             referring: Vec::new(),
@@ -762,6 +765,7 @@ impl Model {
                     }
                     self.activity = Activity::Idle;
                     self.accept(solved);
+                    self.picked.clear();
                     if self.tab != Tab::Text && self.page != Page::Results {
                         self.show_page(Page::Results);
                         self.selected_section = self.section_of(self.tab);
@@ -772,9 +776,15 @@ impl Model {
                         source.text == self.editor.text() && self.activity == Activity::Idle;
                     if let Some(solved) = solved.filter(|_| is_current && self.solved.is_some()) {
                         let (outcome, tab) = (self.outcome, self.tab);
+                        let shown = self.shown.take();
                         self.solving_text = source.text;
                         self.accept(solved);
                         self.outcome = outcome;
+                        // The old picture remains until there is a new one.
+                        self.shown = shown.map(|(wish, picture)| {
+                            let outcome = usize::MAX;
+                            (Wish { outcome, ..wish }, picture)
+                        });
                         let chosen = self.selected_section.as_deref();
                         let chosen = chosen.and_then(|name| self.tab_of(name));
                         let wanted = chosen.unwrap_or(tab);
@@ -868,7 +878,7 @@ impl Model {
     }
 
     /// Where the plot or graph of a section is shown.
-    fn tab_of(&self, section: &str) -> Option<Tab> {
+    pub(crate) fn tab_of(&self, section: &str) -> Option<Tab> {
         let parts = self.parts();
         let part = parts.iter().find(|part| part.name() == section)?;
         let is_plot = |part: &&Part| part.path[0] == "plot";
@@ -908,6 +918,10 @@ impl Model {
 
     fn arrange(&mut self, ui: &mut Ui) {
         const GAP: f64 = 8.0;
+        self.preview = None;
+        if let Some(target) = ui.memory.pointed.take() {
+            self.point_at(ui, self.places_of_target(target));
+        }
         let is_free = self.popup.is_none();
         // What is being typed counts for commands as well.
         let is_command = |event: &Event| match event {
@@ -1321,7 +1335,6 @@ impl Model {
         ui.text_area(id("text"), area, &mut self.editor, colors, mark);
     }
 
-    #[cfg(test)]
     pub fn page(&self) -> Page {
         self.page
     }
@@ -1336,7 +1349,12 @@ impl Model {
         let parts = self.parts();
         let is_there = |name: &String| parts.iter().any(|part| part.name() == *name);
         self.selected_section = self.left_sections[page.index()].take().filter(is_there);
-        self.picked.clear();
+        // What was picked has settings and results.
+        match page {
+            Page::Study => self.picked.clear(),
+            _ if self.picked.is_empty() => {}
+            _ => self.selected_section = None,
+        }
         match page {
             Page::Model if self.tab.is_result() => self.tab = Tab::Mesh,
             Page::Results if !self.tab.is_result() && self.tab != Tab::Text => {
@@ -1559,6 +1577,7 @@ impl Model {
             Page::Results => {
                 if Self::root_row(ui, first, Icon::Picture, 3, "Solution", is_selected) {
                     self.selected_section = None;
+                    self.picked.clear();
                     if self.has_tab(Tab::Quantity) {
                         self.tab = Tab::Quantity;
                     }
@@ -1641,6 +1660,9 @@ impl Model {
         let is_selected = self.shown_section() == Some(name.as_str());
         let is_referring = self.referring.contains(&name);
         let is_over = ui.is_over(place);
+        if is_over {
+            self.point_at(ui, self.references(part));
+        }
         let ground = Rect {
             top: place.top + 1.0,
             bottom: place.bottom - 1.0,
@@ -1914,6 +1936,9 @@ impl Model {
         }
         if let Some(index) = Self::tabs(ui, strip, &names, selected) {
             let old = std::mem::replace(&mut self.tab, tabs[index]);
+            if old == self.tab {
+                self.picked.clear();
+            }
             // Different plots may show different cuts, so they start with their own view.
             if matches!(self.tab, Tab::Plot(_)) && old != self.tab {
                 self.plot_camera = Camera::default();
@@ -1921,7 +1946,7 @@ impl Model {
             if old != self.tab {
                 self.pins = Pins::default();
             }
-            if self.page == Page::Results && self.tab.is_result() {
+            if self.page == Page::Results && self.tab.is_result() && self.picked.is_empty() {
                 self.selected_section = self.section_of(self.tab);
             }
         }
@@ -1963,11 +1988,16 @@ impl Model {
         };
         let reach = self.reach();
         let mut marked = References::default();
-        self.places.seen.take_if(|_| self.tab != Tab::Mesh);
-        if self.tab == Tab::Mesh {
+        let has_places = self.has_places();
+        self.places.seen.take_if(|_| !has_places);
+        if has_places {
             marked = self.standing_out(ui);
+            let preview = self.preview.take();
             let width = area.width();
-            self.place_list(ui, &mut area, &marked);
+            // The marks of a choice are about what is chosen.
+            let listed = preview.as_ref().filter(|_| ui.wanted_place().is_none());
+            self.place_list(ui, &mut area, listed.unwrap_or(&marked));
+            marked = preview.unwrap_or(marked);
             let has_legend = area.width() == width;
             if let Some(mesh) = self.refined.as_mut().or(self.mesh.as_mut()) {
                 mesh.scene.has_legend = has_legend;
@@ -1983,7 +2013,7 @@ impl Model {
         let outcome = self.outcome;
         let number = self.number;
         let mut from_mesh;
-        let (picture, number, camera, boundaries) = match self.tab {
+        let (picture, number, camera) = match self.tab {
             Tab::Sketch | Tab::Drawing | Tab::Text | Tab::Mesh => {
                 let Some(mesh) = self.refined.as_mut().or(self.mesh.as_mut()) else {
                     let text = match self.problem {
@@ -1996,7 +2026,7 @@ impl Model {
                 // The scene moves out of the mesh for a moment, without being copied.
                 let empty = weakform_render::Scene::default();
                 from_mesh = Picture::Scene(std::mem::replace(&mut mesh.scene, empty));
-                (&mut from_mesh, number, &mut self.mesh_camera, true)
+                (&mut from_mesh, number, &mut self.mesh_camera)
             }
             Tab::Quantity => {
                 let Some((_, picture)) = &mut self.shown else {
@@ -2004,7 +2034,7 @@ impl Model {
                     centered(ui, area, text);
                     return;
                 };
-                (picture, number, &mut self.mesh_camera, false)
+                (picture, number, &mut self.mesh_camera)
             }
             Tab::Plot(index) => {
                 let Some(solved) = &mut self.solved else {
@@ -2012,7 +2042,7 @@ impl Model {
                 };
                 let picture = &mut solved.outcomes[outcome].pictures[index];
                 let number = id((number, "plot", index, outcome));
-                (picture, number, &mut self.plot_camera, false)
+                (picture, number, &mut self.plot_camera)
             }
             Tab::History(index) => {
                 let Some(solved) = &mut self.solved else {
@@ -2020,17 +2050,20 @@ impl Model {
                 };
                 from_mesh = Picture::Curves(solved.histories[index].clone());
                 let number = id((number, "history", index));
-                (&mut from_mesh, number, &mut self.plot_camera, false)
+                (&mut from_mesh, number, &mut self.plot_camera)
             }
         };
         let mesh = self.refined.as_deref().or(self.mesh.as_deref());
+        if let (Some(mesh), Picture::Scene(scene)) = (mesh, &*picture) {
+            marked = marked.within(mesh, scene);
+        }
         let exhibit = Exhibit {
             number,
             picture: &mut *picture,
             camera,
             look,
             reach,
-            mesh: mesh.filter(|_| boundaries),
+            has_places,
             marked,
             wanted: ui.wanted_place().flatten(),
             pins: &mut self.pins,
@@ -2041,8 +2074,26 @@ impl Model {
             mesh.scene = std::mem::take(scene);
         }
         self.places.seen.clone_from(&found);
-        if is_clicked && self.tab == Tab::Mesh {
+        if is_clicked {
             self.pick(ui, found);
+        }
+    }
+
+    /// Whether the picture shows domains and boundaries.
+    fn has_places(&self) -> bool {
+        let is_scene = |picture: &Picture| matches!(picture, Picture::Scene(_));
+        self.tab == Tab::Mesh || self.visible_picture().is_some_and(is_scene)
+    }
+
+    /// The picture of a solution in the present tab.
+    pub(crate) fn visible_picture(&self) -> Option<&Picture> {
+        match self.tab {
+            Tab::Quantity => self.shown.as_ref().map(|(_, picture)| picture),
+            Tab::Plot(index) => {
+                let outcome = &self.solved.as_ref()?.outcomes[self.outcome];
+                outcome.pictures.get(index)
+            }
+            _ => None,
         }
     }
 
@@ -2050,15 +2101,7 @@ impl Model {
     fn view_tools(&mut self, ui: &mut Ui, strip: &mut Rect) {
         let picture = match self.tab {
             Tab::Mesh => self.visible_mesh().map(|mesh| mesh.scene.view),
-            Tab::Quantity => self
-                .shown
-                .as_ref()
-                .and_then(|(_, picture)| view_of(picture)),
-            Tab::Plot(index) => self
-                .solved
-                .as_ref()
-                .and_then(|solved| view_of(&solved.outcomes[self.outcome].pictures[index])),
-            Tab::Sketch | Tab::Drawing | Tab::Text | Tab::History(_) => None,
+            _ => self.visible_picture().and_then(view_of),
         };
         let has_picture = match self.tab {
             Tab::Quantity => self.shown.is_some(),
@@ -2082,7 +2125,7 @@ impl Model {
             strip.take_right(8.0);
             return;
         };
-        if self.tab == Tab::Mesh && tool(ui, Icon::List, "Toggle List") {
+        if tool(ui, Icon::List, "Toggle List") {
             self.places.is_hidden = !self.places.is_hidden;
         }
         if tool(ui, Icon::Mesh, "Toggle Mesh") {
@@ -2138,7 +2181,7 @@ impl Model {
     }
 
     /// The section that describes what a tab shows.
-    fn section_of(&self, tab: Tab) -> Option<String> {
+    pub(crate) fn section_of(&self, tab: Tab) -> Option<String> {
         let parts = self.parts();
         let mut names = parts.iter().map(Part::name);
         names.find(|name| self.tab_of(name) == Some(tab))
@@ -2335,6 +2378,11 @@ impl Model {
             ui.label(&line, inner.left, top + LINE / 2.0, color);
             top += LINE;
         }
+        let picked = match self.picked().is_empty() {
+            true => References::default(),
+            false => self.marked(),
+        };
+        let mut pointed = None;
         for (index, (name, value)) in outcome.results.iter().enumerate() {
             let left = inner.left + (index / rows) as f64 * column;
             let row = Rect::new(left, top + (index % rows) as f64 * LINE, name_width, LINE);
@@ -2342,6 +2390,11 @@ impl Model {
                 right: row.right - 12.0,
                 ..row
             };
+            let places = self.places_of_target(Target::Value(name.clone()));
+            if places.meets(&picked) {
+                let bar = Rect::new(row.left - 7.0, row.top + 3.0, 3.0, LINE - 6.0);
+                ui.paint.fill_round(bar, 1.5, MARK);
+            }
             ui.short_label(name, label, theme.soft);
             let place = Rect {
                 left: row.right,
@@ -2349,12 +2402,22 @@ impl Model {
                 ..row
             };
             ui.title(value, place, theme.ink);
+            let all = Rect {
+                right: left + column - 40.0,
+                ..row
+            };
+            if ui.is_over(all) {
+                pointed = Some(places);
+            }
         }
         if outcome.results.is_empty() && outcome.warnings.is_empty() {
             let text = "No derived values";
             ui.label(text, inner.left, top + LINE / 2.0, ui.theme.faint);
         }
         ui.paint.set_clip(clip);
+        if let Some(places) = pointed {
+            self.point_at(ui, places);
+        }
     }
 }
 
@@ -2823,6 +2886,9 @@ mod tests {
         assert!(!user.app.model.pins.is_empty());
         user.click_at(middle);
         assert!(user.app.model.pins.is_empty());
+        // The domain there was picked. Its row in the list on the left leads back.
+        assert!(has_text(&user, "Derived Value"));
+        user.click("Solution");
 
         // All of it becomes a part of the model.
         user.click("Add as Field Plot");
@@ -3287,6 +3353,109 @@ mod tests {
         let mut found = texts.filter(|(text, at)| text == "Delete" && at[0] > 1000.0);
         user.click_at(found.next().unwrap().1);
         assert!(user.app.model.draft().part("heat.air_y_max").is_none());
+    }
+
+    #[test]
+    fn picked_places_are_evaluated_on_the_spot() {
+        let mut user = blocks();
+        solve(&mut user);
+        assert_eq!(user.app.model.marked(), References::default());
+        pick(&mut user, "core", false);
+        assert_eq!(user.app.model.page(), Page::Results);
+        user.click("Derived Value");
+        user.click("Average");
+        assert_eq!(value(&user, "results", "average_core"), "average(core): T");
+        // It is evaluated without another solution.
+        let is_known = |app: &App| {
+            let solved = app.model.solved.as_ref();
+            solved.is_some_and(|solved| !solved.outcomes[0].results.is_empty())
+        };
+        wait(&mut user.app, is_known);
+        let result = user.app.model.solved.as_ref().unwrap().outcomes[0].results[0].clone();
+        assert!(result.1.ends_with(" K"), "{result:?}");
+        let texts = user.app.texts().iter();
+        // Next to the place and among all values
+        assert_eq!(texts.filter(|(text, _)| *text == result.1).count(), 2);
+
+        // The same place has settings and results.
+        user.click("Model");
+        assert!(has_text(&user, "Domain: core") && has_text(&user, "Thermal conductivity"));
+        user.click("Results");
+        assert!(has_text(&user, "Domain: core") && has_text(&user, "Average: T"));
+
+        // Faces that others hide belong to the picture, also behind a cut.
+        let area = |user: &User| {
+            let Some(Picture::Scene(scene)) = user.app.model.visible_picture() else {
+                panic!("no scene");
+            };
+            let core = scene.part_names.iter().position(|name| name == "core");
+            let core = core.unwrap() as u32;
+            assert_eq!(scene.marked_parts, [core]);
+            let faces = scene.inner.iter().filter(|face| face.parts.contains(&core));
+            let areas = faces.map(|face| {
+                let [a, b, c] = face.corners;
+                let edge = |p: [f64; 3]| [0, 1, 2].map(|i| p[i] - a[i]);
+                let (u, v) = (edge(b), edge(c));
+                let product = [(1, 2), (2, 0), (0, 1)].map(|(i, j)| u[i] * v[j] - u[j] * v[i]);
+                product.iter().map(|x| x * x).sum::<f64>().sqrt() / 2.0
+            });
+            areas.sum::<f64>()
+        };
+        wait(&mut user.app, |app| app.model.shown.is_some());
+        user.app.frame([], SIZE, 1.0);
+        assert!((area(&user) - 6.0 * 0.04).abs() < 1e-9);
+        user.app.model.display.cut = Some(weakform_model::Cut {
+            axis: 0,
+            position: 0.5,
+            is_flipped: false,
+        });
+        user.app.frame([], SIZE, 1.0);
+        wait(&mut user.app, |app| !app.model.is_outdated());
+        user.app.frame([], SIZE, 1.0);
+        assert!((area(&user) - 3.0 * 0.04).abs() < 1e-9);
+
+        // A plot of the place alone
+        user.click("Field Plot");
+        assert_eq!(value(&user, "plot.T_core", "domains"), "core");
+        assert!(user.app.model.picked.is_empty());
+    }
+
+    #[test]
+    fn entries_show_their_places_below_the_pointer() {
+        let mut user = blocks();
+        user.app.model.edit(|draft| {
+            draft.set("results", "hot", Some("max(air_z_min): T"));
+            draft.set("results", "half", Some("hot/2"));
+        });
+        user.app.frame([], SIZE, 1.0);
+        let shown = |user: &User| {
+            let scene = &user.app.model.visible_mesh().unwrap().scene;
+            let parts = scene.marked_parts.iter();
+            let parts = parts.map(|&index| scene.part_names[index as usize].as_str());
+            let tags = scene.marked.iter();
+            let tags = tags.map(|&index| scene.tag_names[index as usize].as_str());
+            parts.chain(tags).collect::<Vec<_>>().join(", ")
+        };
+        let point = |user: &mut User, text: &str| {
+            let texts = user.app.texts().iter();
+            let mut found = texts.filter(|(known, at)| known == text && at[0] < 300.0);
+            let place = found.next().unwrap_or_else(|| panic!("no {text}")).1;
+            user.send([Event::Moved(place)]);
+            shown(user)
+        };
+        pick(&mut user, "air_y_min", false);
+        assert_eq!(point(&mut user, "steel"), "core");
+        assert_eq!(point(&mut user, "air_z_min"), "air_z_min");
+        // What is about nothing changes nothing.
+        assert_eq!(point(&mut user, "Mesh Settings"), "air_y_min");
+        user.click("Results");
+        assert_eq!(point(&mut user, "Derived Values"), "air_z_min");
+        let places = |name: &str| {
+            let model = &user.app.model;
+            model.places_of_target(Target::Value(name.to_owned()))
+        };
+        assert_eq!(places("half"), places("hot"));
+        assert_eq!(places("half").boundaries.len(), 1);
     }
 
     #[test]

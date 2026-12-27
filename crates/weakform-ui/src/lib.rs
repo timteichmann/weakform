@@ -14,6 +14,7 @@ mod controls;
 mod display;
 mod drawing;
 mod editor;
+mod evaluations;
 mod export;
 mod fonts;
 mod forms;

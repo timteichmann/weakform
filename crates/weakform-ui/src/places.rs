@@ -2,7 +2,7 @@
 
 use weakform_render::MARK;
 
-use crate::app::{Model, Page};
+use crate::app::{Model, Page, Tab};
 use crate::catalog::Place;
 use crate::controls::{CORNER, Entry, Pointer, Ui, id, width};
 use crate::icons::Icon;
@@ -245,6 +245,10 @@ impl Model {
         let sign = row.take_left(22.0);
         let middle = [sign.left + 7.0, sign.middle()[1]];
         match item.place {
+            Place::Domain if self.tab != Tab::Mesh => {
+                // Colors stand for values.
+                ui.paint.icon(Icon::Cube, middle, 15.0, theme.kinds[0]);
+            }
             Place::Domain => {
                 let color = weakform_render::part_color(index, &style(theme));
                 let [x, y] = middle;
@@ -295,7 +299,12 @@ impl Model {
             }
             return;
         }
-        self.show_page(Page::Model);
+        // Values are asked for where they are visible.
+        if self.tab.is_result() {
+            self.show_page(Page::Results);
+        } else if self.page() == Page::Study {
+            self.show_page(Page::Model);
+        }
         self.selected_section = None;
         if is_adding(ui) {
             let Some(item) = found else {
@@ -320,12 +329,15 @@ impl Model {
             }),
             None => None,
         };
+        if found.is_none() && self.tab.is_result() {
+            self.selected_section = self.section_of(self.tab);
+        }
         self.places.is_moved = found.is_some();
         self.picked = found.into_iter().collect();
     }
 }
 
 /// Whether a click adds to what is picked.
-fn is_adding(ui: &Ui) -> bool {
+pub(crate) fn is_adding(ui: &Ui) -> bool {
     ui.input.modifiers.control || ui.input.modifiers.shift
 }

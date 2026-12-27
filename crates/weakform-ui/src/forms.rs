@@ -56,7 +56,7 @@ impl Hint {
 }
 
 /// Operations of results with their titles.
-const OPERATIONS: [(&str, &str); 8] = [
+pub(crate) const OPERATIONS: [(&str, &str); 8] = [
     ("max", "Maximum"),
     ("min", "Minimum"),
     ("integral", "Integral"),
@@ -125,7 +125,7 @@ pub(crate) fn plain(value: &str) -> Entry<'_> {
 }
 
 /// The parts of a result: operation, places and formula. Some are only a formula.
-fn result_parts(value: &str) -> (String, String, String) {
+pub(crate) fn result_parts(value: &str) -> (String, String, String) {
     let (head, formula) = value.rsplit_once(':').unwrap_or(("", value));
     let (kind, places) = head.split_once('(').unwrap_or((head, ""));
     let places = places.trim().trim_end_matches(')');
@@ -134,7 +134,7 @@ fn result_parts(value: &str) -> (String, String, String) {
         .into()
 }
 
-fn result_text(kind: &str, places: &str, formula: &str) -> String {
+pub(crate) fn result_text(kind: &str, places: &str, formula: &str) -> String {
     match (kind, places) {
         ("", _) => formula.to_owned(),
         (_, "") => format!("{kind}: {formula}"),
@@ -1346,6 +1346,7 @@ impl Model {
         };
         for item in items {
             let entry = plain(&item.value);
+            let top = rows.top;
             match table {
                 Table::Parameters => {
                     let place = self.name_row(ui, rows, section, item);
@@ -1406,6 +1407,22 @@ impl Model {
                 Table::Results => self.result_row(ui, rows, item),
                 Table::Sketch => {}
             }
+            let is_place = matches!(
+                table,
+                Table::Blocks | Table::Points | Table::Groups | Table::Sizes
+            );
+            let all = Rect {
+                top,
+                bottom: rows.top,
+                ..*rows
+            };
+            if is_place && ui.is_over(all) {
+                let place = match (table, section) {
+                    (Table::Blocks, _) | (_, "drawing.domains") => Place::Domain,
+                    _ => Place::Boundary,
+                };
+                self.point_at(ui, self.named(Some(place), std::slice::from_ref(&item.key)));
+            }
         }
         rows.take_top(8.0);
         self.add_row_button(ui, rows, section, items, table);
@@ -1457,11 +1474,12 @@ impl Model {
         rows.take_top(6.0);
     }
 
-    fn result_row(&mut self, ui: &mut Ui, rows: &mut Rect, item: &Item) {
+    pub(crate) fn result_row(&mut self, ui: &mut Ui, rows: &mut Rect, item: &Item) {
         const SECTION: &str = "results";
         /// Without an operation, a result is a formula of those above.
         const COMBINED: (&str, &str) = ("", "Formula of Results");
         let key = item.key.clone();
+        let top = rows.top;
         let place = self.name_row(ui, rows, SECTION, item);
         let (kind, places, formula) = result_parts(&item.value);
         let mut known = OPERATIONS.into_iter().chain([COMBINED]);
@@ -1498,7 +1516,8 @@ impl Model {
                             .first()
                             .map_or(String::new(), |row| row.value.clone())
                     }
-                    (true, false) => axes.last().map_or("", |axis| axis).to_owned(),
+                    (true, _) => model.force_axis(kind),
+                    _ if kind == "reaction" => model.supplied_quantity(&formula),
                     (false, true) => model.main_quantity(),
                     _ if old.is_empty() => model.main_quantity(),
                     _ => formula.clone(),
@@ -1565,6 +1584,14 @@ impl Model {
         let new = self.value_field(ui, field, (SECTION, &key, 0), entry, Some(wanted));
         if let Some(formula) = new {
             self.assign(SECTION, &key, result_text(&kind, &places, &formula), true);
+        }
+        let all = Rect {
+            top,
+            bottom: rows.top,
+            ..*rows
+        };
+        if ui.is_over(all) {
+            self.point_at(ui, self.places_of_values(std::slice::from_ref(item)));
         }
         let line = rows.take_top(9.0);
         let line = Rect::new(line.left, line.top + 4.0, line.width(), 1.0);

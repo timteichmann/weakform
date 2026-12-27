@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use weakform_model::{InnerFace, NO_BOUNDARY};
+use weakform_model::NO_BOUNDARY;
 use weakform_render::{
     Curves, Image, Look, Picture, Placement, SAMPLING, Scene, Style, View, short, short_among,
 };
@@ -10,9 +10,9 @@ use weakform_render::{
 use crate::catalog::Place;
 use crate::controls::{Pointer, TEXT, Ui, id};
 use crate::paint::Rect;
+use crate::places::is_adding;
 use crate::references::{Picked, References};
 use crate::theme::Theme;
-use crate::worker::MeshView;
 
 /// From where a scene is seen, as far as it differs from what the scene asks for.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -97,6 +97,13 @@ impl Pins {
         &self.pins
     }
 
+    /// The place that was marked last, unless the shape is not the real one.
+    pub fn last(&self, scene: &Scene) -> Option<[f64; 3]> {
+        let pin = self.pins.last()?;
+        let is_known = !scene.is_deformed && self.count == scene.triangles.len();
+        is_known.then(|| pin.position(scene))
+    }
+
     /// Adds a place, or removes the one that is already there.
     fn toggle(&mut self, scene: &Scene, pin: Pin) {
         const REACH: f64 = 8.0;
@@ -124,9 +131,9 @@ pub struct Exhibit<'a> {
     pub look: Option<Look>,
     /// The limits along each axis that fit into it, if there are others than its own.
     pub reach: Option<[[f64; 2]; 3]>,
-    /// Its mesh, if boundaries can be picked.
-    pub mesh: Option<&'a MeshView>,
-    /// Domains and boundaries that stand out.
+    /// Whether domains and boundaries can be picked.
+    pub has_places: bool,
+    /// Those that stand out, by their numbers in the picture.
     pub marked: References,
     /// The only places that can be picked, if not all of them can.
     pub wanted: Option<Place>,
@@ -170,7 +177,7 @@ impl Viewer {
             camera,
             look,
             reach,
-            mesh: boundaries,
+            has_places,
             marked,
             wanted,
             pins,
@@ -212,40 +219,22 @@ impl Viewer {
                 scene.look = look.unwrap_or(scene.look);
                 shown = scene.look;
                 scene.reach = reach;
-                scene.lines.clear();
                 scene.marked.clone_from(&marked.boundaries);
-                scene.marked_parts.clone_from(&marked.domains);
-                scene.inner.clear();
-                if let Some(mesh) = boundaries {
-                    let is_shown = |face: &&InnerFace| {
-                        let is_marked = |index| marked.boundaries.contains(&index);
-                        face.boundary.is_some_and(is_marked)
-                            || face
-                                .domains
-                                .iter()
-                                .any(|side| marked.domains.contains(side))
-                    };
-                    let inner = mesh.inner.iter().filter(is_shown);
-                    scene.inner = inner.map(|face| face.corners).collect();
-                    let is_marked = |line: &&(u32, _)| marked.boundaries.contains(&line.0);
-                    let lines = mesh.lines.iter().filter(is_marked);
-                    scene.lines = lines.map(|(_, line)| *line).collect();
-                }
+                scene.marked_parts = marked.domains.iter().map(|&i| i as u32).collect();
                 place(scene, camera);
                 if navigate(ui, scene, area, camera, response.is_held) {
                     self.last_change = Some(Instant::now());
                 }
                 place(scene, camera);
                 let is_still = !ui.input.is_down.contains(&true);
-                if let Some(mesh) = boundaries
-                    && response.is_hovered
-                    && (is_still || response.is_clicked)
-                {
-                    found = place_at(scene, mesh, at, wanted);
+                if has_places && response.is_hovered && (is_still || response.is_clicked) {
+                    found = place_at(scene, at, wanted);
                     name = found.as_ref().map(|found| found.name.clone());
                     is_clicked = response.is_clicked && ui.input.travelled < 3.0;
                 }
-                if scene.parts.is_empty() {
+                // Clicks may also be about places alone.
+                let is_choosing = ui.wanted_place().is_some() || is_adding(ui);
+                if scene.parts.is_empty() && !is_choosing {
                     let is_click = response.is_clicked && ui.input.travelled < 3.0;
                     let is_needed = is_click || is_still && !ui.paint.is_silent();
                     let found = scene
@@ -259,6 +248,8 @@ impl Viewer {
                             pins.toggle(scene, pin);
                         }
                     }
+                }
+                if scene.parts.is_empty() {
                     pinned = pins.of(scene).to_vec();
                 }
                 let texts = pinned
@@ -291,8 +282,8 @@ impl Viewer {
             if let Picture::Scene(scene) = &mut *picture {
                 scene.sampling = key.sampling;
             }
-            let labels = match (&*picture, boundaries) {
-                (Picture::Scene(scene), Some(mesh)) => visible_labels(scene, mesh),
+            let labels = match &*picture {
+                Picture::Scene(scene) if has_places => visible_labels(scene),
                 _ => Vec::new(),
             };
             self.cache = Some((key, picture.draw(), labels));
@@ -310,7 +301,7 @@ impl Viewer {
             ui.paint.fill_round(dot(3.5), 3.5, theme.ink);
         }
         if let Some(name) = name {
-            if boundaries.is_some() {
+            if has_places {
                 ui.memory.pointer = Pointer::Hand;
             }
             let [x, y] = ui.input.pointer;
@@ -423,12 +414,12 @@ fn shifted(position: [f64; 3], right: [f64; 3], up: [f64; 3], [x, y]: [f64; 2]) 
 }
 
 /// The names of the boundaries that can be picked where they are written.
-fn visible_labels(scene: &Scene, mesh: &MeshView) -> Vec<Label> {
+fn visible_labels(scene: &Scene) -> Vec<Label> {
     let pixel = scene.pixels();
     let labels = scene.labels.iter().map(|(at, name)| (name, pixel(*at)));
     let is_visible = |(name, at): &(&String, [f64; 2])| {
-        let found = boundary_at(scene, mesh, *at);
-        found.and_then(|index| mesh.boundaries.get(index as usize)) == Some(name)
+        let found = boundary_at(scene, *at);
+        found.and_then(|index| scene.tag_names.get(index as usize)) == Some(name)
     };
     let visible = labels.filter(is_visible);
     visible.map(|(name, at)| (name.clone(), at)).collect()
@@ -436,35 +427,36 @@ fn visible_labels(scene: &Scene, mesh: &MeshView) -> Vec<Label> {
 
 /// The boundary at a place in the picture, or the domain if there is none. With `wanted`,
 /// only this kind counts.
-fn place_at(scene: &Scene, mesh: &MeshView, at: [f64; 2], wanted: Option<Place>) -> Option<Picked> {
+fn place_at(scene: &Scene, at: [f64; 2], wanted: Option<Place>) -> Option<Picked> {
     if wanted != Some(Place::Domain)
-        && let Some(index) = boundary_at(scene, mesh, at)
+        && let Some(index) = boundary_at(scene, at)
     {
         return Some(Picked {
             place: Place::Boundary,
-            name: mesh.boundaries.get(index as usize)?.clone(),
+            name: scene.tag_names.get(index as usize)?.clone(),
         });
     }
     if wanted == Some(Place::Boundary) {
         return None;
     }
     let (triangle, _) = scene.triangle_at(at)?;
-    let domain = scene.triangles[triangle].values[0] as usize;
+    let domain = scene.triangles[triangle].part as usize;
     Some(Picked {
         place: Place::Domain,
-        name: mesh.domains.get(domain)?.clone(),
+        name: scene.part_names.get(domain)?.clone(),
     })
 }
 
-fn boundary_at(scene: &Scene, mesh: &MeshView, at: [f64; 2]) -> Option<u32> {
-    if mesh.is_volume {
+fn boundary_at(scene: &Scene, at: [f64; 2]) -> Option<u32> {
+    // Bodies have faces instead of lines.
+    if scene.borders.is_empty() {
         let (triangle, _) = scene.triangle_at(at)?;
         return Some(scene.triangles[triangle].tag).filter(|tag| *tag != NO_BOUNDARY);
     }
     const REACH: f64 = 7.0;
     let mut closest = None;
     let pixel = scene.pixels();
-    for (index, line) in &mesh.lines {
+    for (index, line) in &scene.borders {
         let [a, b] = line.map(&pixel);
         let along = [b[0] - a[0], b[1] - a[1]];
         let offset = [at[0] - a[0], at[1] - a[1]];

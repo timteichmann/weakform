@@ -61,10 +61,7 @@ use materials::complete_materials;
 pub use optimization::{BestParameters, Optimization, read_optimization};
 use overlaps::check_overlaps;
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
-pub use plot::{
-    Cut, DENSITIES, Display, InnerFace, NO_BOUNDARY, boundary_lines, draw_mesh, inner_faces,
-    mesh_scene,
-};
+pub use plot::{Cut, DENSITIES, Display, NO_BOUNDARY, draw_mesh, mesh_scene};
 use plot::{Plot, Quantities, read_plots};
 pub use refinement::GoalStatus;
 use refinement::{Convergence, Errors, Refinement, Target, read_goal, read_refinement};

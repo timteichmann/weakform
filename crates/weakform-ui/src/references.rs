@@ -1,10 +1,14 @@
 //! Which domains and boundaries sections refer to, for the picture and for the list.
 
 use crate::app::{Model, Page, Tab};
-use crate::catalog::{Form, Input, Place, Table};
-use crate::change::split_list;
+use weakform_render::Scene;
+
+use crate::catalog::{Form, Input, Place, RESULTS, Table};
+use crate::change::{replace_word, split_list};
+use crate::controls::Ui;
+use crate::evaluations::evaluation;
 use crate::forms::key_of;
-use crate::outline::Part;
+use crate::outline::{Item, Part};
 use crate::worker::MeshView;
 
 /// A domain or boundary that was clicked, by its name.
@@ -12,6 +16,15 @@ use crate::worker::MeshView;
 pub struct Picked {
     pub place: Place,
     pub name: String,
+}
+
+/// What an entry of a list stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Place(Place, String),
+    Section(String),
+    /// A derived value.
+    Value(String),
 }
 
 /// Domains and boundaries by their numbers in the mesh.
@@ -57,7 +70,24 @@ impl References {
             && other.boundaries.iter().all(|i| self.boundaries.contains(i))
     }
 
-    fn meets(&self, other: &References) -> bool {
+    /// The same with the numbers that places have in a picture, which may be one of another
+    /// mesh.
+    pub fn within(&self, mesh: &MeshView, scene: &Scene) -> References {
+        let find = |known: &[String], name: Option<&String>| {
+            known.iter().position(|other| Some(other) == name)
+        };
+        let domains = self.domains.iter().map(|&i| mesh.domains.get(i));
+        let domains = domains.filter_map(|name| find(&scene.part_names, name));
+        let boundaries = self.boundaries.iter();
+        let boundaries = boundaries.map(|&i| mesh.boundaries.get(i as usize));
+        let boundaries = boundaries.filter_map(|name| find(&scene.tag_names, name));
+        References {
+            domains: domains.collect(),
+            boundaries: boundaries.map(|index| index as u32).collect(),
+        }
+    }
+
+    pub fn meets(&self, other: &References) -> bool {
         if !self.domains.is_empty() && !other.domains.is_empty() {
             // Neighbors only share the boundary between them.
             return self.domains.iter().any(|i| other.domains.contains(i));
@@ -95,6 +125,9 @@ impl Model {
             }
             return found.sorted();
         }
+        if topic.form == Form::Table(Table::Results) {
+            return self.places_of_values(&part.items);
+        }
         let list = |key: &str| {
             let item = part.items.iter().find(|item| item.key == key);
             item.filter(|item| !item.value.is_empty())
@@ -111,6 +144,9 @@ impl Model {
             }
         }
         for setting in &topic.settings {
+            if setting.input == Input::Outcomes {
+                return self.places_of_named_values(&list(setting.key).unwrap_or_default());
+            }
             let place = match setting.input {
                 Input::Domains => Place::Domain,
                 Input::Boundaries => Place::Boundary,
@@ -127,10 +163,69 @@ impl Model {
                 found.add_name(mesh, place, &name);
             }
         }
-        if has_all_domains && !has_place {
+        // A picture of everything is about nothing in particular.
+        if has_all_domains && !has_place && topic.group != RESULTS {
             found.add(mesh, Place::Domain, |_| true);
         }
         found.sorted()
+    }
+
+    /// The domains and boundaries that are written down for some derived values.
+    pub(crate) fn places_of_values(&self, items: &[Item]) -> References {
+        let mut found = References::default();
+        for item in items {
+            let (kind, names, formula) = evaluation(&item.value);
+            let own = if kind.is_empty() {
+                let mut above = self.values();
+                let end = above.iter().position(|other| other.key == item.key);
+                above.truncate(end.unwrap_or(0));
+                above.retain(|other| replace_word(&formula, &other.key, "") != formula);
+                self.places_of_values(&above)
+            } else {
+                let mut own = self.named(None, &names);
+                // Next to a boundary, a domain only says from which side it is seen.
+                if !own.boundaries.is_empty() {
+                    own.domains.clear();
+                }
+                own
+            };
+            found.domains.extend(own.domains);
+            found.boundaries.extend(own.boundaries);
+        }
+        found.sorted()
+    }
+
+    fn places_of_named_values(&self, names: &[String]) -> References {
+        let mut values = self.values();
+        values.retain(|item| names.contains(&item.key));
+        self.places_of_values(&values)
+    }
+
+    /// The derived values of the model.
+    pub(crate) fn values(&self) -> Vec<Item> {
+        let mut parts = self.parts().into_iter();
+        let part = parts.find(|part| part.name() == "results");
+        part.map(|part| part.items).unwrap_or_default()
+    }
+
+    /// What an entry of a list stands for in the picture.
+    pub(crate) fn places_of_target(&self, target: Target) -> References {
+        match target {
+            Target::Place(place, name) => self.named(Some(place), &[name]),
+            Target::Value(name) => self.places_of_named_values(&[name]),
+            Target::Section(name) => {
+                let parts = self.parts();
+                let part = parts.iter().find(|part| part.name() == name);
+                part.map(|part| self.references(part)).unwrap_or_default()
+            }
+        }
+    }
+
+    /// Lets something stand out as long as the pointer is on what stands for it.
+    pub(crate) fn point_at(&mut self, ui: &Ui, places: References) {
+        if !ui.input.is_down.contains(&true) && !places.is_empty() {
+            self.preview = Some(places);
+        }
     }
 
     /// The domains and boundaries that a section of the geometry creates, or nothing for
@@ -211,6 +306,11 @@ impl Model {
         let parts = self.parts();
         let selected = self.selected_section.as_ref();
         let part = parts.iter().find(|part| Some(&part.name()) == selected);
+        // Nothing disturbs the look at a solution before something in it is asked for.
+        let is_own = || selected.and_then(|name| self.tab_of(name)) == Some(self.tab);
+        if self.tab.is_result() && (self.page() != Page::Results || is_own()) {
+            return References::default();
+        }
         part.map(|part| self.references(part)).unwrap_or_default()
     }
 
@@ -282,9 +382,13 @@ impl Model {
             made.unwrap_or_else(|| self.references(part)).meets(&chosen)
         };
         let selected = self.selected_section.as_ref();
+        let page = match self.page() {
+            Page::Results => Page::Results,
+            _ => Page::Model,
+        };
         let others = parts
             .iter()
-            .filter(|part| Some(&part.name()) != selected && self.page_of(part) == Page::Model);
+            .filter(|part| Some(&part.name()) != selected && self.page_of(part) == page);
         others.filter(refers).map(Part::name).collect()
     }
 }

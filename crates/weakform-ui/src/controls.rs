@@ -15,6 +15,7 @@ use crate::editor::{Clipboard, Editor, Place};
 use crate::icons::Icon;
 use crate::input::{Event, Input, Key};
 use crate::paint::{Paint, Rect};
+use crate::references::Target;
 use crate::theme::Theme;
 
 /// Height of capital letters of normal text.
@@ -82,6 +83,8 @@ pub struct Memory {
     reached: Option<Rect>,
     pub completion: Completion,
     choice: Option<Choice>,
+    /// What the row of a list below the pointer stands for.
+    pub pointed: Option<Target>,
 }
 
 /// A field for domains or boundaries that can also be chosen in the picture.
