@@ -1,5 +1,7 @@
 //! The list of domains and boundaries next to the mesh, and what choosing one of them does.
 
+use weakform_render::MARK;
+
 use crate::app::{Model, Page};
 use crate::catalog::Place;
 use crate::controls::{CORNER, Entry, Pointer, Ui, id, width};
@@ -186,9 +188,12 @@ impl Model {
         let icon = if *is_folded { Icon::Right } else { Icon::Down };
         let sign = row.take_left(20.0);
         ui.paint.icon(icon, sign.middle(), 15.0, theme.soft);
-        let number = count.to_string();
-        let end = row.take_right(width(&number) + 8.0);
-        ui.short_label(&number, end, theme.faint);
+        // Names of domains need the room.
+        if place == Place::Domain || owner.is_none() {
+            let number = count.to_string();
+            let end = row.take_right(width(&number) + 8.0);
+            ui.short_label(&number, end, theme.faint);
+        }
         ui.title(&title, row, theme.soft);
     }
 
@@ -223,7 +228,7 @@ impl Model {
                 right: ground.left + 3.0,
                 ..ground
             };
-            ui.paint.fill_round(bar, 1.5, theme.accent);
+            ui.paint.fill_round(bar, 1.5, MARK);
         }
         if response.is_hovered {
             self.places.pointed = Some(item.clone());

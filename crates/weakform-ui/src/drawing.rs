@@ -2,6 +2,8 @@
 
 use weakform_model::ImportedDrawing;
 
+use weakform_render::MARK;
+
 use crate::app::Model;
 use crate::change::split_list;
 use crate::controls::{CORNER, Pointer, Ui, id, width};
@@ -142,7 +144,7 @@ impl Model {
                 let is_near = near.is_some_and(|near| near.1 == index);
                 let is_active = is_near && [LAYERS, BOUNDARIES].contains(&section.as_str());
                 let (color, thickness) = match (is_active, is_used) {
-                    (true, _) => (theme.accent, 3.0),
+                    (true, _) => (MARK, 3.0),
                     (_, true) => (theme.ink, 1.6),
                     _ => (theme.faint, 1.0),
                 };

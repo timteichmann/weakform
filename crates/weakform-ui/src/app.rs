@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use weakform_model::ImportedDrawing;
-use weakform_render::{Face, Image, Look, Picture, View};
+use weakform_render::{Face, Image, Look, MARK, Picture, View};
 
 use crate::catalog::{self, CONDITIONS, GROUPS, Place, RESULTS, STUDY};
 use crate::change::Draft;
@@ -1650,7 +1650,7 @@ impl Model {
                 right: ground.left + 3.0,
                 ..ground
             };
-            ui.paint.fill_round(bar, 1.5, theme.accent);
+            ui.paint.fill_round(bar, 1.5, MARK);
         }
         let mut head = place;
         let cross = head.take_right(ROW);

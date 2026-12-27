@@ -31,8 +31,8 @@ const PARTS: [Color; 8] = [
 const AXES: [Color; 3] = [[0xe0, 0x3e, 0x3e], [0x2f, 0x9e, 0x44], [0x2b, 0x6c, 0xe6]];
 /// Number of colors between the smallest and the largest value.
 const PALETTE: usize = 512;
-/// The color of what stands out.
-const MARK: Color = [0xf4, 0x72, 0x30];
+/// The color of what stands out, far from those of all parts.
+pub const MARK: Color = [0xcc, 0x00, 0xff];
 /// Its share in the colors of parts that stand out, and in front of what is hidden.
 const MARKED_PART: f64 = 0.85;
 const VEIL: f64 = 0.55;

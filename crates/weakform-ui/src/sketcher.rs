@@ -1,5 +1,7 @@
 //! The view in which sketches are drawn.
 
+use weakform_render::MARK;
+
 use crate::app::Model;
 use crate::controls::{CORNER, Pointer, Ui, id, width};
 use crate::icons::Icon;
@@ -610,13 +612,16 @@ impl Model {
                 .map(|points| points.iter().map(|point| screen.of(*point)).collect())
                 .collect();
             let is_selected = selected == Some(name) || marked_domains.contains(&name);
-            let cover = if is_selected { 0.35 } else { 0.13 };
-            ui.paint.tint(&shape, theme.accent, cover);
+            let (color, cover) = match is_selected {
+                true => (MARK, 0.45),
+                false => (theme.accent, 0.13),
+            };
+            ui.paint.tint(&shape, color, cover);
         }
         for curve in &drawing.curves {
             let is_selected = selected == Some(&curve.name) || marked_curves.contains(&&curve.name);
             let (color, width) = match is_selected {
-                true => (theme.accent, 3.0),
+                true => (MARK, 3.0),
                 false => (theme.ink, 1.6),
             };
             for pair in curve.points.windows(2) {
@@ -627,7 +632,7 @@ impl Model {
         for (name, point) in &drawing.points {
             let [x, y] = screen.of(*point);
             let (size, color) = match selected == Some(name) {
-                true => (9.0, theme.accent),
+                true => (9.0, MARK),
                 false => (6.0, theme.ink),
             };
             let place = Rect::new(x - size / 2.0, y - size / 2.0, size, size);
