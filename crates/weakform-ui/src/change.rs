@@ -288,6 +288,15 @@ impl Draft {
                     self.replace_names(Scope::Formula, &old, &new);
                 }
             }
+            "coil" if depth == 1 => {
+                for quantity in ["current", "voltage", "flux"] {
+                    for suffix in ["", "_im"] {
+                        let [old, new] =
+                            [&old, &name].map(|name| format!("{quantity}_{name}{suffix}"));
+                        self.replace_names(Scope::Formula, &old, &new);
+                    }
+                }
+            }
             "table" => self.replace_names(Scope::Formula, &old, &name),
             _ => {}
         }

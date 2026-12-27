@@ -841,6 +841,58 @@ steady or changes slowly, as in induction heating. Currents are then amplitudes.
 `induction_heating` the mean over time. Materials may depend on `T` and `B`; one
 that depends on `B` is taken to be linear with the permeability for the amplitude.
 
+**Coils** and bars that carry a known current or are connected to a voltage have sections
+of their own:
+
+```
+[coil.primary]
+domains = left_side
+return = right_side        # the same wires on their way back
+turns = 200
+voltage = 325*sin(2*pi*50*t)
+fill = 0.5
+length = 0.05
+```
+
+| Entry | Meaning |
+|---|---|
+| `domains` | Where the current flows along `z`, around the axis or along `direction`; by default the domain with the name of the coil |
+| `return` | Where it flows the opposite way, in a plane |
+| `current` or `voltage` | Formula of the time and of single numbers such as `current_b` of another coil |
+| `phase` | Phase of a given current or voltage in degrees, with a `frequency` in `[magnetic]` |
+| `turns` | Number of turns in series, 1 by default |
+| `resistance` | Of the whole coil, instead of the one from `electrical_conductivity` |
+| `fill` | Part of the cross-section filled by the conductor, 1 by default |
+| `solid` | One solid conductor, in which the current is displaced to the surface |
+| `length` | Length perpendicular to the plane, 1 m by default |
+| `direction`, `area` | Direction of the current and area across it, in three dimensions |
+| `copies` | Number of equal parts in series of which the model contains one |
+
+The voltage of a coil is `resistance*current` plus the rate of the flux through all turns.
+Its wires are thin, so the current density is the same everywhere, and no other currents
+are induced. In a `solid` conductor, for two dimensions, the density follows from the
+voltage and the changing field. It needs an `electrical_conductivity` and has no other
+`resistance`, `turns`, `fill` or `return`.
+
+`current_NAME`, `voltage_NAME` and `flux_NAME` can be used in all formulas like the unknowns
+of `[global.NAME]`, and `average: current_NAME` in `[results]` gives the value. The heat
+`coil_heating` acts on `[heat]`. With a `frequency` in `[magnetic]`, the names with `_im`
+are the imaginary parts, currents and voltages are amplitudes, and the heat is the mean over
+time. Formulas such as `voltage = -50*current_b`, for a resistor of 50 ohms at a coil, then
+apply to both parts. This connects three coils at a point:
+
+```
+[coil.a]
+voltage = 325*sin(2*pi*50*t) - star
+...
+[global.star]
+storage = 0
+source = current_a + current_b + current_c
+```
+
+In three dimensions, the current must flow in closed loops or end at the outside: around
+the axis `z`, `direction` is `-y, x, 0`. Its length has no meaning.
+
 In three dimensions, `order = 1` selects elements with a constant flux density per
 cell. They need fewer unknowns for the same mesh but many more for the same
 accuracy.

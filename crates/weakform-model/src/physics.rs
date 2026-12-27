@@ -12,6 +12,7 @@ use weakform_physics::*;
 use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
+use crate::coil::{Coil, create_coils};
 use crate::contact::{Stiff, add_barrier, find_sliding, read_contact};
 use crate::document::{Entry, Section};
 use crate::equation::{add_equations, create_equations};
@@ -83,6 +84,7 @@ struct Magnetic<'a> {
     parts: Vec<MagneticPart<'a>>,
     /// Set if the field oscillates fast compared to everything else.
     angular_frequency: Option<f64>,
+    coils: Vec<Coil<'a>>,
 }
 
 struct MagneticPart<'a> {
@@ -2459,9 +2461,11 @@ fn create_magnetic<'a>(
         setup.output(&format!("magnetic_flux_density{suffix}"), flux_density);
     }
     setup.define("B", magnitude(&components))?;
+    let coils = create_coils(setup, &parts[0].potential.domains, parts.len())?;
     Ok(Some(Magnetic {
         parts,
         angular_frequency,
+        coils,
     }))
 }
 
@@ -2529,7 +2533,14 @@ fn add_magnetic(
     // would contradict them.
     let mut insulators = Vec::new();
     let mut heating = Vec::new();
+    let coils = &magnetic.coils;
+    let of_coils: Vec<DomainId> = coils.iter().flat_map(|coil| coil.domains()).collect();
     for &domain in domains {
+        // Coils add their own currents.
+        if of_coils.contains(&domain) {
+            insulators.push(domain);
+            continue;
+        }
         let conductivity = setup.optional_property(domain, "electrical_conductivity")?;
         let Some(conductivity) = conductivity.filter(|_| has_induction) else {
             insulators.push(domain);
@@ -2544,6 +2555,17 @@ fn add_magnetic(
         let power = setup.piecewise(&heating);
         setup.define("induction_heating", power.clone())?;
         setup.output("induction_heating", vec![power]);
+    }
+    if !coils.is_empty() {
+        let potential: Vec<Field> = magnetic.parts.iter().map(|p| p.potential.field).collect();
+        let mut losses = Vec::new();
+        for coil in coils {
+            losses.extend(coil.add(setup, &potential, magnetic.angular_frequency, has_rates)?);
+        }
+        let power = setup.piecewise(&losses);
+        setup.define("coil_heating", power.clone())?;
+        setup.output("coil_heating", vec![power]);
+        heating.extend(losses);
     }
     for (part, suffix) in magnetic.parts.iter().zip(["", "_im"]) {
         add_magnetic_part(setup, magnetic, part, suffix, &insulators, initial)?;

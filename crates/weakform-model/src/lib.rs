@@ -3,6 +3,7 @@
 //! A [`Simulation`] is created from the text of a model file. The format is
 //! described in `docs/model-files.md`.
 
+mod coil;
 mod contact;
 mod document;
 mod equation;

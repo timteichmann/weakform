@@ -13,6 +13,13 @@ use crate::quantities::describe;
 use crate::references::Target;
 use crate::worker::number;
 
+/// The unknowns of each coil, with its name behind.
+const COIL_QUANTITIES: [(&str, &str); 3] = [
+    ("current", "Coil current [A]"),
+    ("voltage", "Coil voltage [V]"),
+    ("flux", "Flux linkage [Wb]"),
+];
+
 /// What a field can refer to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Wanted<'a> {
@@ -293,6 +300,11 @@ impl Model {
         ] {
             own.extend(names.iter().map(|name| Row::new(name, remark)));
         }
+        for name in part_names("coil") {
+            for (quantity, remark) in COIL_QUANTITIES {
+                own.push(Row::new(&format!("{quantity}_{name}"), remark));
+            }
+        }
         let mut rows = self.described(&self.quantities());
         for row in &mut rows {
             if let Some(known) = own.iter().find(|other| other.value == row.value) {
@@ -395,7 +407,7 @@ impl Model {
         let parts = self.parts();
         let is_physics = |part: &&Part| {
             crate::catalog::is_physics(&part.path)
-                && !["global", "radiation"].contains(&part.path[0].as_str())
+                && !["global", "radiation", "coil"].contains(&part.path[0].as_str())
         };
         let parts = parts.iter().filter(is_physics);
         let rows = parts.map(|part| {

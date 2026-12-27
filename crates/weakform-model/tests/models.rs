@@ -1,6 +1,6 @@
 //! Models whose results are known in closed form.
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 use std::path::Path;
 
 use weakform_model::{Cut, Display, OscillatingResult, Progress, Simulation};
@@ -1091,6 +1091,256 @@ fn plastic_work_heats_a_bar() {
     check(&results, "stress", 2.0 + 100.0 * strain, 1e-6);
     let work = 2.0 * strain + 50.0 * strain * strain;
     check(&results, "temperature", 0.9 * work / 10.0, 6e-3);
+}
+
+/// A long solenoid between symmetry planes has a uniform field inside, which falls
+/// linearly in its winding.
+fn solenoid(sections: &str) -> String {
+    format!(
+        "
+        [parameters]
+        a = 0.02
+        w = 0.01
+        h = 0.05
+        n = 100
+        sigma = 5e7
+        R = n^2*2*pi*(a+w/2)/(w*h*sigma*0.5)
+        L = 4e-7*pi*n^2/h*(pi*a^2+2*pi*w*(a/3+w/12))
+        [geometry]
+        axisymmetric
+        rectangle = 0, 0, 0.04, h
+        [domains]
+        core = 0, 0, 0.01, h
+        inner = 0.01, 0, a, h
+        coil = a, 0, a+w, h
+        [mesh]
+        divisions = 16, 1
+        [material.copper]
+        domains = coil
+        electrical_conductivity = sigma
+        {sections}"
+    )
+}
+
+#[test]
+fn coils_follow_their_circuits() {
+    let coil = "
+        [coil.a]
+        domains = coil
+        turns = n
+        fill = 0.5
+        voltage = 2
+        ";
+    let results = "
+        [results]
+        current = average: current_a*R/2
+        inductance = average: flux_a/current_a/L
+        heat = integral: coil_heating*R/4";
+    // Switched on, the current approaches that of the resistance.
+    let time = "[study]\nend = L/R\nstep = L/R/100";
+    let results_in_time = solve(&solenoid(&format!("[magnetic]\n{coil}{time}{results}")));
+    let current = 1.0 - (-1.0_f64).exp();
+    check(&results_in_time, "current", current, 1e-4);
+    check(&results_in_time, "inductance", 1.0, 1e-5);
+    check(&results_in_time, "heat", current.powi(2), 1e-4);
+    // Here, the resistance is as large as the reactance.
+    let magnetic = "[magnetic]\nfrequency = R/L/(2*pi)";
+    let imaginary = "\nimaginary = average: current_a_im*R/2";
+    let text = format!("{magnetic}{coil}phase = 45{results}{imaginary}");
+    let oscillating = solve(&solenoid(&text));
+    check(&oscillating, "current", 0.5_f64.sqrt(), 1e-5);
+    assert!(find(&oscillating, "imaginary").abs() < 1e-5);
+    check(&oscillating, "heat", 0.25, 1e-5);
+}
+
+/// The voltages of coils around the same flux are as their numbers of turns.
+#[test]
+fn coils_are_connected() {
+    let iron = "
+        [material.iron]
+        domains = core
+        relative_permeability = 1e6
+        [coil.a]
+        domains = coil
+        turns = n
+        ";
+    let transformer = solve(&solenoid(&format!(
+        "{iron}
+        resistance = 0
+        voltage = 2
+        phase = 30
+        [coil.b]
+        domains = inner
+        turns = 20
+        resistance = 0
+        voltage = -0.01*current_b
+        [magnetic]
+        frequency = 1000
+        [results]
+        real = average: voltage_b
+        imaginary = average: voltage_b_im
+        current = average: current_b_im"
+    )));
+    // What does not pass through both coils costs a little of the voltage.
+    let voltage = f64::hypot(find(&transformer, "real"), find(&transformer, "imaginary"));
+    let current = find(&transformer, "current");
+    check(&transformer, "imaginary", -0.01 * current, 1e-9);
+    let leakage = 4e-7 * PI * 400.0 / 0.05 * PI * (0.03_f64.powi(2) - 0.01_f64.powi(2));
+    let ratio = 0.01 / f64::hypot(0.01, TAU * 1000.0 * leakage);
+    assert!(voltage < 2.0 / 5.0 && voltage > 2.0 / 5.0 * ratio);
+
+    // Two sources and two resistors around a loop.
+    let star = solve(&solenoid(&format!(
+        "{iron}
+        resistance = 1
+        voltage = 10 - star
+        [coil.b]
+        domains = inner
+        resistance = 3
+        voltage = 4 - star
+        [global.star]
+        storage = 0
+        source = current_a + current_b
+        [magnetic]
+        [results]
+        a = average: current_a
+        b = average: current_b"
+    )));
+    check(&star, "a", 1.5, 1e-9);
+    check(&star, "b", -1.5, 1e-9);
+}
+
+/// A bar in a slot of iron, open at the top, has a known resistance and reactance.
+#[test]
+fn currents_crowd_in_solid_conductors() {
+    let model = |supply: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 0.01, 0.03
+            [domains]
+            bar = 0, 0, 0.01, 0.03
+            [mesh]
+            divisions = 1, 20
+            [material.copper]
+            electrical_conductivity = 5e7
+            [magnetic]
+            frequency = 100
+            [magnetic.y_max]
+            insulated
+            [coil.bar]
+            solid
+            length = 0.5
+            {supply}
+            [results]
+            voltage = average: voltage_bar
+            voltage_im = average: voltage_bar_im
+            current = average: current_bar
+            current_im = average: current_bar_im
+            heat = integral: 0.5*coil_heating"
+        ))
+    };
+    let x = 0.03 * (PI * 100.0 * 4e-7 * PI * 5e7_f64).sqrt();
+    let across = (2.0 * x).cosh() - (2.0 * x).cos();
+    let resistance = 0.5 / (0.01 * 0.03 * 5e7);
+    let resistance = resistance * x * ((2.0 * x).sinh() + (2.0 * x).sin()) / across;
+    let inductance = 4e-7 * PI * 0.5 * 0.03 / 0.01;
+    let inductance = inductance * ((2.0 * x).sinh() - (2.0 * x).sin()) / (2.0 * x * across);
+    let reactance = TAU * 100.0 * inductance;
+    let results = model("current = 100");
+    check(&results, "voltage", 100.0 * resistance, 1e-4);
+    check(&results, "voltage_im", 100.0 * reactance, 1e-4);
+    check(&results, "heat", 5000.0 * resistance, 1e-4);
+    let results = model("voltage = 1");
+    let square = resistance.powi(2) + reactance.powi(2);
+    check(&results, "current", resistance / square, 1e-4);
+    check(&results, "current_im", -reactance / square, 1e-4);
+}
+
+/// A quarter of a solenoid with the same circuit as in two dimensions.
+#[test]
+fn coils_in_three_dimensions() {
+    let results = solve(
+        "
+        [parameters]
+        a = 0.02
+        w = 0.01
+        h = 0.01
+        n = 100
+        R = n^2*2*pi*(a+w/2)/(w*h*5e7*0.5)
+        L = 4e-7*pi*n^2/h*(pi*a^2+2*pi*w*(a/3+w/12))
+        [geometry]
+        revolve = 90
+        [sketch]
+        p1 = point 0, 0
+        p2 = point a, 0
+        p3 = point a+w, 0
+        p4 = point 0.04, 0
+        q1 = point 0, h
+        q2 = point a, h
+        q3 = point a+w, h
+        q4 = point 0.04, h
+        b1 = line p1, p2
+        b2 = line p2, p3
+        b3 = line p3, p4
+        t1 = line q1, q2
+        t2 = line q2, q3
+        t3 = line q3, q4
+        v1 = line p1, q1
+        v2 = line p2, q2
+        v3 = line p3, q3
+        v4 = line p4, q4
+        inside = domain b1, v2, t1, v1
+        coil = domain b2, v3, t2, v2
+        air = domain b3, v4, t3, v3
+        [mesh]
+        size = 0.01
+        [material.copper]
+        domains = coil
+        electrical_conductivity = 5e7
+        [magnetic]
+        frequency = R/L/(2*pi)
+        [magnetic.cut]
+        boundaries = start, end
+        insulated
+        [coil.a]
+        domains = coil
+        turns = n
+        fill = 0.5
+        direction = -y, x, 0
+        area = w*h
+        copies = 4
+        voltage = 2
+        [results]
+        current = average: current_a*R
+        current_im = average: current_a_im*R
+        inductance = average: flux_a/current_a/L
+        heat = integral: 4*coil_heating*R",
+    );
+    check(&results, "current", 1.0, 1e-3);
+    check(&results, "current_im", -1.0, 1e-3);
+    check(&results, "inductance", 1.0, 1e-3);
+    check(&results, "heat", 1.0, 1e-3);
+}
+
+#[test]
+fn coils_need_a_supply() {
+    let message = |sections: &str| {
+        let text = solenoid(&format!("[magnetic]\n[coil.a]\n{sections}"));
+        let error = Simulation::new(&text, Path::new(""), &[]).err();
+        error.expect("it is wrong").to_string()
+    };
+    let error = message("domains = coil");
+    assert!(
+        error.contains("\"current\" or \"voltage\" required"),
+        "{error}"
+    );
+    let error = message("domains = inner\nvoltage = 1");
+    assert!(error.contains("\"resistance\""), "{error}");
+    let error = message("domains = coil\ncurrent = 1\nsolid\nturns = 3");
+    assert!(error.contains("Not compatible with \"solid\""), "{error}");
+    let error = message("domains = coil\ncurrent = 1\n[coil.b]\ndomains = coil\ncurrent = 1");
+    assert!(error.contains("duplicate coil"), "{error}");
 }
 
 /// A current in the surface of a thick conductor penetrates to a depth `d`.

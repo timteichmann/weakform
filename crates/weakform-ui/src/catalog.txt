@@ -388,6 +388,20 @@ phase | Phase | given n ° | 0
 [magnetic@d]
 current_density | Current density | n A/m² | | 3D: one value per axis
 phase | Phase | given n ° | 0
+[coil.*] Coil | physics | form
+domains | Domains | domains
+return @plane | Return domains | domains | | Opposite current direction
+current | Current | n A
+voltage | Voltage | n V
+phase | Phase | given n ° | 0
+turns | Number of turns | given n | 1
+resistance | Resistance | n Ω | | Default: from electrical conductivity
+fill | Fill factor | given n | 1 | Conductor share of cross-section
+solid | Solid conductor | sw | | Skin effect; no turns
+direction @3 | Current direction | n | !-y, x, 0
+area @3 | Cross-section area | given n m²
+length @plane | Out-of-plane length | given n m | 1
+copies | Series multiplier | given n | 1 | Symmetry: number of equal parts in series
 [waves] Electromagnetic Waves | physics | form
 domains | Domains | domains | all
 frequency | Frequency | given n Hz | !1e9

@@ -1,0 +1,77 @@
+# Transformer with a resistor at its secondary coil, at 50 Hz. The coils are on the outer
+# legs of the core. The magnetizing current and the resistances of the coils cost voltage.
+
+[parameters]
+load = 5
+supply = 325
+depth = 0.1
+
+[geometry]
+rectangle = 0, 0, 0.26, 0.2
+
+[domains]
+primary_in = 0.03, 0.06, 0.05, 0.14
+left_leg = 0.05, 0.03, 0.08, 0.17
+primary_out = 0.08, 0.06, 0.1, 0.14
+secondary_in = 0.16, 0.06, 0.18, 0.14
+right_leg = 0.18, 0.03, 0.21, 0.17
+secondary_out = 0.21, 0.06, 0.23, 0.14
+lower_yoke = 0.08, 0.03, 0.18, 0.06
+upper_yoke = 0.08, 0.14, 0.18, 0.17
+
+[mesh]
+divisions = 52, 40
+
+[material.sheets]
+domains = left_leg, right_leg, lower_yoke, upper_yoke
+relative_permeability = 4000
+
+[material.copper]
+domains = primary_in, primary_out, secondary_in, secondary_out
+like = copper
+
+[material.air]
+domains = rest
+
+[magnetic]
+frequency = 50
+
+[magnetic.outside]
+boundaries = x_min, x_max, y_min, y_max
+insulated
+
+[coil.primary]
+domains = primary_in
+return = primary_out
+turns = 700
+fill = 0.5
+length = depth
+voltage = supply
+
+[coil.secondary]
+domains = secondary_in
+return = secondary_out
+turns = 100
+fill = 0.5
+length = depth
+# The current that the coil delivers flows through the resistor.
+voltage = -load*current_secondary
+
+[results]
+primary_current = average: sqrt(current_primary^2 + current_primary_im^2)
+secondary_current = average: sqrt(current_secondary^2 + current_secondary_im^2)
+output_voltage = load*secondary_current
+largest_field = max(left_leg): B
+output_power = load*secondary_current^2/2
+input_power = average: (supply*current_primary)/2
+losses_per_length = integral: coil_heating
+losses = depth*losses_per_length
+efficiency = output_power/input_power
+
+[output]
+file = transformer.vtu
+
+[plot.transformer]
+title = Magnetic flux density in T
+color = B
+arrows = Bx, By

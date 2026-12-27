@@ -226,7 +226,7 @@ pub fn section_icon(root: &str) -> (Icon, usize) {
         "solid" | "plate" | "beam" | "shell" => (Icon::Beam, 2),
         "flow" | "gas" | "phases" => (Icon::Waves, 2),
         "electric" | "waves" => (Icon::Bolt, 2),
-        "magnetic" => (Icon::Magnet, 2),
+        "magnetic" | "coil" => (Icon::Magnet, 2),
         "sound" => (Icon::Sound, 2),
         "porous" | "species" => (Icon::Drops, 2),
         "equation" | "global" => (Icon::Function, 2),

@@ -84,7 +84,7 @@ folder `parts` has CAD files with many details:
 cargo run --release -- open
 cargo run --release -- open examples/bracket.model
 cargo run --release -- run examples/fuse.model
-cargo run --release -- run examples/electromagnet.model --set current_density=4e7
+cargo run --release -- run examples/electromagnet.model --set current=40
 cargo run --release -- mesh part.step --output part.png
 cargo run --release -- --help
 ```

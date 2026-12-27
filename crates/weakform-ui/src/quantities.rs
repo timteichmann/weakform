@@ -1,7 +1,7 @@
 //! Names and units of the quantities that formulas can use.
 
 /// Quantities with one name.
-const SINGLE: [(&str, &str, &str); 40] = [
+const SINGLE: [(&str, &str, &str); 41] = [
     ("T", "Temperature", "K"),
     ("T_gas", "Gas temperature", "K"),
     ("melted", "Melt fraction", "1"),
@@ -18,6 +18,7 @@ const SINGLE: [(&str, &str, &str); 40] = [
     ("J", "Current density magnitude", "A/m²"),
     ("joule_heating", "Joule heating", "W/m³"),
     ("induction_heating", "Induction heating", "W/m³"),
+    ("coil_heating", "Coil heating", "W/m³"),
     ("wave_heating", "Dielectric heating", "W/m³"),
     ("wave_energy", "Wave energy density", "J/m³"),
     ("A", "Magnetic vector potential", "Wb/m"),
