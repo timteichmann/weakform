@@ -380,7 +380,7 @@ meshes. This is not possible for magnetic fields in three-dimensional space.
 ## Materials
 
 `[material.NAME]` lists the properties of a material. `domains = a, b` limits it to some
-domains.
+domains. With an empty list it is not used.
 
 | Property | Meaning |
 |---|---|

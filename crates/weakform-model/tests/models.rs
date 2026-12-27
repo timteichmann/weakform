@@ -63,6 +63,27 @@ fn heat_through_two_layers() {
 }
 
 #[test]
+fn materials_can_wait_for_their_use() {
+    let results = solve(
+        "[geometry]
+        interval = 0, 1
+        [material.used]
+        conductivity = 2
+        [material.spare]
+        domains =
+        conductivity = 5
+        [heat]
+        [heat.x_min]
+        temperature = 10
+        [heat.x_max]
+        temperature = 0
+        [results]
+        flow = integral(x_min): qx",
+    );
+    check(&results, "flow", 20.0, 1e-9);
+}
+
+#[test]
 fn current_heats_a_plate_that_is_clamped() {
     let results = solve(
         "

@@ -460,6 +460,10 @@ impl<'a> Setup<'a> {
     pub fn active_domains(&self, section: &Section) -> Result<Vec<DomainId>, ModelError> {
         match section.get("domains") {
             None => Ok(self.all_domains()),
+            // Materials can wait for their use.
+            Some(entry) if entry.value.is_empty() && section.path[0] == "material" => {
+                Ok(Vec::new())
+            }
             Some(entry) => self.domain_list(entry),
         }
     }
