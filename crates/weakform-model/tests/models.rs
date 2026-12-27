@@ -8689,6 +8689,78 @@ fn contradicting_conditions_are_refused() {
     }
 }
 
+/// A block grows into a gap whose other side stays where it is, so that both keep their area.
+#[test]
+fn plots_move_gaps_along_with_solids() {
+    let text = "
+        [geometry]
+        [sketch]
+        a = point 0, 0
+        b = point 1, 0
+        c = point 1, 1
+        d = point 0, 1
+        e = point 1, 2
+        f = point 0, 2
+        bottom = line a, b
+        side = line b, c
+        shared = line c, d
+        back = line d, a
+        right = line c, e
+        top = line e, f
+        left = line f, d
+        block = domain bottom, side, shared, back
+        gap = domain shared, right, top, left
+        [mesh]
+        size = 0.25
+        [material.any]
+        youngs_modulus = 1e6
+        poisson_ratio = 0
+        conductivity = 1
+        [heat]
+        domains = gap
+        [heat.top]
+        temperature = 1
+        [moving_mesh]
+        domains = gap
+        [moving_mesh.sides]
+        boundaries = left, right
+        displacement = 0, free
+        [solid]
+        domains = block
+        large_deformation
+        [solid.bottom]
+        fixed
+        [solid.shared]
+        displacement = 0, 0.2
+        [plot.shape]
+        color = uy
+        domains = block
+        deformation = 1
+        [plot.gap]
+        color = T
+        domains = gap
+        deformation = 1
+        ";
+    let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+    simulation.write_no_files();
+    let (solutions, _) = simulation.run(None, |_| {}).unwrap();
+    let pictures = simulation.pictures(&solutions[0].state).unwrap();
+    let areas: Vec<f64> = pictures
+        .iter()
+        .map(|picture| {
+            let Picture::Scene(scene) = picture else {
+                panic!("no scene");
+            };
+            let area = |[a, b, c]: [[f64; 3]; 3]| {
+                0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs()
+            };
+            scene.triangles.iter().map(|t| area(t.corners)).sum()
+        })
+        .collect();
+    assert!((areas[0] - 1.2).abs() < 1e-6, "{areas:?}");
+    assert!((areas[1] - 0.8).abs() < 1e-6, "{areas:?}");
+}
+
 #[test]
 fn plots_show_values_as_they_are_asked_to() {
     let model = |plot: &str| {

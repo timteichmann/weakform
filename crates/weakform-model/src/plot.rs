@@ -336,10 +336,12 @@ fn displacement(setup: &Setup<'_>, known: &Names) -> Option<Vec<Expr>> {
     let names = setup.axes().iter().map(|axis| format!("u{axis}"));
     let displacement: Option<Vec<Expr>> = names.map(|name| known.get(&name).cloned()).collect();
     let mut displacement = displacement?;
+    // The solid also has values at the surface that it shares with a region around it. They
+    // must not count twice there.
     for (domain, field) in setup.shapes.surroundings() {
         for (i, component) in displacement.iter_mut().enumerate() {
             let share = Expr::symbol(Symbol::Domain(domain.0));
-            *component = &*component + share * field.value(i);
+            *component = (1.0 - &share) * &*component + share * field.value(i);
         }
     }
     Some(displacement)
