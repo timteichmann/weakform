@@ -1,0 +1,84 @@
+# Turbulent flow over a step in the floor of a wind tunnel, as measured by Driver and
+# Seegmiller. All lengths are multiples of the height of the step. Behind the step, the
+# flow turns back until it touches the floor again.
+
+[parameters]
+coarseness = 1.0
+
+[geometry]
+[sketch]
+z = point -130, 1
+a = point -110, 1
+n = point -10, 1
+b = point 0, 1
+c = point 0, 0
+m = point 12, 0
+d = point 50, 0
+e = point 50, 9
+f = point -110, 9
+g = point -130, 9
+smooth_floor = line z, a
+far = line a, n
+floor = line n, b
+step = line b, c
+bottom = line c, m
+rest = line m, d
+i = point 12, 1.6
+shear = line b, i
+side = line m, i
+outlet = line d, e
+roof = line e, f
+smooth_roof = line f, g
+inlet = line g, z
+wake = domain step, bottom, side, shear
+air = domain smooth_floor, far, floor, shear, side, rest, outlet, roof, smooth_roof, inlet
+
+[mesh]
+size = 2*coarseness
+growth = 0.2
+
+[mesh.curves]
+floor = 0.3*coarseness
+far = 2*coarseness
+rest = 0.8*coarseness
+shear = 0.1*coarseness
+step = 0.04*coarseness
+bottom = 0.12*coarseness
+roof = 2*coarseness
+
+[mesh.layers]
+boundaries = far, floor, step, bottom, rest, roof
+first = 0.0005*coarseness
+growth = 1.3
+count = 23
+
+[material.air]
+density = 1
+viscosity = 1/36000
+
+[flow]
+turbulent = spalart_allmaras
+stabilized
+
+[flow.walls]
+boundaries = far, floor, step, bottom, rest, roof
+wall
+
+[flow.smooth]
+boundaries = smooth_floor, smooth_roof
+velocity = free, 0
+
+[flow.inlet]
+velocity = 1, 0
+
+[flow.outlet]
+pressure = 0
+
+[results]
+u = at(-4, 5): vx
+cf_before = integral(floor): 2*friction_x*step(x + 4.156, 0.01)*step(-3.756 - x, 0.01)/0.4
+cf_after = integral(rest): 2*friction_x*step(x - 19.996, 0.01)*step(20.396 - x, 0.01)/0.4
+cf_low = min(bottom): 2*friction_x
+back = integral(bottom): step(x - 2, 1e-6)*step(-friction_x, 1e-9)
+resolution = max(floor, bottom): y_plus
+reattachment = 2 + back

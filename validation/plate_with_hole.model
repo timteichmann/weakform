@@ -1,0 +1,179 @@
+# A coil above an aluminium plate with a hole, problem 7 of the TEAM workshops. The
+# alternating current of the coil causes currents in the plate.
+#
+# The results are the flux density between coil and plate along two lines, when the
+# current is at its peak and a quarter of a period later.
+
+[parameters]
+frequency = 200
+
+[geometry]
+shapes = coil, plate, gap, air
+
+[shape.slab]
+box = 0, 0, 0, 0.294, 0.294, 0.019
+
+[shape.hole]
+box = 0.018, 0.018, -0.01, 0.126, 0.126, 0.03
+
+[shape.plate]
+difference = slab, hole
+size = 18e-3
+
+[shape.outer_x]
+box = 0.094, 0.05, 0.049, 0.294, 0.15, 0.149
+
+[shape.outer_y]
+box = 0.144, 0, 0.049, 0.244, 0.2, 0.149
+
+[shape.outer_c0]
+cylinder = 0.144, 0.05, 0.049, 0, 0, 0.1, 0.05
+
+[shape.outer_c1]
+cylinder = 0.244, 0.05, 0.049, 0, 0, 0.1, 0.05
+
+[shape.outer_c2]
+cylinder = 0.244, 0.15, 0.049, 0, 0, 0.1, 0.05
+
+[shape.outer_c3]
+cylinder = 0.144, 0.15, 0.049, 0, 0, 0.1, 0.05
+
+[shape.outer]
+union = outer_x, outer_y, outer_c0, outer_c1, outer_c2, outer_c3
+
+[shape.inner_x]
+box = 0.119, 0.05, 0.04, 0.269, 0.15, 0.16
+
+[shape.inner_y]
+box = 0.144, 0.025, 0.04, 0.244, 0.175, 0.16
+
+[shape.inner_c0]
+cylinder = 0.144, 0.05, 0.04, 0, 0, 0.12, 0.025
+
+[shape.inner_c1]
+cylinder = 0.244, 0.05, 0.04, 0, 0, 0.12, 0.025
+
+[shape.inner_c2]
+cylinder = 0.244, 0.15, 0.04, 0, 0, 0.12, 0.025
+
+[shape.inner_c3]
+cylinder = 0.144, 0.15, 0.04, 0, 0, 0.12, 0.025
+
+[shape.inner]
+union = inner_x, inner_y, inner_c0, inner_c1, inner_c2, inner_c3
+
+[shape.coil]
+difference = outer, inner
+size = 30e-3
+
+# Finer cells between coil and plate, where the results are taken.
+[shape.gap]
+box = -0.01, 0.06, 0.024, 0.298, 0.156, 0.044
+size = 9e-3
+
+[shape.air]
+box = -1.353, -1.353, -0.3, 1.647, 1.647, 0.449
+size = 400e-3
+
+[mesh]
+size = 0.4
+growth = 0.5
+
+[mesh.layers]
+boundaries = plate/air
+domains = plate
+first = 1e-3
+growth = 1.6
+count = 3
+
+[material.aluminium]
+domains = plate
+electrical_conductivity = 3.526e7
+
+[material.wires]
+domains = coil
+
+[material.air]
+domains = gap, air
+
+[magnetic]
+frequency = frequency
+order = 2
+
+[magnetic.outside]
+boundaries = air_x_min, air_x_max, air_y_min, air_y_max, air_z_min, air_z_max
+insulated
+
+[magnetic.coil]
+domains = coil
+current_density = -1.0968e6*(y - min(max(y, 0.05), 0.15))/sqrt((x - min(max(x, 0.144), 0.244))^2 + (y - min(max(y, 0.05), 0.15))^2), 1.0968e6*(x - min(max(x, 0.144), 0.244))/sqrt((x - min(max(x, 0.144), 0.244))^2 + (y - min(max(y, 0.05), 0.15))^2), 0
+
+[results]
+y72_0 = at(0e-3, 72e-3, 0.034): Bz
+y72_0_late = at(0e-3, 72e-3, 0.034): -Bz_im
+y72_1 = at(18e-3, 72e-3, 0.034): Bz
+y72_1_late = at(18e-3, 72e-3, 0.034): -Bz_im
+y72_2 = at(36e-3, 72e-3, 0.034): Bz
+y72_2_late = at(36e-3, 72e-3, 0.034): -Bz_im
+y72_3 = at(54e-3, 72e-3, 0.034): Bz
+y72_3_late = at(54e-3, 72e-3, 0.034): -Bz_im
+y72_4 = at(72e-3, 72e-3, 0.034): Bz
+y72_4_late = at(72e-3, 72e-3, 0.034): -Bz_im
+y72_5 = at(90e-3, 72e-3, 0.034): Bz
+y72_5_late = at(90e-3, 72e-3, 0.034): -Bz_im
+y72_6 = at(108e-3, 72e-3, 0.034): Bz
+y72_6_late = at(108e-3, 72e-3, 0.034): -Bz_im
+y72_7 = at(126e-3, 72e-3, 0.034): Bz
+y72_7_late = at(126e-3, 72e-3, 0.034): -Bz_im
+y72_8 = at(144e-3, 72e-3, 0.034): Bz
+y72_8_late = at(144e-3, 72e-3, 0.034): -Bz_im
+y72_9 = at(162e-3, 72e-3, 0.034): Bz
+y72_9_late = at(162e-3, 72e-3, 0.034): -Bz_im
+y72_10 = at(180e-3, 72e-3, 0.034): Bz
+y72_10_late = at(180e-3, 72e-3, 0.034): -Bz_im
+y72_11 = at(198e-3, 72e-3, 0.034): Bz
+y72_11_late = at(198e-3, 72e-3, 0.034): -Bz_im
+y72_12 = at(216e-3, 72e-3, 0.034): Bz
+y72_12_late = at(216e-3, 72e-3, 0.034): -Bz_im
+y72_13 = at(234e-3, 72e-3, 0.034): Bz
+y72_13_late = at(234e-3, 72e-3, 0.034): -Bz_im
+y72_14 = at(252e-3, 72e-3, 0.034): Bz
+y72_14_late = at(252e-3, 72e-3, 0.034): -Bz_im
+y72_15 = at(270e-3, 72e-3, 0.034): Bz
+y72_15_late = at(270e-3, 72e-3, 0.034): -Bz_im
+y72_16 = at(288e-3, 72e-3, 0.034): Bz
+y72_16_late = at(288e-3, 72e-3, 0.034): -Bz_im
+y144_0 = at(0e-3, 144e-3, 0.034): Bz
+y144_0_late = at(0e-3, 144e-3, 0.034): -Bz_im
+y144_1 = at(18e-3, 144e-3, 0.034): Bz
+y144_1_late = at(18e-3, 144e-3, 0.034): -Bz_im
+y144_2 = at(36e-3, 144e-3, 0.034): Bz
+y144_2_late = at(36e-3, 144e-3, 0.034): -Bz_im
+y144_3 = at(54e-3, 144e-3, 0.034): Bz
+y144_3_late = at(54e-3, 144e-3, 0.034): -Bz_im
+y144_4 = at(72e-3, 144e-3, 0.034): Bz
+y144_4_late = at(72e-3, 144e-3, 0.034): -Bz_im
+y144_5 = at(90e-3, 144e-3, 0.034): Bz
+y144_5_late = at(90e-3, 144e-3, 0.034): -Bz_im
+y144_6 = at(108e-3, 144e-3, 0.034): Bz
+y144_6_late = at(108e-3, 144e-3, 0.034): -Bz_im
+y144_7 = at(126e-3, 144e-3, 0.034): Bz
+y144_7_late = at(126e-3, 144e-3, 0.034): -Bz_im
+y144_8 = at(144e-3, 144e-3, 0.034): Bz
+y144_8_late = at(144e-3, 144e-3, 0.034): -Bz_im
+y144_9 = at(162e-3, 144e-3, 0.034): Bz
+y144_9_late = at(162e-3, 144e-3, 0.034): -Bz_im
+y144_10 = at(180e-3, 144e-3, 0.034): Bz
+y144_10_late = at(180e-3, 144e-3, 0.034): -Bz_im
+y144_11 = at(198e-3, 144e-3, 0.034): Bz
+y144_11_late = at(198e-3, 144e-3, 0.034): -Bz_im
+y144_12 = at(216e-3, 144e-3, 0.034): Bz
+y144_12_late = at(216e-3, 144e-3, 0.034): -Bz_im
+y144_13 = at(234e-3, 144e-3, 0.034): Bz
+y144_13_late = at(234e-3, 144e-3, 0.034): -Bz_im
+y144_14 = at(252e-3, 144e-3, 0.034): Bz
+y144_14_late = at(252e-3, 144e-3, 0.034): -Bz_im
+y144_15 = at(270e-3, 144e-3, 0.034): Bz
+y144_15_late = at(270e-3, 144e-3, 0.034): -Bz_im
+y144_16 = at(288e-3, 144e-3, 0.034): Bz
+y144_16_late = at(288e-3, 144e-3, 0.034): -Bz_im

@@ -1,0 +1,140 @@
+# Steel plates around a coil, problem 13 of the TEAM workshops. The steel is saturated in
+# places, and thin gaps divide it. Only the upper half is described.
+#
+# The results are the mean flux density in 25 sections of the steel, measured with small
+# coils: up the plate in the middle, then outwards and down along one of the others.
+
+[geometry]
+shapes = plate, right, left, coil, air
+
+[shape.plate]
+box = -0.0016, -0.025, 0, 0.0016, 0.025, 0.0632
+size = 8e-3
+
+[shape.right_o]
+box = 0.0021, 0.015, 0, 0.1253, 0.065, 0.0632
+
+[shape.right_i]
+box = -0.005, 0.01, -0.01, 0.1221, 0.07, 0.06
+
+[shape.right]
+difference = right_o, right_i
+size = 8e-3
+
+[shape.left_o]
+box = -0.1253, -0.065, 0, -0.0021, -0.015, 0.0632
+
+[shape.left_i]
+box = -0.1221, -0.07, -0.01, 0.005, -0.01, 0.06
+
+[shape.left]
+difference = left_o, left_i
+size = 8e-3
+
+[shape.outer_x]
+box = -0.1, -0.05, 0, 0.1, 0.05, 0.05
+
+[shape.outer_y]
+box = -0.05, -0.1, 0, 0.05, 0.1, 0.05
+
+[shape.outer_c0]
+cylinder = -0.05, -0.05, 0, 0, 0, 0.05, 0.05
+
+[shape.outer_c1]
+cylinder = 0.05, -0.05, 0, 0, 0, 0.05, 0.05
+
+[shape.outer_c2]
+cylinder = 0.05, 0.05, 0, 0, 0, 0.05, 0.05
+
+[shape.outer_c3]
+cylinder = -0.05, 0.05, 0, 0, 0, 0.05, 0.05
+
+[shape.outer]
+union = outer_x, outer_y, outer_c0, outer_c1, outer_c2, outer_c3
+
+[shape.inner_x]
+box = -0.075, -0.05, -0.01, 0.075, 0.05, 0.06
+
+[shape.inner_y]
+box = -0.05, -0.075, -0.01, 0.05, 0.075, 0.06
+
+[shape.inner_c0]
+cylinder = -0.05, -0.05, -0.01, 0, 0, 0.07, 0.025
+
+[shape.inner_c1]
+cylinder = 0.05, -0.05, -0.01, 0, 0, 0.07, 0.025
+
+[shape.inner_c2]
+cylinder = 0.05, 0.05, -0.01, 0, 0, 0.07, 0.025
+
+[shape.inner_c3]
+cylinder = -0.05, 0.05, -0.01, 0, 0, 0.07, 0.025
+
+[shape.inner]
+union = inner_x, inner_y, inner_c0, inner_c1, inner_c2, inner_c3
+
+[shape.coil]
+difference = outer, inner
+size = 15e-3
+
+[shape.air]
+box = -0.5, -0.5, 0, 0.5, 0.5, 0.5
+size = 150e-3
+
+[mesh]
+size = 0.4
+growth = 0.5
+
+[table.h]
+x = 0, 0.025, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.55, 1.6, 1.65, 1.7, 1.75, 1.8, 1.86892, 1.97741, 2.07829, 2.15972, 2.20816, 2.28566, 3.41664
+y = 0, 45, 75, 120, 173, 201, 222, 240, 250, 265, 280, 300, 330, 365, 415, 500, 640, 890, 1150, 1940, 3100, 4370, 6347, 8655, 12000, 18000, 25000, 33000, 42000, 100000, 1e+06
+outside = linear
+
+[functions]
+# 1 between two places and 0 elsewhere.
+between(s, a, b) = step(s - a, 1e-9)*step(b - s, 1e-9)
+
+[material.steel]
+domains = plate, right, left
+relative_permeability = (B + 1e-6)/(4e-7*pi*h(B + 1e-6))
+
+[material.air]
+domains = coil, air
+
+[magnetic]
+order = 2
+
+[magnetic.outside]
+boundaries = air_x_min, air_x_max, air_y_min, air_y_max, air_z_max
+insulated
+
+[magnetic.coil]
+domains = coil
+current_density = -4e5*(y - min(max(y, -0.05), 0.05))/sqrt((x - min(max(x, -0.05), 0.05))^2 + (y - min(max(y, -0.05), 0.05))^2), 4e5*(x - min(max(x, -0.05), 0.05))/sqrt((x - min(max(x, -0.05), 0.05))^2 + (y - min(max(y, -0.05), 0.05))^2), 0
+
+[results]
+b1 = integral(plate): Bz*between(z, 0, 0.002)/(0.002*3.2e-3*0.05)
+b2 = integral(plate): Bz*between(z, 0.008, 0.012)/(0.004*3.2e-3*0.05)
+b3 = integral(plate): Bz*between(z, 0.018, 0.022)/(0.004*3.2e-3*0.05)
+b4 = integral(plate): Bz*between(z, 0.028, 0.032)/(0.004*3.2e-3*0.05)
+b5 = integral(plate): Bz*between(z, 0.038, 0.042)/(0.004*3.2e-3*0.05)
+b6 = integral(plate): Bz*between(z, 0.048, 0.052)/(0.004*3.2e-3*0.05)
+b7 = integral(plate): Bz*between(z, 0.058, 0.062)/(0.004*3.2e-3*0.05)
+b8 = integral(right): Bx*between(x, 0.0021, 0.0041)*step(z - 0.06, 1e-9)/(0.002*3.2e-3*0.05)
+b9 = integral(right): Bx*between(x, 0.008, 0.012)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
+b10 = integral(right): Bx*between(x, 0.018, 0.022)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
+b11 = integral(right): Bx*between(x, 0.028, 0.032)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
+b12 = integral(right): Bx*between(x, 0.038, 0.042)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
+b13 = integral(right): Bx*between(x, 0.048, 0.052)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
+b14 = integral(right): Bx*between(x, 0.058, 0.062)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
+b15 = integral(right): Bx*between(x, 0.078, 0.082)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
+b16 = integral(right): Bx*between(x, 0.098, 0.102)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
+b17 = integral(right): Bx*between(x, 0.108, 0.112)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
+b18 = integral(right): Bx*between(x, 0.1201, 0.1221)*step(z - 0.06, 1e-9)/(0.002*3.2e-3*0.05)
+b19 = integral(right): -Bz*between(z, 0.058, 0.06)*step(x - 0.1221, 1e-9)/(0.002*3.2e-3*0.05)
+b20 = integral(right): -Bz*between(z, 0.048, 0.052)*step(x - 0.1221, 1e-9)/(0.004*3.2e-3*0.05)
+b21 = integral(right): -Bz*between(z, 0.038, 0.042)*step(x - 0.1221, 1e-9)/(0.004*3.2e-3*0.05)
+b22 = integral(right): -Bz*between(z, 0.028, 0.032)*step(x - 0.1221, 1e-9)/(0.004*3.2e-3*0.05)
+b23 = integral(right): -Bz*between(z, 0.018, 0.022)*step(x - 0.1221, 1e-9)/(0.004*3.2e-3*0.05)
+b24 = integral(right): -Bz*between(z, 0.008, 0.012)*step(x - 0.1221, 1e-9)/(0.004*3.2e-3*0.05)
+b25 = integral(right): -Bz*between(z, 0, 0.002)*step(x - 0.1221, 1e-9)/(0.002*3.2e-3*0.05)

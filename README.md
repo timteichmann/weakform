@@ -129,4 +129,5 @@ once, and only those whose code or data has changed since they passed (`--all` r
 test, and names select some of them).
 
 `scripts/validate.py` solves larger models and compares them with published results. It
-takes several minutes and is not part of the tests.
+takes more than half an hour, or a few minutes for a single case like `scripts/validate.py bubble`, and is
+not part of the tests. Their models are in `validation` and `examples`.

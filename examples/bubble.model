@@ -41,9 +41,14 @@ end = 3
 tolerance = 5e-3
 
 [results]
-half area = integral: phase
-height = integral: phase*y/0.0988
-speed = integral: phase*vy/0.0988
+area = integral: phase
+moment = integral: phase*y
+momentum = integral: phase*vy
+height = moment/area
+speed = momentum/area
+edge = integral: sqrt(phase_x^2 + phase_y^2)
+# Circumference of a circle of the same area, compared to that of the bubble.
+circularity = sqrt(2*pi*area)/edge
 
 [output]
 table = bubble.csv

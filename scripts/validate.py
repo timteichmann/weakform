@@ -7,6 +7,7 @@ Arguments select the cases whose names contain one of them. Tables and images ar
 """
 
 import csv
+import math
 import pathlib
 import subprocess
 import sys
@@ -15,19 +16,70 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PROGRAM = ROOT / "target" / "release" / "weakform"
 OUTPUT = ROOT / "target" / "validation"
 
-# For every case: the model, its parameters, and for every result the published mean value,
-# amplitude and frequency with the largest relative differences. None is only printed.
+# For every case: the model, its parameters, and what is compared.
+#
+# `oscillations`: for every result the published mean value, amplitude and frequency with the
+# largest relative differences. None is only printed.
+# `values`: the published final value and the largest relative difference.
+# `extremes`: the same for the highest or lowest value over time and the time of it.
+# `measured`: a file with measured values, and the largest root mean square of the differences
+# on each line compared to the largest value there.
 CASES = {
     # Case FSI3 of ref. Turek2006, finest results of method 3 in table 3 of ref. Turek2010.
     "flutter": (
-        "flutter",
+        "examples/flutter.model",
         {"coarseness": 0.7},
         {
-            "tip_x": ((-2.88e-3, 2.72e-3, 10.93), (0.05, 0.05, 0.02)),
-            "tip_y": ((1.47e-3, 34.99e-3, 5.46), (None, 0.05, 0.02)),
-            "drag": ((460.5, 27.74, 10.93), (0.02, 0.05, 0.02)),
-            "lift": ((2.50, 153.9, 5.46), (None, 0.05, 0.02)),
+            "oscillations": {
+                "tip_x": ((-2.88e-3, 2.72e-3, 10.93), (0.05, 0.05, 0.02)),
+                "tip_y": ((1.47e-3, 34.99e-3, 5.46), (None, 0.05, 0.02)),
+                "drag": ((460.5, 27.74, 10.93), (0.02, 0.05, 0.02)),
+                "lift": ((2.50, 153.9, 5.46), (None, 0.05, 0.02)),
+            },
         },
+    ),
+    # First case of ref. Hysing2009, results of the first group on its finest mesh.
+    "bubble": (
+        "examples/bubble.model",
+        {"cells": 64},
+        {
+            "values": {"height": (1.0813, 0.01)},
+            "extremes": {
+                "speed": (max, 0.2417, 0.9213, 0.01, 0.02),
+                "circularity": (min, 0.9012, 1.9041, 0.02, None),
+            },
+        },
+    ),
+    # Same model of turbulence on a fine mesh, where the friction on the website of
+    # ref. NasaTurbulence2026 changes its sign. The experiment by Driver and Seegmiller gave 6.26.
+    "backward_step": (
+        "validation/backward_step.model",
+        {},
+        {"values": {"reattachment": (6.07, 0.05)}},
+    ),
+    # Limits of several programs for fine meshes, website of ref. NasaTurbulence2026.
+    "airfoil": (
+        "validation/airfoil.model",
+        {"degrees": 10},
+        {"values": {"lift": (1.0910, 0.02), "drag": (0.01227, 0.05)}},
+    ),
+    # Measurements in the descriptions of ref. Compumag2026.
+    "plate_with_hole_50": (
+        "validation/plate_with_hole.model",
+        {"frequency": 50},
+        {"measured": ("plate_with_hole_50.csv", 0.05)},
+    ),
+    "plate_with_hole_200": (
+        "validation/plate_with_hole.model",
+        {"frequency": 200},
+        {"measured": ("plate_with_hole_200.csv", 0.05)},
+    ),
+    # Measurements in the descriptions of ref. Compumag2026, means of the two arrangements of the
+    # gaps.
+    "steel_plates": (
+        "validation/steel_plates.model",
+        {},
+        {"measured": ("steel_plates.csv", 0.05)},
     ),
 }
 
@@ -48,17 +100,52 @@ def oscillation(times, values):
 
 
 def solve(name, model, parameters):
-    """The table of results over time, one list for each name."""
+    """The final results, and the table of results over time if there is one."""
     directory = OUTPUT / name
     directory.mkdir(parents=True, exist_ok=True)
-    command = [PROGRAM, "run", ROOT / "examples" / f"{model}.model"]
+    command = [PROGRAM, "run", ROOT / model]
     for key, value in parameters.items():
         command += ["--set", f"{key}={value}"]
-    with open(directory / "log.txt", "w") as log:
-        subprocess.run(command, cwd=directory, stdout=log, stderr=log, check=True)
-    with open(directory / f"{model}.csv") as file:
+    log = directory / "log.txt"
+    with open(log, "w") as file:
+        subprocess.run(command, cwd=directory, stdout=file, stderr=file, check=True)
+    lines = [line.split(" = ") for line in log.read_text().splitlines()]
+    final = {line[0]: float(line[1]) for line in lines if len(line) == 2}
+    table = directory / f"{pathlib.Path(model).stem}.csv"
+    if not table.exists():
+        return final, {}
+    with open(table) as file:
         rows = list(csv.DictReader(file))
-    return {key: [float(row[key]) for row in rows] for key in rows[0]}
+    return final, {key: [float(row[key]) for row in rows] for key in rows[0]}
+
+
+def compare(name, value, published, limit):
+    """Prints both values, and tells whether they are close enough."""
+    difference = value / published - 1
+    is_wrong = limit is not None and not abs(difference) <= limit
+    line = f"  {name:22} {value:11.4g} published {published:9.4g} {difference:+7.1%}"
+    print(f"{line}{'  TOO FAR' if is_wrong else ''}")
+    return not is_wrong
+
+
+def compare_lines(final, file, limit):
+    """Compares measured values along lines, where several at a place are components."""
+    lines = {}
+    with open(ROOT / "validation" / file) as rows:
+        for row in csv.DictReader(rows):
+            places = lines.setdefault(row["line"], {})
+            pair = (final[row["result"]], float(row["published"]))
+            places.setdefault(row["place"], []).append(pair)
+    is_right = True
+    for line, places in lines.items():
+        largest = max(math.hypot(*(b for _, b in pairs)) for pairs in places.values())
+        squares = sum((a - b) ** 2 for pairs in places.values() for a, b in pairs)
+        error = math.sqrt(squares / len(places)) / largest
+        is_close = error <= limit
+        is_right &= is_close
+        text = f"  {line:22} differs by {error:.1%} of the largest measured value"
+        print(f"{text}{'' if is_close else '  TOO FAR'}")
+    return is_right
 
 
 def main():
@@ -67,21 +154,26 @@ def main():
         sys.exit(f"No such case. There are: {', '.join(CASES)}")
     build = ["cargo", "build", "--release", "--offline"]
     subprocess.run(build, cwd=ROOT, check=True)
-    failed = False
+    results = []
     for name in names:
         model, parameters, expected = CASES[name]
         print(f"{name}:", flush=True)
-        table = solve(name, model, parameters)
-        for result, (published, limits) in expected.items():
+        final, table = solve(name, model, parameters)
+        for result, (published, limits) in expected.get("oscillations", {}).items():
             found = oscillation(table["time"], table[result])
             parts = zip(("mean", "amplitude", "frequency"), found, published, limits)
-            for part, value, reference, limit in parts:
-                difference = value / reference - 1
-                wrong = limit is not None and abs(difference) > limit
-                failed |= wrong
-                line = f"  {result:6} {part:9} {value:11.4g} published {reference:9.4g}"
-                print(f"{line} {difference:+7.1%}{'  TOO FAR' if wrong else ''}")
-    sys.exit(failed)
+            for part, *values in parts:
+                results.append(compare(f"{result} {part}", *values))
+        for result, values in expected.get("values", {}).items():
+            results.append(compare(result, final[result], *values))
+        for result, (pick, value, time, *limits) in expected.get("extremes", {}).items():
+            found, moment = pick(zip(table[result], table["time"]))
+            kind = f"{pick.__name__} {result}"
+            results.append(compare(kind, found, value, limits[0]))
+            results.append(compare(f"time of {kind}", moment, time, limits[1]))
+        if "measured" in expected:
+            results.append(compare_lines(final, *expected["measured"]))
+    sys.exit(not all(results))
 
 
 if __name__ == "__main__":

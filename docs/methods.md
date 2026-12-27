@@ -118,6 +118,11 @@ Files without a directory are in that of the row above.
 | Beam behind a cylinder, 2.27e-5 m and 8.209e-4 m | `beam_behind_cylinder_matches_benchmark` | Turek2006 | stationary case FSI1, displacement of the tip along and across the flow |
 | Beam bent by its weight, -7.187e-3 m and -66.10e-3 m | `a_flap_bends_under_its_weight` | Turek2006 | stationary case CSM1, displacement of the tip along and across the beam. The material law there is that of St. Venant and Kirchhoff |
 | Beam swinging in a flow: tip, drag, lift and frequencies | `scripts/validate.py` with `examples/flutter.model` | Turek2006 for the setup, Turek2010 for the results | case FSI3, finest results of method 3 in table 3 |
+| Rising bubble: height, speed and shape | `scripts/validate.py` with `examples/bubble.model` | Hysing2009 | first case, results of the first group on its finest mesh. Circularity is that of a sharp interface there |
+| Turbulent flow over a step, 6.07 heights until it touches the floor again | `scripts/validate.py` with `validation/backward_step.model` | NasaTurbulence2026, experiment by Driver and Seegmiller | computed with the same model of turbulence on a fine mesh. The experiment gave 6.26 ± 0.10. The mesh of the model leaves an error of about 3 %, which halves with cells of 0.6 times the size |
+| Airfoil NACA 0012 at 10°: lift 1.0910, drag 0.01227 | `scripts/validate.py` with `validation/airfoil.model` | NasaTurbulence2026 | limits of three programs for fine meshes with the same model of turbulence, Reynolds number 6 million |
+| Flux density between a coil and a plate with a hole | `scripts/validate.py` with `validation/plate_with_hole.model` | Compumag2026 | TEAM problem 7, values measured at 50 and 200 Hz as given with the description of the problem. The measured current densities at the surfaces are not compared: with the published labels, the two surfaces seem to be exchanged and the phases shifted by 90° |
+| Flux density in steel plates around a coil | `scripts/validate.py` with `validation/steel_plates.model` | Compumag2026 | TEAM problem 13 with 1000 ampere-turns, values given with the description of the problem, means of the measurements with gaps of 0.47 and 0.52 mm. The model has 0.5 mm |
 | Contact of a ball and a plane | `a_ball_is_flattened_on_a_plate` | formulas of Hertz | formulas for the radius of the contact and the largest pressure |
 | Waves scattered by a ball of glass | `a_ball_scatters_waves` | series of Mie | series for a permittivity of 4 and a circumference of 1.5 wavelengths, summed with a separate script, which gives the same for scattering and extinction |
 | Drag of an array of cylinders, 51.53 | `slow_flow_through_an_array_of_cylinders` | value usually quoted, by Sangani and Acrivos | square array. The drag is a multiple of viscosity and mean velocity |
@@ -151,9 +156,11 @@ Files without a directory are in that of the row above.
 
 ## Bibliography
 
+- **Compumag2026**: International Compumag Society, "TEAM problems", descriptions of the problems 7, 13 and 30a with their results, https://www.compumag.org (read in December 2026)
 - **Cryogenics2026**: National Institute of Standards and Technology, "Cryogenic material properties", https://trc.nist.gov/cryogenics (read in December 2026)
 - **Desai1984**: P. D. Desai, T. K. Chu, H. M. James, C. Y. Ho, "Electrical resistivity of selected elements", J. Phys. Chem. Ref. Data 13 (1984) 1069-1096, doi:10.1063/1.555723
 - **Ho1972**: C. Y. Ho, R. W. Powell, P. E. Liley, "Thermal conductivity of the elements", J. Phys. Chem. Ref. Data 1 (1972) 279-421, doi:10.1063/1.3253100
+- **Hysing2009**: S. Hysing, S. Turek, D. Kuzmin, N. Parolini, E. Burman, S. Ganesan, L. Tobiska, "Quantitative benchmark computations of two-dimensional bubble dynamics", Int. J. Numer. Methods Fluids 60 (2009) 1259-1288, doi:10.1002/fld.1934, read as its report "Proposal for quantitative benchmark computations of bubble dynamics"
 - **Matula1979**: R. A. Matula, "Electrical resistivity of copper, gold, palladium, and silver", J. Phys. Chem. Ref. Data 8 (1979) 1147-1298, doi:10.1063/1.555614
 - **NasaTurbulence2026**: NASA Langley Research Center, "Turbulence modeling resource", https://tmbwg.github.io/turbmodels (read in December 2026)
 - **Turek2006**: S. Turek, J. Hron, "Proposal for numerical benchmarking of fluid-structure interaction between an elastic object and laminar incompressible flow", in Fluid-Structure Interaction, Springer (2006) 371-385, doi:10.1007/3-540-34596-5_15
