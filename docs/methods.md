@@ -126,10 +126,11 @@ Files without a directory are in that of the row above.
 | Curvature of a wafer | `thin_films_carry_loads` | formula of Stoney | formula |
 | Electrical conductivity of copper, silver and gold | library of materials | Matula1979 | resistivities 1.678, 1.587 and 2.214e-8 Ωm at 293 K |
 | Electrical conductivity of tungsten | library of materials | Desai1984 | resistivity 5.28e-8 Ωm at 293 K |
-| Thermal conductivity of copper and silver | library of materials | Ho1972 | 401 and 429 W/(m K) at 300 K |
+| Thermal conductivity of copper, silver, gold, iron, silicon and tungsten | library of materials | Ho1972 | recommended values 401 and 429 W/(m K) at 300 K, 318 and 80.4 at 298 K, 148 at 300 K and 173 at 298 K |
+| Heat capacity of iron, copper, tungsten and silicon | library of materials | WebBook2026 | 449.4, 385.1, 132.2 and 711.8 J/(kg K) at 298.15 K, from the equations of the NIST Chemistry WebBook that are based on the JANAF tables |
 | Young's modulus and Poisson's ratio of polycrystalline silicon | library of materials | typical values | 160 GPa and 0.22 |
-| Thermal conductivity of stainless steel | library of materials | Cryogenics2026 | the fit of NIST gives 15.3 W/(m K) at 300 K |
-| Water at 20 °C | library of materials | typical values | - |
+| Stainless steel 304, aluminium 6061-T6, copper and Ti-6Al-4V, where marked | library of materials | Cryogenics2026 | the fits of NIST at 293 K: 304: 15.1 W/(m K), 470.5 J/(kg K), 199.5 GPa; 6061: 154 W/(m K), 70.4 GPa; copper: expansion of 16.6e-6; titanium: 7.37 W/(m K) |
+| Water at 20 °C and 101325 Pa except its permittivity | library of materials | WebBook2026 | 998.21 kg/m³, 4184.1 J/(kg K), 1482.3 m/s; 1.0016e-3 Pa s; 0.598 W/(m K), as evaluated by the NIST Chemistry WebBook |
 | Air at 20 °C | library of materials | typical values | density from the law of ideal gases |
 | Glass except its permittivity | library of materials | typical values | soda-lime silicate glass |
 | Permittivity of water at 20 °C | library of materials | typical value | 80.2 |
@@ -157,3 +158,4 @@ Files without a directory are in that of the row above.
 - **NasaTurbulence2026**: NASA Langley Research Center, "Turbulence modeling resource", https://tmbwg.github.io/turbmodels (read in December 2026)
 - **Turek2006**: S. Turek, J. Hron, "Proposal for numerical benchmarking of fluid-structure interaction between an elastic object and laminar incompressible flow", in Fluid-Structure Interaction, Springer (2006) 371-385, doi:10.1007/3-540-34596-5_15
 - **Turek2010**: S. Turek, J. Hron, M. Razzaq, H. Wobker, M. Schäfer, "Numerical benchmarking of fluid-structure interaction: a comparison of different discretization and solution approaches", in Fluid Structure Interaction II, Springer (2010) 413-424, doi:10.1007/978-3-642-14206-2_15
+- **WebBook2026**: P. J. Linstrom, W. G. Mallard (editors), "NIST Chemistry WebBook", National Institute of Standards and Technology, Standard Reference Database 69, https://webbook.nist.gov (read in December 2026)

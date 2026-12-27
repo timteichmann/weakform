@@ -16,17 +16,17 @@ relative_permeability = 200  # linear range
 [stainless_steel]            # 304
 conductivity = 15            # ref. Cryogenics2026
 density = 7900
-heat_capacity = 500
-youngs_modulus = 193e9
+heat_capacity = 470          # ref. Cryogenics2026
+youngs_modulus = 200e9       # ref. Cryogenics2026
 poisson_ratio = 0.29
 expansion = 17e-6
 yield_stress = 215e6
 electrical_conductivity = 1.4e6
 
 [iron]
-conductivity = 80
+conductivity = 80            # ref. Ho1972
 density = 7870
-heat_capacity = 450
+heat_capacity = 450          # ref. WebBook2026
 youngs_modulus = 211e9
 poisson_ratio = 0.29
 expansion = 11.8e-6
@@ -34,10 +34,10 @@ electrical_conductivity = 1e7
 relative_permeability = 4000 # linear range
 
 [aluminium]                  # 6061-T6
-conductivity = 167
+conductivity = 155           # ref. Cryogenics2026
 density = 2700
 heat_capacity = 896
-youngs_modulus = 69e9
+youngs_modulus = 70e9        # ref. Cryogenics2026
 poisson_ratio = 0.33
 expansion = 23.6e-6
 yield_stress = 276e6
@@ -46,10 +46,10 @@ electrical_conductivity = 2.5e7
 [copper]                     # annealed
 conductivity = 401           # ref. Ho1972
 density = 8960
-heat_capacity = 385
+heat_capacity = 385          # ref. WebBook2026
 youngs_modulus = 120e9
 poisson_ratio = 0.34
-expansion = 17e-6
+expansion = 16.6e-6          # ref. Cryogenics2026
 yield_stress = 70e6
 electrical_conductivity = 5.96e7 # ref. Matula1979
 
@@ -63,7 +63,7 @@ expansion = 19e-6
 electrical_conductivity = 1.5e7
 
 [titanium]                   # Ti-6Al-4V
-conductivity = 6.7
+conductivity = 7.4           # ref. Cryogenics2026
 density = 4430
 heat_capacity = 526
 youngs_modulus = 114e9
@@ -73,9 +73,9 @@ yield_stress = 880e6
 electrical_conductivity = 5.8e5
 
 [tungsten]
-conductivity = 173
+conductivity = 173           # ref. Ho1972
 density = 19300
-heat_capacity = 134
+heat_capacity = 132          # ref. WebBook2026
 youngs_modulus = 411e9
 poisson_ratio = 0.28
 expansion = 4.5e-6
@@ -91,7 +91,7 @@ expansion = 18.9e-6
 electrical_conductivity = 6.3e7 # ref. Matula1979
 
 [gold]
-conductivity = 318
+conductivity = 318           # ref. Ho1972
 density = 19300
 heat_capacity = 129
 youngs_modulus = 78e9
@@ -100,9 +100,9 @@ expansion = 14.2e-6
 electrical_conductivity = 4.52e7 # ref. Matula1979
 
 [silicon]                    # polycrystalline
-conductivity = 148
+conductivity = 148           # ref. Ho1972
 density = 2330
-heat_capacity = 705
+heat_capacity = 712          # ref. WebBook2026
 youngs_modulus = 160e9
 poisson_ratio = 0.22
 expansion = 2.6e-6
@@ -135,11 +135,11 @@ poisson_ratio = 0.2
 expansion = 10e-6
 
 [water]
-conductivity = 0.598
-density = 998
-heat_capacity = 4182
-viscosity = 1.002e-3
-sound_speed = 1482
+conductivity = 0.598         # ref. WebBook2026
+density = 998                # ref. WebBook2026
+heat_capacity = 4184         # ref. WebBook2026
+viscosity = 1.002e-3         # ref. WebBook2026
+sound_speed = 1482           # ref. WebBook2026
 relative_permittivity = 80.2
 
 [air]                        # 101325 Pa
