@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Two coupled fields, each a nabla, form the letter W. -->
+  <linearGradient id="ground" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#3b82f6"/>
+    <stop offset="1" stop-color="#1e3a8a"/>
+  </linearGradient>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#ground)"/>
+  <g stroke-width="12" stroke-linejoin="round">
+    <path d="M24 40H78L51 90Z" fill="#38bdf8" stroke="#38bdf8"/>
+    <path d="M50 40H104L77 90Z" fill="#fff" stroke="#fff"/>
+  </g>
+  <path d="M44.72 42.85A6 6 0 0 1 50 34H78A6 6 0 0 1 83.28 42.85L64 78.55Z" fill="#1e3a8a"/>
+</svg>

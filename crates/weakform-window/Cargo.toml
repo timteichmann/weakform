@@ -1,0 +1,19 @@
+[package]
+name = "weakform-window"
+description = "The window of the graphical interface, for each platform"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Files can only be passed between programs with functions of the system, which one module
+# calls.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+weakform-render.workspace = true
+weakform-ui.workspace = true

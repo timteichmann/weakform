@@ -67,6 +67,9 @@ Early development. Implemented so far:
 - Time integration with steps that adapt to the error
 - Images of the results as PNG files, graphs over time, along lines and over
   parameters, output in VTK format, e.g. for ParaView
+- A graphical interface for Linux in which models are edited, solved and looked at, with
+  light and dark colors and the fonts of the desktop. New models begin with a CAD file,
+  a shape or an example, and two tutorials lead through typical simulations
 
 ## Methods
 [docs/methods.md](docs/methods.md) describes the methods
@@ -78,10 +81,20 @@ Simulations are described in text files, see
 folder `parts` has CAD files with many details:
 
 ```
+cargo run --release -- open
+cargo run --release -- open examples/bracket.model
 cargo run --release -- run examples/fuse.model
 cargo run --release -- run examples/electromagnet.model --set current_density=4e7
 cargo run --release -- mesh part.step --output part.png
 cargo run --release -- --help
+```
+
+The directory `desktop` has an icon and an entry for the menus of Linux desktops. With
+`weakform` in the search path, they belong here:
+
+```
+install -Dm644 desktop/weakform.desktop -t ~/.local/share/applications
+install -Dm644 desktop/weakform.svg -t ~/.local/share/icons/hicolor/scalable/apps
 ```
 
 ## Structure
@@ -103,6 +116,8 @@ cargo run --release -- --help
 | `weakform-render` | Images of results |
 | `weakform-optimize` | Optimization of functions that are expensive to evaluate |
 | `weakform-model` | Simulations described by text files |
+| `weakform-ui` | The graphical interface, independent of the platform |
+| `weakform-window` | Its window, for Wayland and the X Window System |
 | `weakform-cli` | The `weakform` command |
 
 ## Tests

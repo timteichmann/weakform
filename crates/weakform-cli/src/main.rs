@@ -28,6 +28,11 @@ Usage: weakform <COMMAND> [OPTIONS]
 
 All quantities are in SI units.
 
+weakform open [FILE]
+
+Opens a window in which a model can be edited and solved. A STEP, STL, DXF or MSH file
+begins a new model.
+
 weakform run FILE [OPTIONS]
 
 Solves the model described in a file, see docs/model-files.md.
@@ -555,6 +560,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let result: Result<(), Box<dyn Error>> = match arguments[0].as_str() {
+        "open" => match &arguments[1..] {
+            [] => weakform_window::run(None).map_err(Into::into),
+            [file] => weakform_window::run(Some(Path::new(file))).map_err(Into::into),
+            _ => Err("open: only one FILE allowed".into()),
+        },
         "mesh" => MeshCommand::parse(arguments.into_iter().skip(1))
             .map_err(Into::into)
             .and_then(|command| command.run()),

@@ -16,6 +16,7 @@ dependencies = [
  "weakform-render",
  "weakform-step",
  "weakform-stl",
+ "weakform-window",
 ]
 
 [[package]]
@@ -139,4 +140,22 @@ name = "weakform-symbolic"
 version = "0.1.0"
 dependencies = [
  "weakform-kernels",
+]
+
+[[package]]
+name = "weakform-ui"
+version = "0.1.0"
+dependencies = [
+ "weakform-fem",
+ "weakform-mesh",
+ "weakform-model",
+ "weakform-render",
+]
+
+[[package]]
+name = "weakform-window"
+version = "0.1.0"
+dependencies = [
+ "weakform-render",
+ "weakform-ui",
 ]

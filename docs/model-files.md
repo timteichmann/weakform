@@ -946,7 +946,7 @@ changes, which are a little wider instead.
 Volumes suit concentrations and temperatures that change suddenly, and heat that turbulent
 flow carries through a volume. Quadratic elements describe the flow itself far better with
 the same mesh, as long as they converge.
-`weakform run` suggests volumes where they are likely to be better.
+`weakform run` and the interface suggest volumes where they are likely to be better.
 
 Without these entries, turbulent flow in three dimensions uses linear elements. All other
 flows use quadratic elements, which `order = 2` also selects.

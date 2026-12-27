@@ -1,0 +1,538 @@
+# Sections and settings that the interface offers, in the order of the lists.
+#
+# [section] title | group | kind | space
+# > kind | the entry that selects it | other settings
+# setting @space | label | input | default | note
+#
+# A section ends with @b for conditions of boundaries and with @d for those of domains. Kinds
+# are "form" with all settings, "list" where settings are added one by one, and names of
+# tables. Inputs: n = expression, v = vector, c = components with names, one = choice,
+# sw = switch, with the unit behind. A default after ! is written when the section is added.
+# With a space (1, 2, 3, plane, axisymmetric or surface), something is only offered for such models.
+
+[parameters] Parameters | definitions | parameters
+[functions] Functions | definitions | functions
+[table.*] Interpolation Table | definitions | form
+file | Data file | file .csv .txt .dat
+columns | Columns | c: x y | 1, 2
+x | x values | text
+y | y values | text
+interpolation | Interpolation | one: smooth linear | smooth
+outside | Extrapolation | one: constant linear | constant
+
+[geometry] Base Shape | geometry | form
+> Interval | interval |
+> Rectangle | rectangle | axisymmetric extrude revolve divisions
+> Box | box | surfaces
+> Sketch | | axisymmetric extrude revolve divisions surfaces
+> STEP File | step | wrap surfaces
+> STL File | stl | unit wrap surfaces
+> DXF File | dxf | unit axisymmetric extrude revolve divisions surfaces
+> MSH File | msh | unit axisymmetric extrude revolve divisions surfaces
+> Solid Shapes | shapes | surfaces
+interval | Interval | c m: x0 x1 | !0, 1
+rectangle | Rectangle | c m: x0 y0 x1 y1 | !0, 0, 1, 1
+box | Box | c m: x0 y0 z0 x1 y1 z1 | !0, 0, 0, 1, 1, 1
+step | STEP file | file .step .stp
+stl | STL file | file .stl
+dxf | DXF file | file .dxf
+msh | MSH file | file .msh
+shapes | Domain shapes | shapes
+unit | Length unit | n m
+wrap | Wrap width | n m | off | Closes gaps up to twice the width; loses smaller details
+axisymmetric | Axisymmetric (r, z) | sw
+extrude | Extrusion length | n m
+revolve | Revolution angle | n °
+divisions | Sweep divisions | n
+surfaces @3 | Surface model | surfaces | | Boundary names or "all"
+[domains] Domains (Blocks) | geometry | blocks
+[sketch] Sketch | geometry | sketch
+[drawing] DXF Import | geometry | form
+layers | Layers | layers | all
+[drawing.domains] DXF Domains | geometry | points
+[drawing.boundaries] DXF Boundaries | geometry | points
+[layer.*] Extrusion Layer | geometry | form
+thickness | Thickness | n m | !0.001
+names | Domain names | text
+domains | Sketch domains | sketch_domains | all
+divisions | Divisions | n
+[shape.*] Shape | geometry | form
+> Box | box | move turn size
+> Cylinder | cylinder | move turn size
+> Cone | cone | move turn size
+> Sphere | sphere | move turn size
+> Torus | torus | move turn size
+> STEP File | step | move turn size
+> STL File | stl | unit move turn size
+> Copy | copy | move turn size
+> Union | union | move turn size
+> Difference | difference | move turn size
+> Intersection | intersection | move turn size
+box | Box | c m: x0 y0 z0 x1 y1 z1 | !0, 0, 0, 1, 1, 1
+cylinder | Cylinder | c m: x y z dx dy dz r | !0, 0, 0, 0, 0, 1, 0.5
+cone | Cone | c m: x y z dx dy dz r1 r2 | !0, 0, 0, 0, 0, 1, 0.5, 0.25
+sphere | Sphere | c m: x y z r | !0, 0, 0, 0.5
+torus | Torus | c m: x y z ax ay az R r | !0, 0, 0, 0, 0, 1, 0.5, 0.1
+step | STEP file | file .step .stp
+stl | STL file | file .stl
+copy | Copy | shape
+union | Union | shapes
+difference | Difference | shapes
+intersection | Intersection | shapes
+unit | Length unit | n m
+move | Translation | c m: x y z
+turn | Rotation | c: ax ay az angle | | Axis, angle [°]
+size | Element size | n m
+[boundaries] Boundary Groups | geometry | groups
+
+[mesh] Mesh Settings | mesh | form
+accuracy | Accuracy | one: coarse normal fine | normal | Automatic element sizes
+size | Element size | n m | automatic
+growth | Growth rate | n | 0.4
+max_angle | Max. angle per element | n rad | 0.4
+divisions | Divisions | text | | Structured mesh: one value per dimension
+coefficient_degree | Quadrature degree | n | 1
+[mesh.curves] Curve Element Size | mesh | sizes
+[mesh.layers] Boundary Layers | mesh | form
+boundaries | Boundaries | boundaries
+domains | Domains | domains | all
+first | First layer height | n m
+thickness | Total thickness | n m
+count | Number of layers | n | 8
+growth | Growth rate | n | 1.3
+[refinement] Adaptive Refinement | mesh | form
+> Target Quantity | goal | accuracy steps cells
+> Gradient Error | | tolerance steps cells physics fraction
+goal | Quantity | goal | !$goal | Derived value, field or expression
+accuracy | Accuracy | text | !1 % | Relative error
+steps | Max. refinements | n | automatic
+tolerance | Relative tolerance | n | !0.01
+cells | Max. elements | n | 200000
+fraction | Error fraction | n | 0.5
+physics | Physics | physics | all
+[periodic.*] Periodic Boundary Pair | mesh | form
+boundaries | Source, destination | boundaries
+[moving_mesh] Moving Mesh | mesh | form
+domains | Domains | domains
+[moving_mesh@b]
+displacement | Displacement | given v m
+
+[material.*] Material | materials | list
+domains | Domains | domains | all
+like | Library material | material
+density | Density | n kg/m³
+conductivity | Thermal conductivity | n W/(m·K) | | Anisotropic: one value per axis
+heat_capacity | Specific heat capacity | n J/(kg·K)
+latent_heat | Latent heat | n J/kg
+melting_range | Melting range | c K: Solidus Liquidus
+youngs_modulus | Young's modulus | n Pa | | Anisotropic: one value per axis
+poisson_ratio | Poisson's ratio | n | | Anisotropic: xy, xz, yz
+shear_modulus | Shear modulus | n Pa | | Anisotropic: xy, xz, yz
+bulk_modulus | Bulk modulus | n Pa
+expansion | Expansion coefficient | n 1/K | | Anisotropic: one value per axis
+yield_stress | Yield stress | n Pa | | Hardening: function of ep
+creep_rate | Creep strain rate | n 1/s | | Function of von_mises, ep, T
+relaxation_fractions | Relaxation moduli (relative) | text
+relaxation_times | Relaxation times | text s
+mooney_rivlin | Mooney-Rivlin | c Pa: C10 C01
+yeoh | Yeoh | c Pa: C1 C2 C3
+loss_factor | Structural loss factor | n
+mass_damping | Mass damping | n 1/s
+stiffness_damping | Stiffness damping | n s
+angle | Material axis angle | n °
+viscosity | Dynamic viscosity | n Pa·s
+sound_speed | Speed of sound | n m/s
+electrical_conductivity | Electrical conductivity | n S/m
+relative_permittivity | Relative permittivity | n | 1
+relative_permeability | Relative permeability | n | 1
+loss_tangent | Loss tangent | n
+magnetization | Magnetization | v A/m
+seebeck_coefficient | Seebeck coefficient | n V/K
+piezoelectric | Piezoelectric coefficients | c m/V: d31 d33 d15
+polarization | Polarization direction | v
+permeability | Permeability | n m²
+porosity | Porosity | n
+storage | Storage coefficient | n 1/Pa
+biot_coefficient | Biot coefficient | n | 1
+fluid_density | Fluid density | n kg/m³
+fluid_heat_capacity | Fluid specific heat capacity | n J/(kg·K)
+diffusivity | Diffusion coefficient | n m²/s
+[film.*] Thin Film | materials | list
+boundaries | Boundaries | boundaries
+thickness | Thickness | n m | !1e-5
+like | Library material | material
+source | Heat source | n W/m³
+prestress | Prestress | n Pa
+density | Density | n kg/m³
+conductivity | Thermal conductivity | n W/(m·K)
+heat_capacity | Specific heat capacity | n J/(kg·K)
+electrical_conductivity | Electrical conductivity | n S/m
+youngs_modulus | Young's modulus | n Pa
+poisson_ratio | Poisson's ratio | n
+expansion | Expansion coefficient | n 1/K
+
+[heat] Heat Transfer | physics | form
+domains | Domains | domains | all
+source | Heat source | n W/m³ | 0
+initial | Initial temperature | given n K
+stabilized | Convection stabilization | sw
+order | Element order | one: 1 2 | 2
+typical_size | Temperature scale | given n K
+[heat@b]
+temperature | Temperature | given n K
+flux | Heat flux | n W/m² | | Positive: inward
+convection | Convection | c W/(m²·K), K: h T_ext
+radiation | Radiation to ambient | c -, K: ε T_amb
+contact_conductance | Thermal contact conductance | n W/(m²·K)
+[heat@d]
+source | Heat source | n W/m³
+[radiation.*] Surface-to-Surface Radiation | physics | form
+boundaries | Boundaries | boundaries
+emissivity | Emissivity | n | !0.8
+surroundings | Ambient temperature | n K
+domains | Transparent domains | domains
+mirror_x | Symmetry plane x | n m
+mirror_y | Symmetry plane y | n m
+mirror_z @3 | Symmetry plane z | n m
+[radiation.*@b]
+emissivity | Emissivity | n | !0.8
+[solid] Solid Mechanics | physics | form
+domains | Domains | domains | all
+force | Body force | v N/m³ | 0
+out_of_plane @plane | 2D approximation | one: strain stress | strain
+reference_temperature | Reference temperature | given n K | 293.15
+inertia | Inertia | sw
+large_deformation | Geometric nonlinearity | sw
+plasticity | Plasticity | sw
+plastic_heating | Plastic heating fraction | n | 0
+creep | Creep | sw
+relaxation | Viscoelasticity | sw
+field_forces | Electromagnetic forces | sw
+initial | Initial displacement | given v m | 0
+order | Element order | one: 1 2 | 2
+typical_size | Displacement scale | given n m
+[solid@b]
+fixed | Fixed support | sw
+displacement | Prescribed displacement | given v m | | Unconstrained component: free
+pressure | Pressure | n Pa
+force | Surface traction | v N/m²
+spring | Elastic support | n N/m³ | | Isotropic or one value per axis
+damper | Viscous damper | n N·s/m³ | | Isotropic or one value per axis
+contact | Contact (shared interface) | sw
+contact_with | Contact with boundaries | boundaries
+friction | Friction coefficient | n | 0
+gap | Initial gap | given n m | 0
+[solid@d]
+force | Body force | v N/m³
+[plate] Plate | physics | form | 2
+domains | Domains | domains | all
+thickness | Thickness | n m | !0.01
+load | Surface load | n N/m²
+tension | In-plane tension | n N/m
+temperature_difference | Through-thickness ΔT | n K
+shear_factor | Shear correction factor | n | 5/6
+large_deflection | Large deflection | sw
+inertia | Inertia | sw
+[plate@b]
+clamped | Clamped support | sw
+supported | Simple support | sw
+deflection | Prescribed deflection | given n m
+rotation | Prescribed rotation | given v rad | | Unconstrained component: free
+force | Edge force | n N/m
+moment | Edge moment | v N
+[plate@d]
+thickness | Thickness | n m
+load | Surface load | n N/m²
+tension | In-plane tension | n N/m
+temperature_difference | Through-thickness ΔT | n K
+[beam] Beam | physics | form | 1
+domains | Domains | domains | all
+width | Section width | n m | !0.01
+height | Section height | n m | !0.01
+area | Section area | n m²
+second_moment | Second moment of area | n m⁴
+load | Line load | n N/m
+tension | Axial tension | n N
+temperature_difference | Through-thickness ΔT | n K
+shear_factor | Shear correction factor | n | 5/6
+large_deflection | Large deflection | sw
+inertia | Inertia | sw
+[beam@b]
+clamped | Clamped support | sw
+supported | Simple support | sw
+deflection | Prescribed deflection | given n m
+rotation | Prescribed rotation | given n rad
+force | Point force | n N
+moment | Point moment | n N·m
+[beam@d]
+width | Section width | n m
+height | Section height | n m
+area | Section area | n m²
+second_moment | Second moment of area | n m⁴
+load | Line load | n N/m
+tension | Axial tension | n N
+temperature_difference | Through-thickness ΔT | n K
+[shell] Shell | physics | form | 3
+boundaries | Shell boundaries | boundaries | | Not required for surface models
+domains | Domains | domains | all
+thickness | Thickness | n m | !0.001
+like | Library material | material
+youngs_modulus | Young's modulus | n Pa
+poisson_ratio | Poisson's ratio | n
+density | Density | n kg/m³
+expansion | Expansion coefficient | n 1/K
+load | Surface load | v N/m²
+pressure | Pressure | n Pa | | Positive: on normal side
+temperature_difference | Through-thickness ΔT | n K
+reference_temperature | Reference temperature | given n K | 293.15
+shear_factor | Shear correction factor | n | 5/6
+inertia | Inertia | sw
+[shell@b]
+clamped | Clamped support | sw
+supported | Simple support | sw
+symmetry | Symmetry normal | one: x y z
+displacement | Prescribed displacement | given v m | | Unconstrained component: free
+rotation | Prescribed rotation | given v rad | | Unconstrained component: free
+force | Edge force | v N/m
+moment | Edge moment | v N
+thickness | Thickness | n m
+load | Surface load | v N/m²
+pressure | Pressure | n Pa
+[shell@d]
+thickness | Thickness | n m
+load | Surface load | v N/m²
+pressure | Pressure | n Pa
+temperature_difference | Through-thickness ΔT | n K
+[flow] Incompressible Flow | physics | form
+domains | Domains | domains | all
+turbulent | Turbulence model | one: spalart_allmaras k_epsilon sst | laminar
+force | Body force | v N/m³ | 0
+gravity | Gravity | given v m/s²
+swirl @axisymmetric | Swirl flow | sw
+deforms | Deforming domain | sw
+zero_pressure_at | Pressure reference point | given v m
+initial | Initial velocity | given v m/s | 0
+method | Discretization | one: elements volumes | elements
+order | Element order | one: 1 2 | automatic
+stabilized | Convection stabilization | sw
+typical_size | Velocity scale | given n m/s
+[flow@b]
+wall | No-slip wall | sw
+velocity | Velocity | given v m/s | | Unconstrained component: free
+pressure | Pressure | given n Pa
+rotation @axisymmetric | Wall rotation speed | given n rad/s
+swirl @axisymmetric | Swirl velocity | given n m/s
+turbulence | Inlet eddy viscosity ratio | n | 3
+intensity | Inlet turbulence intensity | n | 0.02
+force | Surface force | v N/m²
+mesh_displacement | Mesh displacement | given v m | | Unconstrained component: free
+[flow@d]
+force | Body force | v N/m³
+[phases] Two-Phase Flow | physics | form
+domains | Domains | domains | all
+surface_tension | Surface tension | n N/m | !0.07
+thickness | Interface thickness | given n m | !0.001
+speed | Characteristic velocity | given n m/s | !0.1
+distance | Initial interface distance | given n m | !0.01 - x | Positive in fluid 1
+initial | Initial phase fraction | given n
+source | Phase source | n 1/s
+order | Element order | one: 1 2 | 2
+[phases@b]
+contact_angle | Contact angle | given n ° | 90
+phase | Phase fraction | given n
+[gas] Compressible Flow | physics | form
+domains | Domains | domains | all
+heat_capacity_ratio | Ratio of specific heats | n | !1.4
+gas_constant | Specific gas constant | n J/(kg·K) | !287
+initial | Initial state (ρ, v, p) | given f | !$gas | Density, velocity components, pressure
+order | Element order | one: 0 1 | 0
+gravity | Gravity | given v m/s²
+source | Heat source | n W/m³
+[gas@b]
+state | External state (ρ, v, p) | given f | | Density, velocity components, pressure
+slip | Slip wall | sw
+wall | No-slip wall | n K | | Temperature or "insulated"
+velocity | Wall velocity | given v m/s
+[gas@d]
+source | Heat source | n W/m³
+[electric] Electric Fields | physics | form
+kind | Formulation | one: currents static | !currents
+domains | Domains | domains | all
+order | Element order | one: 1 2 | 2
+initial | Initial potential | given n V | 0
+typical_size | Potential scale | given n V
+[electric@b]
+potential | Electric potential | given n V
+current | Electrode current | n A
+circuit | Voltage source with resistor | c V, Ω: U R
+floating | Floating electrode | sw
+current_density | Normal current density | n A/m²
+contact_conductance | Electrical contact conductance | n S/m²
+charge | Electrode charge | n C
+charge_density | Surface charge density | n C/m²
+[electric@d]
+current_density | Current source | n A/m³
+charge_density | Space charge density | n C/m³
+[magnetic] Magnetic Fields | physics | form
+domains | Domains | domains | all
+frequency | Frequency | given n Hz | | Time-harmonic field
+order | Element order | one: 1 2 | 2
+typical_size | Vector potential scale | given n Wb/m
+[magnetic@b]
+insulated | Magnetic insulation | sw
+current_density | Surface current density | n A/m | | 3D: one value per axis
+phase | Phase | given n ° | 0
+[magnetic@d]
+current_density | Current density | n A/m² | | 3D: one value per axis
+phase | Phase | given n ° | 0
+[waves] Electromagnetic Waves | physics | form
+domains | Domains | domains | all
+frequency | Frequency | given n Hz | !1e9
+polarization @2 | 2D polarization | one: out_of_plane in_plane | out_of_plane
+initial | Initial electric field | given n V/m
+order | Element order | one: 1 2 | 2
+typical_size | Electric field scale | given n V/m
+[waves@b]
+conductor | Perfect electric conductor | sw
+metal | Impedance boundary (conductivity) | n S/m
+open | Absorbing boundary | sw
+impedance | Wave impedance | n Ω
+incoming | Incident electric field | given f V/m
+direction | Incidence direction | v
+electric_field | Electric field | given f V/m
+current_density | Surface current density | f A/m
+phase | Phase | given n ° | 0
+[waves@d]
+absorbing | Perfectly matched layer | sw
+current_density | Current density | f A/m²
+phase | Phase | given n ° | 0
+[sound] Pressure Acoustics | physics | form
+domains | Domains | domains | all
+initial | Initial pressure | given n Pa | 0
+order | Element order | one: 1 2 | 2
+typical_size | Pressure scale | given n Pa
+[sound@b]
+pressure | Pressure | given n Pa
+velocity | Normal velocity | n m/s | | Positive: inward
+open | Absorbing boundary | sw
+impedance | Acoustic impedance | n Pa·s/m
+[species] Species Transport | physics | form
+names | Species | text | !c
+domains | Domains | domains | all
+source | Reaction rates | f mol/(m³·s) | | One per species
+initial | Initial concentrations | given f mol/m³ | | One per species
+charges | Charge numbers | text | | One per species
+temperature | Temperature | n K
+stabilized | Convection stabilization | sw
+order | Element order | one: 1 2 | 2
+typical_size | Concentration scale | given n mol/m³
+[species@b]
+concentration | Concentration | given f mol/m³ | | One per species
+inflow | Molar flux | f mol/(m²·s) | | One per species
+membrane | Membrane permeability | f m/s | | One per species
+[species@d]
+source | Reaction rates | f mol/(m³·s) | | One per species
+[porous] Porous Media Flow | physics | form
+domains | Domains | domains | all
+gravity | Gravity | given v m/s²
+compressible | Compressible fluid | sw
+initial | Initial pore pressure | given n Pa | 0
+order | Element order | one: 1 2 | 2
+typical_size | Pressure scale | given n Pa
+[porous@b]
+pressure | Pore pressure | given n Pa
+inflow | Normal inflow | n m/s
+[porous@d]
+source | Volume source | n 1/s
+[equation.*] PDE | physics | form
+flux | Flux | v | !$gradient
+source | Source | n | !1
+storage | Storage coefficient | n
+initial | Initial value | given n | 0
+domains | Domains | domains | all
+order | Element order | one: 1 2 | 2
+typical_size | Solution scale | given n
+[equation.*@b]
+value | Value | given n
+inflow | Normal inflow | n
+[equation.*@d]
+flux | Flux | v
+source | Source | n
+storage | Storage coefficient | n
+[global.*] Global ODE | physics | form
+source | Source | n | !0
+storage | Storage coefficient | n | 1
+initial | Initial value | given n | 0
+[global.*@b]
+integral | Boundary integral | n
+average | Boundary average | n
+[global.*@d]
+integral | Domain integral | n
+average | Domain average | n
+
+[study] Analysis | study | form
+> Stationary | | iterations linear_solver
+> Time Dependent | end | step tolerance first_step largest_step iterations linear_solver
+> Eigenfrequency | modes | near_frequency
+> Frequency Domain | frequency | iterations linear_solver
+end | End time | n s | !1
+step | Time step | n s | adaptive
+tolerance | Relative tolerance | n | 1e-3
+first_step | Initial time step | n s | end/10000
+largest_step | Max. time step | n s | end/10
+frequency | Frequency | n Hz | !50
+modes | Number of eigenmodes | n | !6
+near_frequency | Search frequency | n Hz | lowest
+iterations | Max. Newton iterations | n | 25
+linear_solver | Linear solver | one: automatic direct iterative | automatic
+[sweep] Parametric Sweep | study | sweep
+[optimization] Optimization | study | form
+minimize | Minimize | n
+maximize | Maximize | n
+tolerance | Relative tolerance | n | 1e-3
+first_step | Initial step | n | 0.1
+solutions | Max. evaluations | n | 200
+[optimization.variables] Design Variables | study | ranges
+[optimization.limits] Constraints | study | limits
+[optimization.targets] Target Values | study | targets
+
+[results] Derived Values | results | results
+[fields] Field Variables | results | fields
+[plot.*] Field Plot | results | form
+color | Expression | q | !$main
+title | Title | text
+domains | Domains | domains | all
+boundaries | Boundaries | boundaries | all
+colors @surface | Color map | one: automatic blue blue-red viridis inferno gray rainbow | automatic
+bands @surface | Color bands | n | | 2 to 100
+reversed @surface | Reversed colors | sw
+logarithmic @surface | Logarithmic colors | sw
+range | Color range | c: min max | auto | Number or "auto"
+contours @surface | Contour lines | sw
+grid @surface | Coordinate grid | sw
+extremes @surface | Mark extremes | sw
+arrows @surface | Vector arrows | qs | | Vector components
+streamlines @surface | Streamlines | qs | | Vector components
+density @surface | Arrow, line density | n | 1 | 0.1 to 5
+wireframe @surface | Wireframe | sw
+deformation | Deformation scale | n | | Factor or "auto"
+mesh | Mesh edges | sw
+view @3 | Camera | c °: Azimuth Elevation
+cut @3 | Clip plane | text | | Axis, position[, flipped]
+file | Image file | text | NAME.png
+size | Image size | c px: Width Height | 1600, 1100
+[graph.*] Graph | results | form
+> Line Plot | values | line logarithmic range title file size
+> Time, Sweep | results | logarithmic range title file size
+results | Derived values | outcomes | !$result
+values | Expressions | qs | !$main | Comma-separated
+line | Line start, end | text m | !$line
+logarithmic | Logarithmic axis | sw
+range | Value range | c: min max | auto | Number or "auto"
+title | Title | text
+file | Image file | text | NAME.png
+size | Image size | c px: Width Height
+[output] Data Export | results | form
+file | Field data file (.vtu) | text | | VTK format
+interval | Output interval | n s
+table | Derived values file (.csv) | text

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Weakform
+Comment=Simulate coupled physics
+Exec=weakform open %f
+Icon=weakform
+MimeType=model/step;model/stl;
+Categories=Science;Engineering;
+StartupWMClass=weakform

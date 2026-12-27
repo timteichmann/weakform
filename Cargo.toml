@@ -24,6 +24,8 @@ weakform-physics = { path = "crates/weakform-physics" }
 weakform-optimize = { path = "crates/weakform-optimize" }
 weakform-render = { path = "crates/weakform-render" }
 weakform-model = { path = "crates/weakform-model" }
+weakform-ui = { path = "crates/weakform-ui" }
+weakform-window = { path = "crates/weakform-window" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
