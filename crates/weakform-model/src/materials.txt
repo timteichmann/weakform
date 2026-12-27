@@ -31,7 +31,7 @@ heat_capacity = 450          # ref. WebBook2026
 youngs_modulus = 205e9       # ref. Ledbetter1973
 poisson_ratio = 0.282        # ref. Ledbetter1973
 expansion = 11.6e-6          # ref. Corruccini1961
-electrical_conductivity = 1e7
+electrical_conductivity = 1.03e7 # ref. Everhart1943
 relative_permeability = 4000 # linear range
 
 [aluminium]                  # 6061-T6
@@ -201,11 +201,13 @@ conductivity = 35.3          # ref. Ho1972
 density = 11341              # ref. Swanson1953
 heat_capacity = 130          # ref. Corruccini1960
 expansion = 29e-6            # ref. Corruccini1961
+electrical_conductivity = 4.84e6 # ref. Everhart1943
 
 [molybdenum]
 conductivity = 138           # ref. Ho1972
 density = 10220              # ref. Swanson1953
 heat_capacity = 246          # ref. Corruccini1960
+youngs_modulus = 345e9       # ref. Everhart1943
 expansion = 5.07e-6          # ref. Corruccini1961
 electrical_conductivity = 1.87e7 # ref. Desai1984
 
@@ -238,18 +240,22 @@ heat_capacity = 1083         # ref. GaurLauWunderlich1983
 conductivity = 237           # ref. Ho1972
 density = 2697               # ref. Swanson1953
 heat_capacity = 902          # ref. Corruccini1960
+youngs_modulus = 71e9        # ref. Everhart1943
 expansion = 23e-6            # ref. Corruccini1961
 electrical_conductivity = 3.77e7 # ref. DesaiJames1984
 
 [beryllium]
 conductivity = 201           # ref. Ho1972
+density = 1820               # ref. Everhart1943
 heat_capacity = 1970         # ref. Corruccini1960
+youngs_modulus = 294e9       # ref. Everhart1943
 expansion = 11.2e-6          # ref. Corruccini1961
 
 [cadmium]
 conductivity = 96.9          # ref. Ho1972
 density = 8642               # ref. Swanson1953
 heat_capacity = 230          # ref. Corruccini1960
+youngs_modulus = 55e9        # ref. Everhart1943
 expansion = 31.1e-6          # ref. Corruccini1961
 
 [chromium]                   # expansion changes strongly near 38 °C
@@ -269,6 +275,7 @@ relative_permittivity = 15.8 # ref. Young1973
 conductivity = 156           # ref. Ho1972
 density = 1737               # ref. Swanson1953
 heat_capacity = 1021         # ref. Corruccini1960
+youngs_modulus = 45e9        # ref. Everhart1943
 expansion = 25.4e-6          # ref. Corruccini1961
 electrical_conductivity = 2.28e7 # ref. Chi1979
 
@@ -279,22 +286,28 @@ heat_capacity = 445          # ref. Corruccini1960
 youngs_modulus = 197e9       # ref. Ledbetter1973
 poisson_ratio = 0.296        # ref. Ledbetter1973
 expansion = 12.6e-6          # ref. Corruccini1961
+electrical_conductivity = 1.46e7 # ref. Everhart1943
 
 [niobium]
 conductivity = 53.7          # ref. Ho1972
+density = 8570               # ref. Everhart1943
 heat_capacity = 268          # ref. Corruccini1960
+youngs_modulus = 110e9       # ref. Everhart1943
 expansion = 7e-6             # ref. Corruccini1961
 
 [palladium]
 conductivity = 71.8          # ref. Ho1972
 density = 12040              # ref. Swanson1953
 heat_capacity = 243          # ref. Corruccini1960
+youngs_modulus = 117e9       # ref. Everhart1943
 expansion = 11.6e-6          # ref. Corruccini1961
+electrical_conductivity = 9.26e6 # ref. Everhart1943
 
 [tantalum]
 conductivity = 57.5          # ref. Ho1972
 density = 16626              # ref. Swanson1953
 heat_capacity = 140          # ref. Corruccini1960
+youngs_modulus = 186e9       # ref. Everhart1943
 expansion = 6.6e-6           # ref. Corruccini1961
 electrical_conductivity = 7.6e6 # ref. Desai1984
 
@@ -303,6 +316,7 @@ conductivity = 66.8          # ref. Ho1972
 density = 7286               # ref. Swanson1953
 heat_capacity = 222          # ref. Corruccini1960
 expansion = 20.5e-6          # ref. Corruccini1961
+electrical_conductivity = 8.7e6 # ref. Everhart1943
 
 [titanium_pure]
 conductivity = 21.9          # ref. Ho1972

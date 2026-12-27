@@ -134,6 +134,7 @@ Files without a directory are in that of the row above.
 | Electrical conductivity of pure aluminium | library of materials | DesaiJames1984 | resistivity 2.650e-8 Ωm at 293 K |
 | Electrical conductivity of magnesium | library of materials | Chi1979 | resistivity 4.39e-8 Ωm at 293 K |
 | Zinc, stiffness | library of materials | Ledbetter1977 | polycrystal: 101 GPa and 0.252 |
+| Young's modulus of aluminium_pure, beryllium, cadmium, magnesium, molybdenum, niobium, palladium and tantalum; density of beryllium and niobium; electrical conductivity of iron, lead, nickel, palladium and tin | library of materials | Everhart1943 (NBS) | table 67, measured at room temperature. Taken only where newer handbooks agree within about 5 %, so the old moduli of titanium, zirconium, tin, lead, silver, gold, platinum and tungsten are left out |
 | Thermal conductivity of copper, silver, gold, iron, silicon and tungsten | library of materials | Ho1972 | recommended values 401 and 429 W/(m K) at 300 K, 318 and 80.4 at 298 K, 148 at 300 K and 173 at 298 K |
 | Thermal conductivity of the other pure metals and of germanium | library of materials | Ho1972 | recommended values at 298 K, zirconium at 300 K. Beryllium within 10 % |
 | Density of pure metals, silicon and germanium | library of materials | Swanson1953 | from the lattice, measured with X-rays at 25 °C. Cast or sintered parts with pores are lighter |
@@ -196,6 +197,7 @@ Files without a directory are in that of the row above.
 - **Cryogenics2026**: National Institute of Standards and Technology, "Cryogenic material properties", https://trc.nist.gov/cryogenics (read in December 2026)
 - **Desai1984**: P. D. Desai, T. K. Chu, H. M. James, C. Y. Ho, "Electrical resistivity of selected elements", J. Phys. Chem. Ref. Data 13 (1984) 1069-1096, doi:10.1063/1.555723
 - **DesaiJames1984**: P. D. Desai, H. M. James, C. Y. Ho, "Electrical resistivity of aluminum and manganese", J. Phys. Chem. Ref. Data 13 (1984) 1131-1172, doi:10.1063/1.555725
+- **Everhart1943**: J. L. Everhart, W. E. Lindlief, J. Kanegis, P. G. Weissler, F. Siegel, "Mechanical properties of metals and alloys", National Bureau of Standards, Circular 447 (1943), doi:10.6028/nbs.circ.447
 - **Friend1989**: D. G. Friend, J. F. Ely, H. Ingham, "Tables for the thermophysical properties of methane", National Institute of Standards and Technology, Technical Note 1325 (1989), doi:10.6028/nist.tn.1325
 - **Gaur1981**: U. Gaur, B. Wunderlich, "Heat capacity and other thermodynamic properties of linear macromolecules. II. Polyethylene", J. Phys. Chem. Ref. Data 10 (1981) 119-152, doi:10.1063/1.555636
 - **Gaur1982**: U. Gaur, B. Wunderlich, "Heat capacity and other thermodynamic properties of linear macromolecules. V. Polystyrene", J. Phys. Chem. Ref. Data 11 (1982) 313-325, doi:10.1063/1.555663
