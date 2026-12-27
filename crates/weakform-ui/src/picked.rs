@@ -6,6 +6,7 @@ use crate::app::{Model, Page};
 use crate::catalog::{CONDITIONS, Place};
 use crate::change::{Draft, split_list};
 use crate::controls::{Pointer, Ui, id, width};
+use crate::evaluations::{VALUES, value_control};
 use crate::forms::{LINE, MARGIN, key_of};
 use crate::icons::{Icon, section_icon};
 use crate::list::{ROW, Row};
@@ -66,9 +67,7 @@ impl Model {
         } else if has_names {
             let head = rows.take_top(32.0);
             ui.title("Referenced By", head, theme.soft);
-            let referring = parts.iter();
-            let referring = referring.filter(|part| self.referring.contains(&part.name()));
-            let mut referring: Vec<&Part> = referring.collect();
+            let mut referring = self.referring_sections(parts, Page::Model);
             // What was given for the places matters most.
             referring.sort_by_key(|part| !self.is_applied(part));
             for part in referring {
@@ -90,8 +89,85 @@ impl Model {
                 self.offer_conditions(Some((place, names)), at);
             }
         }
+        self.other_pages(ui, &mut rows, parts);
         self.form_height = rows.top - start + 16.0;
         ui.paint.set_clip(clip);
+    }
+
+    /// Lists what refers to the picked places on the other pages, and leads there.
+    fn other_pages(&mut self, ui: &mut Ui, rows: &mut Rect, parts: &[Part]) {
+        let theme = ui.theme;
+        let present = self.page();
+        for page in Page::ALL.into_iter().filter(|page| *page != present) {
+            let mut sections = self.referring_sections(parts, page);
+            sections.sort_by_key(|part| !self.is_applied(part));
+            let mut values = self.values();
+            values
+                .retain(|item| page == Page::Results && self.referring_values.contains(&item.key));
+            if sections.is_empty() && values.is_empty() {
+                continue;
+            }
+            rows.take_top(4.0);
+            let title = format!("Other Pages: {}", Page::NAMES[page.index()]);
+            ui.title(&title, rows.take_top(32.0), theme.soft);
+            for item in &values {
+                let mut row = rows.take_top(ROW);
+                if ui.is_over(row) {
+                    self.point_at(ui, self.places_of_values(std::slice::from_ref(item)));
+                }
+                if Self::link_row(ui, &mut row, (VALUES, &item.key)) {
+                    self.show_page(page);
+                    self.unfolded.insert(value_control(item), true);
+                }
+                if let Some(value) = self.result_text_of(&item.key) {
+                    let room = width(value).min(0.65 * row.width()) + 8.0;
+                    ui.title(value, row.take_right(room), theme.ink);
+                }
+                ui.short_label(&item.key, row, theme.soft);
+            }
+            for part in sections {
+                let name = part.name();
+                let mut row = rows.take_top(ROW);
+                if ui.is_over(row) {
+                    self.point_at(ui, self.references(part));
+                }
+                if Self::link_row(ui, &mut row, (&part.path[0], &name)) {
+                    self.show_page(page);
+                    let tab = self.tab_of(&name).filter(|tab| self.has_tab(*tab));
+                    self.tab = tab.unwrap_or(self.tab);
+                    match page {
+                        Page::Study => self.selected_section = Some(name),
+                        _ => {
+                            self.unfolded.insert(name, true);
+                        }
+                    }
+                }
+                let (title, remark) = self.card_title(part, false);
+                ui.short_label(&title, row, theme.ink);
+                row.take_left(width(&title) + 12.0);
+                if row.width() > 40.0 {
+                    ui.short_label(&remark, row, theme.faint);
+                }
+            }
+        }
+    }
+
+    /// The ground and the sign of a row that leads somewhere. Returns whether it was clicked.
+    fn link_row(ui: &mut Ui, row: &mut Rect, (root, name): (&str, &str)) -> bool {
+        let ground = Rect {
+            left: row.left - 6.0,
+            right: row.right + 6.0,
+            ..*row
+        };
+        let is_clicked = Self::plain_row(ui, id(("link", root, name)), ground, false);
+        if ui.is_over(ground) {
+            ui.memory.pointer = Pointer::Hand;
+        }
+        let (icon, kind) = section_icon(root);
+        let sign = row.take_left(26.0);
+        let at = [sign.left + 8.0, sign.middle()[1]];
+        ui.paint.icon(icon, at, 17.0, ui.theme.kinds[kind]);
+        is_clicked
     }
 
     fn adjacent_domains(&mut self, ui: &mut Ui, rows: &mut Rect, names: &[String]) {
@@ -400,7 +476,7 @@ impl Model {
 
     /// Goes on with a section that was changed: in the panel of the picked places, or alone.
     pub(crate) fn follow(&mut self, section: String) {
-        match self.picked().is_empty() {
+        match self.picked().is_empty() || self.page() == Page::Study {
             true => self.select(section),
             false => {
                 self.unfolded.insert(section, true);

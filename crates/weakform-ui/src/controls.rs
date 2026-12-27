@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use weakform_render::{Color, Face, text_width};
+use weakform_render::{Color, Face, MARK, text_width};
 
 use crate::catalog::Place as Kind;
 use crate::change::split_list;
@@ -390,12 +390,13 @@ impl Ui<'_> {
         new
     }
 
-    /// One of several choices next to each other. Returns the one that was clicked.
+    /// One of several choices next to each other, each with the number of entries that belong
+    /// to the selection. Returns the one that was clicked.
     pub fn choices(
         &mut self,
         id: Id,
         area: Rect,
-        names: &[&str],
+        names: &[(&str, usize)],
         selected: usize,
     ) -> Option<usize> {
         let theme = self.theme;
@@ -403,7 +404,7 @@ impl Ui<'_> {
         let mut row = area.inset(3.0);
         let part = row.width() / names.len() as f64;
         let mut result = None;
-        for (index, name) in names.iter().enumerate() {
+        for (index, (name, count)) in names.iter().enumerate() {
             let place = row.take_left(part);
             let response = self.touch(crate::controls::id((id, index)), place);
             if response.is_clicked {
@@ -416,7 +417,27 @@ impl Ui<'_> {
             }
             let color = if is_strong { theme.ink } else { theme.soft };
             let [x, y] = place.middle();
-            self.label(name, x - width(name) / 2.0, y, color);
+            if *count == 0 {
+                self.label(name, x - width(name) / 2.0, y, color);
+                continue;
+            }
+            // Without room for the number, a dot has to do.
+            const GAP: f64 = 5.0;
+            let number = count.to_string();
+            let has_room = width(name) + GAP + width(&number) + 8.0 < place.width() - 6.0;
+            let size = match has_room {
+                true => [(width(&number) + 8.0).max(16.0), 16.0],
+                false => [5.0; 2],
+            };
+            let left = x - (width(name) + GAP + size[0]) / 2.0;
+            self.label(name, left, y, color);
+            let left = left + width(name) + GAP;
+            let sign = Rect::new(left, y - size[1] / 2.0, size[0], size[1]);
+            self.paint.fill_round(sign, size[1] / 2.0, MARK);
+            if has_room {
+                let left = sign.middle()[0] - width(&number) / 2.0;
+                self.label(&number, left, y, [0xff; 3]);
+            }
         }
         result
     }

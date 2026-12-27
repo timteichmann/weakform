@@ -84,10 +84,10 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 3] = [Page::Model, Page::Study, Page::Results];
-    const NAMES: [&str; 3] = ["Model", "Study", "Results"];
+    pub(crate) const ALL: [Page; 3] = [Page::Model, Page::Study, Page::Results];
+    pub(crate) const NAMES: [&str; 3] = ["Model", "Study", "Results"];
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         self as usize
     }
 }
@@ -187,6 +187,8 @@ pub(crate) struct Model {
     pub places: Places,
     /// Sections that refer to what is selected in the picture.
     pub referring: Vec<String>,
+    /// The derived values among what refers to it.
+    pub referring_values: Vec<String>,
     pub popup: Option<Popup>,
     page: Page,
     /// The sections that were selected on the pages when they were left.
@@ -279,6 +281,7 @@ impl App {
             unfolded: HashMap::new(),
             places: Places::default(),
             referring: Vec::new(),
+            referring_values: Vec::new(),
             popup: None,
             page: Page::Model,
             left_sections: Default::default(),
@@ -1312,8 +1315,16 @@ impl Model {
         Self::panel(ui, area);
         let mut area = area.inset(1.0);
         let head = area.take_top(46.0).inset(8.0);
-        if let Some(index) = ui.choices(id("mode"), head, &Page::NAMES, self.page.index()) {
-            self.show_page(Page::ALL[index]);
+        let names = Page::ALL.map(|page| {
+            let count = self.referring_count(page);
+            (Page::NAMES[page.index()], count)
+        });
+        if let Some(index) = ui.choices(id("mode"), head, &names, self.page.index()) {
+            let page = Page::ALL[index];
+            if page != self.page && names[index].1 > 0 {
+                self.pick_chosen();
+            }
+            self.show_page(page);
         }
         self.mark_page(ui, head);
         area.bottom -= 6.0;
@@ -1349,11 +1360,9 @@ impl Model {
         let parts = self.parts();
         let is_there = |name: &String| parts.iter().any(|part| part.name() == *name);
         self.selected_section = self.left_sections[page.index()].take().filter(is_there);
-        // What was picked has settings and results.
-        match page {
-            Page::Study => self.picked.clear(),
-            _ if self.picked.is_empty() => {}
-            _ => self.selected_section = None,
+        // What was picked has settings and results. A study is about all of the model.
+        if page != Page::Study && !self.picked.is_empty() {
+            self.selected_section = None;
         }
         match page {
             Page::Model if self.tab.is_result() => self.tab = Tab::Mesh,
@@ -1584,7 +1593,7 @@ impl Model {
                 }
             }
         }
-        self.referring = self.referring(&parts);
+        (self.referring, self.referring_values) = self.referring(&parts);
         for (group, title) in groups {
             let mut head = rows.take_top(ROW);
             let button = head.take_right(ROW);
@@ -1697,7 +1706,9 @@ impl Model {
                 self.tab = tab;
             }
             self.selected_section = Some(name);
-            self.picked.clear();
+            if self.page != Page::Study {
+                self.picked.clear();
+            }
         }
         let topic = self.topic_of(part);
         let title = match topic {
@@ -1758,7 +1769,9 @@ impl Model {
         });
         let picked = self.picked();
         match selected {
-            _ if !picked.is_empty() => self.picked_panel(ui, area, &parts, &picked),
+            _ if !picked.is_empty() && self.page != Page::Study => {
+                self.picked_panel(ui, area, &parts, &picked)
+            }
             Some(part) => self.section_panel(ui, area, &part),
             None if self.page == Page::Results => match self.has_tab(Tab::Quantity) {
                 true => self.display_panel(ui, area),
@@ -3418,6 +3431,46 @@ mod tests {
         user.click("Field Plot");
         assert_eq!(value(&user, "plot.T_core", "domains"), "core");
         assert!(user.app.model.picked.is_empty());
+    }
+
+    #[test]
+    fn a_place_shows_what_refers_to_it_on_all_pages() {
+        let mut user = blocks();
+        user.app.model.edit(|draft| {
+            draft.set("results", "hot", Some("max(core): T"));
+            draft.set("results", "half", Some("hot/2"));
+            draft.set("results", "other", Some("max(air): T"));
+            draft.set("optimization", "minimize", Some("half"));
+        });
+        user.app.frame([], SIZE, 1.0);
+        let counts = |user: &User| Page::ALL.map(|page| user.app.model.referring_count(page));
+        assert_eq!(counts(&user), [0; 3]);
+        // A shape stands for its domain, and what it makes is picked on other pages.
+        user.app.model.select("shape.core".to_owned());
+        user.app.frame([], SIZE, 1.0);
+        assert_eq!(counts(&user), [3, 1, 2]);
+        user.click("Results");
+        assert!(has_text(&user, "Domain: core") && has_text(&user, "Formula: hot/2"));
+        assert!(has_text(&user, "Other Pages: Model") && has_text(&user, "Other Pages: Study"));
+        assert!(!has_text(&user, "other"));
+        assert_eq!(counts(&user), [4, 1, 2]);
+        // Entries lead to their pages, and the place remains picked.
+        let click_right = |user: &mut User, text: &str| {
+            let texts = user.app.texts().iter();
+            let mut found = texts.filter(|(known, at)| known == text && at[0] > 1000.0);
+            let place = found.next().unwrap_or_else(|| panic!("no {text}")).1;
+            user.click_at(place);
+        };
+        click_right(&mut user, "Optimization");
+        assert_eq!(user.app.model.page(), Page::Study);
+        assert!(has_text(&user, "Design Variables"));
+        assert_eq!(user.app.model.picked().len(), 1);
+        user.click("Model");
+        assert!(has_text(&user, "Domain: core") && has_text(&user, "Other Pages: Results"));
+        click_right(&mut user, "hot");
+        assert_eq!(user.app.model.page(), Page::Results);
+        // Its form is open.
+        assert!(has_text(&user, "Selection"));
     }
 
     #[test]

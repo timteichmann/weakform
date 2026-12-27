@@ -2,7 +2,7 @@
 
 use weakform_render::Picture;
 
-use crate::app::{Model, Tab};
+use crate::app::{Model, Page, Tab};
 use crate::catalog::Place;
 use crate::change::{clean_name, split_list};
 use crate::controls::{Pointer, Ui, id, width};
@@ -14,7 +14,7 @@ use crate::paint::Rect;
 use crate::popup::Popup;
 use crate::worker::number;
 
-const VALUES: &str = "results";
+pub(crate) const VALUES: &str = "results";
 
 /// The parts of a derived value: its operation, the names of places and the formula.
 pub(crate) fn evaluation(value: &str) -> (String, Vec<String>, String) {
@@ -28,6 +28,11 @@ pub(crate) fn evaluation(value: &str) -> (String, Vec<String>, String) {
     (kind, names, formula)
 }
 
+/// The name of the card of a derived value, which remains while its own name changes.
+pub(crate) fn value_control(item: &Item) -> String {
+    format!("{VALUES}:{}", item.line)
+}
+
 impl Model {
     /// Shows the derived values and plots of the picked places.
     pub(crate) fn evaluations(
@@ -38,14 +43,8 @@ impl Model {
         (place, picked): (Place, &[String]),
     ) {
         let mut values = self.values();
-        values.retain(|item| {
-            let (_, names, _) = evaluation(&item.value);
-            names.iter().any(|name| picked.contains(name))
-        });
-        let plots = parts
-            .iter()
-            .filter(|part| part.path[0] != VALUES && self.referring.contains(&part.name()));
-        let plots: Vec<&Part> = plots.collect();
+        values.retain(|item| self.referring_values.contains(&item.key));
+        let plots = self.referring_sections(parts, Page::Results);
         if !values.is_empty() || !plots.is_empty() {
             ui.title("Referenced By", rows.take_top(32.0), ui.theme.soft);
         }
@@ -78,8 +77,7 @@ impl Model {
     /// A derived value that can be unfolded to change it.
     fn value_card(&mut self, ui: &mut Ui, rows: &mut Rect, item: &Item, picked: &[String]) {
         let theme = ui.theme;
-        // The name changes while the card is open.
-        let control = format!("{VALUES}:{}", item.line);
+        let control = value_control(item);
         let is_open = self.unfolded.get(&control).copied().unwrap_or(false);
         let (kind, names, formula) = evaluation(&item.value);
         let line = Rect::new(rows.left, rows.top, rows.width(), 1.0);
@@ -103,11 +101,7 @@ impl Model {
             self.unfolded.insert(control, !is_open);
         }
         Self::card_signs(ui, &mut head, VALUES, is_open);
-        let solved = self.solved.as_ref();
-        let results = solved.map(|solved| &solved.outcomes[self.outcome].results);
-        let mut results = results.into_iter().flatten();
-        let value = results.find(|(name, _)| *name == item.key);
-        if let Some((_, value)) = value {
+        if let Some(value) = self.result_text_of(&item.key) {
             // The number matters more than a long name.
             let room = width(value).min(0.65 * head.width()) + 8.0;
             ui.title(value, head.take_right(room), theme.ink);
@@ -123,6 +117,7 @@ impl Model {
             let title = known.map_or(kind.as_str(), |(_, title)| title);
             let is_same = names.len() == picked.len() && names.iter().all(|n| picked.contains(n));
             let text = match is_same {
+                _ if kind.is_empty() => format!("Formula: {formula}"),
                 true => format!("{title}: {formula}"),
                 false => format!("{title} ({}): {formula}", names.join(", ")),
             };
@@ -140,6 +135,14 @@ impl Model {
             self.point_at(ui, self.places_of_values(std::slice::from_ref(item)));
         }
         rows.take_top(4.0);
+    }
+
+    /// The result of a derived value with its unit, if there is a solution.
+    pub(crate) fn result_text_of(&self, name: &str) -> Option<&str> {
+        let outcome = &self.solved.as_ref()?.outcomes[self.outcome];
+        let mut results = outcome.results.iter();
+        let found = results.find(|(known, _)| known == name)?;
+        Some(&found.1)
     }
 
     /// Opens a list of what can be evaluated at some places.

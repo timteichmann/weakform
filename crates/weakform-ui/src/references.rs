@@ -4,7 +4,7 @@ use crate::app::{Model, Page, Tab};
 use weakform_render::Scene;
 
 use crate::catalog::{Form, Input, Place, RESULTS, Table};
-use crate::change::{replace_word, split_list};
+use crate::change::{replace_word, split_accuracy, split_list};
 use crate::controls::Ui;
 use crate::evaluations::evaluation;
 use crate::forms::key_of;
@@ -110,6 +110,13 @@ impl Model {
             }
             return made;
         }
+        if part.path[0] == "optimization" {
+            // Its tables are on the form of the whole.
+            return match part.path.len() {
+                1 => self.places_of_optimization(),
+                _ => found,
+            };
+        }
         // Rows with the names of domains or boundaries
         if matches!(
             topic.form,
@@ -144,6 +151,13 @@ impl Model {
             }
         }
         for setting in &topic.settings {
+            if setting.input == Input::Goal
+                && let Some(item) = part.items.iter().find(|item| item.key == setting.key)
+            {
+                let mut goal = item.clone();
+                goal.value = split_accuracy(&item.value).0.to_owned();
+                return self.places_of_values(&[goal]);
+            }
             if setting.input == Input::Outcomes {
                 return self.places_of_named_values(&list(setting.key).unwrap_or_default());
             }
@@ -177,8 +191,8 @@ impl Model {
             let (kind, names, formula) = evaluation(&item.value);
             let own = if kind.is_empty() {
                 let mut above = self.values();
-                let end = above.iter().position(|other| other.key == item.key);
-                above.truncate(end.unwrap_or(0));
+                let end = above.iter().position(|other| other.line == item.line);
+                above.truncate(end.unwrap_or(above.len()));
                 above.retain(|other| replace_word(&formula, &other.key, "") != formula);
                 self.places_of_values(&above)
             } else {
@@ -199,6 +213,28 @@ impl Model {
         let mut values = self.values();
         values.retain(|item| names.contains(&item.key));
         self.places_of_values(&values)
+    }
+
+    /// The places of what an optimization improves and of what it has to meet.
+    fn places_of_optimization(&self) -> References {
+        let mut used = Vec::new();
+        let mut names = Vec::new();
+        for part in self.parts() {
+            match part.name().as_str() {
+                "optimization" => used.extend(part.items),
+                "optimization.limits" | "optimization.targets" => {
+                    names.extend(part.items.into_iter().map(|item| item.key));
+                }
+                _ => {}
+            }
+        }
+        used.retain(|item| matches!(item.key.as_str(), "minimize" | "maximize"));
+        used.extend(
+            self.values()
+                .into_iter()
+                .filter(|item| names.contains(&item.key)),
+        );
+        self.places_of_values(&used)
     }
 
     /// The derived values of the model.
@@ -368,27 +404,76 @@ impl Model {
         made.unwrap_or_else(|| self.references(part))
     }
 
-    /// The sections that refer to what is selected in the picture or in the geometry.
-    pub fn referring(&self, parts: &[Part]) -> Vec<String> {
+    /// The sections and the derived values that refer to what is selected in the picture or in
+    /// the geometry.
+    pub fn referring(&self, parts: &[Part]) -> (Vec<String>, Vec<String>) {
         let Some(mesh) = self.visible_mesh() else {
-            return Vec::new();
+            return Default::default();
         };
         let chosen = self.chosen(mesh, parts);
         if chosen.is_empty() {
-            return Vec::new();
+            return Default::default();
         }
         let refers = |part: &&Part| {
             let made = self.made_by(mesh, part);
             made.unwrap_or_else(|| self.references(part)).meets(&chosen)
         };
         let selected = self.selected_section.as_ref();
-        let page = match self.page() {
-            Page::Results => Page::Results,
-            _ => Page::Model,
-        };
         let others = parts
             .iter()
-            .filter(|part| Some(&part.name()) != selected && self.page_of(part) == page);
-        others.filter(refers).map(Part::name).collect()
+            .filter(|part| Some(&part.name()) != selected || self.page() != Page::Model);
+        let sections = others.filter(refers).map(Part::name).collect();
+        let values = self.values().into_iter().filter(|item| {
+            let places = self.places_of_values(std::slice::from_ref(item));
+            places.meets(&chosen)
+        });
+        (sections, values.map(|item| item.key).collect())
+    }
+
+    /// The sections of a page that refer to what is selected. Derived values are not among
+    /// them, as each one counts.
+    pub(crate) fn referring_sections<'a>(&self, parts: &'a [Part], page: Page) -> Vec<&'a Part> {
+        let is_there = |part: &&Part| {
+            let name = part.name();
+            name != "results" && self.referring.contains(&name) && self.page_of(part) == page
+        };
+        parts.iter().filter(is_there).collect()
+    }
+
+    /// How much on a page refers to what is selected.
+    pub(crate) fn referring_count(&self, page: Page) -> usize {
+        let values = match page {
+            Page::Results => self.referring_values.len(),
+            _ => 0,
+        };
+        self.referring_sections(&self.parts(), page).len() + values
+    }
+
+    /// Picks the places of the selected section, so that they are known on other pages.
+    pub(crate) fn pick_chosen(&mut self) {
+        let Some(mesh) = self.visible_mesh() else {
+            return;
+        };
+        if !self.picked().is_empty() {
+            return;
+        }
+        let chosen = self.chosen(mesh, &self.parts());
+        let domains = chosen
+            .domains
+            .iter()
+            .map(|&i| (Place::Domain, &mesh.domains[i]));
+        let boundaries = chosen.boundaries.iter();
+        let boundaries = boundaries.map(|&i| (Place::Boundary, &mesh.boundaries[i as usize]));
+        // Only places of one kind can be picked together.
+        let count = match chosen.domains.len() {
+            0 => usize::MAX,
+            count => count,
+        };
+        let picked = domains.chain(boundaries).take(count);
+        let picked = picked.map(|(place, name)| Picked {
+            place,
+            name: name.clone(),
+        });
+        self.picked = picked.collect();
     }
 }
