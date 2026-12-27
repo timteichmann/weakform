@@ -96,7 +96,7 @@ impl Model {
         let control = id("places");
         if std::mem::take(&mut self.places.is_moved) {
             let is_picked = |line: &Line| match line {
-                Line::Item(item, _) => Some(item) == self.picked.as_ref(),
+                Line::Item(item, _) => Some(item) == self.picked.last(),
                 Line::Head(..) => false,
             };
             if let Some(index) = lines.iter().position(is_picked) {
@@ -129,7 +129,8 @@ impl Model {
         ui.keep_choosing(focus);
         if let Some(item) = chosen {
             // Another click takes it back.
-            let is_known = ui.wanted_place().is_none() && self.picked.as_ref() == Some(&item);
+            let is_only = self.picked.len() == 1 && self.picked[0] == item;
+            let is_known = is_only && ui.wanted_place().is_none() && !is_adding(ui);
             self.pick(ui, (!is_known).then_some(item));
         }
     }
@@ -211,7 +212,7 @@ impl Model {
         let can_choose = is_wanted && !item.name.is_empty();
         // Domains also lead to their boundaries.
         let is_possible = wanted.is_none() || can_choose || item.place == Place::Domain;
-        let is_picked = wanted.is_none() && self.picked.as_ref() == Some(item);
+        let is_picked = wanted.is_none() && self.picked.contains(item);
         let response = ui.touch(id(("place", item.place as usize, index)), row);
         let ground = Rect {
             top: row.top + 1.0,
@@ -294,6 +295,23 @@ impl Model {
             }
             return;
         }
+        self.show_page(Page::Model);
+        self.selected_section = None;
+        if is_adding(ui) {
+            let Some(item) = found else {
+                return;
+            };
+            self.places.is_moved = true;
+            // Domains and boundaries have different conditions.
+            self.picked.retain(|other| other.place == item.place);
+            match self.picked.iter().position(|other| *other == item) {
+                Some(index) => {
+                    self.picked.remove(index);
+                }
+                None => self.picked.push(item),
+            }
+            return;
+        }
         self.places.owner = match &found {
             Some(Picked { place, name }) if *place == Place::Domain => Some(name.clone()),
             Some(Picked { name, .. }) => self.places.owner.take().filter(|owner| {
@@ -302,9 +320,12 @@ impl Model {
             }),
             None => None,
         };
-        self.show_page(Page::Model);
         self.places.is_moved = found.is_some();
-        self.picked = found;
-        self.selected_section = None;
+        self.picked = found.into_iter().collect();
     }
+}
+
+/// Whether a click adds to what is picked.
+fn is_adding(ui: &Ui) -> bool {
+    ui.input.modifiers.control || ui.input.modifiers.shift
 }

@@ -1,5 +1,6 @@
 //! The application: what it knows, and how its window is arranged.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -177,10 +178,13 @@ pub(crate) struct Model {
     pub mesh_camera: Camera,
     plot_camera: Camera,
     pins: Pins,
-    pub picked: Option<Picked>,
+    /// Domains or boundaries that were clicked.
+    pub picked: Vec<Picked>,
+    /// Sections in the panel of picked places that are open or not, unlike usually.
+    pub unfolded: HashMap<String, bool>,
     pub places: Places,
     /// Sections that refer to what is selected in the picture.
-    referring: Vec<String>,
+    pub referring: Vec<String>,
     pub popup: Option<Popup>,
     page: Page,
     /// The sections that were selected on the pages when they were left.
@@ -268,7 +272,8 @@ impl App {
             mesh_camera: Camera::default(),
             plot_camera: Camera::default(),
             pins: Pins::default(),
-            picked: None,
+            picked: Vec::new(),
+            unfolded: HashMap::new(),
             places: Places::default(),
             referring: Vec::new(),
             popup: None,
@@ -515,7 +520,8 @@ impl Model {
         self.tab = Tab::Mesh;
         self.outcome = 0;
         self.quantity.clear();
-        self.picked = None;
+        self.unfolded.clear();
+        self.picked.clear();
         self.selected_section = None;
         self.page = Page::Model;
         self.left_sections = Default::default();
@@ -931,7 +937,7 @@ impl Model {
         let right_width = if is_narrow { 0.0 } else { self.right_width };
         let most = (area.width() - right_width - smallest).max(200.0);
         let mut left = area.take_left(self.left_width.clamp(200.0, most));
-        let has_choice = self.shown_section().is_some() || self.picked.is_some();
+        let has_choice = self.shown_section().is_some() || !self.picked.is_empty();
         if is_narrow && has_choice {
             let panel = left.take_bottom(0.55 * left.height());
             left.take_bottom(GAP);
@@ -1330,7 +1336,7 @@ impl Model {
         let parts = self.parts();
         let is_there = |name: &String| parts.iter().any(|part| part.name() == *name);
         self.selected_section = self.left_sections[page.index()].take().filter(is_there);
-        self.picked = None;
+        self.picked.clear();
         match page {
             Page::Model if self.tab.is_result() => self.tab = Tab::Mesh,
             Page::Results if !self.tab.is_result() && self.tab != Tab::Text => {
@@ -1365,7 +1371,7 @@ impl Model {
             Page::Study => section.split('.').next().unwrap_or("").to_owned(),
             _ => section,
         });
-        self.picked = None;
+        self.picked.clear();
     }
 
     /// Puts a dot at the name of the page on which something is wrong.
@@ -1496,7 +1502,7 @@ impl Model {
     }
 
     /// The group in which a section is listed.
-    fn group_of(&self, part: &Part) -> &'static str {
+    pub(crate) fn group_of(&self, part: &Part) -> &'static str {
         match self.topic_of(part) {
             Some(topic) if topic.place.is_some() => CONDITIONS,
             Some(topic) => topic.group,
@@ -1537,12 +1543,12 @@ impl Model {
             bottom: f64::INFINITY,
         };
         let first = rows.take_top(ROW);
-        let is_selected = self.selected_section.is_none() && self.picked.is_none();
+        let is_selected = self.selected_section.is_none() && self.picked.is_empty();
         match self.page {
             Page::Model => {
                 if Self::root_row(ui, first, Icon::Cube, 0, "Overview", is_selected) {
                     self.selected_section = None;
-                    self.picked = None;
+                    self.picked.clear();
                 }
             }
             Page::Study => {
@@ -1669,7 +1675,7 @@ impl Model {
                 self.tab = tab;
             }
             self.selected_section = Some(name);
-            self.picked = None;
+            self.picked.clear();
         }
         let topic = self.topic_of(part);
         let title = match topic {
@@ -1728,14 +1734,15 @@ impl Model {
             let known = parts.iter().find(|part| part.name() == name).cloned();
             known.or_else(|| self.implied(name))
         });
-        match (selected, self.picked().cloned()) {
-            (_, Some(picked)) => self.picked_panel(ui, area, &parts, &picked),
-            (Some(part), None) => self.section_panel(ui, area, &part),
-            (None, None) if self.page == Page::Results => match self.has_tab(Tab::Quantity) {
+        let picked = self.picked();
+        match selected {
+            _ if !picked.is_empty() => self.picked_panel(ui, area, &parts, &picked),
+            Some(part) => self.section_panel(ui, area, &part),
+            None if self.page == Page::Results => match self.has_tab(Tab::Quantity) {
                 true => self.display_panel(ui, area),
                 false => centered(ui, area, "No solution"),
             },
-            (None, None) => self.overview(ui, area),
+            None => self.overview(ui, area),
         }
     }
 
@@ -1755,96 +1762,6 @@ impl Model {
         };
         ui.title(title, text, ui.theme.ink);
         row
-    }
-
-    /// What the model says about the domain or boundary that was clicked.
-    fn picked_panel(&mut self, ui: &mut Ui, mut area: Rect, parts: &[Part], picked: &Picked) {
-        let theme = ui.theme;
-        let Picked { place, name } = picked;
-        let shown = if name.is_empty() { "Unnamed" } else { name };
-        let (icon, title) = match place {
-            Place::Boundary => (Icon::Boundary, "Boundary"),
-            Place::Domain => (Icon::Cube, "Domain"),
-        };
-        Self::heading(ui, &mut area, (icon, 0), &format!("{title}: {shown}"));
-        area.left += 12.0;
-        area.right -= 12.0;
-        let row_place = |row: Rect| Rect {
-            left: row.left - 6.0,
-            right: row.right + 6.0,
-            ..row
-        };
-        if *place == Place::Boundary {
-            let domains = self.visible_mesh().map(|mesh| mesh.domains_at(name));
-            let domains = domains.unwrap_or_default();
-            if !domains.is_empty() {
-                ui.title("Adjacent Domains", area.take_top(32.0), theme.soft);
-            }
-            for domain in domains {
-                let mut row = area.take_top(ROW);
-                if Self::plain_row(ui, id(("adjacent", &domain)), row_place(row), false) {
-                    self.places.owner = Some(domain.clone());
-                    self.picked = Some(Picked {
-                        place: Place::Domain,
-                        name: domain.clone(),
-                    });
-                }
-                let sign = row.take_left(26.0);
-                let at = [sign.left + 8.0, sign.middle()[1]];
-                ui.paint.icon(Icon::Cube, at, 17.0, theme.kinds[0]);
-                ui.short_label(&domain, row, theme.ink);
-            }
-            area.take_top(6.0);
-        }
-        if name.is_empty() {
-            return;
-        }
-        let mut head = area.take_top(32.0);
-        let button = head.take_right(26.0);
-        ui.title("Referenced By", head, theme.soft);
-        let (control, sign) = (id("condition"), button.inset(1.0));
-        let has_conditions = self.has_conditions(*place);
-        if ui.tool_button(control, sign, Icon::Add, "Add Condition", has_conditions) {
-            self.offer_conditions(Some(picked), [button.left, button.bottom + 4.0]);
-        }
-        for part in parts
-            .iter()
-            .filter(|part| self.referring.contains(&part.name()))
-        {
-            let mut row = area.take_top(ROW);
-            if Self::plain_row(ui, id(("known", part.name())), row_place(row), false) {
-                self.select(part.name());
-                return;
-            }
-            let (icon, kind) = section_icon(&part.path[0]);
-            let sign = row.take_left(26.0);
-            let at = [sign.left + 8.0, sign.middle()[1]];
-            ui.paint.icon(icon, at, 17.0, theme.kinds[kind]);
-            let topic = self.topic_of(part);
-            let is_condition = topic.is_some_and(|topic| topic.place.is_some());
-            let texts = part
-                .items
-                .iter()
-                .filter(|_| is_condition)
-                .filter_map(|item| {
-                    let label = topic?.setting(&item.key)?.label;
-                    Some(match item.value.as_str() {
-                        "" => label.to_owned(),
-                        value => format!("{label}: {value}"),
-                    })
-                });
-            let texts: Vec<String> = texts.collect();
-            let text = match topic {
-                _ if !texts.is_empty() => texts.join("; "),
-                Some(_) if is_condition => self.physics_title(&part.path[..part.path.len() - 1]),
-                Some(topic) if topic.has_name() => {
-                    format!("{} {}", topic.title, part.path[1..].join("."))
-                }
-                Some(topic) => topic.title.to_owned(),
-                None => part.name(),
-            };
-            ui.short_label(&text, row, theme.ink);
-        }
     }
 
     /// What the conditions of a physics are listed under.
@@ -2056,7 +1973,11 @@ impl Model {
                 mesh.scene.has_legend = has_legend;
             }
             if let Some(Picked { place, name }) = &self.places.pointed {
-                marked = self.named(Some(*place), std::slice::from_ref(name));
+                let pointed = self.named(Some(*place), std::slice::from_ref(name));
+                // Others remain visible while the pointer rests on what was just chosen.
+                if !marked.contains(&pointed) {
+                    marked = pointed;
+                }
             }
         }
         let outcome = self.outcome;
@@ -3197,10 +3118,8 @@ mod tests {
         let mut referring = |place: Place, name: &str| {
             let model = &mut user.app.model;
             model.selected_section = None;
-            model.picked = Some(Picked {
-                place,
-                name: name.to_owned(),
-            });
+            let name = name.to_owned();
+            model.picked = vec![Picked { place, name }];
             user.app.frame([], SIZE, 1.0);
             user.app.model.referring.join(", ")
         };
@@ -3221,8 +3140,8 @@ mod tests {
         // Close to the middle of the picture, where there is no boundary.
         user.click_at([660.0, 380.0]);
         user.app.frame([], SIZE, 1.0);
-        let picked = user.app.model.picked().expect("a domain");
-        assert_eq!(picked.place, Place::Domain);
+        let picked = user.app.model.picked();
+        assert_eq!(picked[0].place, Place::Domain);
         assert!(has_text(&user, "Domain: "));
         assert_eq!(user.app.model.referring.join(", "), "material.solid, heat");
     }
@@ -3258,7 +3177,7 @@ mod tests {
         const PICTURE: [f64; 2] = [560.0, 420.0];
         user.click_at(PICTURE);
         assert_eq!(value(&user, "material.steel", "domains"), "core_ring, air");
-        assert!(user.app.model.picked().is_none());
+        assert!(user.app.model.picked().is_empty());
 
         user.key(Key::Escape);
         user.app.model.select("heat.sides".to_owned());
@@ -3287,6 +3206,89 @@ mod tests {
         assert!(has_text(&user, "Referenced By"));
     }
 
+    /// Clicks on a name in the list of places, which adds it to others with the key Ctrl.
+    fn pick(user: &mut User, name: &str, control: bool) {
+        let texts = user.app.texts().iter();
+        let mut found = texts.filter(|(text, at)| text == name && (790.0..1000.0).contains(&at[0]));
+        let place = found.next().unwrap_or_else(|| panic!("no {name}")).1;
+        let modifiers = |control| Modifiers {
+            control,
+            ..Modifiers::default()
+        };
+        user.send([Event::Modifiers(modifiers(control))]);
+        user.click_at(place);
+        user.send([Event::Modifiers(modifiers(false))]);
+    }
+
+    #[test]
+    fn picked_places_are_set_up_on_the_spot() {
+        let mut user = blocks();
+        pick(&mut user, "core", false);
+        user.fill("Thermal conductivity", "60");
+        assert_eq!(value(&user, "material.steel", "conductivity"), "60");
+        assert!(has_text(&user, "Domain: core"));
+
+        // What a material also applies to is visible, and it can be separated.
+        pick(&mut user, "core_ring", false);
+        assert!(has_text(&user, "Shared with: air"));
+        user.click("Separate Settings for Selection");
+        assert_eq!(value(&user, "material.gas", "domains"), "air");
+        assert_eq!(value(&user, "material.gas_1", "domains"), "core_ring");
+        assert_eq!(value(&user, "material.gas_1", "conductivity"), "1");
+        assert!(!has_text(&user, "Shared with: air"));
+
+        // Another material takes the place of the present one, which remains without a use.
+        user.click("Material");
+        // The library has one with the same name.
+        let texts = user.app.texts().iter();
+        let own = texts.clone().find(|(text, _)| text == "In Model");
+        user.click_at(own.expect("a material").1);
+        assert_eq!(value(&user, "material.steel", "domains"), "core, core_ring");
+        assert_eq!(value(&user, "material.gas_1", "domains"), "");
+        assert!(has_text(&user, "Shared with: core"));
+        wait(&mut user.app, |app| {
+            app.model.checked == app.model.editor.text()
+        });
+        wait(&mut user.app, |app| app.model.check_start.is_none());
+        assert_eq!(user.app.model.problem, None);
+    }
+
+    #[test]
+    fn several_places_are_set_up_together() {
+        let mut user = blocks();
+        pick(&mut user, "air_y_min", false);
+        pick(&mut user, "air_y_max", true);
+        assert!(has_text(&user, "2 Boundaries"));
+        assert_eq!(user.app.model.marked().boundaries.len(), 2);
+        user.click("Condition");
+        user.click("Heat flux");
+        user.write("7");
+        assert_eq!(
+            value(&user, "heat.group1", "boundaries"),
+            "air_y_min, air_y_max"
+        );
+        assert_eq!(value(&user, "heat.group1", "flux"), "7");
+        assert!(has_text(&user, "2 Boundaries"));
+        // A second one for the same places belongs to the same section.
+        user.click("Condition");
+        user.click("Heat flux");
+        assert!(user.app.model.draft().part("heat.group2").is_none());
+        user.key(Key::Escape);
+
+        // One of them alone shares it, and leaves it to the other one.
+        pick(&mut user, "air_y_max", true);
+        assert!(has_text(&user, "Shared with: air_y_max"));
+        user.click("Remove from Selection");
+        assert_eq!(value(&user, "heat.air_y_max", "flux"), "7");
+        // Conditions that only apply to some of them say so.
+        pick(&mut user, "air_y_max", true);
+        assert!(has_text(&user, "Applies to 1 of 2 selected"));
+        let texts = user.app.texts().iter();
+        let mut found = texts.filter(|(text, at)| text == "Delete" && at[0] > 1000.0);
+        user.click_at(found.next().unwrap().1);
+        assert!(user.app.model.draft().part("heat.air_y_max").is_none());
+    }
+
     #[test]
     fn the_list_leads_to_hidden_places() {
         let mut user = blocks();
@@ -3302,14 +3304,14 @@ mod tests {
             (pointed.place, pointed.name.as_str()),
             (Place::Domain, "core")
         );
-        assert!(user.app.model.picked().is_none());
+        assert!(user.app.model.picked().is_empty());
         user.click_at(place);
-        assert_eq!(user.app.model.picked(), Some(&pointed));
+        assert_eq!(user.app.model.picked(), [pointed]);
         assert!(has_text(&user, "Domain: core"));
         assert!(has_text(&user, "Boundaries: core"));
         // Another click takes it back.
         user.click_at(place);
-        assert!(user.app.model.picked().is_none());
+        assert!(user.app.model.picked().is_empty());
         assert!(has_text(&user, "Boundaries"));
     }
 

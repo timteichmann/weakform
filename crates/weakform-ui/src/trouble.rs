@@ -37,7 +37,7 @@ impl Model {
         let Some(line) = problem.line else {
             self.show_page(Page::Model);
             self.selected_section = None;
-            self.picked = None;
+            self.picked.clear();
             return;
         };
         let parts = self.parts();

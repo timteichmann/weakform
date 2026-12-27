@@ -13,7 +13,6 @@ use crate::list::Row;
 use crate::outline::{Item, Part, with_value};
 use crate::paint::Rect;
 use crate::popup::{Popup, Purpose, Target, library};
-use crate::references::Picked;
 use crate::worker::number;
 
 /// Height of a row with a field.
@@ -283,7 +282,7 @@ impl Model {
     }
 
     /// The rows with the settings of a section.
-    fn section_form(
+    pub(crate) fn section_form(
         &mut self,
         ui: &mut Ui,
         rows: &mut Rect,
@@ -319,7 +318,7 @@ impl Model {
     }
 
     /// Explains the setting below the pointer.
-    fn show_help(&mut self, ui: &mut Ui, area: &mut Rect) {
+    pub(crate) fn show_help(&mut self, ui: &mut Ui, area: &mut Rect) {
         const TEXT: f64 = 17.0;
         let theme = ui.theme;
         let Some(hint) = self.hint.take() else { return };
@@ -563,16 +562,20 @@ impl Model {
             Some(_) => "Condition Type",
             None => "Property",
         };
-        if let Some(at) = Self::add_button(ui, rows, label) {
+        if let Some(at) = Self::add_button(ui, rows, (&part.name(), label)) {
             self.popup = Some(self.setting_menu(part, topic, at));
         }
     }
 
     /// A button that adds something. Returns the place for a list after a click.
-    fn add_button(ui: &mut Ui, rows: &mut Rect, label: &str) -> Option<[f64; 2]> {
+    pub(crate) fn add_button(
+        ui: &mut Ui,
+        rows: &mut Rect,
+        (owner, label): (&str, &str),
+    ) -> Option<[f64; 2]> {
         let mut place = rows.take_top(LINE);
         let place = inner(place.take_left(width(label) + 44.0));
-        let control = id(("add", label));
+        let control = id(("add", owner, label));
         let is_clicked = ui.sign_button(control, place, Some(Icon::Add), label, Style::Normal);
         is_clicked.then_some([place.left, place.bottom + 4.0])
     }
@@ -642,7 +645,7 @@ impl Model {
 
     /// Opens a list of all conditions of the model. If nothing is picked, another list asks
     /// for the place.
-    pub(crate) fn offer_conditions(&mut self, picked: Option<&Picked>, at: [f64; 2]) {
+    pub(crate) fn offer_conditions(&mut self, picked: Option<(Place, Vec<String>)>, at: [f64; 2]) {
         let mut rows = Vec::new();
         for part in self.parts() {
             let mut path = part.path.clone();
@@ -651,7 +654,7 @@ impl Model {
                 let Some(topic) = catalog::topic(&path, Some(place)) else {
                     continue;
                 };
-                if picked.is_some_and(|picked| picked.place != place) {
+                if picked.as_ref().is_some_and(|(kind, _)| *kind != place) {
                     continue;
                 }
                 let title = self.physics_title(&part.path);
@@ -670,7 +673,6 @@ impl Model {
                 }));
             }
         }
-        let picked = picked.cloned();
         self.popup = Some(Popup::menu(rows, at, move |model, choice| {
             let mut choice = choice.split('/').map(str::to_owned);
             let (Some(section), Some(place), Some(key)) =
@@ -682,46 +684,54 @@ impl Model {
                 true => Place::Domain,
                 false => Place::Boundary,
             };
-            if let Some(picked) = &picked {
-                model.add_condition(&section, place, &picked.name, &key);
+            if let Some((_, names)) = &picked {
+                model.add_condition(&section, place, names, &key);
                 return;
             }
             let mut rows = model.place_rows(place);
             // What was clicked comes first.
-            let picked = model.picked().filter(|picked| picked.place == place);
-            rows.sort_by_key(|row| Some(&row.value) != picked.map(|picked| &picked.name));
+            let picked = model.picked();
+            let is_picked = |row: &Row| {
+                let mut picked = picked.iter().filter(|picked| picked.place == place);
+                picked.any(|picked| picked.name == row.value)
+            };
+            rows.sort_by_key(|row| !is_picked(row));
             model.popup = Some(Popup::menu(rows, at, move |model, name| {
-                model.add_condition(&section, place, name, &key);
+                model.add_condition(&section, place, &[name.to_owned()], &key);
             }));
         }));
     }
 
-    /// Adds a condition for a boundary or domain and asks for its value.
-    fn add_condition(&mut self, section: &str, place: Place, name: &str, key: &str) {
-        // Dots separate the parts of a section.
-        let is_plain = !name.contains('.');
+    /// Adds a condition for boundaries or domains and asks for its value.
+    fn add_condition(&mut self, section: &str, place: Place, names: &[String], key: &str) {
         let mut draft = self.draft();
-        let own = format!("{section}.{name}");
-        let known = draft.part(&own).filter(|_| is_plain);
-        let new = match known {
-            // The name may also belong to something else.
-            Some(part) if self.place_of(&part) != Some(place) => {
-                draft.free_section(&format!("{own}_1"))
-            }
-            _ if is_plain => own.clone(),
-            _ => draft.free_section(&format!("{section}.condition")),
-        };
-        draft.add_section(&new);
-        let mesh = self.mesh.as_ref();
-        let is_both = mesh.is_some_and(|mesh| {
-            let name = name.to_owned();
-            mesh.boundaries.contains(&name) && mesh.domains.contains(&name)
+        let mut wanted = names.to_vec();
+        wanted.sort_unstable();
+        let depth = section.split('.').count() + 1;
+        let known = self.parts().into_iter().find(|part| {
+            let mut known = self.places_of(part, place);
+            known.sort_unstable();
+            part.path.len() == depth
+                && part.path[..depth - 1].join(".") == section
+                && self.place_of(part) == Some(place)
+                && known == wanted
         });
-        if new != own || is_both && place == Place::Domain {
-            draft.set(&new, key_of(place), Some(name));
-        }
+        let new = match known {
+            Some(part) => part.name(),
+            None => {
+                let new = self.condition_name(&draft, section, names);
+                draft.add_section(&new);
+                self.list_places(&mut draft, &new, place, names);
+                new
+            }
+        };
         self.accept_draft(draft);
-        self.select(new.clone());
+        let mut picked = self.picked().into_iter();
+        if picked.any(|picked| picked.place == place && names.contains(&picked.name)) {
+            self.follow(new.clone());
+        } else {
+            self.select(new.clone());
+        }
         let path: Vec<String> = new.split('.').map(str::to_owned).collect();
         let topic = catalog::topic(&path, Some(place));
         if let Some(setting) = topic.and_then(|topic| topic.setting(key)) {
@@ -751,7 +761,7 @@ impl Model {
         }
         if let Some(new) = draft.rename_section(&section, name) {
             self.accept_draft(draft);
-            self.select(new);
+            self.follow(new);
         }
     }
 
@@ -779,26 +789,34 @@ impl Model {
         // Its name may change with every choice, but not its line.
         let control = id(("selection", part.line));
         if let Some(text) = self.reference(ui, control, field, entry, Wanted::Places(place)) {
-            self.select_places(place, &names_of(&text));
+            let mut draft = self.draft();
+            let new = self.set_places(&mut draft, part, place, &names_of(&text));
+            self.accept_draft(draft);
+            self.follow(new);
         }
     }
 
-    /// Chooses what the selected condition belongs to.
-    fn select_places(&mut self, place: Place, names: &[String]) {
-        let Some(section) = self.selected_section.clone() else {
-            return;
-        };
-        let mut draft = self.draft();
-        let Some(part) = draft.part(&section) else {
-            return;
-        };
+    /// Chooses what a section applies to. The names of conditions follow their places. Returns
+    /// the present name.
+    pub(crate) fn set_places(
+        &self,
+        draft: &mut Draft,
+        part: &Part,
+        place: Place,
+        names: &[String],
+    ) -> String {
+        let mut section = part.name();
+        let list = names.join(", ");
+        if self.place_of(part).is_none() {
+            draft.set(&section, key_of(place), Some(&list));
+            return section;
+        }
         let own = part.path.last().cloned().unwrap_or_default();
         let family = section[..section.len() - own.len()].to_owned();
         let is_place = self.place_rows(place).iter().any(|row| row.value == own);
         let is_numbered = own
             .strip_prefix("group")
             .is_some_and(|n| n.parse::<u32>().is_ok());
-        let mut section = section;
         if is_place || is_numbered {
             let name = match names {
                 [name] if !name.contains('.') => name.clone(),
@@ -810,14 +828,12 @@ impl Model {
             }
         }
         let is_named = names.len() == 1 && section == format!("{family}{}", names[0]);
-        let list = names.join(", ");
         draft.set(
             &section,
             key_of(place),
             (!is_named).then_some(list.as_str()),
         );
-        self.accept_draft(draft);
-        self.select(section);
+        section
     }
 
     fn kind_row(
@@ -1583,7 +1599,7 @@ impl Model {
         if table == Table::Sweep && !items.is_empty() {
             return;
         }
-        let Some(at) = Self::add_button(ui, rows, label) else {
+        let Some(at) = Self::add_button(ui, rows, (section, label)) else {
             return;
         };
         let options = match table {
@@ -1950,6 +1966,13 @@ impl Model {
 
     fn add_material(&mut self, name: &str) {
         let mut draft = self.draft();
+        let section = Self::new_material(&mut draft, name);
+        self.accept_draft(draft);
+        self.select(section);
+    }
+
+    /// Adds a blank material or one of the library.
+    pub(crate) fn new_material(draft: &mut Draft, name: &str) -> String {
         let section = match name {
             "" => draft.free_section("material.material"),
             _ if draft.part(&format!("material.{name}")).is_none() => format!("material.{name}"),
@@ -1959,8 +1982,7 @@ impl Model {
         if !name.is_empty() {
             draft.set(&section, "like", Some(name));
         }
-        self.accept_draft(draft);
-        self.select(section);
+        section
     }
 
     pub(crate) fn remove_section(&mut self, section: &str) {

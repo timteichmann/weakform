@@ -51,6 +51,12 @@ impl References {
         self.domains.is_empty() && self.boundaries.is_empty()
     }
 
+    /// Whether all others are among them.
+    pub fn contains(&self, other: &References) -> bool {
+        other.domains.iter().all(|i| self.domains.contains(i))
+            && other.boundaries.iter().all(|i| self.boundaries.contains(i))
+    }
+
     fn meets(&self, other: &References) -> bool {
         if !self.domains.is_empty() && !other.domains.is_empty() {
             // Neighbors only share the boundary between them.
@@ -111,7 +117,9 @@ impl Model {
                 _ => continue,
             };
             let Some(names) = list(setting.key) else {
-                has_all_domains |= place == Place::Domain && setting.default == "all";
+                // An empty list means none.
+                let is_absent = part.items.iter().all(|item| item.key != setting.key);
+                has_all_domains |= is_absent && place == Place::Domain && setting.default == "all";
                 continue;
             };
             has_place |= setting.key == key_of(place);
@@ -195,8 +203,10 @@ impl Model {
     /// What stands out in the picture: what was clicked, or what the selected section is
     /// about.
     pub fn marked(&self) -> References {
-        if let Some(Picked { place, name }) = self.picked() {
-            return self.named(Some(*place), std::slice::from_ref(name));
+        let picked = self.picked();
+        if let Some(Picked { place, .. }) = picked.first() {
+            let names: Vec<String> = picked.iter().map(|picked| picked.name.clone()).collect();
+            return self.named(Some(*place), &names);
         }
         let parts = self.parts();
         let selected = self.selected_section.as_ref();
@@ -221,12 +231,15 @@ impl Model {
     }
 
     /// What was clicked, as long as the mesh has something with its name.
-    pub fn picked(&self) -> Option<&Picked> {
-        let mesh = self.visible_mesh()?;
-        self.picked.as_ref().filter(|picked| match picked.place {
+    pub fn picked(&self) -> Vec<Picked> {
+        let Some(mesh) = self.visible_mesh() else {
+            return Vec::new();
+        };
+        let is_known = |picked: &&Picked| match picked.place {
             Place::Domain => mesh.domains.contains(&picked.name),
             Place::Boundary => mesh.boundaries.contains(&picked.name),
-        })
+        };
+        self.picked.iter().filter(is_known).cloned().collect()
     }
 
     /// What is selected in the picture, in the sketch or in the geometry.
@@ -239,7 +252,7 @@ impl Model {
             chosen.add_name(mesh, Place::Boundary, name);
             return chosen;
         }
-        if self.picked().is_some() {
+        if !self.picked().is_empty() {
             return self.marked();
         }
         let selected = self.selected_section.as_ref();

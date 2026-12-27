@@ -9,6 +9,7 @@ pub enum Icon {
     Down,
     Right,
     List,
+    Copy,
     Check,
     Fit,
     Undo,
@@ -63,6 +64,7 @@ impl Icon {
             Icon::Add => "M 12 5 L 12 19 M 5 12 L 19 12",
             Icon::Cross => "M 7 7 L 17 17 M 17 7 L 7 17",
             Icon::Down => "M 7 10 L 12 15 L 17 10",
+            Icon::Copy => "M 4 4 L 15 4 L 15 15 L 4 15 L 4 4 M 18 9 L 20 9 L 20 20 L 9 20 L 9 18",
             Icon::List => {
                 "M 4 6 L 5 6 M 9 6 L 20 6 M 4 12 L 5 12 M 9 12 L 20 12 M 4 18 L 5 18 M 9 18 L 20 18"
             }
