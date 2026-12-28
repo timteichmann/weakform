@@ -6978,6 +6978,126 @@ fn turbulent_flow_takes_heat_from_walls() {
 }
 
 #[test]
+fn walls_next_to_turbulent_flow_radiate_at_their_own_temperature() {
+    // A thin plate behind the wall hardly resists, but has a temperature of its own.
+    let cooling = |width: f64, wall: &str, plate: &str| {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, {width}, 10
+            [mesh]
+            divisions = {}, 20
+            {plate}
+            [material.fluid]
+            domains = 1
+            density = 1
+            viscosity = 1e-5
+            heat_capacity = 1000
+            conductivity = 0.014
+            [flow]
+            domains = 1
+            turbulent
+            stabilized
+            [flow.y_min]
+            velocity = 0, 1
+            [flow.y_max]
+            pressure = 0
+            [flow.wall]
+            boundaries = {wall}
+            wall
+            [heat]
+            stabilized
+            [heat.y_min]
+            temperature = 900
+            [heat.x_max]
+            flux = 200
+            convection = 5, 300
+            radiation = 0.8, 400
+            [results]
+            mean = average(y_max, 1): T
+            ",
+            (width * 10.0).round()
+        ));
+        900.0 - find(&results, "mean")
+    };
+    let plate = "
+            [domains]
+            1 = 0, 0, 0.5, 10
+            plate = 0.5, 0, 0.6, 10
+            [material.plate]
+            domains = plate
+            conductivity = 1000, 0.001";
+    let expected = cooling(0.6, "1/plate", plate);
+    let single = "
+            [domains]
+            1 = 0, 0, 0.5, 10";
+    let direct = cooling(0.5, "x_max", single);
+    assert!(
+        (direct / expected - 1.0).abs() < 0.01,
+        "{direct} {expected}"
+    );
+}
+
+#[test]
+fn a_channel_that_was_stretched_heats_turbulent_flow_like_a_long_one() {
+    let heat = |length: f64, others: &str| {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, {length}, 1
+            [mesh]
+            divisions = 16, 12
+            [material.fluid]
+            density = 1
+            viscosity = 1e-4
+            heat_capacity = 1
+            conductivity = 1e-4
+            [flow]
+            turbulent
+            stabilized
+            initial = 1, 0
+            [flow.x_min]
+            velocity = 1, 0
+            [flow.walls]
+            boundaries = y_min, y_max
+            wall
+            [flow.x_max]
+            pressure = 0
+            [heat]
+            stabilized
+            [heat.x_min]
+            temperature = 0
+            [heat.walls]
+            boundaries = y_min, y_max
+            temperature = 1
+            {others}
+            [results]
+            heat = reaction(y_min, y_max): T
+            "
+        ));
+        find(&results, "heat")
+    };
+    let expected = heat(10.0, "");
+    let stretched = heat(
+        5.0,
+        "
+            [moving_mesh]
+            [moving_mesh.x_max]
+            displacement = min(t, 5), 0
+            [moving_mesh.walls]
+            boundaries = y_min, y_max
+            displacement = free, 0
+            [study]
+            end = 40
+            step = 1",
+    );
+    assert!(
+        (stretched / expected - 1.0).abs() < 0.01,
+        "{stretched} {expected}"
+    );
+}
+
+#[test]
 fn refinement_resolves_a_sharp_corner() {
     let text = std::fs::read_to_string("../../examples/bend.model").unwrap();
     let text = text.split("[plot.bend]").next().unwrap();

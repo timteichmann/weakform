@@ -1,5 +1,5 @@
 use weakform_fem::{Field, Problem, Region, time_step};
-use weakform_symbolic::Expr;
+use weakform_symbolic::{Expr, sum};
 
 use crate::operators::{add_flux, add_source, add_storage};
 
@@ -61,6 +61,53 @@ pub fn add_radiation(
     let difference = ambient.pow(4.0) - temperature.value(0).pow(4.0);
     let inflow = STEFAN_BOLTZMANN * emissivity * difference;
     add_heat_source(problem, region, temperature, &inflow);
+}
+
+/// What a wall gains from outside per area, next to a fluid with a different temperature.
+#[derive(Clone, Debug, Default)]
+pub struct WallHeat {
+    pub fluxes: Vec<Expr>,
+    /// Coefficients and temperatures of the surroundings.
+    pub convection: Vec<[Expr; 2]>,
+    /// Emissivities and temperatures of the surroundings.
+    pub radiation: Vec<[Expr; 2]>,
+}
+
+impl WallHeat {
+    /// The heat per area that passes the wall. The fluid takes up `transfer` times the
+    /// difference of the temperatures.
+    ///
+    /// Temperatures must be absolute if there is radiation.
+    pub fn passing(&self, transfer: &Expr, fluid: &Expr) -> Expr {
+        let mut gain = sum(self.fluxes.iter().cloned());
+        let mut loss = Expr::from(0.0);
+        for [coefficient, ambient] in &self.convection {
+            gain = gain + coefficient * ambient;
+            loss = loss + coefficient;
+        }
+        let mut emission = Expr::from(0.0);
+        for [emissivity, ambient] in &self.radiation {
+            let factor = STEFAN_BOLTZMANN * emissivity;
+            gain = gain + &factor * ambient.pow(4.0);
+            emission = emission + factor;
+        }
+        // The temperature of the wall solves (transfer + loss) T + emission T^4 = supply.
+        let total = transfer + &loss;
+        let without = (transfer * fluid + &gain) / &total;
+        if self.radiation.is_empty() {
+            return gain - loss * without;
+        }
+        // In units of the temperature without emission, x + c x^4 = 1.
+        let c = &emission * without.pow(3.0) / total;
+        // This start is always above the solution by less than a fifth, and five steps of
+        // Newton's method from there reach the accuracy of numbers.
+        let mut x = (1.0 + &c).pow(-0.25);
+        for _ in 0..5 {
+            x = (1.0 + 3.0 * &c * x.pow(4.0)) / (1.0 + 4.0 * &c * x.pow(3.0));
+        }
+        let wall = without * x;
+        gain - loss * &wall - emission * wall.pow(4.0)
+    }
 }
 
 /// Heat that a material takes up while it melts.

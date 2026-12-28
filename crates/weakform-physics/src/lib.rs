@@ -70,7 +70,7 @@ pub use flow::{
 };
 pub use gas_turbulence::GasTurbulence;
 pub use heat::{
-    Melting, STEFAN_BOLTZMANN, add_convection, add_heat_conduction, add_heat_source,
+    Melting, STEFAN_BOLTZMANN, WallHeat, add_convection, add_heat_conduction, add_heat_source,
     add_heat_storage, add_radiation,
 };
 pub use large_strain::Deformation;

@@ -156,6 +156,15 @@ pub(crate) enum Target {
     Domains(Vec<DomainId>),
 }
 
+/// A thin layer of turbulent flow next to a wall, which resists heat.
+pub(crate) struct WallLayer {
+    pub boundary: BoundaryId,
+    /// The domain of the fluid.
+    pub domain: DomainId,
+    /// The domain behind the wall that conducts heat, if there is one.
+    pub outside: Option<DomainId>,
+}
+
 /// A problem under construction with everything needed to read further sections.
 pub(crate) struct Setup<'a> {
     pub document: &'a Document,
@@ -215,8 +224,12 @@ pub(crate) struct Setup<'a> {
     pub can_approach: bool,
     /// What the turbulence needs before the solution starts.
     pub turbulence: Vec<TurbulenceStart>,
-    /// What conditions supply that are similar to prescribed values, per area.
+    /// What conditions supply that are similar to prescribed values, per initial area.
     pub supplies: Vec<(Field, BoundaryId, Region, Expr)>,
+    /// Others, per current area, as if nothing moved.
+    pub current_supplies: Vec<(Field, BoundaryId, Region, Expr)>,
+    /// Where the temperature of a wall differs from that of the fluid next to it.
+    pub wall_layers: Vec<WallLayer>,
     /// Stresses of electric and magnetic fields.
     pub field_stresses: Vec<(DomainId, Tensor)>,
     /// Boundaries on which a field has a single value, which is not known.
@@ -413,6 +426,8 @@ impl<'a> Setup<'a> {
             mesh_volume: None,
             turbulence: Vec::new(),
             supplies: Vec::new(),
+            current_supplies: Vec::new(),
+            wall_layers: Vec::new(),
             sliding: Vec::new(),
             field_stresses: Vec::new(),
             conductors: Vec::new(),
@@ -629,6 +644,30 @@ impl<'a> Setup<'a> {
             .into_iter()
             .map(|domain| Region::Side(boundary, domain))
             .collect())
+    }
+
+    /// Like [`Setup::sides`], but with the temperature of the wall instead of that of
+    /// turbulent flow next to it.
+    pub fn wall_sides(
+        &self,
+        line: usize,
+        boundary: BoundaryId,
+        domains: &[DomainId],
+    ) -> Result<Vec<Region>, ModelError> {
+        let mut layers = self.wall_layers.iter();
+        let Some(layer) = layers.find(|layer| layer.boundary == boundary) else {
+            return self.sides(line, boundary, domains);
+        };
+        match layer.outside {
+            Some(outside) => Ok(vec![Region::Side(boundary, outside)]),
+            None => {
+                let name = &self.problem.mesh().boundary_names()[boundary.0];
+                let message = format!(
+                    "Boundary \"{name}\" next to turbulent flow: [heat] required in a domain behind it"
+                );
+                Err(ModelError::new(line, message))
+            }
+        }
     }
 
     /// The regions on which a load acts, and the names its formulas may use.

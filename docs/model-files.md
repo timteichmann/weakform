@@ -1356,7 +1356,8 @@ spreads heat. For `k_epsilon` and `sst`, `intensity` is the size of the fluctuat
 where the fluid enters compared to its velocity, 0.02 by default, and there are the names
 `k_t` for their energy per mass and `omega_t` for their frequency. The temperature next to a wall also follows from a known profile, so `T`
 in the fluid differs from the temperature of the wall, which is the one that is
-prescribed or that of a domain with `[heat]` behind the wall.
+prescribed or that of a domain with `[heat]` behind the wall. `convection` and `radiation` act
+at the temperature of the wall as well.
 Solids in the flow are walls as well. If they move in a study in time, `[flow]` needs `deforms`.
 
 The most accurate results need `[mesh.layers]` at the walls, with a `first` height for

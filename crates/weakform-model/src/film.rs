@@ -62,7 +62,7 @@ fn add_film(
     let mut is_used = false;
 
     // Boundaries of a film may belong to different physics.
-    let regions = |setup: &Setup<'_>, active: &Active<'_>| {
+    let regions = |setup: &Setup<'_>, active: &Active<'_>, is_heat: bool| {
         let mesh = setup.problem.mesh();
         let touches = |boundary| {
             let facets = mesh.boundary_facets().iter();
@@ -74,7 +74,11 @@ fn add_film(
         };
         let mut regions = Vec::new();
         for &boundary in targets.iter().filter(|&&boundary| touches(boundary)) {
-            let sides = setup.sides(section.line, boundary, &active.domains)?;
+            let sides = if is_heat {
+                setup.wall_sides(section.line, boundary, &active.domains)?
+            } else {
+                setup.sides(section.line, boundary, &active.domains)?
+            };
             if sides.len() > 1 {
                 let name = &mesh.boundary_names()[boundary.0];
                 let message =
@@ -88,7 +92,7 @@ fn add_film(
 
     let mut heating = None;
     if let Some(electric) = fields.electric {
-        let regions = regions(setup, electric)?;
+        let regions = regions(setup, electric, false)?;
         if !regions.is_empty() && section.get("electrical_conductivity").is_some() {
             is_used = true;
             let conductance = property("electrical_conductivity")? * &thickness;
@@ -102,7 +106,7 @@ fn add_film(
         }
     }
     if let Some(heat) = fields.heat {
-        let regions = regions(setup, heat)?;
+        let regions = regions(setup, heat, true)?;
         let storage = has_rates && section.get("heat_capacity").is_some();
         let source = section.get("source");
         for region in regions {
@@ -130,7 +134,7 @@ fn add_film(
         }
     }
     if let Some((solid, body)) = fields.solid {
-        let regions = regions(setup, solid)?;
+        let regions = regions(setup, solid, false)?;
         if !regions.is_empty() && section.get("youngs_modulus").is_some() {
             is_used = true;
             let film = read_film(setup, section, &names, fields.heat, solid)?;

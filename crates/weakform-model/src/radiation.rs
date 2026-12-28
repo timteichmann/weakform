@@ -247,6 +247,15 @@ fn add_exchange(
         if !heat.domains.contains(&mesh.cell_domain(cell)) {
             return failed(format!("[heat] not active at \"{}\"", name(facet)));
         }
+        let domain = mesh.cell_domain(cell);
+        let mut layers = setup.wall_layers.iter();
+        if layers.any(|layer| layer.boundary == facet.boundary && layer.domain == domain) {
+            // The wall has another temperature than the fluid.
+            return failed(format!(
+                "Boundary \"{}\" next to turbulent flow: [heat] required in a domain behind it",
+                name(facet)
+            ));
+        }
         // Towards the empty or transparent side.
         let normal = match clear {
             Some(&(cell, side)) => mesh.facet_normal(cell, side).0.map(|x| -x),
@@ -255,7 +264,6 @@ fn add_exchange(
         let corners = corners(setup, (cell, side));
         // It stays on its side of the facet in any movement.
         directions.push(dot(perpendicular(&corners), normal).signum());
-        let domain = mesh.cell_domain(cell);
         let displacement = setup.shapes.displacement(domain);
         growth.push(displacement.map(|_| {
             let region = Region::Boundary(facet.boundary);

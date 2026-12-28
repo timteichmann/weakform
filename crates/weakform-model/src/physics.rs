@@ -663,6 +663,12 @@ pub(crate) fn add_physics(
     }
     add_streamlines(setup);
     setup.shapes.convert_terms(&mut setup.problem, first_term);
+    for (field, boundary, region, supply) in std::mem::take(&mut setup.current_supplies) {
+        let (problem, shapes) = (&setup.problem, &setup.shapes);
+        let supply = shapes.current_on(problem, region, &supply);
+        let supply = shapes.integrand(problem, region, &supply);
+        setup.supplies.push((field, boundary, region, supply));
+    }
     convert_names(setup, &finished, finished_outputs);
     if let (Some(solid), Some(body)) = (&solid, &body) {
         load_solid(setup, solid, body, study)?;
@@ -1404,7 +1410,7 @@ fn add_heat(
             }
         }
     }
-    let layers = add_wall_layers(setup, heat, fluids)?;
+    let mut layers = add_wall_layers(setup, heat, fluids)?;
     let flux = setup.piecewise_vector(&fluxes);
     setup.define_vector("q", &flux)?;
     setup.output("heat_flux", flux);
@@ -1427,21 +1433,16 @@ fn add_heat(
             any = true;
             let value = entry.formula(&setup.given)?;
             for &boundary in boundaries(entry, &target)? {
-                let mut is_shielded = false;
-                for layer in layers.iter().filter(|layer| layer.boundary == boundary) {
+                let layers = layers_at(setup, &mut layers, boundary, entry)?;
+                if layers.is_empty() {
+                    prescribe(setup, heat, section, &[boundary], &[Some(value.clone())])?;
+                }
+                for layer in layers {
                     if layer.is_interface {
                         let message = "Not allowed between turbulent flow and solid";
                         return Err(entry.error(message));
                     }
-                    is_shielded = true;
-                    let transfer = &layer.transfer;
-                    let region = Region::Side(boundary, layer.domain);
-                    add_convection(&mut setup.problem, region, temperature, transfer, &value);
-                    let supply = transfer * (&value - temperature.value(0));
-                    setup.supplies.push((temperature, boundary, region, supply));
-                }
-                if !is_shielded {
-                    prescribe(setup, heat, section, &[boundary], &[Some(value.clone())])?;
+                    layer.given = Some(value.clone());
                 }
             }
         }
@@ -1460,51 +1461,62 @@ fn add_heat(
             if let (Some(entry), Target::Boundaries(_)) = (source, &target) {
                 return Err(entry.error("Only available in domains; use \"flux\" on boundaries"));
             }
-            for entry in [source, flux].into_iter().flatten() {
-                if entry.key == "flux" {
-                    boundaries(entry, &target)?;
-                }
+            if let Some(entry) = source {
                 let power = entry.formula(&names)?;
                 for &region in &regions {
                     add_heat_source(&mut setup.problem, region, temperature, &power);
                 }
             }
-            for entry in [convection, radiation].into_iter().flatten() {
-                boundaries(entry, &target)?;
-                let mut values = entry.formulas(&names, 2)?;
-                if let Target::Boundaries(ids) = &target
-                    && entry.key == "convection"
-                {
-                    // The surroundings exchange heat with the wall, which does so with
-                    // the fluid.
-                    for layer in layers.iter().filter(|layer| ids.contains(&layer.boundary)) {
-                        if ids.len() > 1 {
-                            let message = "Separate condition required for each wall adjacent to turbulent flow";
-                            return Err(entry.error(message));
+            for entry in [flux, convection, radiation].into_iter().flatten() {
+                let ids = boundaries(entry, &target)?;
+                let count = if entry.key == "flux" { 1 } else { 2 };
+                let values = entry.formulas(&names, count)?;
+                for &boundary in ids {
+                    // It reaches the wall, and the fluid gets what the wall does not lose.
+                    let layers = layers_at(setup, &mut layers, boundary, entry)?;
+                    let is_open = layers.iter().any(|layer| !layer.is_interface);
+                    for layer in layers {
+                        let gain = &mut layer.gain;
+                        match (entry.key.as_str(), values.as_slice()) {
+                            ("convection", [a, b]) => gain.convection.push([a.clone(), b.clone()]),
+                            ("radiation", [a, b]) => gain.radiation.push([a.clone(), b.clone()]),
+                            _ => gain.fluxes.extend(values.iter().cloned()),
                         }
-                        let transfer = &layer.transfer;
-                        values[0] = &values[0] * transfer / (&values[0] + transfer);
                     }
-                }
-                let add = if entry.key == "convection" {
-                    add_convection
-                } else {
-                    add_radiation
-                };
-                for &region in &regions {
-                    add(
-                        &mut setup.problem,
-                        region,
-                        temperature,
-                        &values[0],
-                        &values[1],
-                    );
+                    if is_open {
+                        continue;
+                    }
+                    for region in setup.wall_sides(section.line, boundary, &heat.domains)? {
+                        let problem = &mut setup.problem;
+                        match (entry.key.as_str(), values.as_slice()) {
+                            ("convection", [a, b]) => {
+                                add_convection(problem, region, temperature, a, b);
+                            }
+                            ("radiation", [a, b]) => {
+                                add_radiation(problem, region, temperature, a, b);
+                            }
+                            _ => add_heat_source(problem, region, temperature, &values[0]),
+                        }
+                    }
                 }
             }
         }
         if !any {
             let known = "temperature, flux, convection, radiation, source and contact_conductance";
             return Err(no_condition(section, known));
+        }
+    }
+    for layer in layers.iter().filter(|layer| !layer.is_interface) {
+        let region = Region::Side(layer.boundary, layer.domain);
+        let fluid = temperature.value(0);
+        let inflow = match &layer.given {
+            Some(value) => &layer.transfer * (value - fluid),
+            None => layer.gain.passing(&layer.transfer, &fluid),
+        };
+        add_heat_source(&mut setup.problem, region, temperature, &inflow);
+        if layer.given.is_some() {
+            let supply = (temperature, layer.boundary, region, inflow);
+            setup.current_supplies.push(supply);
         }
     }
     Ok(())
@@ -1518,6 +1530,37 @@ struct HeatLayer {
     transfer: Expr,
     /// Whether there is heat conduction on the other side as well.
     is_interface: bool,
+    /// The temperature of the wall, if it is prescribed.
+    given: Option<Expr>,
+    /// What the wall gains otherwise.
+    gain: WallHeat,
+}
+
+/// The layers at a boundary, which must be next to turbulent flow everywhere or nowhere.
+fn layers_at<'l>(
+    setup: &Setup<'_>,
+    layers: &'l mut [HeatLayer],
+    boundary: BoundaryId,
+    entry: &Entry,
+) -> Result<Vec<&'l mut HeatLayer>, ModelError> {
+    let found = layers.iter_mut().filter(|layer| layer.boundary == boundary);
+    let found: Vec<&mut HeatLayer> = found.collect();
+    let mesh = setup.problem.mesh();
+    let mut facets = mesh.boundary_facets().iter();
+    let is_apart = |facet: &weakform_mesh::BoundaryFacet| {
+        let mut sides = mesh
+            .facet_sides(facet)
+            .map(|(cell, _)| mesh.cell_domain(cell));
+        facet.boundary == boundary
+            && !sides.any(|domain| found.iter().any(|layer| layer.domain == domain))
+    };
+    if !found.is_empty() && facets.any(is_apart) {
+        let name = &mesh.boundary_names()[boundary.0];
+        let message =
+            format!("Boundary \"{name}\": partly next to turbulent flow; separate names required");
+        return Err(entry.error(message));
+    }
+    Ok(found)
 }
 
 /// Lets the temperature change suddenly at walls next to turbulent flow.
@@ -1545,23 +1588,30 @@ fn add_wall_layers(
         );
         let others = touching_domains(setup, &[domain], &heat.domains);
         let others = others.iter().filter(|(id, ..)| *id == boundary);
-        let mut is_interface = false;
+        let mut behind = None;
         for &(_, inside, outside) in others {
-            if is_interface {
+            if behind.is_some() {
                 let name = &setup.problem.mesh().boundary_names()[boundary.0];
                 let message = format!("Wall \"{name}\": several adjacent domains");
                 return Err(ModelError::new(heat.section.line, message));
             }
-            is_interface = true;
+            behind = Some(outside);
             setup.problem.separate(heat.field, &[boundary]);
             let problem = &mut setup.problem;
             add_layer_exchange(problem, boundary, [inside, outside], &transfer, heat.field);
         }
+        setup.wall_layers.push(crate::setup::WallLayer {
+            boundary,
+            domain,
+            outside: behind,
+        });
         layers.push(HeatLayer {
             boundary,
             domain,
             transfer,
-            is_interface,
+            is_interface: behind.is_some(),
+            given: None,
+            gain: WallHeat::default(),
         });
     }
     Ok(layers)
