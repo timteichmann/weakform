@@ -64,6 +64,24 @@ pub(crate) fn pierce(curve: &Curve, surface: &Surface, tolerance: f64) -> Vec<Pi
                 }
             }
         }
+        // The curve can also cross the surface twice in between.
+        let side = if at_middle > 0.0 { 1.0 } else { -1.0 };
+        if [at_a, at_b].iter().all(|at| side * at > 0.0) {
+            let t = lowest_place(&|t| side * gap(t), [a, b]);
+            let at_lowest = gap(t);
+            if side * at_lowest < -tolerance {
+                for (low, high, values) in [(a, t, [at_a, at_lowest]), (t, b, [at_lowest, at_b])] {
+                    let parameter = root(&gap, [low, high], values);
+                    if gap(parameter).abs() <= tolerance {
+                        found.push(Piercing {
+                            parameter,
+                            touches: false,
+                        });
+                    }
+                }
+                continue;
+            }
+        }
         // The lowest place can also be close to one of the ends.
         let change = (at_a - at_middle).abs() + (at_b - at_middle).abs();
         if at_a.abs().min(at_b.abs()).min(at_middle.abs()) <= tolerance + change {
@@ -153,17 +171,22 @@ fn root(function: &impl Fn(f64) -> f64, [mut a, mut b]: [f64; 2], values: [f64; 
 }
 
 /// The place where the magnitude of a function is lowest, with this magnitude.
-fn lowest(function: &impl Fn(f64) -> f64, [mut a, mut b]: [f64; 2]) -> (f64, f64) {
+fn lowest(function: &impl Fn(f64) -> f64, range: [f64; 2]) -> (f64, f64) {
+    let place = lowest_place(&|t| function(t).abs(), range);
+    (place, function(place).abs())
+}
+
+/// The place where a function is lowest, if it has only one such place.
+fn lowest_place(function: &impl Fn(f64) -> f64, [mut a, mut b]: [f64; 2]) -> f64 {
     for _ in 0..40 {
         let third = (b - a) / 3.0;
-        if function(a + third).abs() < function(b - third).abs() {
+        if function(a + third) < function(b - third) {
             b -= third;
         } else {
             a += third;
         }
     }
-    let middle = (a + b) / 2.0;
-    (middle, function(middle).abs())
+    (a + b) / 2.0
 }
 
 /// Two surfaces that intersect within a box.
@@ -571,4 +594,33 @@ fn conic(points: &[[f64; 2]]) -> Option<[f64; 5]> {
         result[i] = (right[i] - known) / upper[i][i];
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use weakform_geometry::Frame;
+
+    use super::*;
+
+    #[test]
+    fn a_long_line_pierces_a_thin_cylinder_twice() {
+        let frame = Frame::new([0.0; 3], [0.0, 0.0, 1.0], None).unwrap();
+        let cylinder = Surface::Cylinder { frame, radius: 1.0 };
+        // Wherever the cylinder is along the line.
+        for i in 0..40 {
+            let before = 4000.0 + 0.13 * f64::from(i);
+            let line = Curve::Line {
+                start: [-before, 0.3, 0.0],
+                end: [10000.0 - before, 0.3, 0.0],
+            };
+            let found = pierce(&line, &cylinder, 1e-6);
+            assert_eq!(found.len(), 2, "{i}: {found:?}");
+            let half = (1.0_f64 - 0.09).sqrt();
+            for (piercing, x) in found.iter().zip([-half, half]) {
+                assert!(!piercing.touches);
+                let place = line.point(piercing.parameter)[0];
+                assert!((place - x).abs() < 1e-6, "{place} instead of {x}");
+            }
+        }
+    }
 }
