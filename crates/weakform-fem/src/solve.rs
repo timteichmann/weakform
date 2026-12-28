@@ -69,9 +69,10 @@ const SLOW_CONVERGENCE: f64 = 0.8;
 /// nearly as many iterations as one with new factors, which comes closer to the solution by
 /// [`ITERATIVE_TOLERANCE`]. With this ratio, that takes 8 steps with earlier factors.
 const SLOW_ITERATIVE_CONVERGENCE: f64 = 0.3;
-/// Accuracy of linear systems that are solved with an earlier Jacobian by iteration. The
-/// steps after it correct for the rest.
-const REUSED_TOLERANCE: f64 = 1e-3;
+/// Accuracy of linear systems that are solved with an earlier Jacobian by iteration. That
+/// Jacobian rarely brings a step closer to the solution than by this factor, and the steps
+/// after it correct for the rest.
+const REUSED_TOLERANCE: f64 = 1e-2;
 /// The same for a new Jacobian.
 const ITERATIVE_TOLERANCE: f64 = 1e-4;
 /// Iterations after which a less accurate step is taken, as the next one with a new Jacobian
