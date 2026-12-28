@@ -204,6 +204,14 @@ fn standing_shocks_stay_straight() {
     let last = positions.iter().copied().fold(0.0, f64::max);
     println!("shock between {first} and {last}");
     assert!(last - first < 0.5, "half a cell");
+    // Nothing runs ahead of it.
+    let (_, _, pressure) = AIR.primitive(flow);
+    let pressures = problem
+        .nodal_average(&state, Region::Volume, &pressure)
+        .unwrap();
+    let lowest = pressures.into_iter().fold(f64::INFINITY, f64::min);
+    println!("lowest pressure {lowest}");
+    assert!((lowest - 1.0).abs() < 0.01);
 }
 
 /// Supersonic flow against a wedge, which causes an oblique shock.

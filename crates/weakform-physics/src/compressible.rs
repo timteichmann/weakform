@@ -117,17 +117,6 @@ impl FlowState {
             + &self.conserved[0] * constant * self.change_of_temperature(gas, change)
     }
 
-    /// The changes of the [`variables`](Self::variables).
-    fn change_of_variables(&self, gas: &Gas, change: &Change) -> Vec<Expr> {
-        let mut result = vec![match self.shares.is_empty() {
-            true => change.conserved[0].clone(),
-            false => self.change_of_temperature(gas, change),
-        }];
-        result.extend(self.change_of_velocity(change));
-        result.push(self.change_of_pressure(gas, change));
-        result
-    }
-
     /// The square of the speed of sound.
     fn squared_sound(&self) -> Expr {
         &self.ratio * &self.pressure / &self.conserved[0]
@@ -513,14 +502,23 @@ impl Gas {
             ahead: self.change(flow, true, Slope::Ahead),
             gradient: self.slopes_of_pressure(flow, true),
         };
-        let ends = [&inside, &outside].map(|side| {
-            let ahead = side.state.change_of_variables(self, &side.ahead);
-            (side.state.variables(), ahead)
-        });
-        let [(here, ahead), (there, other_ahead)] = &ends;
+        // The state as far behind each volume as the other one is ahead of it. Slopes are known
+        // for what is conserved, and to linearize the pressure and the velocity would make them
+        // several times too large at shocks, which would then disturb what flows towards them.
+        let here = inside.state.variables();
+        let there = outside.state.variables();
+        let before = self.beyond(&inside, &outside.state, -2.0).variables();
+        let after = self.beyond(&outside, &inside.state, 2.0).variables();
+        let half = |low: &[Expr], high: &[Expr]| -> Vec<Expr> {
+            let pairs = low.iter().zip(high);
+            pairs.map(|(low, high)| 0.5 * (high - low)).collect()
+        };
+        let (ahead, other_ahead) = (half(&before, &there), half(&here, &after));
         /// Changes of the pressure per volume, compared to its size, at which a shock begins
         /// to count as one and at which it does so completely.
         const SHOCK: [f64; 2] = [0.1, 0.4];
+        /// The same for changes through this face alone, which leave no slopes.
+        const STEEP: [f64; 2] = [0.05, 0.2];
         /// Differences below this part of the smaller value may cause slight oscillations.
         const NEGLIGIBLE: f64 = 1e-2;
         let last = here.len() - 1;
@@ -540,14 +538,18 @@ impl Gas {
         let shock = inside.jump().max(&outside.jump()).max(&(0.4 * jump));
         // The pressure hardly changes across thin layers along walls, which need this most.
         let sharpness = (1.0 - &shock / SHOCK[0]).max(&Expr::constant(0.0));
-        let shock = ((shock - SHOCK[0]) / (SHOCK[1] - SHOCK[0]))
-            .max(&Expr::constant(0.0))
-            .min(&Expr::constant(1.0));
+        let shock = part_between(&shock, SHOCK);
         let shares = self.shares_at_face(flow);
         let sides = [
-            (&inside.state, here, ahead, 1.0),
-            (&outside.state, there, other_ahead, -1.0),
+            (&inside.state, &here, &ahead, 1.0),
+            (&outside.state, &there, &other_ahead, -1.0),
         ];
+        // With slopes inside, a shock across irregular cells would not come to rest and disturb
+        // the gas ahead of it. Only what changes through this face counts, as layers along walls
+        // need their slopes below a shock as well.
+        let across = (other - pressure).abs();
+        let widest = across.max(&ahead[last].abs()).max(&other_ahead[last].abs());
+        let kept = 1.0 - part_between(&(widest / pressure.min(other)), STEEP);
         let mut shares = shares.into_iter();
         let [near, far] = sides.map(|(state, values, ahead, sign)| {
             let mut changes: Vec<Expr> = (0..=last)
@@ -556,6 +558,9 @@ impl Gas {
                     bounded_change_to_face(&difference, &ahead[i], &small(i), &sharpness)
                 })
                 .collect();
+            for change in &mut changes {
+                *change = &*change * &kept;
+            }
             // What enters or leaves must not take more than the volume has. So states that
             // differ by the same in the opposite way need a density and a pressure as well.
             // This holds if both change by up to half of their values and the energy of the
@@ -582,6 +587,58 @@ impl Gas {
             self.known_state((&density, velocity, pressure), shares, motion)
         });
         self.sharp_flux(&near, &far, &shock)
+    }
+
+    /// The state that differs from that of the other volume by some multiple of the change
+    /// between both according to the slopes in this one.
+    ///
+    /// It is closer to the state in this volume if there would be too little of anything.
+    /// Mixtures of both with the same pressure and temperature then keep them.
+    fn beyond(&self, volume: &VolumeState, other: &FlowState, factor: f64) -> FlowState {
+        /// Least density and internal energy, compared to those in the volume, and how much
+        /// of a substance may be missing.
+        const LEAST: f64 = 1e-2;
+        let own = &volume.state;
+        let last = own.conserved.len() - 1;
+        let changes = other.conserved.iter().zip(&volume.ahead.conserved);
+        let far: Vec<Expr> = changes.map(|(a, b)| a + factor * b).collect();
+        let amounts = |state: &FlowState| -> Vec<Expr> {
+            let shares = state.shares.iter();
+            shares.map(|share| share * &state.conserved[0]).collect()
+        };
+        let own_amounts = amounts(own);
+        let far_amounts = amounts(other).into_iter().zip(&volume.ahead.parts);
+        let far_amounts: Vec<Expr> = far_amounts.map(|(a, b)| a + factor * b).collect();
+
+        // The part of the way that leaves enough.
+        let density = &own.conserved[0];
+        let part = |available: &Expr, loss: &Expr| available / loss.max(available);
+        let mut way = part(&((1.0 - LEAST) * density), &(density - &far[0]));
+        let mut losses: Vec<(Expr, Expr)> = own_amounts
+            .iter()
+            .zip(&far_amounts)
+            .map(|(own, far)| (own.clone(), own - far))
+            .collect();
+        if !losses.is_empty() {
+            let rest = density - sum(own_amounts.iter().cloned());
+            let far_rest = &far[0] - sum(far_amounts.iter().cloned());
+            losses.push((rest.clone(), rest - far_rest));
+        }
+        for (amount, loss) in &losses {
+            let amount = amount.max(&Expr::constant(0.0)) + LEAST * density;
+            way = way.min(&part(&amount, loss));
+        }
+
+        let between = |own: &Expr, far: &Expr| own + &way * (far - own);
+        let pairs = own.conserved.iter().zip(&far);
+        let mut conserved: Vec<Expr> = pairs.map(|(a, b)| between(a, b)).collect();
+        let density = conserved[0].clone();
+        let kinetic = 0.5 * sum(conserved[1..last].iter().map(|m| m.pow(2.0))) / &density;
+        let energy = (&conserved[last] - &kinetic).max(&(LEAST * own.energy()));
+        conserved[last] = kinetic + energy;
+        let shares = own_amounts.iter().zip(&far_amounts);
+        let shares = shares.map(|(a, b)| between(a, b) / &density).collect();
+        self.state(conserved, shares, None)
     }
 
     /// The shares of the substances on both sides of a face between control volumes, as they
@@ -884,6 +941,13 @@ fn relative(velocity: &[Expr], motion: Option<&MeshMotion>) -> Vec<Expr> {
             .collect(),
         None => velocity.to_vec(),
     }
+}
+
+/// How much of the way between two limits a value has covered.
+fn part_between(value: &Expr, [low, high]: [f64; 2]) -> Expr {
+    ((value - low) / (high - low))
+        .max(&Expr::constant(0.0))
+        .min(&Expr::constant(1.0))
 }
 
 /// Component of a vector along the outward normal.
