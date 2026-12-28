@@ -3,7 +3,9 @@
 //! Such elements need additional terms, which contain the error of the balance of
 //! momentum. They vanish for exact solutions.
 
-use weakform_fem::{Field, Problem, Region, approaching, cell_metric, delayed, time_step};
+use weakform_fem::{
+    Coordinates, Field, Problem, Region, approaching, cell_metric, delayed, time_step,
+};
 use weakform_symbolic::{Expr, sum};
 
 use crate::flow::{add_incompressible_flow, own_transport};
@@ -116,6 +118,10 @@ impl Damping {
         let loss = divergence(problem, self.velocity) / (size * &self.passing.time);
         for i in 0..problem.dimension() {
             problem.add_term(region, self.velocity.derivative_slot(i, i), loss.clone());
+        }
+        if problem.coordinates() == Coordinates::Axisymmetric {
+            let hoop = loss / Expr::coordinate(0);
+            problem.add_term(region, self.velocity.value_slot(0), hoop);
         }
     }
 
