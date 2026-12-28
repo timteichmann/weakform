@@ -1,6 +1,9 @@
 use crate::Merit;
 use crate::model::Quadratic;
 
+/// The derivatives of a function by some of the outputs.
+type OutputSlopes = Vec<(usize, f64)>;
+
 pub(crate) struct Trial {
     pub step: Vec<f64>,
     /// How much limits must count for the step to be an improvement.
@@ -24,7 +27,7 @@ pub(crate) fn find_trial(models: &[Quadratic], merit: &Merit, ranges: &[[f64; 2]
             places.push(place);
         }
     }
-    let steepness = |slopes: &dyn Fn(&[f64]) -> Vec<(usize, f64)>| -> f64 {
+    let steepness = |slopes: &dyn Fn(&[f64]) -> OutputSlopes| -> f64 {
         let mut size = 0.0f64;
         for place in &places {
             let outputs: Vec<f64> = models.iter().map(|model| model.value(place)).collect();
