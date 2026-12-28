@@ -1,4 +1,4 @@
-# A shock meets the laminar layer of air at a plate at twice the speed of sound. The layer
+# A shock meets the laminar layer of air at a plate, at twice the speed of sound. The layer
 # separates from the plate and attaches again. Lengths are in inches from the leading edge, and
 # the speed of sound outside is 1.
 #
@@ -8,19 +8,22 @@
 [parameters]
 # Of the mesh at the plate
 fineness = 2
+# Speed compared to that of sound
+speed_ratio = 2
 # Pressure behind the incident shock, whose reflection raises it further, compared to that outside
 step_of_pressure = 1.186726
 # Where the shock would reach the plate, and the Reynolds number up to there
 shock = 1.96
 reynolds = 2.96e5
-viscosity = 1.4*2*shock/reynolds
-# Outside temperature for air of 294 K at rest, in the law of Sutherland
-s = 110.4/(294/1.8)
+viscosity = 1.4*speed_ratio*shock/reynolds
+# Outside temperature, here for air of 294 K at rest, in the law of Sutherland
+outside = 294/1.8
+s = 110.4/outside
 # Angle of the shock, and what it changes, from the conservation of mass, momentum and energy
-sine = sqrt(1 + 6/7*(step_of_pressure - 1))/2
+sine = sqrt(1 + 6/7*(step_of_pressure - 1))/speed_ratio
 cosine = sqrt(1 - sine^2)
 denser = (6*step_of_pressure + 1)/(step_of_pressure + 6)
-slower = 2*sine*(1 - 1/denser)
+slower = speed_ratio*sine*(1 - 1/denser)
 # Where the shock enters through the upper boundary, and how much of it is at a place there
 entry = shock - cosine/sine
 behind = step(x - entry, 0.02)
@@ -92,7 +95,7 @@ inlet = line d, b0
 air = domain front, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30, rear, outlet, upper, inlet
 
 [mesh]
-size = 0.05
+size = 0.03
 
 [mesh.curves]
 front = 0.025/fineness
@@ -126,9 +129,10 @@ rear = 0.025/fineness
 
 [mesh.layers]
 boundaries = front, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30, rear
+# Three times as deep as the attached layer, as the flow leaves the plate where it separates
 first = 0.001/fineness
-count = 18*fineness
-growth = 1.12^(1/fineness)
+count = 36*fineness
+growth = 1.07^(1/fineness)
 
 [material.air]
 viscosity = viscosity*(1.4*T)^1.5*(1 + s)/(1.4*T + s)
@@ -137,13 +141,13 @@ conductivity = 3.5/0.72*viscosity*(1.4*T)^1.5*(1 + s)/(1.4*T + s)
 [gas]
 heat_capacity_ratio = 1.4
 gas_constant = 1
-initial = 1.4, 2, 0, 1
+initial = 1.4, speed_ratio, 0, 1
 
 [gas.inlet]
-state = 1.4, 2, 0, 1
+state = 1.4, speed_ratio, 0, 1
 
 [gas.upper]
-state = 1.4*(1 + (denser - 1)*behind), 2 - slower*sine*behind, -slower*cosine*behind, 1 + (step_of_pressure - 1)*behind
+state = 1.4*(1 + (denser - 1)*behind), speed_ratio - slower*sine*behind, -slower*cosine*behind, 1 + (step_of_pressure - 1)*behind
 
 [gas.outlet]
 state = rho, vx, vy, p
@@ -185,29 +189,57 @@ pressure_27 = average(w27): p
 pressure_28 = average(w28): p
 pressure_29 = average(w29): p
 pressure_30 = average(w30): p
-friction_5 = average(w5): friction_x/2.8*1e3
-friction_6 = average(w6): friction_x/2.8*1e3
-friction_7 = average(w7): friction_x/2.8*1e3
-friction_8 = average(w8): friction_x/2.8*1e3
-friction_9 = average(w9): friction_x/2.8*1e3
-friction_10 = average(w10): friction_x/2.8*1e3
-friction_11 = average(w11): friction_x/2.8*1e3
-friction_12 = average(w12): friction_x/2.8*1e3
-friction_13 = average(w13): friction_x/2.8*1e3
-friction_14 = average(w14): friction_x/2.8*1e3
-friction_15 = average(w15): friction_x/2.8*1e3
-friction_16 = average(w16): friction_x/2.8*1e3
-friction_17 = average(w17): friction_x/2.8*1e3
-friction_18 = average(w18): friction_x/2.8*1e3
-friction_19 = average(w19): friction_x/2.8*1e3
-friction_20 = average(w20): friction_x/2.8*1e3
-friction_21 = average(w21): friction_x/2.8*1e3
-friction_22 = average(w22): friction_x/2.8*1e3
-friction_23 = average(w23): friction_x/2.8*1e3
-friction_24 = average(w24): friction_x/2.8*1e3
-friction_25 = average(w25): friction_x/2.8*1e3
-friction_26 = average(w26): friction_x/2.8*1e3
-friction_27 = average(w27): friction_x/2.8*1e3
-friction_28 = average(w28): friction_x/2.8*1e3
-friction_29 = average(w29): friction_x/2.8*1e3
-friction_30 = average(w30): friction_x/2.8*1e3
+friction_5 = average(w5): friction_x/(0.7*speed_ratio^2)*1e3
+friction_6 = average(w6): friction_x/(0.7*speed_ratio^2)*1e3
+friction_7 = average(w7): friction_x/(0.7*speed_ratio^2)*1e3
+friction_8 = average(w8): friction_x/(0.7*speed_ratio^2)*1e3
+friction_9 = average(w9): friction_x/(0.7*speed_ratio^2)*1e3
+friction_10 = average(w10): friction_x/(0.7*speed_ratio^2)*1e3
+friction_11 = average(w11): friction_x/(0.7*speed_ratio^2)*1e3
+friction_12 = average(w12): friction_x/(0.7*speed_ratio^2)*1e3
+friction_13 = average(w13): friction_x/(0.7*speed_ratio^2)*1e3
+friction_14 = average(w14): friction_x/(0.7*speed_ratio^2)*1e3
+friction_15 = average(w15): friction_x/(0.7*speed_ratio^2)*1e3
+friction_16 = average(w16): friction_x/(0.7*speed_ratio^2)*1e3
+friction_17 = average(w17): friction_x/(0.7*speed_ratio^2)*1e3
+friction_18 = average(w18): friction_x/(0.7*speed_ratio^2)*1e3
+friction_19 = average(w19): friction_x/(0.7*speed_ratio^2)*1e3
+friction_20 = average(w20): friction_x/(0.7*speed_ratio^2)*1e3
+friction_21 = average(w21): friction_x/(0.7*speed_ratio^2)*1e3
+friction_22 = average(w22): friction_x/(0.7*speed_ratio^2)*1e3
+friction_23 = average(w23): friction_x/(0.7*speed_ratio^2)*1e3
+friction_24 = average(w24): friction_x/(0.7*speed_ratio^2)*1e3
+friction_25 = average(w25): friction_x/(0.7*speed_ratio^2)*1e3
+friction_26 = average(w26): friction_x/(0.7*speed_ratio^2)*1e3
+friction_27 = average(w27): friction_x/(0.7*speed_ratio^2)*1e3
+friction_28 = average(w28): friction_x/(0.7*speed_ratio^2)*1e3
+friction_29 = average(w29): friction_x/(0.7*speed_ratio^2)*1e3
+friction_30 = average(w30): friction_x/(0.7*speed_ratio^2)*1e3
+# Compared to the lowest pressure ahead of the separation
+lowest = min(pressure_5, min(pressure_6, min(pressure_7, min(pressure_8, min(pressure_9, min(pressure_10, min(pressure_11, min(pressure_12, min(pressure_13, pressure_14)))))))))
+relative_5 = pressure_5/lowest
+relative_6 = pressure_6/lowest
+relative_7 = pressure_7/lowest
+relative_8 = pressure_8/lowest
+relative_9 = pressure_9/lowest
+relative_10 = pressure_10/lowest
+relative_11 = pressure_11/lowest
+relative_12 = pressure_12/lowest
+relative_13 = pressure_13/lowest
+relative_14 = pressure_14/lowest
+relative_15 = pressure_15/lowest
+relative_16 = pressure_16/lowest
+relative_17 = pressure_17/lowest
+relative_18 = pressure_18/lowest
+relative_19 = pressure_19/lowest
+relative_20 = pressure_20/lowest
+relative_21 = pressure_21/lowest
+relative_22 = pressure_22/lowest
+relative_23 = pressure_23/lowest
+relative_24 = pressure_24/lowest
+relative_25 = pressure_25/lowest
+relative_26 = pressure_26/lowest
+relative_27 = pressure_27/lowest
+relative_28 = pressure_28/lowest
+relative_29 = pressure_29/lowest
+relative_30 = pressure_30/lowest

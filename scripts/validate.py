@@ -107,12 +107,22 @@ CASES = {
     # Figure 6(b) of ref. Hakkinen1959, read from the printed plot. Where the layer separates and
     # attaches is compared with a computation by Lusher that ref. Lui2022 shows, as the measured
     # part is shorter than in all laminar computations, see docs/methods.md.
-    "shock_at_plate": (
+    "strong_shock_at_plate": (
         "validation/shock_at_plate.model",
         {},
         {
             "values": {"separation": (1.553, 0.05), "attachment": (2.390, 0.05)},
             "measured": ("shock_at_plate.csv", {"pressure": 0.05, "friction": None}),
+        },
+    ),
+    # Measurements by Degrez and others, from the drawing in figure 2 of ref. Bugeat2022. Places
+    # there are multiples of the distance to the shock, which is 1.96 here.
+    "separated_layer": (
+        "validation/shock_at_plate.model",
+        {"speed_ratio": 2.15, "step_of_pressure": 1.247291, "reynolds": 1e5, "outside": 157},
+        {
+            "values": {"separation": (0.780 * 1.96, 0.05), "attachment": (1.280 * 1.96, 0.05)},
+            "measured": ("separated_layer.csv", 0.05),
         },
     ),
     # Figure 6(a), a shock too weak to separate the layer. The measured friction differs from

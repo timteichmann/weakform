@@ -1597,6 +1597,11 @@ With `[moving_mesh]`, both meshes follow the solids at their edges, each with it
 A mesh of its own does not work together with `[periodic]`, `surfaces` and meshes from files. If `viscosity` or `conductivity` of the gas depend on
 other physics, both need the same mesh.
 
+Where a shock separates the flow from a wall, the cells of `[mesh.layers]` should reach beyond the
+flow that has left the wall, about three times the thickness of the layer ahead of it. At the outlet
+of a supersonic flow, gas must not flow back: a stationary solution whose separated part reaches the
+outlet is not the one that is sought.
+
 At a boundary with a `pressure`, gas that leaves faster than sound does not notice the pressure
 outside, unless it is high enough to push a shock into the domain. If gas enters there, the
 pressure is its total pressure. Gas with a `total_pressure` enters at most with the speed of
