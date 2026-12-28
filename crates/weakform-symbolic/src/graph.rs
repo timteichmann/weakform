@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::expr::{Choice, Node, Unary};
+use crate::expr::{Choice, Node, Unary, chain};
 use crate::{Expr, Symbol, Table};
 
 /// Refers to a node of a [`Graph`].
@@ -20,6 +20,8 @@ enum Operation {
     Add(NodeId, NodeId),
     Mul(NodeId, NodeId),
     Choice(Choice, NodeId, NodeId),
+    /// See [`chain`].
+    Chain(NodeId, NodeId),
 }
 
 impl Operation {
@@ -29,9 +31,10 @@ impl Operation {
             Operation::Unary(_, x) | Operation::Table(_, _, x) | Operation::Power(x, _) => {
                 [Some(x), None]
             }
-            Operation::Add(a, b) | Operation::Mul(a, b) | Operation::Choice(_, a, b) => {
-                [Some(a), Some(b)]
-            }
+            Operation::Add(a, b)
+            | Operation::Mul(a, b)
+            | Operation::Choice(_, a, b)
+            | Operation::Chain(a, b) => [Some(a), Some(b)],
         }
     }
 }
@@ -111,6 +114,11 @@ impl Graph {
                 let b = self.insert_node(b, replacement, visited);
                 self.choose(*choice, a, b)
             }
+            Node::Chain(a, b) => {
+                let a = self.insert_node(a, replacement, visited);
+                let b = self.insert_node(b, replacement, visited);
+                self.chain(a, b)
+            }
         };
         visited.insert(address, id);
         id
@@ -182,6 +190,13 @@ impl Graph {
             (Some(1.0), _) => b,
             (_, Some(1.0)) => a,
             _ => self.intern(Operation::Mul(a.min(b), a.max(b))),
+        }
+    }
+
+    fn chain(&mut self, outer: NodeId, inner: NodeId) -> NodeId {
+        match self.constant_value(inner) {
+            Some(_) => self.mul(outer, inner),
+            None => self.intern(Operation::Chain(outer, inner)),
         }
     }
 
@@ -257,11 +272,19 @@ impl Graph {
                     let factor = self.constant(exponent);
                     let reduced = self.power(x, exponent - 1.0);
                     let outer = self.mul(factor, reduced);
-                    self.mul(outer, inner)
+                    match exponent > 0.0 && exponent < 1.0 {
+                        true => self.chain(outer, inner),
+                        false => self.mul(outer, inner),
+                    }
                 }
                 Operation::Add(a, b) => self.add(derivatives[a.0], derivatives[b.0]),
                 Operation::Mul(a, b) => {
                     let left = self.mul(derivatives[a.0], b);
+                    let right = self.mul(a, derivatives[b.0]);
+                    self.add(left, right)
+                }
+                Operation::Chain(a, b) => {
+                    let left = self.chain(derivatives[a.0], b);
                     let right = self.mul(a, derivatives[b.0]);
                     self.add(left, right)
                 }
@@ -315,7 +338,7 @@ impl Graph {
                 },
                 Operation::Add(a, b) => degree(a).zip(degree(b)).map(|(a, b)| a.max(b)),
                 Operation::Mul(a, b) => degree(a).zip(degree(b)).map(|(a, b)| a.saturating_add(b)),
-                Operation::Choice(_, a, b) => degree(a)
+                Operation::Choice(_, a, b) | Operation::Chain(a, b) => degree(a)
                     .zip(degree(b))
                     .and_then(|(a, b)| (a + b == 0).then_some(0)),
             };
@@ -345,6 +368,7 @@ impl Graph {
                 Operation::Add(a, b) => Node::Add(get(a), get(b)),
                 Operation::Mul(a, b) => Node::Mul(get(a), get(b)),
                 Operation::Choice(choice, a, b) => Node::Choice(choice, get(a), get(b)),
+                Operation::Chain(a, b) => Node::Chain(get(a), get(b)),
             };
             exprs[index] = Some(Expr::new(node));
         }
@@ -391,6 +415,7 @@ impl Graph {
                 }
                 Operation::Add(a, b) => Instruction::Add(registers[a.0], registers[b.0]),
                 Operation::Mul(a, b) => Instruction::Mul(registers[a.0], registers[b.0]),
+                Operation::Chain(a, b) => Instruction::Chain(registers[a.0], registers[b.0]),
                 Operation::Choice(choice, a, b) => {
                     Instruction::Choice(choice, registers[a.0], registers[b.0])
                 }
@@ -441,6 +466,7 @@ enum Instruction {
     Add(usize, usize),
     Mul(usize, usize),
     Choice(Choice, usize, usize),
+    Chain(usize, usize),
 }
 
 /// A compiled list of expressions. Each instruction writes a register, whose earlier value
@@ -479,6 +505,7 @@ impl Program {
                 Instruction::Add(a, b) => registers[a] + registers[b],
                 Instruction::Mul(a, b) => registers[a] * registers[b],
                 Instruction::Choice(choice, a, b) => choice.apply(registers[a], registers[b]),
+                Instruction::Chain(a, b) => chain(registers[a], registers[b]),
             };
             registers[target] = value;
         }
@@ -533,6 +560,12 @@ impl Program {
                         let (a, b) = (&registers[a], &registers[b]);
                         for i in 0..LANES {
                             result[i] = choice.apply(a[i], b[i]);
+                        }
+                    }
+                    Instruction::Chain(a, b) => {
+                        let (a, b) = (&registers[a], &registers[b]);
+                        for i in 0..LANES {
+                            result[i] = chain(a[i], b[i]);
                         }
                     }
                 }
@@ -611,6 +644,20 @@ mod tests {
         program.evaluate_lanes(&lanes, &mut Vec::new(), &mut several);
         assert_eq!(several[0], [output[0]; LANES]);
         output[0]
+    }
+
+    #[test]
+    fn roots_of_squares_have_no_slope_at_zero() {
+        let [x, y] = [0, 1].map(|axis| Expr::symbol(Symbol::Coordinate(axis)));
+        let speed = (x.pow(2.0) + y.pow(2.0)).sqrt();
+        let slope = speed.derivative(Symbol::Coordinate(0));
+        assert_eq!(evaluate(&slope, [0.0; 3]), 0.0);
+        assert!((evaluate(&slope, [3.0, 4.0, 0.0]) - 0.6).abs() < 1e-15);
+        let root = x.abs().sqrt().derivative(Symbol::Coordinate(0));
+        assert_eq!(evaluate(&root, [0.0; 3]), 0.0);
+        // The slope of the root itself is infinite.
+        let root = x.sqrt().derivative(Symbol::Coordinate(0));
+        assert_eq!(evaluate(&root, [0.0; 3]), f64::INFINITY);
     }
 
     #[test]

@@ -18,6 +18,17 @@ pub(crate) enum Node {
     Add(Expr, Expr),
     Mul(Expr, Expr),
     Choice(Choice, Expr, Expr),
+    /// The product of two values, or zero where the second one is zero.
+    Chain(Expr, Expr),
+}
+
+/// The product of an outer and an inner derivative.
+///
+/// The outer one is infinite where a root is zero. The root of a sum of squares, such as a
+/// speed, has no slope there, for which zero is the mean value of those around it.
+#[inline(always)]
+pub(crate) fn chain(outer: f64, inner: f64) -> f64 {
+    if inner == 0.0 { 0.0 } else { outer * inner }
 }
 
 /// Which of two values counts.
