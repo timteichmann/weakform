@@ -14,6 +14,7 @@ use crate::list::Row;
 use crate::paint::Rect;
 use crate::popup::Popup;
 use crate::quantities::vectors;
+use crate::steady::{decimals, decimals_of};
 use crate::worker::{PHASES, Wish, number};
 
 /// Where the limits of the colors come from.
@@ -406,8 +407,18 @@ impl Model {
         is_possible: impl Fn(f64) -> bool,
     ) -> Option<Option<f64>> {
         let text = value.map_or(String::new(), number);
+        Self::number_text_field(ui, area, name, (&text, entry), is_possible)
+    }
+
+    fn number_text_field(
+        ui: &mut Ui,
+        area: Rect,
+        name: &str,
+        (text, entry): (&str, Entry),
+        is_possible: impl Fn(f64) -> bool,
+    ) -> Option<Option<f64>> {
         let entry = Entry {
-            value: &text,
+            value: text,
             ..entry
         };
         let new = ui.field(id(("display", name)), inner(area), entry)?;
@@ -643,17 +654,25 @@ impl Model {
             unit: "m",
             ..Entry::default()
         };
-        let place = (Some(cut.position), entry);
-        if let Some(Some(position)) = self.number_field(ui, field, "cut", place, |_| true) {
+        /// Positions of the slider.
+        const STEPS: f64 = 200.0;
+        let digits = decimals_of((high - low).max(1e-12) / STEPS) + 1;
+        let mut text = number(cut.position);
+        if !text.contains('e') && decimals(&text) < digits {
+            // As long as the others that the slider reaches.
+            text = format!("{:.digits$}", cut.position);
+        }
+        let place = (text.as_str(), entry);
+        if let Some(Some(position)) = Self::number_text_field(ui, field, "cut", place, |_| true) {
             cut.position = position;
         }
         let row = rows.take_top(LINE);
         let part = (cut.position - low) / (high - low).max(1e-300);
         if let Some(part) = ui.slider(id("cut position"), row, part) {
             // At the ends, the plane would touch a side, which hides all or nothing.
-            const STEPS: f64 = 200.0;
             let part = ((part * STEPS).round() / STEPS).clamp(0.5 / STEPS, 1.0 - 0.5 / STEPS);
-            cut.position = low + part * (high - low);
+            let position = format!("{:.digits$}", low + part * (high - low));
+            cut.position = position.parse().unwrap_or(cut.position);
         }
         let row = rows.take_top(LINE);
         if ui.check_box(id("cut side"), row, "Flip side", cut.is_flipped) {

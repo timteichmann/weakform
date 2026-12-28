@@ -1045,6 +1045,7 @@ impl Model {
                     .get(index)
                     .or(defaults.first().filter(|_| defaults.len() == 1));
                 let entry = Entry {
+                    columns: None,
                     value,
                     prefix: names[index],
                     unit: units
@@ -1095,6 +1096,7 @@ impl Model {
         let is_empty = value.is_empty() && setting.input != Input::Switch;
         let default = readable(setting.default);
         let entry = Entry {
+            columns: None,
             value,
             placeholder: match setting.input {
                 Input::OneOf(_) => &default,

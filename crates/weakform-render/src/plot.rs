@@ -1274,7 +1274,9 @@ impl Curves {
                 .map(|name| text_width(name, text, Face::Normal))
                 .fold(0.0, f64::max)
         };
-        let from = MARGIN + widest(&mut names.iter()) + 12.0;
+        // Usual numbers have the same room, so that plots that follow each other do not move.
+        let usual = text_width("000000", text, Face::Normal);
+        let from = MARGIN + widest(&mut names.iter()).max(usual) + 12.0;
         let has_legend = self.series.len() > 1;
         let room = if self.is_named() {
             widest(&mut self.series.iter().map(|s| &s.name)) + 12.0

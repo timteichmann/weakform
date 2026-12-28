@@ -50,11 +50,20 @@ fn font(face: Face, character: char) -> Option<(&'static TrueType, bool)> {
 /// How much bolder letters are that have no font of their own, compared to their height.
 const BOLDER: f64 = 0.05;
 
+/// The room for a glyph. That of all digits is the same, so that numbers do not move what
+/// follows them when they change.
+fn advance(font: &TrueType, glyph: usize, character: char) -> f64 {
+    match character.is_ascii_digit() {
+        true => font.digit_width,
+        false => font.width(glyph),
+    }
+}
+
 fn character_width(character: char, height: f64, face: Face) -> f64 {
     let outline = font(face, character).and_then(|(font, is_bolder)| {
         let glyph = font.glyph(character)?;
         let more = if is_bolder { BOLDER } else { 0.0 };
-        Some(font.width(glyph) + more)
+        Some(advance(font, glyph, character) + more)
     });
     height * outline.unwrap_or_else(|| stroke_width_of(character))
 }
@@ -80,10 +89,12 @@ pub struct Stencil {
 /// height in pixels.
 pub fn stencil(character: char, height: f64, fraction: f64, face: Face) -> Stencil {
     let outline = font(face, character).and_then(|(font, is_bolder)| {
-        let shape = font.shape(font.glyph(character)?);
-        Some((shape, is_bolder))
+        let glyph = font.glyph(character)?;
+        // In the middle of its room
+        let space = (advance(font, glyph, character) - font.width(glyph)) / 2.0;
+        Some((font.shape(glyph), space, is_bolder))
     });
-    let Some((shape, is_bolder)) = outline else {
+    let Some((shape, space, is_bolder)) = outline else {
         return stroke_stencil(character, height, fraction, face);
     };
     // The lower edge of capital letters is between two rows, so that it is sharp.
@@ -91,7 +102,7 @@ pub fn stencil(character: char, height: f64, fraction: f64, face: Face) -> Stenc
     let lines: Vec<Vec<[f64; 2]>> = shape
         .iter()
         .map(|contour| {
-            let place = |&[x, y]: &[f64; 2]| [fraction + x * height, base - y * height];
+            let place = |&[x, y]: &[f64; 2]| [fraction + (space + x) * height, base - y * height];
             contour.iter().map(place).collect()
         })
         .collect();

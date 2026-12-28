@@ -15,9 +15,10 @@ use weakform_model::{
     Simulation, Solution, Suggestion, TimeSteps, mesh_scene, plain_results, read_drawing,
     read_mesh, read_optimization, read_quantities, read_sweep,
 };
-use weakform_render::{Curves, Picture, Scene};
+use weakform_render::{Curves, Face, Picture, Scene};
 
 use crate::outline;
+use crate::steady::{Columns, pad};
 
 /// Text of a model and the directory to which its files are relative.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -82,6 +83,9 @@ pub struct Outcome {
 #[derive(Clone, Debug)]
 pub struct Solved {
     pub outcomes: Vec<Outcome>,
+    /// The room for the names of all outcomes, and for the values of each result.
+    pub name_columns: Columns,
+    pub value_columns: Vec<Columns>,
     /// Curves over time or over a parameter.
     pub histories: Vec<Curves>,
     /// Quantities that can be shown.
@@ -595,7 +599,29 @@ impl Kept {
             can_deform: simulation.can_deform(),
             seconds: self.seconds,
             outcomes,
+            name_columns: Columns::default(),
+            value_columns: Vec::new(),
         })
+    }
+}
+
+impl Solved {
+    /// Lets one outcome follow another without moving anything.
+    pub fn align(&mut self) {
+        pad(self.outcomes.iter_mut().map(|outcome| &mut outcome.name));
+        let names = self.outcomes.iter().map(|outcome| outcome.name.as_str());
+        self.name_columns = Columns::of(names, Face::Normal);
+        let counts = self.outcomes.iter().map(|outcome| outcome.results.len());
+        let count = counts.max().unwrap_or(0);
+        self.value_columns.clear();
+        for index in 0..count {
+            let outcomes = self.outcomes.iter_mut();
+            pad(outcomes.filter_map(|outcome| Some(&mut outcome.results.get_mut(index)?.1)));
+            let outcomes = self.outcomes.iter();
+            let values =
+                outcomes.filter_map(|outcome| Some(outcome.results.get(index)?.1.as_str()));
+            self.value_columns.push(Columns::of(values, Face::Strong));
+        }
     }
 }
 
@@ -649,20 +675,37 @@ fn describe(result: OscillatingResult) -> String {
     }
 }
 
-/// A number with six digits.
-pub fn number(value: f64) -> String {
+/// A number with six digits, also if the last ones are zeros.
+fn six_digits(value: f64) -> String {
     let size = value.abs();
-    if size == 0.0 {
-        "0".to_owned()
-    } else if (1e-3..1e6).contains(&size) {
-        let digits = (5.0 - size.log10().floor()).max(0.0) as usize;
-        let text = format!("{value:.digits$}");
-        match text.contains('.') {
-            true => text.trim_end_matches('0').trim_end_matches('.').to_owned(),
-            false => text,
-        }
+    if size == 0.0 || (1e-3..1e6).contains(&size) {
+        let power = if size == 0.0 {
+            0.0
+        } else {
+            size.log10().floor()
+        };
+        let digits = (5.0 - power).max(0.0) as usize;
+        format!("{:.digits$}", value + 0.0)
     } else {
         format!("{value:.5e}")
+    }
+}
+
+/// A number that is replaced all the time, with the same length above and below one.
+fn live_number(value: f64) -> String {
+    match value.abs() {
+        size if (1e-3..1.0).contains(&size) => format!("{value:.5}"),
+        size if size > 0.0 && size < 1e-3 => format!("{value:.3e}"),
+        _ => six_digits(value),
+    }
+}
+
+/// A number with at most six digits.
+pub fn number(value: f64) -> String {
+    let text = six_digits(value);
+    match text.contains('.') && !text.contains('e') {
+        true => text.trim_end_matches('0').trim_end_matches('.').to_owned(),
+        false => text,
     }
 }
 
@@ -683,7 +726,7 @@ fn percent(part: f64) -> String {
     format!("{size:.digits$}")
 }
 
-fn describe_values(values: &[(String, f64)]) -> String {
+fn describe_values(values: &[(String, f64)], number: fn(f64) -> String) -> String {
     let texts = values
         .iter()
         .map(|(name, value)| format!("{name} = {}", number(*value)));
@@ -714,7 +757,7 @@ fn solve(
         let mut count = 0;
         let best = optimization.run(|varied| -> Result<_, ModelError> {
             count += 1;
-            let values = describe_values(varied);
+            let values = describe_values(varied, live_number);
             write(format!("Evaluation {count}: {values}"));
             let mut simulation = prepare(text, directory, varied, (signal, meshes))?;
             simulation.share_time_steps(time_steps);
@@ -751,7 +794,7 @@ fn solve(
         let unknowns = simulation.problem().dof_count();
         write(match overrides.is_empty() {
             true => format!("Solving: {unknowns} DOF"),
-            false => format!("Solving: {}", describe_values(&overrides)),
+            false => format!("Solving: {}", describe_values(&overrides, number)),
         });
         let mut film = Film::default();
         let mut last_report = Instant::now();
@@ -780,7 +823,7 @@ fn solve(
                     last_mesh = Instant::now();
                 }
                 if last_report.elapsed().as_millis() > 200 {
-                    write(format!("t = {} s", number(time)));
+                    write(format!("t = {} s", live_number(time)));
                     last_report = Instant::now();
                 }
             }

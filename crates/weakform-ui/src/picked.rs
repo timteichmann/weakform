@@ -1,6 +1,6 @@
 //! What applies to the places that were picked, with all settings.
 
-use weakform_render::MARK;
+use weakform_render::{Face, MARK};
 
 use crate::app::{Model, Page};
 use crate::catalog::{CONDITIONS, Place};
@@ -119,9 +119,10 @@ impl Model {
                     self.show_page(page);
                     self.unfolded.insert(value_control(item), true);
                 }
-                if let Some(value) = self.result_text_of(&item.key) {
-                    let room = width(value).min(0.65 * row.width()) + 8.0;
-                    ui.title(value, row.take_right(room), theme.ink);
+                if let Some((value, columns)) = self.result_text_of(&item.key) {
+                    let room = columns.width(Face::Strong).min(0.65 * row.width()) + 8.0;
+                    let place = row.take_right(room);
+                    ui.steady_label(value, columns, place, (theme.ink, Face::Strong));
                 }
                 ui.short_label(&item.key, row, theme.soft);
             }

@@ -86,6 +86,17 @@ impl Screen {
         ]
     }
 
+    /// The largest coordinate or distance in an area.
+    pub fn largest(&self, area: Rect) -> f64 {
+        let corners = [[area.left, area.top], [area.right, area.bottom]];
+        let corners = corners.map(|corner| self.position(corner));
+        let diagonal = area.width().hypot(area.height()) / self.scale;
+        corners
+            .iter()
+            .flatten()
+            .fold(diagonal, |largest, x| largest.max(x.abs()))
+    }
+
     pub fn position(&self, [x, y]: Point) -> Point {
         [
             self.center[0] + (x - self.middle[0]) / self.scale,
@@ -396,36 +407,24 @@ impl Model {
         );
         // The position of the pointer and the size of what is drawn
         let axes = self.sketch_axes();
-        let mut text = format!(
-            "{} = {} m    {} = {} m",
-            axes[0],
-            number(target[0]),
-            axes[1],
-            number(target[1])
-        );
+        let names = [0, 1].map(|axis| format!("{} = ", axes[axis]));
+        let mut lengths = vec![(&*names[0], target[0], " m"), (&*names[1], target[1], " m")];
         if let Some(last) = self.sketcher.clicks.last() {
             let size = [target[0] - last[0], target[1] - last[1]];
-            text += &match tool {
+            match tool {
                 Tool::Rectangle => {
-                    format!(
-                        "    {} × {} m",
-                        number(size[0].abs()),
-                        number(size[1].abs())
-                    )
+                    lengths.extend([("", size[0].abs(), ""), ("× ", size[1].abs(), " m")]);
                 }
-                Tool::Line => format!("    L = {} m", number(size[0].hypot(size[1]))),
+                Tool::Line => lengths.push(("L = ", size[0].hypot(size[1]), " m")),
                 _ => {
                     let first = self.sketcher.clicks[0];
                     let radius = (target[0] - first[0]).hypot(target[1] - first[1]);
-                    format!("    R = {} m", number(radius))
+                    lengths.push(("R = ", radius, " m"));
                 }
-            };
+            }
         }
         if is_over {
-            let y = area.bottom - 16.0;
-            let ground = Rect::new(area.left + 8.0, y - 11.0, width(&text) + 16.0, 22.0);
-            ui.paint.fill_round(ground, CORNER, ui.theme.surface);
-            ui.label(&text, area.left + 16.0, y, ui.theme.soft);
+            ui.readout(area, &lengths, fine, screen.largest(area));
         }
         let step = format!("Grid {} m", number(grid));
         let x = area.right - width(&step) - 14.0;

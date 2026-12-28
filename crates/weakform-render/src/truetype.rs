@@ -20,6 +20,8 @@ pub struct TrueType {
     characters: usize,
     /// Height of capital letters in units of the font.
     capital: f64,
+    /// The width of the widest digit compared to the height of capital letters.
+    pub digit_width: f64,
     /// 400 is usual, and larger numbers are bolder.
     pub weight: u16,
     pub is_slanted: bool,
@@ -95,6 +97,7 @@ impl TrueType {
             glyph_count: usize::from(bytes.u16(table(b"maxp")?.start + 4)?),
             characters,
             capital: 0.0,
+            digit_width: 0.0,
             weight: style.and_then(|at| bytes.u16(at + 4)).unwrap_or(400),
             is_slanted: style
                 .and_then(|at| bytes.u16(at + 62))
@@ -105,6 +108,9 @@ impl TrueType {
         let letter = font.outline(font.glyph('H')?);
         let heights = letter.iter().flatten().map(|point| point[1]);
         font.capital = heights.fold(0.0, f64::max);
+        let digits = ('0'..='9').filter_map(|digit| font.glyph(digit));
+        let widths = digits.map(|glyph| font.width(glyph));
+        font.digit_width = widths.fold(0.0, f64::max);
         (font.capital > 0.0 && font.width_count > 0).then_some(font)
     }
 

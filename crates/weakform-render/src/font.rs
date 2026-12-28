@@ -380,13 +380,23 @@ impl Glyph {
 
 /// The width of a character whose capital letters have the height 1.
 pub fn stroke_width_of(character: char) -> f64 {
-    (Glyph::of(character).width + GAP) / CAPITAL
+    (room_of(character) + GAP) / CAPITAL
+}
+
+/// The width of a character. All digits have that of the widest one.
+fn room_of(character: char) -> f64 {
+    let width = |character: char| Glyph::of(character).width;
+    match character.is_ascii_digit() {
+        true => ('0'..='9').map(width).fold(0.0, f64::max),
+        false => width(character),
+    }
 }
 
 /// Strokes of a character to the right of a point at half of the height of capital letters.
 pub fn strokes_of(character: char, [x, y]: [f64; 2], height: f64) -> Vec<Stroke> {
     let size = height / CAPITAL;
-    let left = x + GAP / 2.0 * size;
+    let space = (room_of(character) - Glyph::of(character).width) / 2.0;
+    let left = x + (GAP / 2.0 + space) * size;
     let place = |[right, up]: [f64; 2]| [left + right * size, y + (CAPITAL / 2.0 - up) * size];
     let strokes = Glyph::of(character).strokes.iter();
     strokes.map(|stroke| stroke.map(place)).collect()

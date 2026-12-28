@@ -16,6 +16,7 @@ use crate::icons::Icon;
 use crate::input::{Event, Input, Key};
 use crate::paint::{Paint, Rect};
 use crate::references::Target;
+use crate::steady::Columns;
 use crate::theme::Theme;
 
 /// Height of capital letters of normal text.
@@ -110,6 +111,8 @@ pub struct Entry<'a> {
     pub prefix: &'a str,
     pub unit: &'a str,
     pub is_wrong: bool,
+    /// The room for the words of the value, if it follows others.
+    pub columns: Option<&'a Columns>,
     /// What the value can refer to.
     pub names: Option<Names<'a>>,
 }
@@ -361,6 +364,8 @@ impl Ui<'_> {
         };
         if entry.value.is_empty() {
             self.short_label(entry.placeholder, inner, theme.faint);
+        } else if let Some(columns) = entry.columns {
+            self.steady_label(entry.value, columns, inner, (theme.ink, Face::Normal));
         } else {
             self.short_label(entry.value, inner, theme.ink);
         }

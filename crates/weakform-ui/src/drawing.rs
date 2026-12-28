@@ -6,11 +6,11 @@ use weakform_render::MARK;
 
 use crate::app::Model;
 use crate::change::split_list;
-use crate::controls::{CORNER, Pointer, Ui, id, width};
+use crate::controls::{Pointer, Ui, id, width};
 use crate::icons::Icon;
 use crate::list::Row;
 use crate::paint::Rect;
-use crate::sketch::{Point, closest, coordinate, position};
+use crate::sketch::{Point, closest, position};
 use crate::sketcher::{paint_grid, round_step, rounded, zoomed};
 use crate::worker::number;
 
@@ -161,13 +161,10 @@ impl Model {
             ui.label(name, x + 9.0, y, theme.accent);
         }
         let axes = self.sketch_axes();
-        let [x, y] = target.map(coordinate);
-        let text = format!("{} = {x} m    {} = {y} m", axes[0], axes[1]);
         if ui.is_over(area) {
-            let y = area.bottom - 16.0;
-            let ground = Rect::new(area.left + 8.0, y - 11.0, width(&text) + 16.0, 22.0);
-            ui.paint.fill_round(ground, CORNER, theme.surface);
-            ui.label(&text, area.left + 16.0, y, theme.soft);
+            let names = [0, 1].map(|axis| format!("{} = ", axes[axis]));
+            let lengths = [0, 1].map(|axis| (&*names[axis], target[axis], " m"));
+            ui.readout(area, &lengths, fine, screen.largest(area));
         }
         let step = format!("Grid {} m", number(grid));
         let x = area.right - width(&step) - 14.0;

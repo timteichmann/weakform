@@ -28,6 +28,7 @@ use crate::references::{Picked, References, Target};
 use crate::settings;
 use crate::sketcher::Sketcher;
 use crate::start::Start;
+use crate::steady;
 use crate::theme::{DARK, LIGHT, Theme, faded};
 use crate::tutorial::{Progress, QUANTITY};
 use crate::view::{Camera, Exhibit, Pins, Viewer};
@@ -154,6 +155,8 @@ pub(crate) struct Model {
     /// The number of the current solution, or 0.
     task: u64,
     is_stopping: bool,
+    /// The room for what is happening.
+    busy: steady::Progress,
     started: Instant,
     pub solved: Option<Box<Solved>>,
     /// The text of the model that was solved.
@@ -257,6 +260,7 @@ impl App {
             activity: Activity::Idle,
             task: 0,
             is_stopping: false,
+            busy: steady::Progress::default(),
             started: Instant::now(),
             solved: None,
             solved_text: String::new(),
@@ -851,6 +855,7 @@ impl Model {
                 self.name_picture(picture);
             }
         }
+        solved.align();
         let last = solved.outcomes.len() - 1;
         self.outcome = match solved.outcomes[last].name.starts_with("t = ") {
             true => last,
@@ -1159,7 +1164,7 @@ impl Model {
     }
 
     /// Tells what happens, on a colored ground if it matters.
-    fn show_status(&self, ui: &mut Ui, row: &mut Rect) {
+    fn show_status(&mut self, ui: &mut Ui, row: &mut Rect) {
         let theme = ui.theme;
         let (text, mood) = self.status();
         let (color, ground, icon) = match mood {
@@ -1173,7 +1178,12 @@ impl Model {
             Mood::Bad => (theme.error, Some(theme.error_surface), Some(Icon::Warning)),
         };
         let sign = if icon.is_some() { 20.0 } else { 0.0 };
-        let needed = width(&text) + 24.0 + sign;
+        if mood != Mood::Busy {
+            self.busy = steady::Progress::default();
+        }
+        let steady = (mood == Mood::Busy).then(|| self.busy.follow(&text));
+        let room = steady.map_or_else(|| width(&text), |(_, width)| width);
+        let needed = room + 24.0 + sign;
         let place = row.take_right(needed.min(0.6 * row.width()));
         let mut place = Rect {
             top: place.middle()[1] - 13.0,
@@ -1190,7 +1200,10 @@ impl Model {
             let [x, y] = sign.middle();
             ui.paint.icon(icon, [x - 3.0, y], 15.0, color);
         }
-        ui.short_label(&text, place, color);
+        match steady {
+            Some((columns, _)) => ui.steady_label(&text, columns, place, (color, Face::Normal)),
+            None => ui.short_label(&text, place, color),
+        }
     }
 
     fn status(&self) -> (String, Mood) {
@@ -2264,6 +2277,7 @@ impl Model {
             row.take_left(10.0);
             let entry = Entry {
                 value: text,
+                columns: (name == "outcome").then_some(&solved.name_columns),
                 ..Entry::default()
             };
             ui.drop_down(id(name), place, entry)
@@ -2352,7 +2366,8 @@ impl Model {
         };
         let outcome = &solved.outcomes[self.outcome];
         head.take_left(width("Output") + 14.0);
-        ui.short_label(&outcome.name, head, theme.faint);
+        let look = (theme.faint, Face::Normal);
+        ui.steady_label(&outcome.name, &solved.name_columns, head, look);
         let inner = Rect {
             left: area.left + 13.0,
             right: area.right - 14.0,
@@ -2379,7 +2394,8 @@ impl Model {
             .min(260.0)
             .min(0.6 * inner.width())
             + 20.0;
-        let values = outcome.results.iter().map(|(_, value)| width(value));
+        let values = solved.value_columns.iter();
+        let values = values.map(|columns| columns.width(Face::Strong));
         let column = name_width + values.fold(80.0, f64::max) + 40.0;
         let columns = ((inner.width() / column) as usize).max(1);
         let rows = outcome.results.len().div_ceil(columns);
@@ -2414,7 +2430,8 @@ impl Model {
                 right: row.right + column,
                 ..row
             };
-            ui.title(value, place, theme.ink);
+            let columns = &solved.value_columns[index];
+            ui.steady_label(value, columns, place, (theme.ink, Face::Strong));
             let all = Rect {
                 right: left + column - 40.0,
                 ..row

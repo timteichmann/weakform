@@ -465,6 +465,20 @@ impl Paint {
             return;
         }
         self.note_text(text, [x + 4.0, y]);
+        self.write(text, [x, y], height, (color, face));
+    }
+
+    /// The same for a part of a text that is remembered as a whole.
+    pub fn write(
+        &mut self,
+        text: &str,
+        [x, y]: [f64; 2],
+        height: f64,
+        (color, face): (Color, Face),
+    ) {
+        if self.is_silent {
+            return;
+        }
         let size = height * self.scale;
         let mut left = x * self.scale;
         let middle = (y * self.scale).round() as i64;

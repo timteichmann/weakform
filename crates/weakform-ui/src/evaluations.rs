@@ -1,6 +1,6 @@
 //! Results at the places that were picked: derived values and plots.
 
-use weakform_render::Picture;
+use weakform_render::{Face, Picture};
 
 use crate::app::{Model, Page, Tab};
 use crate::catalog::Place;
@@ -13,6 +13,7 @@ use crate::list::{ROW, Row};
 use crate::outline::{Item, Part};
 use crate::paint::Rect;
 use crate::popup::Popup;
+use crate::steady::Columns;
 use crate::worker::number;
 
 pub(crate) const VALUES: &str = "results";
@@ -102,10 +103,11 @@ impl Model {
             self.unfolded.insert(control, !is_open);
         }
         Self::card_signs(ui, &mut head, VALUES, is_open);
-        if let Some(value) = self.result_text_of(&item.key) {
+        if let Some((value, columns)) = self.result_text_of(&item.key) {
             // The number matters more than a long name.
-            let room = width(value).min(0.65 * head.width()) + 8.0;
-            ui.title(value, head.take_right(room), theme.ink);
+            let room = columns.width(Face::Strong).min(0.65 * head.width()) + 8.0;
+            let place = head.take_right(room);
+            ui.steady_label(value, columns, place, (theme.ink, Face::Strong));
         }
         ui.short_label(&item.key, head, theme.soft);
         if is_open {
@@ -138,12 +140,12 @@ impl Model {
         rows.take_top(4.0);
     }
 
-    /// The result of a derived value with its unit, if there is a solution.
-    pub(crate) fn result_text_of(&self, name: &str) -> Option<&str> {
-        let outcome = &self.solved.as_ref()?.outcomes[self.outcome];
-        let mut results = outcome.results.iter();
-        let found = results.find(|(known, _)| known == name)?;
-        Some(&found.1)
+    /// The result of a derived value with its unit and its room, if there is a solution.
+    pub(crate) fn result_text_of(&self, name: &str) -> Option<(&str, &Columns)> {
+        let solved = self.solved.as_ref()?;
+        let results = &solved.outcomes[self.outcome].results;
+        let index = results.iter().position(|(known, _)| known == name)?;
+        Some((&results[index].1, solved.value_columns.get(index)?))
     }
 
     /// Opens a list of what can be evaluated at some places.

@@ -34,6 +34,7 @@ mod settings;
 mod sketch;
 mod sketcher;
 mod start;
+mod steady;
 mod theme;
 mod trouble;
 mod tutorial;
