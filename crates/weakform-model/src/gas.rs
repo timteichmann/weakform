@@ -8,7 +8,7 @@ use weakform_symbolic::{Expr, Symbol, sum};
 use crate::ModelError;
 use crate::document::{Entry, Section};
 use crate::formula::{Names, constant};
-use crate::gas_mesh::AVERAGES;
+use crate::gas_mesh::{AVERAGES, own_mesh};
 use crate::gas_method::choose_element;
 use crate::physics::{Active, Initial, boundaries, conditions, create_field, no_condition};
 use crate::porous::{is_compressible, skeleton_velocity};
@@ -200,9 +200,13 @@ pub(crate) fn add_gas(
     let (gas, field) = (&flow.gas, flow.active.field);
     let (section, domains) = (flow.active.section, &flow.cells);
     let mut edges = find_edges(setup, section, &flow.active.domains)?;
-    if setup.gas_mesh.exists() && setup.document.section("moving_mesh").is_some() {
-        let entry = section.require("mesh_size")?;
-        return Err(entry.error("Not compatible with [moving_mesh]"));
+    if let Some(own) = own_mesh(setup.document)
+        && setup.document.section("moving_mesh").is_some()
+    {
+        return Err(ModelError::new(
+            own.line,
+            "Not compatible with [moving_mesh]",
+        ));
     }
     let shell = others.solid.map_or(&[][..], |solid| &solid.boundaries);
     for edge in edges.iter_mut().filter(|e| shell.contains(&e.boundary)) {

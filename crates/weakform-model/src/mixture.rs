@@ -25,7 +25,7 @@ pub(crate) fn add_mixture(
         return Err(ModelError::new(section.line, message));
     }
     if setup.gas_mesh.exists() {
-        let message = "[species] in [gas]: not compatible with \"mesh_size\" in [gas]";
+        let message = "[species] in [gas]: not compatible with [mesh.gas]";
         return Err(ModelError::new(section.line, message));
     }
     if let Some(entry) = section.get("charges") {

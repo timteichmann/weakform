@@ -471,7 +471,7 @@ fn curve_sizes(document: &Document) -> Result<Vec<&Entry>, ModelError> {
             "curves" => entries.extend(section.all()),
             "layers" => {}
             _ => {
-                let message = "Valid sections: [mesh.curves], [mesh.layers]";
+                let message = "Valid sections: [mesh.curves], [mesh.layers], [mesh.gas]";
                 return Err(ModelError::new(section.line, message));
             }
         }

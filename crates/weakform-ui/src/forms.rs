@@ -1994,6 +1994,11 @@ impl Model {
                 "domains" => has_key(&["interval", "rectangle", "box"]),
                 "drawing" | "drawing.domains" | "drawing.boundaries" => has_key(&["dxf"]),
                 "mesh.curves" => has_sketch || has_key(&["dxf"]),
+                "mesh.gas" => draft.part("gas").is_some(),
+                "mesh.gas.curves" => {
+                    draft.part("mesh.gas").is_some() && (has_sketch || has_key(&["dxf"]))
+                }
+                "mesh.gas.layers" => draft.part("mesh.gas").is_some(),
                 "layer.*" => has_sketch || has_key(&["dxf", "msh", "foam"]),
                 "shape.*" => has_key(&["shapes"]),
                 _ => true,

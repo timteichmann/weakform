@@ -12,7 +12,7 @@ use weakform_render::Scene;
 use weakform_symbolic::{Expr, Slot, Symbol, sum};
 
 use crate::ModelError;
-use crate::document::{Document, Entry, Section};
+use crate::document::{Document, Section};
 use crate::formula::Names;
 use crate::gas::GasFlow;
 use crate::geometry::build_mesh;
@@ -89,10 +89,19 @@ impl GasMesh {
         pair.map_or(boundary, |[_, own]| *own)
     }
 
-    fn original_boundary(&self, boundary: BoundaryId) -> BoundaryId {
+    pub fn original_boundary(&self, boundary: BoundaryId) -> BoundaryId {
         let pair = self.boundaries.iter().find(|[_, own]| *own == boundary);
         pair.map_or(boundary, |[original, _]| *original)
     }
+}
+
+/// The section with the settings for the mesh of the gas.
+const OWN_MESH: [&str; 2] = ["mesh", "gas"];
+
+/// The first section about a mesh of its own for the gas, if there is one.
+pub(crate) fn own_mesh(document: &Document) -> Option<&Section> {
+    let is_own = |section: &&Section| section.path.starts_with(&OWN_MESH.map(str::to_owned));
+    document.sections.iter().find(is_own)
 }
 
 /// Makes the mesh, with additional cells for the gas if it needs others.
@@ -102,40 +111,43 @@ pub(crate) fn build_meshes(
     place: (&Path, &Meshes),
     notes: &mut Vec<String>,
 ) -> Result<Mesh, ModelError> {
-    let gas = document.section("gas");
-    let Some((gas, entry)) = gas.and_then(|gas| Some((gas, gas.get("mesh_size")?))) else {
+    let Some(section) = own_mesh(document) else {
         return build_mesh(document, names, place, notes);
     };
-    entry.positive(names)?;
+    let error = |message: &str| ModelError::new(section.line, message);
+    let Some(gas) = document.section("gas") else {
+        return Err(error("[gas] required"));
+    };
     let geometry = document.section("geometry");
     let fixed =
         ["msh", "foam", "surfaces"].map(|key| geometry.and_then(|section| section.peek(key)));
     if fixed.iter().any(Option::is_some) {
-        return Err(entry.error("Not compatible with a given mesh or \"surfaces\""));
+        return Err(error("Not compatible with a given mesh or \"surfaces\""));
     }
     if document.section("periodic").is_some() || document.subsections("periodic").count() > 0 {
-        return Err(entry.error("Not compatible with [periodic]"));
+        return Err(error("Not compatible with [periodic]"));
     }
-    let is_layers = |section: &Section| section.path == ["mesh", "layers"];
-    // Thin layers at walls are only for the gas.
+    // Each mesh has its own settings, and only the physics on it matter for its sizes.
+    let is_own = |section: &Section| section.path.starts_with(&OWN_MESH.map(str::to_owned));
     let mut others = document.copy();
-    others.sections.retain(|section| !is_layers(section));
+    others
+        .sections
+        .retain(|section| !is_own(section) && section.path[0] != "gas");
     let mut own = document.copy();
-    if !own.sections.iter().any(|section| section.path == ["mesh"]) {
-        let section = Section::new(entry.line, vec!["mesh".to_owned()]);
-        own.sections.push(section);
-    }
-    for section in own.sections.iter_mut().filter(|s| s.path == ["mesh"]) {
-        let replaced = ["size", "divisions", "accuracy"];
-        section
-            .entries
-            .retain(|e| !replaced.contains(&e.key.as_str()));
-        let size = Entry::new(entry.line, "size".to_owned(), entry.value.clone());
-        section.entries.push(size);
+    own.sections.retain(|section| {
+        let name = section.path[0].as_str();
+        is_own(section) || !["mesh", "flow", "solid", "sound", "waves"].contains(&name)
+    });
+    for section in own.sections.iter_mut().filter(|section| is_own(section)) {
+        section.path.remove(1);
     }
     let mesh = build_mesh(&others, names, place, notes)?;
-    // The reasons for the sizes are the same.
-    let fine = build_mesh(&own, names, place, &mut Vec::new())?;
+    let mut own_notes = Vec::new();
+    let fine = build_mesh(&own, names, place, &mut own_notes)?;
+    notes.extend(own_notes.iter().map(|note| format!("Gas mesh: {note}")));
+    for section in own.sections.iter_mut().filter(|s| s.path[0] == "mesh") {
+        section.path.insert(1, "gas".to_owned());
+    }
     document.mark_used(&others);
     document.mark_used(&own);
     let selected: Vec<&str> = match gas.peek("domains") {
@@ -151,7 +163,7 @@ pub(crate) fn build_meshes(
     if !GasMesh::find(&mesh).exists() {
         let names = mesh.domain_names();
         let missing = selected.first().copied().unwrap_or_default();
-        return Err(entry.error(crate::setup::unknown("domain", missing, names)));
+        return Err(error(&crate::setup::unknown("domain", missing, names)));
     }
     Ok(mesh)
 }
@@ -209,9 +221,9 @@ pub(crate) fn connect_meshes(setup: &mut Setup<'_>, gas: &GasFlow<'_>) -> Result
             let is_inner = matches!(region, Region::VolumeFaces(_) | Region::InnerFacetsOf(_));
             let is_mixed = |slot| is_other(setup, slot);
             if is_inner && test.field == own.id() && contains(value, &is_mixed) {
-                let entry = gas.active.section.require("mesh_size")?;
-                let message = "Viscosity and conductivity must not depend on other physics";
-                return Err(entry.error(message));
+                let message =
+                    "[mesh.gas]: viscosity and conductivity must not depend on other physics";
+                return Err(ModelError::new(gas.active.section.line, message));
             }
             continue;
         };

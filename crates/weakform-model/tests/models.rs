@@ -3789,7 +3789,7 @@ fn check_a_porous_piston_compresses_a_gas(method: &str) {
 
 #[test]
 fn a_turning_gas_drags_a_liquid_along() {
-    for mesh in ["", "mesh_size = 0.2"] {
+    for mesh in ["", "[mesh.gas]\nsize = 0.2"] {
         check_a_turning_gas_drags_a_liquid_along(mesh);
     }
 }
@@ -3806,6 +3806,7 @@ fn check_a_turning_gas_drags_a_liquid_along(mesh: &str) {
         water = domain shell; middle
         [mesh]
         size = 0.3
+        {mesh}
         [material.air]
         domains = air
         viscosity = 0.1
@@ -3820,7 +3821,6 @@ fn check_a_turning_gas_drags_a_liquid_along(mesh: &str) {
         [gas]
         domains = air
         order = 1
-        {mesh}
         heat_capacity_ratio = 1.4
         gas_constant = 1
         initial = 1, 0, 0, 1
@@ -5003,15 +5003,20 @@ fn a_magnetic_field_brakes_a_supersonic_gas() {
         values = [0, 1].map(|i| values[i] + step * middle[i]);
     }
     let (speed, temperature) = state(values[0], values[1]);
-    let own_mesh = "method = volumes\nmesh_size = 0.025";
+    let own_mesh = "[mesh.gas]\nsize = 0.025";
     let [elements, volumes] = GAS_METHODS;
-    for (divisions, method) in [("40, 4", elements), ("40, 4", volumes), ("20, 2", own_mesh)] {
+    for (divisions, method, mesh) in [
+        ("40, 4", elements, ""),
+        ("40, 4", volumes, ""),
+        ("20, 2", volumes, own_mesh),
+    ] {
         let results = solve(&format!(
             "
             [geometry]
             rectangle = 0, 0, 1, 0.1
             [mesh]
             divisions = {divisions}
+            {mesh}
             [material.air]
             electrical_conductivity = 0.8
             [gas]
@@ -5080,11 +5085,11 @@ fn cells_become_small_where_shocks_matter() {
             air = domain floor, wedge, outlet, far
             [mesh]
             size = 0.1
+            {mesh}
             [material.air]
             electrical_conductivity = 1
             [gas]
             method = volumes
-            {mesh}
             heat_capacity_ratio = 1.4
             gas_constant = 1
             initial = 1.4, 3, 0, 1
@@ -5107,7 +5112,7 @@ fn cells_become_small_where_shocks_matter() {
         )
     };
     let force = pressure * end.hypot(1.0);
-    for mesh in ["", "mesh_size = 0.1"] {
+    for mesh in ["", "[mesh.gas]\nsize = 0.1"] {
         let results = solve(&model(mesh));
         check(&results, "force", force, 5e-3);
     }
@@ -5394,7 +5399,7 @@ fn gas_exchanges_heat_and_forces_with_walls() {
     for method in GAS_METHODS {
         check_gas_exchanges_heat_and_forces_with_walls(method);
     }
-    check_gas_exchanges_heat_and_forces_with_walls("method = volumes\nmesh_size = 0.05");
+    check_gas_exchanges_heat_and_forces_with_walls("method = volumes\n[mesh.gas]\nsize = 0.05");
 }
 
 #[test]
@@ -5423,6 +5428,8 @@ fn gas_has_a_mesh_of_its_own_along_a_curved_wall() {
             shell = domain foot, outside, top, middle
             [mesh]
             size = 0.15
+            [mesh.gas]
+            size = {size}
             [material.air]
             domains = air
             viscosity = 0.01
@@ -5435,7 +5442,6 @@ fn gas_has_a_mesh_of_its_own_along_a_curved_wall() {
             [gas]
             domains = air
             method = volumes
-            mesh_size = {size}
             heat_capacity_ratio = 1.4
             gas_constant = 1
             initial = 1, 0, 0, 1
@@ -5506,10 +5512,10 @@ fn gas_next_to_a_solid(method: &str, more: &str) -> String {
         heat_capacity = 0.1
         [gas]
         domains = air
-        {method}
         heat_capacity_ratio = 1.4
         gas_constant = 1
         initial = 1, 0, 1
+        {method}
         [gas.x_min]
         wall = 2
         [heat]
@@ -5545,6 +5551,50 @@ fn check_gas_exchanges_heat_and_forces_with_walls(method: &str) {
     let pressure = (2.0 - surface) / (2.0 / surface).ln();
     check(&results, "force", -pressure, 1e-3);
     check(&results, "movement", pressure / 1e3, 1e-3);
+}
+
+#[test]
+fn both_meshes_have_their_own_settings() {
+    let model = |mesh: &str| {
+        let text = format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 1
+            [mesh]
+            {mesh}
+            [material.air]
+            electrical_conductivity = 1
+            [gas]
+            method = volumes
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1, 0, 0, 1
+            [electric]
+            kind = currents
+            [electric.x_min]
+            potential = 0
+            "
+        );
+        let simulation = Simulation::new(&text, Path::new(""), &[]);
+        let simulation = simulation.unwrap_or_else(|error| panic!("{mesh}: {error}"));
+        let mesh = simulation.problem().mesh();
+        let count = |name: &str| {
+            let domain = mesh.domain(name).unwrap();
+            let cells = 0..mesh.cell_count();
+            cells.filter(|&c| mesh.cell_domain(c) == domain).count()
+        };
+        [count("domain_1"), count("domain_1 (gas)")]
+    };
+    let layers = "layers]\nboundaries = y_min\nfirst = 0.001";
+    let coarse = "divisions = 4, 4\n[mesh.gas]\ndivisions = 8, 8";
+    assert_eq!(model(coarse), [32, 128]);
+    let [others, gas] = model(&format!("{coarse}\n[mesh.gas.{layers}"));
+    assert!(others == 32 && gas > 128, "{others} {gas}");
+    let [others, gas] = model(&format!("{coarse}\n[mesh.{layers}"));
+    assert!(others > 32 && gas == 128, "{others} {gas}");
+    // Without a size, the gas gets one that suits a flow.
+    let [others, gas] = model("size = 0.5\n[mesh.gas]");
+    assert!(gas > 20 * others, "{others} {gas}");
 }
 
 #[test]
@@ -9784,10 +9834,10 @@ fn check_a_heavy_block_bounces_on_a_gas(method: &str) {
         domains = air
         [gas]
         domains = air
-        {method}
         heat_capacity_ratio = 1.4
         gas_constant = 1
         initial = 1, 0, 1
+        {method}
         [solid]
         domains = block
         inertia

@@ -323,6 +323,9 @@ With `size`, no size is chosen automatically:
 | `growth` | Growth of the size per distance from small features, 0.4 |
 | `max_angle` | Largest angle in radians of an element on a curve, 0.4 |
 
+These entries are for the mesh that all physics share. `[mesh.gas]` describes another one
+that only a compressible gas uses, see `[gas]`.
+
 `[mesh.curves]` sets the size along curves of a sketch: `hole = 0.01`.
 `coefficient_degree` in `[mesh]` raises the accuracy of integrals for
 coefficients that vary strongly within an element; the default is 1.
@@ -1537,7 +1540,6 @@ density, velocity and pressure. Names in formulas: `rho`, `vx`, ..., `p`, `T`,
 | `wall = insulated` | boundary | Wall with friction that no heat passes |
 | `gravity = 0, -9.81` | `[gas]` | Weight |
 | `source` | `[gas]` | Heat generated per volume and time, for example by a flame |
-| `mesh_size` | `[gas]` | Cells of this size only for the gas, see below |
 
 The gas is described by elements that need not be continuous, `method = elements`, or by
 control volumes, `method = volumes`. If neither this nor `order` is given, the one that suits
@@ -1559,9 +1561,25 @@ times as large on the same mesh, with six times fewer unknowns. Friction, `[spec
 curved walls need cells that are small enough. Streams that part so fast that nothing at all
 remains between them have no solution.
 
-`mesh_size = 0.001` gives the gas a mesh of its own, so that it can have small cells at
-shocks and walls while solids, fields and liquids have the cells of `[mesh]`. `[mesh.layers]`
-then only applies to the gas. Both meshes may lie at the same place, for example with
+With a section `[mesh.gas]`, the gas has a mesh of its own, so that it can have small cells at
+shocks and walls while solids, fields and liquids have the cells of `[mesh]`:
+
+```
+[mesh]
+size = 0.02
+
+[mesh.gas]
+size = 0.002
+
+[mesh.gas.layers]
+boundaries = wall
+first = 0.0001
+```
+
+`[mesh.gas]`, `[mesh.gas.curves]` and `[mesh.gas.layers]` have the entries of `[mesh]`,
+`[mesh.curves]` and `[mesh.layers]`, except for `coefficient_degree`. Neither mesh takes over
+anything from the other. Without a size, that of the gas follows from what the gas needs. Both
+meshes may lie at the same place, for example with
 `[electric]` in the gas, and need not fit together at walls. What they exchange leaves one
 and reaches the other: heat, forces, currents. Other physics know the mean state of the gas in
 each of their cells. Results and images use the cells of the gas for its quantities, and

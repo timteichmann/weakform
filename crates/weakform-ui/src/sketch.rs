@@ -6,7 +6,7 @@ use std::f64::consts::TAU;
 
 use weakform_model::{Outline, read_outlines};
 
-use crate::change::{Draft, split_list};
+use crate::change::{CURVE_SIZES, Draft, split_list};
 use crate::outline::with_value;
 use crate::paint::crossings;
 
@@ -493,8 +493,10 @@ impl Draft {
                 }
             }
         }
-        if let Some(size) = self.value("mesh.curves", old) {
-            self.set("mesh.curves", new, Some(&size));
+        for section in CURVE_SIZES {
+            if let Some(size) = self.value(section, old) {
+                self.set(section, new, Some(&size));
+            }
         }
         for part in self.parts() {
             let is_condition = part.path.len() > 1

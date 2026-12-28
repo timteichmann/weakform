@@ -5,6 +5,9 @@ use weakform_model::split_comment;
 use crate::catalog::{self, Input};
 use crate::outline::{self, Part, with_value};
 
+/// Sections with the sizes of elements along curves.
+pub const CURVE_SIZES: [&str; 2] = ["mesh.curves", "mesh.gas.curves"];
+
 /// The lines of a model that is being changed.
 pub struct Draft {
     pub lines: Vec<String>,
@@ -413,7 +416,7 @@ impl Draft {
                         if is_drawn(&["domain"]) {
                             let value = format!("{kind} {}", replace_word(rest, old, new));
                             self.lines[item.line] = with_value(&self.lines[item.line], &value);
-                        } else if section == "mesh.curves" && item.key == old {
+                        } else if CURVE_SIZES.contains(&section.as_str()) && item.key == old {
                             self.rename_key(item.line, new);
                         } else if section == "boundaries"
                             || matches!(item.key.as_str(), "domains" | "boundaries" | "surfaces")
@@ -576,13 +579,15 @@ impl Draft {
             ("drawing", &["DXF File"]),
             ("drawing.domains", &["DXF File"]),
             ("drawing.boundaries", &["DXF File"]),
-            ("mesh.curves", &["Sketch", "DXF File"]),
+            (CURVE_SIZES[0], &["Sketch", "DXF File"]),
+            (CURVE_SIZES[1], &["Sketch", "DXF File"]),
         ] {
             if !kinds.contains(&title) {
                 self.remove_section(section);
             }
         }
         self.set("mesh", "divisions", None);
+        self.set("mesh.gas", "divisions", None);
         let is_empty = |part: Part| part.items.is_empty();
         if self.part("mesh").is_some_and(is_empty) {
             self.remove_section("mesh");

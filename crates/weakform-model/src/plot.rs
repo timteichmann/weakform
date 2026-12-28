@@ -1021,9 +1021,26 @@ const STRIP: f64 = 0.05;
 ///
 /// The tags of triangles are the numbers of boundaries, or [`NO_BOUNDARY`].
 pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
+    let meshes = GasMesh::find(mesh);
+    let is_visible = |domain: DomainId| !meshes.is_hidden(domain);
+    scene_of(mesh, title, &meshes, &is_visible)
+}
+
+/// The mesh that all physics share, if a gas has another one.
+pub fn shared_mesh_scene(mesh: &Mesh) -> Option<Scene> {
+    let meshes = GasMesh::find(mesh);
+    let is_visible = |domain: DomainId| meshes.original(domain) == domain;
+    (meshes.exists()).then(|| scene_of(mesh, "", &meshes, &is_visible))
+}
+
+fn scene_of(
+    mesh: &Mesh,
+    title: &str,
+    meshes: &GasMesh,
+    is_visible: &dyn Fn(DomainId) -> bool,
+) -> Scene {
     /// With more faces, their names would cover the picture.
     const MOST_LABELS: usize = 60;
-    let meshes = GasMesh::find(mesh);
     let domains = (0..mesh.domain_names().len()).map(DomainId);
     let plot = Plot {
         file: String::new(),
@@ -1033,9 +1050,7 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
         streamlines: None,
         density: 1.0,
         deformation: None,
-        domains: domains
-            .filter(|&domain| !meshes.is_hidden(domain))
-            .collect(),
+        domains: domains.filter(|&domain| is_visible(domain)).collect(),
         faces: Vec::new(),
         look: Look {
             has_mesh: true,

@@ -102,6 +102,20 @@ first | First layer height | n m
 thickness | Total thickness | n m
 count | Number of layers | n | 8
 growth | Growth rate | n | 1.3
+[mesh.gas] Gas Mesh | mesh | form
+accuracy | Accuracy | one: coarse normal fine | normal | Automatic element sizes
+size | Element size | n m | automatic
+growth | Growth rate | n | 0.4
+max_angle | Max. angle per element | n rad | 0.4
+divisions | Divisions | text | | Structured mesh: one value per dimension
+[mesh.gas.curves] Gas Curve Element Size | mesh | sizes
+[mesh.gas.layers] Gas Boundary Layers | mesh | form
+boundaries | Boundaries | boundaries
+domains | Domains | domains | all
+first | First layer height | n m
+thickness | Total thickness | n m
+count | Number of layers | n | 8
+growth | Growth rate | n | 1.3
 [refinement] Adaptive Refinement | mesh | form
 > Target Quantity | goal | accuracy steps cells
 > Gradient Error | | tolerance steps cells physics fraction
@@ -390,7 +404,6 @@ gas_constant | Specific gas constant | n J/(kg·K) | !287
 initial | Initial state (ρ, v, p) | given f | !$gas | Density, velocity components, pressure
 method | Discretization | one: elements volumes | | Empty: volumes for supersonic flow and in 3D
 order | Element order | one: 0 1 | 1 | Elements only
-mesh_size | Mesh size | given n m | | Separate mesh for the gas
 gravity | Gravity | given v m/s²
 source | Heat source | n W/m³
 [gas@b]
