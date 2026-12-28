@@ -599,7 +599,7 @@ impl Problem {
                 }
             }
         }
-        extrapolation.filter(|extrapolation| !extrapolation.cancels())
+        extrapolation.and_then(Extrapolation::condensed)
     }
 }
 
@@ -616,6 +616,7 @@ pub(crate) struct Extrapolation {
     values: Vec<f64>,
 }
 
+#[derive(Clone, Copy)]
 struct Trial {
     test: usize,
     /// Place and component of the field.
@@ -626,32 +627,48 @@ struct Trial {
 }
 
 impl Extrapolation {
-    /// Whether derivatives with respect to values and rates add up to nothing.
+    /// Adds up the derivatives with respect to values and rates of the same quantity.
     ///
-    /// This happens for the values at the beginning of a step.
-    fn cancels(&self) -> bool {
+    /// At the beginning of a step, they often add up to nothing. The result is empty if all
+    /// of them do.
+    fn condensed(self) -> Option<Self> {
         const ROUNDED: f64 = 1e-10;
         let key = |trial: &Trial| (trial.test, trial.field, trial.is_other);
-        let mut sums: Vec<_> = self.trials.iter().map(key).collect();
-        sums.sort_unstable();
-        sums.dedup();
-        let place_of = |trial| sums.iter().position(|&sum| sum == key(trial));
+        let mut trials = self.trials.clone();
+        trials.sort_unstable_by_key(key);
+        trials.dedup_by_key(|trial| key(trial));
+        trials.iter_mut().for_each(|trial| trial.factor = 1.0);
+        let place_of = |trial| trials.iter().position(|other| key(other) == key(trial));
         let places: Vec<usize> = self.trials.iter().filter_map(place_of).collect();
-        let faces = self.values.chunks_exact(self.trials.len());
-        let mut totals = vec![[0.0; 2]; sums.len()];
-        for values in faces {
-            totals.fill([0.0; 2]);
-            for ((trial, &place), value) in self.trials.iter().zip(&places).zip(values) {
+        let mut is_needed = vec![false; trials.len()];
+        let mut sums = vec![[0.0; 2]; trials.len()];
+        let mut values = Vec::with_capacity(self.volumes.faces.len() * trials.len());
+        for face in self.values.chunks_exact(self.trials.len()) {
+            sums.fill([0.0; 2]);
+            for ((trial, &place), value) in self.trials.iter().zip(&places).zip(face) {
                 let value = trial.factor * value;
-                totals[place][0] += value;
-                totals[place][1] += value.abs();
+                sums[place][0] += value;
+                sums[place][1] += value.abs();
             }
-            let is_rounded = |[sum, size]: &[f64; 2]| sum.abs() <= ROUNDED * size;
-            if !totals.iter().all(is_rounded) {
-                return false;
+            for (is_needed, [sum, size]) in is_needed.iter_mut().zip(&sums) {
+                *is_needed |= sum.abs() > ROUNDED * size;
             }
+            values.extend(sums.iter().map(|sum| sum[0]));
         }
-        true
+        if !is_needed.contains(&true) {
+            return None;
+        }
+        if is_needed.contains(&false) {
+            let mut needed = is_needed.iter().cycle();
+            values.retain(|_| *needed.next().expect("there are trial functions"));
+            let mut needed = is_needed.iter();
+            trials.retain(|_| *needed.next().expect("one for each trial function"));
+        }
+        Some(Extrapolation {
+            trials,
+            values,
+            ..self
+        })
     }
 }
 
@@ -690,18 +707,13 @@ impl Remote for Extrapolation {
     fn add_product(&self, x: &[f64], y: &mut [f64]) {
         let volumes = &self.volumes;
         let mut fields: Vec<(usize, usize)> = Vec::new();
-        let trials: Vec<(usize, usize, bool, f64)> = self
-            .trials
-            .iter()
-            .map(|trial| {
-                let known = fields.iter().position(|&other| other == trial.field);
-                let index = known.unwrap_or_else(|| {
-                    fields.push(trial.field);
-                    fields.len() - 1
-                });
-                (trial.test, index, trial.is_other, trial.factor)
-            })
-            .collect();
+        // The gradients and sides along which the values are extrapolated.
+        let mut slopes: Vec<(usize, bool)> = Vec::new();
+        let place_of = |trial: &Trial| {
+            let gradient = place_in(&mut fields, trial.field);
+            place_in(&mut slopes, (gradient, trial.is_other))
+        };
+        let places: Vec<usize> = self.trials.iter().map(place_of).collect();
         let gradients: Vec<Vec<Point>> = fields
             .iter()
             .map(|&(place, component)| volumes.gradients(place, component, x))
@@ -711,14 +723,18 @@ impl Remote for Extrapolation {
         let parts = map(count.div_ceil(PART), |part| {
             let range = part * PART..((part + 1) * PART).min(count);
             let mut sums = vec![0.0; range.len() * tests];
+            let mut ahead = vec![0.0; slopes.len()];
             for (volume, sums) in range.zip(sums.chunks_exact_mut(tests)) {
                 for index in volumes.faces(volume) {
                     let other = volumes.faces[index].neighbor as usize;
                     let offset = volumes.faces[index].offset;
-                    let values = &self.values[index * trials.len()..][..trials.len()];
-                    for (&(test, field, is_other, factor), value) in trials.iter().zip(values) {
+                    for (ahead, &(gradient, is_other)) in ahead.iter_mut().zip(&slopes) {
                         let side = if is_other { other } else { volume };
-                        sums[test] += factor * value * along(gradients[field][side], offset);
+                        *ahead = along(gradients[gradient][side], offset);
+                    }
+                    let values = &self.values[index * places.len()..][..places.len()];
+                    for ((trial, &place), value) in self.trials.iter().zip(&places).zip(values) {
+                        sums[trial.test] += trial.factor * value * ahead[place];
                     }
                 }
             }
@@ -979,6 +995,15 @@ impl Balance<'_> {
             }
         }
     }
+}
+
+/// The place of an entry in a list, to which it is added if it is new.
+fn place_in<T: PartialEq>(list: &mut Vec<T>, entry: T) -> usize {
+    let known = list.iter().position(|other| *other == entry);
+    known.unwrap_or_else(|| {
+        list.push(entry);
+        list.len() - 1
+    })
 }
 
 fn along(a: Point, b: Point) -> f64 {
