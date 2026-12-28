@@ -107,7 +107,7 @@ pub(crate) fn add_phases(
             message: format!(
                 "Mesh in \"{name}\" too coarse for the phase interface; reduce \"size\" or increase \"thickness\" in [phases]"
             ),
-            domain,
+            region: Region::Domain(domain),
             value: steepness * cell_size(),
             limit: 1.1 / CELLS_PER_INTERFACE,
             is_for_volumes: false,

@@ -47,9 +47,9 @@ use crate::waves::{add_waves, create_waves};
 /// Changes of the velocity of a fluid that enters, compared to the velocity.
 const INCOMING_INTENSITY: f64 = 0.02;
 /// Viscosity in the turbulence model of a fluid that enters, compared to its own.
-const INCOMING_TURBULENCE: f64 = 3.0;
+pub(crate) const INCOMING_TURBULENCE: f64 = 3.0;
 /// Turbulence spreads heat a little faster than momentum.
-const TURBULENT_PRANDTL_NUMBER: f64 = 0.9;
+pub(crate) const TURBULENT_PRANDTL_NUMBER: f64 = 0.9;
 /// Transport through a cell compared to diffusion above which a solution with
 /// sharp changes may oscillate visibly. Own estimate.
 const LARGEST_TRANSPORT_RATIO: f64 = 50.0;
@@ -167,9 +167,43 @@ pub(crate) struct TurbulenceStart {
     wall_speed: f64,
     /// Set if its initial values are only a guess.
     guessed_velocity: Option<Field>,
+    /// The gas that carries the turbulence, if it is one.
+    gas: Option<(Field, Gas)>,
 }
 
 impl TurbulenceStart {
+    /// That of a gas with some kinematic viscosities and a typical speed.
+    pub fn of_gas(
+        turbulence: Turbulence,
+        walls: Vec<BoundaryId>,
+        viscosities: Vec<(DomainId, Expr)>,
+        speed: f64,
+        gas: (Field, Gas),
+    ) -> Self {
+        TurbulenceStart {
+            turbulence,
+            walls,
+            viscosities,
+            speed,
+            wall_speed: 0.0,
+            guessed_velocity: None,
+            gas: Some(gas),
+        }
+    }
+
+    /// The conserved quantities of a gas that is slower along walls, with the same density and
+    /// pressure.
+    fn slow_down(&self, slowdown: &Expr) -> Vec<(Field, usize, Expr)> {
+        let Some((field, gas)) = &self.gas else {
+            return Vec::new();
+        };
+        let (density, velocity, pressure) = gas.primitive(*field);
+        let velocity: Vec<Expr> = velocity.iter().map(|value| value * slowdown).collect();
+        let values = gas.stored(*field, &gas.conserved(&density, &velocity, &pressure));
+        let values = values.into_iter().enumerate();
+        values.map(|(i, value)| (*field, i, value)).collect()
+    }
+
     /// Sets the distances from walls, which stay the same.
     pub fn set_distances(&self, problem: &Problem, state: &mut State) {
         self.turbulence.set_distances(problem, state, &self.walls);
@@ -187,18 +221,25 @@ impl TurbulenceStart {
                 .into_iter()
                 .map(|(field, value)| (field, 0, value))
                 .collect::<Vec<_>>();
-            if let Some(velocity) = self.guessed_velocity
+            let is_guess = self.guessed_velocity.is_some() || self.gas.is_some();
+            if is_guess
                 && let Some(layer) =
                     self.turbulence
                         .starting_layer(problem, &self.walls, viscosity, speed)
             {
-                for component in 0..velocity.components() {
-                    let value = velocity.value(component) * &layer.slowdown;
-                    start.push((velocity, component, value));
+                if let Some(velocity) = self.guessed_velocity {
+                    for component in 0..velocity.components() {
+                        let value = velocity.value(component) * &layer.slowdown;
+                        start.push((velocity, component, value));
+                    }
                 }
+                start.extend(self.slow_down(&layer.slowdown));
                 if let Some(strength) = layer.strength {
                     start[0].2 = &start[0].2 + strength;
                 }
+            }
+            if let Some((field, gas)) = &self.gas {
+                start[0].2 = &start[0].2 * gas.value(*field, 0);
             }
             for (field, component, value) in start {
                 let values = problem.nodal_average(&known, region, &value)?;
@@ -594,6 +635,7 @@ pub(crate) fn add_physics(
         let has_own_mesh = setup.gas_mesh.exists();
         if setup.problem.element(gas.active.field) == Element::Linear && !has_own_mesh {
             let mut fields = vec![gas.active.field];
+            fields.extend(gas.turbulence.map(|turbulence| turbulence.strength));
             if let Some(species) = species.as_ref().filter(|_| is_mixture) {
                 fields.extend(species.parts.iter().map(|part| part.field));
             }
@@ -1137,7 +1179,7 @@ pub(crate) fn stabilize(
             message: format!(
                 "Mesh in \"{name}\" too coarse for this flow; reduce \"size\" or set \"stabilized\" in [{section}]"
             ),
-            domain,
+            region: Region::Domain(domain),
             value: ratio,
             limit: LARGEST_TRANSPORT_RATIO,
             // They carry momentum in the same way as linear elements.
@@ -3292,13 +3334,14 @@ fn add_flow(
             setup.define("k_t", energy)?;
             setup.define("omega_t", frequency)?;
         }
-        setup.turbulence = Some(TurbulenceStart {
+        setup.turbulence.push(TurbulenceStart {
             turbulence: *turbulence,
             walls: Vec::new(),
             viscosities,
             speed: 0.0,
             wall_speed: 0.0,
             guessed_velocity: (!setup.is_transient).then_some(active.field),
+            gas: None,
         });
     }
     if let Some(solid) = solid
@@ -3578,7 +3621,7 @@ fn add_turbulent_walls(
             &density,
             &viscosity,
         );
-        if let Some(start) = &mut setup.turbulence {
+        if let Some(start) = setup.turbulence.last_mut() {
             start.walls.push(boundary);
             start.wall_speed = start.wall_speed.max(largest.unwrap_or(0.0));
         }
@@ -3623,7 +3666,7 @@ fn add_turbulent_inlet(
         }
         // Formulas that depend on more than the position have no value yet.
         let largest = setup.problem.largest_on(inlet, &speed);
-        if let (Some(start), Some(largest)) = (&mut setup.turbulence, largest) {
+        if let (Some(start), Some(largest)) = (setup.turbulence.last_mut(), largest) {
             start.speed = start.speed.max(largest);
         }
     }

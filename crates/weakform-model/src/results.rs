@@ -493,7 +493,8 @@ fn leave_empty_sides(
     selected: &mut Vec<DomainId>,
 ) {
     let has_value = |domain: DomainId| {
-        constant(&part_in(expr, domain, Some(boundary))).is_none_or(|value| value != 0.0)
+        let (domain, boundary) = best_place(setup, expr, domain, Some(boundary));
+        constant(&part_in(expr, domain, boundary)).is_none_or(|value| value != 0.0)
     };
     let (full, empty): (Vec<_>, Vec<_>) = selected.iter().partition(|&&id| has_value(id));
     let mesh = setup.problem.mesh();
@@ -507,6 +508,20 @@ fn leave_empty_sides(
         })
     };
     selected.retain(|&domain| !empty.contains(&domain) || is_needed(domain));
+}
+
+/// The domain in which a formula is known best at the place of one, with its boundary.
+fn best_place(
+    setup: &Setup<'_>,
+    expr: &Expr,
+    domain: DomainId,
+    boundary: Option<BoundaryId>,
+) -> (DomainId, Option<BoundaryId>) {
+    let meshes = &setup.gas_mesh;
+    match meshes.best(&setup.problem, domain, expr) {
+        best if best == domain => (domain, boundary),
+        best => (best, boundary.map(|id| meshes.own_boundary(id))),
+    }
 }
 
 /// A formula with the parts that belong to a domain, and to a boundary if one is given.
@@ -526,6 +541,7 @@ fn is_defined(
     domain: DomainId,
     boundary: Option<BoundaryId>,
 ) -> bool {
+    let (domain, boundary) = best_place(setup, expr, domain, boundary);
     let is_defined = Cell::new(true);
     part_in(expr, domain, boundary).substitute(&|symbol| {
         if let Symbol::Field(slot) = symbol {

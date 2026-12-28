@@ -110,7 +110,7 @@ pub struct Simulation {
     stop: Option<Stop>,
     flow_choice: Option<FlowChoice>,
     contacts: Vec<ContactCheck>,
-    turbulence: Option<TurbulenceStart>,
+    turbulence: Vec<TurbulenceStart>,
     /// How the mesh moves if a section says so.
     mesh_displacement: Option<Field>,
     /// Where the mesh moves, and how much larger its cells are than initially.
@@ -415,7 +415,7 @@ impl Simulation {
             stop: read_stop(document.section("study"), &setup.given, &results)?,
             flow_choice: FlowChoice::read(&document, std::mem::take(&mut setup.substances)),
             contacts: std::mem::take(&mut setup.contacts),
-            turbulence: setup.turbulence.take(),
+            turbulence: std::mem::take(&mut setup.turbulence),
             mesh_displacement: setup.mesh_displacement,
             mesh_volume: setup.mesh_volume.take(),
             can_approach: setup.can_approach,
@@ -596,8 +596,9 @@ impl Simulation {
     }
 
     fn exceeds(&self, check: &Check, state: &State) -> Result<bool, ModelError> {
-        let region = Region::Domain(check.domain);
-        let values = self.problem.nodal_average(state, region, &check.value);
+        let values = self
+            .problem
+            .nodal_average(state, check.region, &check.value);
         let values = values.map_err(failed)?;
         Ok(values.into_iter().fold(0.0, f64::max) > check.limit)
     }
@@ -891,7 +892,7 @@ impl Simulation {
                 .interpolate_in(*domain, &mut state, *field, 0, value)
                 .map_err(failed)?;
         }
-        if let Some(turbulence) = &self.turbulence {
+        for turbulence in &self.turbulence {
             turbulence.set_distances(&self.problem, &mut state);
             turbulence
                 .initialize(&self.problem, &mut state)
@@ -990,7 +991,7 @@ impl Simulation {
             }
             Some(start) => {
                 let mut state = start.clone();
-                if let Some(turbulence) = &self.turbulence {
+                for turbulence in &self.turbulence {
                     turbulence.set_distances(&self.problem, &mut state);
                 }
                 state
@@ -1060,7 +1061,7 @@ impl Simulation {
         progress: &mut dyn FnMut(usize, f64),
     ) -> Result<SolveReport, Error> {
         // Turbulence is always far from its initial values.
-        let has_turbulence = self.turbulence.as_ref().is_some_and(|start| {
+        let has_turbulence = self.turbulence.iter().any(|start| {
             let mut unknowns = start.turbulence.unknowns();
             unknowns.any(|field| stage.is_solved(field))
         });

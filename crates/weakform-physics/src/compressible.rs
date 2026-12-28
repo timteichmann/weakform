@@ -13,6 +13,7 @@
 use weakform_fem::{BoundaryId, Coordinates, DomainId, Field, Problem, Region, cell_size};
 use weakform_symbolic::{Expr, sum};
 
+use crate::turbulence::steepest_slope;
 use crate::volumes::{bounded_change_to_face, other_side};
 
 /// An ideal gas with constant heat capacities.
@@ -157,6 +158,11 @@ impl Gas {
     /// A conserved quantity of a flow.
     pub fn value(&self, flow: Field, quantity: usize) -> Expr {
         self.unit(flow, quantity) * flow.value(quantity)
+    }
+
+    /// The derivative of the density along an axis.
+    pub(crate) fn slope_of_density(&self, flow: Field, axis: usize) -> Expr {
+        self.unit(flow, 0) * flow.derivative(0, axis)
     }
 
     /// The values of the field for given conserved quantities.
@@ -522,7 +528,7 @@ impl Gas {
 
     /// The state at an opening through which gas enters that was at rest with a certain
     /// pressure and temperature.
-    fn from_reservoir(
+    fn entering_state(
         &self,
         inside: &FlowState,
         (pressure, temperature): (&Expr, &Expr),
@@ -861,7 +867,7 @@ pub fn add_gas_opening(
                     .map(|axis| -Expr::normal(axis))
                     .collect(),
             };
-            gas.from_reservoir(&inside, (pressure, temperature), &direction, faces.as_ref())
+            gas.entering_state(&inside, (pressure, temperature), &direction, faces.as_ref())
         }
     };
     let flux = gas.flux(&state);
@@ -882,16 +888,23 @@ struct Viscous {
 }
 
 /// Velocity, temperature and their derivatives along each axis.
-struct ViscousState {
+pub(crate) struct ViscousState {
     velocity: Vec<Expr>,
     temperature: Expr,
-    velocity_gradient: Vec<Vec<Expr>>,
+    pub velocity_gradient: Vec<Vec<Expr>>,
     temperature_gradient: Vec<Expr>,
     /// How fast the circumference grows by motion away from an axis of symmetry.
     hoop: Expr,
 }
 
 impl ViscousState {
+    /// That inside of the gas.
+    pub fn of(problem: &Problem, (flow, gas): (Field, &Gas)) -> Self {
+        ViscousState::new(problem, gas, &gas.inside(flow, None), &|i, j| {
+            gas.unit(flow, i) * flow.derivative(i, j)
+        })
+    }
+
     fn new(
         problem: &Problem,
         gas: &Gas,
@@ -973,6 +986,47 @@ impl Viscous {
         fluxes
     }
 
+    /// Momentum and energy that pass a wall with a given velocity and temperature.
+    fn at_wall(
+        &self,
+        problem: &Problem,
+        (flow, gas): (Field, &Gas),
+        velocity: &[Expr],
+        temperature: Option<&Expr>,
+    ) -> Vec<Expr> {
+        let state = gas.inside(flow, None);
+        let inside = ViscousState::new(problem, gas, &state, &|i, j| {
+            gas.unit(flow, i) * flow.derivative(i, j)
+        });
+        let wall = ViscousState {
+            velocity: velocity.to_vec(),
+            temperature: temperature.unwrap_or(&inside.temperature).clone(),
+            velocity_gradient: inside.velocity_gradient.clone(),
+            temperature_gradient: match temperature {
+                Some(_) => inside.temperature_gradient.clone(),
+                None => vec![0.0.into(); velocity.len()],
+            },
+            hoop: match problem.coordinates() {
+                Coordinates::Cartesian => 0.0.into(),
+                Coordinates::Axisymmetric => &velocity[0] / Expr::coordinate(0),
+            },
+        };
+        let dimension = problem.dimension();
+        let fluxes = self.flux(&wall);
+        let penalty = self.penalty(&inside, &wall);
+        let mut leaving: Vec<Expr> = fluxes
+            .iter()
+            .zip(&penalty)
+            .map(|(flux, penalty)| through(flux) + 2.0 * penalty)
+            .collect();
+        // Friction only does work on a wall that moves. What the gas loses by slipping a little
+        // stays in it as heat.
+        let slip = inside.velocity.iter().zip(velocity).zip(&penalty);
+        let kept = sum(slip.map(|((u, w), force)| force * (u - w)));
+        leaving[dimension] = &leaving[dimension] - kept;
+        leaving
+    }
+
     /// Penalty that ties two states with different velocity and temperature together.
     fn penalty(&self, inside: &ViscousState, outside: &ViscousState) -> Vec<Expr> {
         let factor = PENALTY / cell_size();
@@ -1045,28 +1099,35 @@ pub struct WallExchange {
     pub friction: Vec<Expr>,
     /// The heat that enters the wall.
     pub heat: Expr,
+    /// The height of the cells at the wall in units of the viscous layer.
+    pub distance: Expr,
 }
 
 impl WallExchange {
-    /// `viscosity` and `conductivity` are those of the gas at the wall.
+    /// What passes a wall added with [`add_no_slip_wall`], also by what the gas slips there.
     pub fn new(
         problem: &Problem,
         (flow, gas): (Field, &Gas),
-        viscosity: &Expr,
-        conductivity: &Expr,
+        (viscosity, conductivity): (&Expr, &Expr),
+        velocity: &[Expr],
+        temperature: Option<&Expr>,
     ) -> Self {
-        let state = ViscousState::new(problem, gas, &gas.inside(flow, None), &|i, j| {
-            gas.unit(flow, i) * flow.derivative(i, j)
-        });
         let viscous = Viscous {
             viscosity: viscosity.clone(),
             conductivity: conductivity.clone(),
         };
-        let mut fluxes = viscous.flux(&state);
-        fluxes.pop();
+        let mut friction = viscous.at_wall(problem, (flow, gas), velocity, temperature);
+        let energy = friction.pop().expect("the energy is the last one");
+        let work = sum(friction.iter().zip(velocity).map(|(force, w)| force * w));
+        let normal = through(&friction);
+        let along = friction.iter().enumerate();
+        let along = along.map(|(axis, f)| (f - &normal * Expr::normal(axis)).pow(2.0));
+        let along = sum(along).sqrt();
+        let density = gas.value(flow, 0);
         WallExchange {
-            friction: fluxes.iter().map(|flux| through(flux)).collect(),
-            heat: -(conductivity * through(&state.temperature_gradient)),
+            distance: (density * along).sqrt() / (viscosity * steepest_slope(problem, flow)),
+            friction,
+            heat: energy - work,
         }
     }
 }
@@ -1232,36 +1293,9 @@ pub fn add_no_slip_wall(
         conductivity: conductivity.clone(),
     };
     let state = gas.inside(flow, None);
-    let inside = ViscousState::new(problem, gas, &state, &|i, j| {
-        gas.unit(flow, i) * flow.derivative(i, j)
-    });
-    let wall = ViscousState {
-        velocity: velocity.to_vec(),
-        temperature: temperature.unwrap_or(&inside.temperature).clone(),
-        velocity_gradient: inside.velocity_gradient.clone(),
-        temperature_gradient: match temperature {
-            Some(_) => inside.temperature_gradient.clone(),
-            None => vec![0.0.into(); velocity.len()],
-        },
-        hoop: match problem.coordinates() {
-            Coordinates::Cartesian => 0.0.into(),
-            Coordinates::Axisymmetric => &velocity[0] / Expr::coordinate(0),
-        },
-    };
+    let mut leaving = viscous.at_wall(problem, (flow, gas), velocity, temperature);
     // Only the pressure acts on the wall; it does work if the wall moves.
     let dimension = problem.dimension();
-    let fluxes = viscous.flux(&wall);
-    let penalty = viscous.penalty(&inside, &wall);
-    let mut leaving: Vec<Expr> = fluxes
-        .iter()
-        .zip(&penalty)
-        .map(|(flux, penalty)| through(flux) + 2.0 * penalty)
-        .collect();
-    // Friction only does work on a wall that moves. What the gas loses by slipping a little
-    // stays in it as heat.
-    let slip = inside.velocity.iter().zip(velocity).zip(&penalty);
-    let kept = sum(slip.map(|((u, w), force)| force * (u - w)));
-    leaving[dimension] = &leaving[dimension] - kept;
     for axis in 0..dimension {
         let force = &state.pressure * Expr::normal(axis);
         leaving[dimension] = &leaving[dimension] + &force * &velocity[axis];

@@ -572,7 +572,7 @@ fn add_electrode(
                 message: format!(
                     "Particles in \"{name}\" empty or full; \"stop\" in [study] can end it before"
                 ),
-                domain: *domain,
+                region: Region::Domain(*domain),
                 value: (surface - 0.5).abs(),
                 limit: 0.5,
                 is_for_volumes: false,

@@ -15,6 +15,8 @@ pub struct Substance<'a> {
     pub flow: Field,
     pub gas: &'a Gas,
     pub concentration: Field,
+    /// Whether slopes between control volumes make the transport more accurate.
+    pub is_sharp: bool,
 }
 
 /// What a facet sees on one side.
@@ -90,7 +92,7 @@ impl Substance<'_> {
             }
         }
         let mass = self.gas.mass_flux(self.flow, place);
-        let [near, far] = match place.has_volumes() {
+        let [near, far] = match place.has_volumes() && self.is_sharp {
             true => self.fractions_at_face(),
             false => [self.inside().fraction, self.outside().fraction],
         };

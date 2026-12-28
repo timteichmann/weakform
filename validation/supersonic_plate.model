@@ -1,0 +1,80 @@
+# Turbulent flow of air along a plate at 2 or 5 times the speed of sound, with a Reynolds number
+# of 15 million for its length. The speed of sound outside is 1, and so is the length.
+
+[parameters]
+mach_number = 2
+# Temperature of the wall compared to that outside
+wall = 1.712
+first = 3e-6
+layers = 36
+viscosity = 1.4*mach_number/15e6
+# Temperature compared to that outside, 300.3 K, in the law of Sutherland
+s = 110.4/300.3
+
+[geometry]
+[sketch]
+b0 = point 0, 0
+b1 = point 0.2, 0
+b2 = point 0.4, 0
+b3 = point 0.6, 0
+b4 = point 0.8, 0
+b5 = point 1, 0
+d = point 1, 0.3
+e = point 0, 0.3
+p0 = line b0, b1
+p1 = line b1, b2
+p2 = line b2, b3
+p3 = line b3, b4
+p4 = line b4, b5
+outlet = line b5, d
+far = line d, e, b0
+air = domain p0, p1, p2, p3, p4, outlet, far
+
+[mesh]
+size = 0.05
+
+[mesh.curves]
+p0 = 0.01
+p1 = 0.02
+p2 = 0.02
+p3 = 0.02
+p4 = 0.02
+
+[mesh.layers]
+boundaries = p0, p1, p2, p3, p4
+first = first
+count = layers
+growth = 1.25
+
+[material.air]
+viscosity = viscosity*(1.4*T)^1.5*(1 + s)/(1.4*T + s)
+conductivity = 3.5/0.72*viscosity*(1.4*T)^1.5*(1 + s)/(1.4*T + s)
+
+[gas]
+turbulent
+heat_capacity_ratio = 1.4
+gas_constant = 1
+initial = 1.4, mach_number, 0, 1
+
+[gas.far]
+state = 1.4, mach_number, 0, 1
+
+[gas.outlet]
+state = rho, vx, vy, p
+
+[gas.wall]
+boundaries = p0, p1, p2, p3, p4
+wall = wall/1.4
+
+[results]
+friction_0 = average(p0): friction_x/(0.7*mach_number^2)
+friction_1 = average(p1): friction_x/(0.7*mach_number^2)
+friction_2 = average(p2): friction_x/(0.7*mach_number^2)
+friction_3 = average(p3): friction_x/(0.7*mach_number^2)
+friction_4 = average(p4): friction_x/(0.7*mach_number^2)
+# Reynolds numbers of the momentum that the friction has taken up to the middle of each part
+re_theta_0 = 15e6*0.1*(friction_0/2)
+re_theta_1 = 15e6*0.1*(friction_0 + friction_1/2)
+re_theta_2 = 15e6*0.1*(friction_0 + friction_1 + friction_2/2)
+re_theta_3 = 15e6*0.1*(friction_0 + friction_1 + friction_2 + friction_3/2)
+re_theta_4 = 15e6*0.1*(friction_0 + friction_1 + friction_2 + friction_3 + friction_4/2)

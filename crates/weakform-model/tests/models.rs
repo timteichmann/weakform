@@ -5216,6 +5216,60 @@ fn friction_acts_on_a_gas_around_the_axis_of_a_pipe() {
 }
 
 #[test]
+fn turbulence_slows_a_supersonic_gas_at_a_cold_plate() {
+    // Published friction for this model at a Reynolds number of the lost momentum of 5700
+    // (ref. NasaTurbulence2026, see validation/supersonic_plate.csv).
+    let viscosity = "7/15e6*(1.4*T)^1.5*1.3676/(1.4*T + 0.3676)";
+    let results = solve(&format!(
+        "
+        [geometry]
+        [sketch]
+        a = point 0, 0
+        b = point 0.3, 0
+        c = point 0.5, 0
+        d = point 0.5, 0.12
+        e = point 0, 0.12
+        front = line a, b
+        rear = line b, c
+        outlet = line c, d
+        far = line d, e, a
+        air = domain front, rear, outlet, far
+        [mesh]
+        size = 0.1
+        [mesh.curves]
+        front = 0.05
+        rear = 0.05
+        [mesh.layers]
+        boundaries = front, rear
+        first = 3e-6
+        count = 22
+        growth = 1.4
+        [material.air]
+        viscosity = {viscosity}
+        conductivity = 3.5/0.72*{viscosity}
+        [gas]
+        turbulent
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1.4, 5, 0, 1
+        [gas.far]
+        state = 1.4, 5, 0, 1
+        [gas.outlet]
+        state = rho, vx, vy, p
+        [gas.plate]
+        boundaries = front, rear
+        wall = 1.09/1.4
+        [results]
+        friction = average(rear): friction_x/17.5
+        before = average(front): friction_x/17.5
+        momentum = 15e6*(before*0.3 + friction*0.1)/2
+        "
+    ));
+    check(&results, "momentum", 5700.0, 0.1);
+    check(&results, "friction", 0.001553, 0.1);
+}
+
+#[test]
 fn volumes_capture_shocks_in_front_of_blunt_bodies() {
     // The pressure at the nose is the highest one, for which the formula of Rayleigh is exact.
     let results = solve(
@@ -5561,6 +5615,7 @@ fn gas_has_a_mesh_of_its_own_along_a_curved_wall() {
             surface = average(middle): T
             gas = average(middle): T_gas
             length = integral(middle): T_gas/T_gas
+            passing = integral(middle): wall_heat
             {more}
             "
         )
@@ -5572,6 +5627,7 @@ fn gas_has_a_mesh_of_its_own_along_a_curved_wall() {
     check(&results, "surface", surface, 5e-3);
     check(&results, "gas", surface, 5e-3);
     check(&results, "length", PI / 2.0, 1e-4);
+    check(&results, "passing", heat * PI / 2.0, 0.05);
 
     // Other sections either work together with this or say that they do not.
     for (more, message) in [

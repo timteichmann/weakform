@@ -10,9 +10,12 @@ use crate::document::{Entry, Section};
 use crate::formula::{Names, constant};
 use crate::gas_mesh::{AVERAGES, own_mesh};
 use crate::gas_method::choose_element;
-use crate::physics::{Active, Initial, boundaries, conditions, create_field, no_condition};
+use crate::physics::{
+    Active, INCOMING_TURBULENCE, Initial, TURBULENT_PRANDTL_NUMBER, TurbulenceStart, boundaries,
+    conditions, create_field, no_condition,
+};
 use crate::porous::{is_compressible, skeleton_velocity};
-use crate::setup::{Setup, magnitude, share_of};
+use crate::setup::{Check, Setup, magnitude, share_of};
 
 pub(crate) struct GasFlow<'a> {
     pub active: Active<'a>,
@@ -22,6 +25,7 @@ pub(crate) struct GasFlow<'a> {
     /// What other physics know of the state.
     pub seen: Field,
     pub gas: Gas,
+    pub turbulence: Option<GasTurbulence>,
 }
 
 /// Where the gas is and where it flows through boundaries.
@@ -119,6 +123,23 @@ pub(crate) fn create_gas<'a>(
         }
         false => field,
     };
+    let turbulence = match section.get("turbulent") {
+        Some(entry) if entry.value != "spalart_allmaras" && entry.switch().is_err() => {
+            return Err(entry.error("Valid value: spalart_allmaras"));
+        }
+        Some(entry) if element != Element::Linear => {
+            return Err(entry.error("Requires \"method = volumes\""));
+        }
+        Some(_) => {
+            let turbulence = GasTurbulence::add_fields(&mut setup.problem);
+            setup.shapes.add_distance(turbulence.distance);
+            for field in [turbulence.strength, turbulence.distance] {
+                setup.problem.restrict(field, &cells);
+            }
+            Some(turbulence)
+        }
+        None => None,
+    };
     let describe = |field: Field, share: &Expr| {
         let (density, velocity, pressure) = gas.primitive(field);
         let temperature = gas.temperature(field);
@@ -178,6 +199,7 @@ pub(crate) fn create_gas<'a>(
         cells,
         seen,
         gas,
+        turbulence,
     }))
 }
 
@@ -256,7 +278,29 @@ pub(crate) fn add_gas(
         add_shock_capturing(&mut setup.problem, &place, field, gas);
     }
     add_compressible_storage(&mut setup.problem, &place, field);
-    let friction = read_friction(setup, domains)?;
+    let mut friction = read_friction(setup, domains)?;
+    if let Some(turbulence) = &flow.turbulence {
+        let Some((viscosity, conductivity)) = &mut friction else {
+            let message = "Turbulence requires a material with viscosity and conductivity";
+            return Err(ModelError::new(section.line, message));
+        };
+        turbulence.add(&mut setup.problem, &place, (field, gas), viscosity);
+        let eddy = turbulence.eddy_viscosity(viscosity);
+        if others.flow.is_none() {
+            let mut kinematic = &eddy / gas.value(field, 0);
+            if setup.gas_mesh.exists() {
+                // Results look for the cells that know it.
+                kinematic = setup.either(domains, &kinematic, &0.0.into());
+            }
+            setup.define("nu_t", kinematic.clone())?;
+            setup.output("eddy_viscosity", vec![kinematic]);
+        }
+        // Turbulence spreads heat almost as fast as momentum.
+        let ratio = gas.heat_capacity_ratio;
+        let heat_capacity = gas.gas_constant * ratio / (ratio - 1.0);
+        *conductivity = &*conductivity + heat_capacity / TURBULENT_PRANDTL_NUMBER * &eddy;
+        *viscosity = &*viscosity + eddy;
+    }
     if let Some((viscosity, conductivity)) = &friction {
         if setup.problem.element(field) == Element::Constant {
             let message = "Wall friction requires \"order = 1\" or \"method = volumes\"";
@@ -264,14 +308,6 @@ pub(crate) fn add_gas(
         }
         let problem = &mut setup.problem;
         add_viscous_flow(problem, &place, field, gas, viscosity, conductivity);
-        let exchange = WallExchange::new(problem, (field, gas), viscosity, conductivity);
-        // A liquid has names for its own friction.
-        if others.flow.is_none() {
-            for (axis, friction) in setup.axes().to_vec().iter().zip(exchange.friction) {
-                setup.define_on_boundaries(&format!("friction_{axis}"), friction);
-            }
-        }
-        setup.define_on_boundaries("wall_heat", exchange.heat);
     }
     if let Some(entry) = section.get("gravity") {
         let gravity = entry.formulas(&setup.given, dimension)?;
@@ -305,6 +341,9 @@ pub(crate) fn add_gas(
         .copied()
         .collect();
     let mut openings: Vec<Opening> = Vec::new();
+    // How turbulent the gas is that enters, and the walls to which it sticks.
+    let mut incoming: Vec<Expr> = Vec::new();
+    let mut exchanges: Vec<(Edge, WallExchange)> = Vec::new();
     let mut names = setup.names.clone();
     setup.define_normal(&mut names);
     for (section, target) in conditions(setup, "gas")? {
@@ -353,6 +392,16 @@ pub(crate) fn add_gas(
                 }
             }
             open = rest;
+            if matches!(entry.key.as_str(), "state" | "pressure" | "total_pressure") {
+                let ratio = match section.get("turbulence") {
+                    Some(entry) if flow.turbulence.is_none() => {
+                        return Err(entry.error("Requires \"turbulent\" in [gas]"));
+                    }
+                    Some(entry) => entry.formula(&setup.given)?,
+                    None => INCOMING_TURBULENCE.into(),
+                };
+                incoming.extend(selected.iter().map(|_| ratio.clone()));
+            }
             for edge in selected {
                 let region = wall(setup, &place, edge);
                 let problem = &mut setup.problem;
@@ -402,8 +451,13 @@ pub(crate) fn add_gas(
                             Some(entry) => entry.formulas(&names, dimension)?,
                             None => wall_velocity(setup, motion, others, edge),
                         };
-                        let leaving =
-                            add_wall(setup, flow, friction, region, (temperature, velocity));
+                        let leaving = add_wall(
+                            setup,
+                            flow,
+                            friction,
+                            (edge, region, &mut exchanges),
+                            (temperature, velocity),
+                        );
                         leaving[..dimension].to_vec()
                     }
                 };
@@ -420,7 +474,14 @@ pub(crate) fn add_gas(
             let force = match (contact, &friction) {
                 (Contact::Insulated, Some(friction)) => {
                     let velocity = wall_velocity(setup, motion, others, edge);
-                    add_wall(setup, flow, friction, region, (None, velocity))[..dimension].to_vec()
+                    add_wall(
+                        setup,
+                        flow,
+                        friction,
+                        (edge, region, &mut exchanges),
+                        (None, velocity),
+                    )[..dimension]
+                        .to_vec()
                 }
                 _ => add_slip_wall(setup, flow, friction.as_ref(), motion, (edge, region)),
             };
@@ -433,6 +494,7 @@ pub(crate) fn add_gas(
             let place = (edge, material, motion);
             let opening = seep(setup, flow, friction.as_ref(), others, place, porous)?;
             openings.push(opening);
+            incoming.push(0.0.into());
             continue;
         }
         let warm = others.heat.filter(|heat| is_beyond(edge, heat));
@@ -440,16 +502,51 @@ pub(crate) fn add_gas(
         let force = if let (Some(heat), Some(friction)) = (warm, &friction) {
             let temperature = Some(heat.field.value(0));
             let velocity = wall_velocity(setup, motion, others, edge);
-            let leaving = add_wall(setup, flow, friction, region, (temperature, velocity));
+            let leaving = add_wall(
+                setup,
+                flow,
+                friction,
+                (edge, region, &mut exchanges),
+                (temperature, velocity),
+            );
             add_heat_source(&mut setup.problem, region, heat.field, &leaving[dimension]);
             leaving[..dimension].to_vec()
         } else if let (Some(_), Some(friction)) = (fluid, &friction) {
             let velocity = wall_velocity(setup, motion, others, edge);
-            add_wall(setup, flow, friction, region, (None, velocity))[..dimension].to_vec()
+            add_wall(
+                setup,
+                flow,
+                friction,
+                (edge, region, &mut exchanges),
+                (None, velocity),
+            )[..dimension]
+                .to_vec()
         } else {
             add_slip_wall(setup, flow, friction.as_ref(), motion, (edge, region))
         };
         push(setup, others, (edge, motion), &force)?;
+    }
+    describe_walls(setup, &exchanges, others.flow.is_some());
+    if let Some(turbulence) = &flow.turbulence {
+        /// Height of the cells at walls in units of the viscous layer from which friction is
+        /// wrong. The layer ends there.
+        const COARSE: f64 = 5.0;
+        for (edge, exchange) in &exchanges {
+            let name = &setup.problem.mesh().boundary_names()[edge.boundary.0];
+            let message = format!(
+                "Mesh at \"{name}\" too coarse for turbulent gas, y_plus above {COARSE}; thinner \"first\" in [mesh.layers] required"
+            );
+            setup.checks.push(Check {
+                message,
+                region: own_side(setup, *edge),
+                value: exchange.distance.clone(),
+                limit: COARSE,
+                is_for_volumes: false,
+            });
+        }
+        let openings = (&place, &openings[..], &incoming[..]);
+        let walls = exchanges.iter().map(|(edge, _)| edge.boundary).collect();
+        start_turbulence(setup, flow, turbulence, openings, walls)?;
     }
     setup.can_approach = true;
     let is_open = |edge: &Edge| {
@@ -489,6 +586,111 @@ fn read_opening(
         temperature: section.require("total_temperature")?.formula(names)?,
         direction,
     })
+}
+
+/// Defines names for what the gas exchanges with walls to which it sticks.
+fn describe_walls(setup: &mut Setup<'_>, exchanges: &[(Edge, WallExchange)], has_liquid: bool) {
+    if exchanges.is_empty() {
+        return;
+    }
+    let meshes = &setup.gas_mesh;
+    // Only the cells of the gas know its state, whichever mesh a boundary is taken from.
+    let on = |boundary: BoundaryId| {
+        let own = meshes.own_boundary(boundary);
+        let share = Expr::symbol(Symbol::Boundary(boundary.0));
+        match own == boundary {
+            true => share,
+            false => share + Expr::symbol(Symbol::Boundary(own.0)),
+        }
+    };
+    let shares = exchanges.iter().map(|(edge, _)| {
+        on(edge.boundary) * Expr::symbol(Symbol::Domain(meshes.copy(edge.domain).0))
+    });
+    let shares: Vec<Expr> = shares.collect();
+    let total = |value: &dyn Fn(&WallExchange) -> Expr| {
+        let parts = shares.iter().zip(exchanges);
+        sum(parts.map(|(share, (_, exchange))| share * value(exchange)))
+    };
+    let mut found = vec![(
+        "wall_heat".to_owned(),
+        total(&|exchange| exchange.heat.clone()),
+    )];
+    // A liquid has names for its own friction.
+    if !has_liquid {
+        for (axis, name) in setup.axes().iter().enumerate() {
+            let friction = total(&|exchange| exchange.friction[axis].clone());
+            found.push((format!("friction_{name}"), friction));
+        }
+        found.push((
+            "y_plus".to_owned(),
+            total(&|exchange| exchange.distance.clone()),
+        ));
+    }
+    for (name, value) in found {
+        setup.define_on_boundaries(&name, value);
+    }
+}
+
+/// Lets turbulence enter through openings and vanish at walls, and prepares its start.
+fn start_turbulence(
+    setup: &mut Setup<'_>,
+    flow: &GasFlow<'_>,
+    turbulence: &GasTurbulence,
+    (place, openings, incoming): (&GasRegions, &[Opening], &[Expr]),
+    walls: Vec<BoundaryId>,
+) -> Result<(), ModelError> {
+    let field = flow.active.field;
+    let substance = turbulence.substance(field, &flow.gas);
+    let mut viscosities = Vec::new();
+    for &domain in &flow.active.domains {
+        let copy = setup.gas_mesh.copy(domain);
+        let viscosity = setup.property(domain, "viscosity")?;
+        viscosities.push((copy, viscosity / flow.gas.value(field, 0)));
+    }
+    // The flow at the openings tells how fast it is, before anything is known of it.
+    let dimension = setup.problem.dimension();
+    let start = flow.active.section.require("initial")?;
+    let mut states = vec![start];
+    let sections = conditions(setup, "gas")?;
+    states.extend((sections.iter()).filter_map(|(section, _)| section.get("state")));
+    let mut speed: f64 = 0.0;
+    for state in states {
+        let Ok(values) = state.formulas(&setup.given, dimension + 2) else {
+            continue;
+        };
+        for opening in openings {
+            let magnitude = magnitude(&values[1..=dimension]);
+            let largest = setup.problem.largest_on(opening.boundary, &magnitude);
+            speed = speed.max(largest.unwrap_or(0.0));
+        }
+    }
+    for (opening, ratio) in openings.iter().zip(incoming) {
+        let edge = Edge {
+            boundary: opening.boundary,
+            domain: opening.domain,
+            beyond: Beyond::Nothing,
+        };
+        let region = wall(setup, place, edge);
+        let viscosity = setup.property(opening.domain, "viscosity")?;
+        let entering = ratio * viscosity / flow.gas.value(field, 0);
+        substance.add_opening(&mut setup.problem, region, &opening.mass, Some(&entering));
+    }
+    let meshes = &setup.gas_mesh;
+    let mut walls: Vec<BoundaryId> = walls.iter().map(|&id| meshes.own_boundary(id)).collect();
+    walls.sort_unstable_by_key(|boundary| boundary.0);
+    walls.dedup();
+    for &wall in &walls {
+        setup.problem.constrain(turbulence.strength, 0, wall, 0.0);
+    }
+    let start = TurbulenceStart::of_gas(
+        turbulence.start(),
+        walls,
+        viscosities,
+        speed,
+        (field, flow.gas),
+    );
+    setup.turbulence.push(start);
+    Ok(())
 }
 
 /// The side of a boundary with the cells of the gas.
@@ -558,9 +760,28 @@ fn add_wall(
     setup: &mut Setup<'_>,
     flow: &GasFlow<'_>,
     (viscosity, conductivity): &Friction,
-    region: Region,
+    (edge, region, exchanges): (Edge, Region, &mut Vec<(Edge, WallExchange)>),
     (temperature, velocity): (Option<Expr>, Vec<Expr>),
 ) -> Vec<Expr> {
+    // Results cannot use fields that only exist beyond the wall. The gas has nearly the same
+    // temperature and velocity there.
+    let field = flow.active.field;
+    let own = |value: &Expr, inside: Expr| match has_other_fields(value, field) {
+        true => inside,
+        false => value.clone(),
+    };
+    let seen: Vec<Expr> = (velocity.iter().zip(flow.gas.primitive(field).1))
+        .map(|(value, inside)| own(value, inside))
+        .collect();
+    let warmth = (temperature.as_ref()).map(|value| own(value, flow.gas.temperature(field)));
+    let exchange = WallExchange::new(
+        &setup.problem,
+        (field, &flow.gas),
+        (viscosity, conductivity),
+        &seen,
+        warmth.as_ref(),
+    );
+    exchanges.push((edge, exchange));
     add_no_slip_wall(
         &mut setup.problem,
         region,
@@ -570,6 +791,18 @@ fn add_wall(
         &velocity,
         temperature.as_ref(),
     )
+}
+
+/// Whether a formula contains other fields than one.
+fn has_other_fields(value: &Expr, own: Field) -> bool {
+    let is_found = std::cell::Cell::new(false);
+    value.substitute(&|symbol| {
+        if let Symbol::Field(slot) = symbol {
+            is_found.set(is_found.get() || slot.field != own.id());
+        }
+        None
+    });
+    is_found.get()
 }
 
 fn is_beyond(edge: Edge, other: &Active<'_>) -> bool {

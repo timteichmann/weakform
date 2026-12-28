@@ -2,12 +2,13 @@
 
 use weakform_fem::{Element, Region};
 use weakform_physics::Substance;
+use weakform_symbolic::Expr;
 
 use crate::ModelError;
 use crate::gas::{GasFlow, GasPlace};
 use crate::physics::{Initial, boundaries, conditions, no_condition};
 use crate::setup::{Setup, components};
-use crate::species::Species;
+use crate::species::{Species, TURBULENT_SCHMIDT_NUMBER};
 
 pub(crate) fn add_mixture(
     setup: &mut Setup<'_>,
@@ -39,12 +40,15 @@ pub(crate) fn add_mixture(
             flow: flow.active.field,
             gas: &flow.gas,
             concentration: part.field,
+            is_sharp: true,
         })
         .collect();
     let mut has_diffusion = false;
     for &domain in domains {
         has_diffusion |= setup.has_property(domain, "diffusivity")?;
     }
+    let is_laminar = !has_diffusion;
+    has_diffusion |= flow.turbulence.is_some();
     if has_diffusion && setup.problem.element(flow.active.field) == Element::Constant {
         let message =
             "\"diffusivity\" in gas requires \"order = 1\" or \"method = volumes\" in [gas]";
@@ -54,9 +58,19 @@ pub(crate) fn add_mixture(
     if has_diffusion {
         let mut parts = vec![Vec::new(); count];
         for &domain in domains {
-            let values = setup.list_property(domain, "diffusivity", count)?;
+            let values = match is_laminar {
+                true => vec![0.0.into(); count],
+                false => setup.list_property(domain, "diffusivity", count)?,
+            };
+            let mixing: Expr = match &flow.turbulence {
+                Some(turbulence) => {
+                    let eddy = turbulence.eddy_viscosity(&setup.property(domain, "viscosity")?);
+                    eddy / flow.gas.value(flow.active.field, 0) / TURBULENT_SCHMIDT_NUMBER
+                }
+                None => 0.0.into(),
+            };
             for (part, value) in parts.iter_mut().zip(values) {
-                part.push((domain, value));
+                part.push((domain, value + &mixing));
             }
         }
         diffusivities = parts.iter().map(|part| setup.piecewise(part)).collect();

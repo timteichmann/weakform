@@ -235,10 +235,12 @@ pub(crate) fn find_layers(
     accuracy: Accuracy,
 ) -> Vec<(BoundaryLayers, String)> {
     let reader = Reader::new(document, given, mesh.dimension(), accuracy);
+    let of_gas = reader.gas_layers(mesh);
     let mut found: Vec<_> = reader.viscous_layers(mesh).into_iter().collect();
     if found.is_empty() {
         found = reader.gap_layers(mesh);
     }
+    found.extend(of_gas);
     found.extend(reader.skins(mesh));
     found
 }
@@ -266,6 +268,11 @@ struct Reader<'a> {
     names: Names,
     accuracy: Accuracy,
     dimension: usize,
+}
+
+/// An entry with only a part of a list as its value.
+fn copy_of(entry: &Entry, value: &str) -> Entry {
+    Entry::new(entry.line, entry.key.clone(), value.to_owned())
 }
 
 /// The diagonal of some boundaries.
@@ -320,7 +327,7 @@ impl<'a> Reader<'a> {
             })
             .collect();
         let mut walls = Vec::new();
-        for section in self.flow_conditions() {
+        for section in self.conditions(&flow.path[0]) {
             let is_given = peek(section, "wall").is_some()
                 || has_inlets && peek(section, "velocity").is_some();
             if is_given {
@@ -345,9 +352,9 @@ impl<'a> Reader<'a> {
         (domains, walls)
     }
 
-    fn flow_conditions(&self) -> impl Iterator<Item = &Section> {
+    fn conditions(&self, physics: &str) -> impl Iterator<Item = &Section> {
         let sections = self.document.sections.iter();
-        sections.filter(|section| section.path.len() == 2 && section.path[0] == "flow")
+        sections.filter(move |section| section.path.len() == 2 && section.path[0] == physics)
     }
 
     /// Layers in narrow gaps where the velocity is linear in each cell.
@@ -427,16 +434,11 @@ impl<'a> Reader<'a> {
         peek(flow, "turbulent")?;
         let (domains, walls) = self.flow_walls(flow, mesh, false);
         let mut speed: f64 = 0.0;
-        for section in self.flow_conditions() {
+        for section in self.conditions("flow") {
             if peek(section, "wall").is_none()
                 && let Some(entry) = peek(section, "velocity")
             {
-                let values = split_list(&entry.value).into_iter().map(|value| {
-                    let value = Entry::new(entry.line, entry.key.clone(), value.to_owned());
-                    self.largest(&value, mesh).unwrap_or(0.0)
-                });
-                let square: f64 = values.map(|value| value * value).sum();
-                speed = speed.max(square.sqrt());
+                speed = speed.max(self.magnitude(entry, &split_list(&entry.value), mesh));
             }
         }
         if speed == 0.0
@@ -446,6 +448,61 @@ impl<'a> Reader<'a> {
         }
         let name = &mesh.domain_names()[*domains.first()?];
         let kinematic = self.property(name, "viscosity")? / self.property(name, "density")?;
+        let y_plus = match self.dimension {
+            2 => self.accuracy.choose([30.0, 1.0, 0.5]),
+            // Cells are more expensive there, and the law of the wall is known.
+            _ => self.accuracy.choose([60.0, 30.0, 1.0]),
+        };
+        self.layers_of_plate(mesh, (domains, walls), (speed, kinematic), y_plus)
+    }
+
+    /// Layers at the walls of a turbulent gas, which have to resolve everything there.
+    fn gas_layers(&self, mesh: &Mesh) -> Option<(BoundaryLayers, String)> {
+        let gas = self.section("gas")?;
+        peek(gas, "turbulent")?;
+        let (domains, walls) = self.flow_walls(gas, mesh, false);
+        // The largest speed and the lowest kinematic viscosity follow from the given states.
+        let states = self.conditions("gas").filter_map(|s| peek(s, "state"));
+        let (mut speed, mut lowest) = (0.0_f64, f64::INFINITY);
+        for entry in states.chain(peek(gas, "initial")) {
+            let values = split_list(&entry.value);
+            let [density, velocity @ .., pressure] = &values[..] else {
+                continue;
+            };
+            speed = speed.max(self.magnitude(entry, velocity, mesh));
+            let number = |value: &str| self.largest(&copy_of(entry, value), mesh);
+            let (Some(density), Some(pressure)) = (number(density), number(pressure)) else {
+                continue;
+            };
+            let constant = self.number(peek(gas, "gas_constant")?)?;
+            let mut warm = Reader::new(self.document, &self.names, self.dimension, self.accuracy);
+            let temperature = pressure / (density * constant);
+            warm.names.insert("T".to_owned(), temperature.into());
+            let name = &mesh.domain_names()[*domains.first()?];
+            lowest = lowest.min(warm.property(name, "viscosity")? / density);
+        }
+        let y_plus = self.accuracy.choose([2.0, 1.0, 0.5]);
+        self.layers_of_plate(mesh, (domains, walls), (speed, lowest), y_plus)
+    }
+
+    /// The magnitude of a velocity whose components may depend on the position, or zero where
+    /// they are not known.
+    fn magnitude(&self, entry: &Entry, components: &[&str], mesh: &Mesh) -> f64 {
+        let values = components.iter().map(|value| {
+            let value = copy_of(entry, value);
+            self.largest(&value, mesh).unwrap_or(0.0)
+        });
+        values.map(|value| value * value).sum::<f64>().sqrt()
+    }
+
+    /// Layers as at a plate that is as long as the walls.
+    fn layers_of_plate(
+        &self,
+        mesh: &Mesh,
+        (domains, walls): (Vec<usize>, Vec<BoundaryId>),
+        (speed, kinematic): (f64, f64),
+        y_plus: f64,
+    ) -> Option<(BoundaryLayers, String)> {
         let length = extent(mesh, &walls)?;
         let reynolds = speed * length / kinematic;
         if reynolds.is_nan() || reynolds < 1e4 {
@@ -454,11 +511,6 @@ impl<'a> Reader<'a> {
         // Friction and thickness of the layer at a plate, by power laws. The friction only needs to
         // be roughly right.
         let friction = speed * (0.026 / reynolds.powf(1.0 / 7.0) / 2.0).sqrt();
-        let y_plus = match self.dimension {
-            2 => self.accuracy.choose([30.0, 1.0, 0.5]),
-            // Cells are more expensive there, and the law of the wall is known.
-            _ => self.accuracy.choose([60.0, 30.0, 1.0]),
-        };
         // The distance from the wall is that of the first inner vertices.
         let first = y_plus * kinematic / friction;
         let thickness = 0.37 * length / reynolds.powf(0.2);
@@ -570,8 +622,9 @@ impl<'a> Reader<'a> {
         let mut around = self.accuracy.choose(around);
         // Where such a flow detaches depends on details of the shape.
         if self.dimension == 2
-            && let Some(flow) = self.physics("flow", domain)
-            && peek(flow, "turbulent").is_some()
+            && (["flow", "gas"].iter())
+                .filter_map(|name| self.physics(name, domain))
+                .any(|flow| peek(flow, "turbulent").is_some())
         {
             around *= 2.0;
         }

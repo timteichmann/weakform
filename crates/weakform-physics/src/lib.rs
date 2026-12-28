@@ -16,6 +16,7 @@ mod field_stress;
 mod film;
 mod flow;
 mod frequency;
+mod gas_turbulence;
 mod heat;
 mod large_strain;
 mod magnetic;
@@ -65,6 +66,7 @@ pub use flow::{
     FlowMethod, Swirl, add_advection, add_incompressible_flow, add_momentum_storage, add_opening,
     add_transport_stabilization, flow_stress, material_rate,
 };
+pub use gas_turbulence::GasTurbulence;
 pub use heat::{
     Melting, STEFAN_BOLTZMANN, add_convection, add_heat_conduction, add_heat_source,
     add_heat_storage, add_radiation,

@@ -215,7 +215,7 @@ impl Simulation {
     /// Takes over solutions from another refinement of the same mesh.
     fn transfer(&self, other: &Problem, states: &[State], new: &Parts, old: &Parts) -> Vec<State> {
         let mut states = self.problem.transfer_between(other, states, new, old);
-        if let Some(turbulence) = &self.turbulence {
+        for turbulence in &self.turbulence {
             for state in &mut states {
                 turbulence.set_distances(&self.problem, state);
             }

@@ -16,7 +16,7 @@ use crate::physics::{
 use crate::setup::{Setup, Target, components, is_name};
 
 /// Turbulence spreads substances a little faster than momentum.
-const TURBULENT_SCHMIDT_NUMBER: f64 = 0.7;
+pub(crate) const TURBULENT_SCHMIDT_NUMBER: f64 = 0.7;
 
 pub(crate) struct Species<'a> {
     pub section: &'a Section,

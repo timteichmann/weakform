@@ -1539,6 +1539,7 @@ density, velocity and pressure. Names in formulas: `rho`, `vx`, ..., `p`, `T`,
 | `pressure = p` | boundary | Outlet into a space with this pressure |
 | `total_pressure = p`, `total_temperature = T` | boundary | Inlet from a vessel in which the gas is at rest |
 | `direction = 1, 0` | with `total_pressure` | Direction in which the gas enters, perpendicular to the boundary by default |
+| `turbulence = 3` | openings | How turbulent the entering gas is, see below |
 | `slip` | boundary | Wall without friction, the default |
 | `wall = T` | boundary | Wall with friction at a temperature |
 | `wall = insulated` | boundary | Wall with friction that no heat passes |
@@ -1599,9 +1600,22 @@ outside, unless it is high enough to push a shock into the domain. If gas enters
 pressure is its total pressure. Gas with a `total_pressure` enters at most with the speed of
 sound, as fast as the pressure inside allows, and does not leave.
 
+The switch `turbulent` in `[gas]` computes the mean flow at high Reynolds numbers with the
+model of Spalart and Allmaras. It needs `method = volumes`, which is then chosen automatically,
+and a material with `viscosity` and `conductivity`. The name `nu_t` stands for the kinematic
+viscosity that the turbulence adds. It also spreads heat and the substances of `[species]`.
+`turbulence` compares it, before it is damped near walls, to the viscosity of the gas that
+enters: `3` (default) for calm air. Unlike in `[flow]`, the mesh must resolve the viscous layer
+at walls: `average(wall): y_plus`, the height of the cells there in units of this layer, should
+be about 1 or less, and a warning tells if it is above 5. If neither a `size` nor
+`[mesh.layers]` is given, suitable layers are added automatically. Let a plate in a supersonic
+flow begin at the inlet: long thin cells ahead of its edge make the flow restless and hard to
+solve.
+
 On walls with friction, `friction_x` and so on are the force per area by friction, and
-`wall_heat` is the heat per area that enters the wall. Both follow from the cells at the wall,
-which must be thin, see `[mesh.layers]`. About 15 cells across the slow layer at a wall, for
+`wall_heat` is the heat per area that enters the wall. Next to a domain with `[heat]`,
+`wall_heat` is less accurate than the balance of the solid, such as `reaction(outside): T`. The
+cells there must be thin, see `[mesh.layers]`. About 15 cells across the slow layer at a wall, for
 example with `growth = 1.1`, make friction accurate to a few percent; with 9 cells, it was too
 high by a tenth at a plate. If the model also has a `[flow]`, `friction_x` is that
 of the liquid.

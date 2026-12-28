@@ -29,6 +29,8 @@ OUTPUT = ROOT / "target" / "validation"
 # `curve`: a file with published values, the column that selects the case and its value, the
 # result along the curve, and the largest root mean square of the differences of the other one
 # compared to its largest value.
+# `points`: a file with a published curve and its case there, the results with numbers at their
+# ends that are the places and the values, and the largest relative difference.
 CASES = {
     # Case FSI3 of ref. Turek2006, finest results of method 3 in table 3 of ref. Turek2010.
     "flutter": (
@@ -67,6 +69,22 @@ CASES = {
         "validation/airfoil.model",
         {"degrees": 10},
         {"values": {"lift": (1.0910, 0.02), "drag": (0.01227, 0.05)}},
+    ),
+    # Same model of turbulence on a fine mesh, website of ref. NasaTurbulence2026.
+    "supersonic_plate_2": (
+        "validation/supersonic_plate.model",
+        {"mach_number": 2, "wall": 1.712},
+        {"points": ("supersonic_plate.csv", "mach_2", "re_theta", "friction", 0.05)},
+    ),
+    "supersonic_plate_5_cold": (
+        "validation/supersonic_plate.model",
+        {"mach_number": 5, "wall": 1.09, "first": 2e-6, "layers": 38},
+        {"points": ("supersonic_plate.csv", "mach_5_cold", "re_theta", "friction", 0.05)},
+    ),
+    "supersonic_plate_5": (
+        "validation/supersonic_plate.model",
+        {"mach_number": 5, "wall": 5.45, "first": 8e-6, "layers": 32},
+        {"points": ("supersonic_plate.csv", "mach_5", "re_theta", "friction", 0.05)},
     ),
     # Measurements in the descriptions of ref. Compumag2026.
     "plate_with_hole_50": (
@@ -199,6 +217,21 @@ def compare_lines(final, file, limit):
     return is_right
 
 
+def compare_points(final, file, case, along, name, limit):
+    """Compares results at some places with a published curve, as far as it reaches."""
+    with open(ROOT / "validation" / file) as rows:
+        rows = [row for row in csv.DictReader(rows) if row["case"] == case]
+    points = [(float(row[along]), float(row[name])) for row in rows]
+    checks = []
+    for i in range(len(final)):
+        x = final.get(f"{along}_{i}", 0.0)
+        for (a, low), (b, high) in zip(points, points[1:]):
+            if a <= x < b:
+                published = low + (high - low) * (x - a) / (b - a)
+                checks.append(compare(f"{name} at {x:.0f}", final[f"{name}_{i}"], published, limit))
+    return bool(checks) and all(checks)
+
+
 def compare_curve(table, file, key, case, along, name, limit):
     """Compares a result with a published curve, as far as both of them reach."""
     with open(ROOT / "validation" / file) as rows:
@@ -249,6 +282,8 @@ def main():
             results.append(compare(f"{result} {kind}", found, *values))
         if "measured" in expected:
             results.append(compare_lines(final, *expected["measured"]))
+        if "points" in expected:
+            results.append(compare_points(final, *expected["points"]))
         if "curve" in expected:
             results.append(compare_curve(table, *expected["curve"]))
     sys.exit(not all(results))

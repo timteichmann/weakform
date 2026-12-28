@@ -130,11 +130,11 @@ pub(crate) struct ContactCheck {
     pub pressure: Expr,
 }
 
-/// A value that must not become too large anywhere in a domain.
+/// A value that must not become too large anywhere in a region.
 pub(crate) struct Check {
     /// What is wrong otherwise.
     pub message: String,
-    pub domain: DomainId,
+    pub region: Region,
     pub value: Expr,
     pub limit: f64,
     /// Whether control volumes would help.
@@ -213,7 +213,7 @@ pub(crate) struct Setup<'a> {
     /// see [`Problem::solve_gradually`].
     pub can_approach: bool,
     /// What the turbulence needs before the solution starts.
-    pub turbulence: Option<TurbulenceStart>,
+    pub turbulence: Vec<TurbulenceStart>,
     /// What conditions supply that are similar to prescribed values, per area.
     pub supplies: Vec<(Field, BoundaryId, Region, Expr)>,
     /// Stresses of electric and magnetic fields.
@@ -409,7 +409,7 @@ impl<'a> Setup<'a> {
             can_approach: false,
             mesh_displacement: None,
             mesh_volume: None,
-            turbulence: None,
+            turbulence: Vec::new(),
             supplies: Vec::new(),
             sliding: Vec::new(),
             field_stresses: Vec::new(),

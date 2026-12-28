@@ -407,12 +407,14 @@ method | Discretization | one: elements volumes | automatic | Empty: volumes for
 order | Element order | one: 0 1 | 1 | Elements only
 gravity | Gravity | given v m/s²
 source | Heat source | n W/m³
+turbulent | Turbulence model | one: spalart_allmaras | laminar
 [gas@b]
 state | External state (ρ, v, p) | given f | | Density, velocity components, pressure
 pressure | Static pressure | n Pa | | Outlet; no effect on supersonic outflow
 total_pressure | Total pressure | n Pa | | Subsonic inlet; requires total temperature
 total_temperature | Total temperature | n K
 direction | Inflow direction | v | | Empty: normal to boundary
+turbulence | Inlet eddy viscosity ratio | n | 3
 slip | Slip wall | sw
 wall | No-slip wall | n K | | Temperature or "insulated"
 velocity | Wall velocity | given v m/s

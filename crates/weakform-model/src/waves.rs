@@ -232,7 +232,7 @@ pub(crate) fn add_waves(
             message: format!(
                 "Mesh in \"{domain_name}\" too coarse; at least 5 elements per wavelength required"
             ),
-            domain: *domain,
+            region: Region::Domain(*domain),
             value: omega * index * cell_size(),
             limit: LARGEST_PHASE,
             is_for_volumes: false,

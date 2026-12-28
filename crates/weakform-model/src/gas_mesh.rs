@@ -200,7 +200,11 @@ pub(crate) fn connect_meshes(setup: &mut Setup<'_>, gas: &GasFlow<'_>) -> Result
     let own = gas.active.field;
     // Global unknowns are the same everywhere.
     let is_other = |setup: &Setup<'_>, slot: Slot| {
-        slot.field != own.id() && !setup.problem.is_uniform(slot.field)
+        let turbulence = gas.turbulence.iter();
+        let mut turbulence = turbulence.flat_map(|t| [t.strength.id(), t.distance.id()]);
+        slot.field != own.id()
+            && !turbulence.any(|field| field == slot.field)
+            && !setup.problem.is_uniform(slot.field)
     };
     let mut overlaps: Vec<(DomainId, usize)> = Vec::new();
     for [original, copy] in setup.gas_mesh.pairs.clone() {

@@ -71,6 +71,8 @@ pub struct Turbulence {
     pub distance: Field,
     /// The velocity around the axis, if the flow has one.
     pub swirl: Option<Field>,
+    /// Whether the mesh resolves the layer at walls, so that they are where they are.
+    pub is_resolved: bool,
 }
 
 /// A wall next to turbulent flow.
@@ -117,6 +119,7 @@ impl Turbulence {
             frequency: (!has_viscosity).then(|| add("turbulent_frequency")),
             distance: add("wall_distance"),
             swirl: None,
+            is_resolved: false,
         };
         if let Some(frequency) = turbulence.frequency {
             problem.set_largest_change(frequency, 1.5);
@@ -139,7 +142,11 @@ impl Turbulence {
     pub fn set_distances(&self, problem: &Problem, state: &mut State, walls: &[BoundaryId]) {
         // Less makes the profile too steep for coarse cells. More hardly helps for the
         // viscosity. The energy changes more suddenly, between 5 and 20 viscous lengths.
-        let offset = if self.frequency.is_some() { 1.0 } else { 0.3 };
+        let offset = match self.frequency {
+            _ if self.is_resolved => 0.0,
+            Some(_) => 1.0,
+            None => 0.3,
+        };
         let nearest = NearestFacet::new(problem.mesh(), walls);
         problem.set_values(state, self.distance, 0, |_, position| match &nearest {
             Some(nearest) => {
@@ -202,51 +209,25 @@ impl Turbulence {
                 self.limits_stress(),
             );
         }
-        let nu = self.positive();
-        let distance = distance_from(self.distance);
-        let ratio = &nu / viscosity;
-        // Prevents divisions by zero where nothing moves.
-        let floor = 1e-6 * viscosity / distance.pow(2.0);
         let gradient = flow_gradient(problem, velocity, self.swirl);
         let squares =
             [(0, 1), (1, 2), (2, 0)].map(|(i, j)| (&gradient[i][j] - &gradient[j][i]).pow(2.0));
-        let vorticity = (sum(squares) + floor.pow(2.0)).sqrt();
-        let layer = (KARMAN * &distance).pow(2.0);
-        let near_wall = 1.0 - &ratio / (1.0 + &ratio * damping(&ratio));
-        // Close to walls, the turbulence reduces the vorticity that generates it. The
-        // correction for large reductions keeps the result positive and smooth.
-        let change = &nu / &layer * near_wall;
-        let limit = -0.7 * &vorticity;
-        let excess = change.min(&limit);
-        let correction = &vorticity * (0.49 * &vorticity + 0.9 * &excess)
-            / (-0.5 * &vorticity - excess)
-            - &limit;
-        let strain = &vorticity + change.max(&limit) + correction;
-        let r = (&nu / (&strain * layer)).min(&Expr::constant(10.0));
-        let g = &r + 0.3 * (r.pow(6.0) - &r);
-        let decay = &g * (65.0 / (g.pow(6.0) + 64.0)).pow(1.0 / 6.0);
-
         let slot = self.strength.value_slot(0);
         let slopes: Vec<Expr> = (0..problem.dimension())
             .map(|axis| self.strength.derivative(0, axis))
             .collect();
-        let steepness = sum(slopes.iter().map(|slope| slope.pow(2.0)));
-        let generating = delayed(&self.strength.value(0)).max(&Expr::constant(0.0));
-        let source = PRODUCTION * strain * generating
-            - DESTRUCTION * decay * (&nu / &distance).pow(2.0)
-            + GRADIENT / DIFFUSION * steepness;
-        // Inaccurate solutions can have negative values. These generate turbulence as
-        // well, or else a flow without any would be a solution.
-        let negative = self.strength.value(0) - &nu;
-        let recovery = DESTRUCTION * (&negative / &distance).pow(2.0)
-            - RECOVERY * PRODUCTION * &vorticity * &negative;
-        let source = source + recovery;
+        let value = self.strength.value(0);
+        let balance = ViscosityBalance::new(
+            (&value, &delayed(&value)),
+            &slopes,
+            &sum(squares),
+            &distance_from(self.distance),
+            viscosity,
+        );
         let transport = material_rate(problem, velocity, self.strength, 0);
-        let excess = density * (transport - source);
+        let excess = density * (transport - balance.source);
         problem.add_term(region, slot, excess.clone());
-        let cube = (&negative / viscosity).pow(3.0);
-        let spreading = nu + negative * (16.0 + &cube) / (16.0 - cube);
-        let diffusivity = density * (viscosity + spreading) / DIFFUSION;
+        let diffusivity = density * balance.diffusivity;
         let flux: Vec<Expr> = slopes.iter().map(|slope| &diffusivity * slope).collect();
         add_flux(problem, region, self.strength, 0, &flux);
         vec![Transported {
@@ -569,10 +550,65 @@ impl Turbulence {
     }
 }
 
+/// What becomes of the quantity in the model with one equation, without its transport.
+pub(crate) struct ViscosityBalance {
+    /// What is generated beyond what decays, per time.
+    pub source: Expr,
+    pub diffusivity: Expr,
+}
+
+impl ViscosityBalance {
+    /// `value` is the quantity, also at the beginning of a step, and `slopes` its derivatives.
+    /// `viscosity` is kinematic.
+    pub fn new(
+        (value, former): (&Expr, &Expr),
+        slopes: &[Expr],
+        squared_vorticity: &Expr,
+        distance: &Expr,
+        viscosity: &Expr,
+    ) -> Self {
+        let zero = Expr::constant(0.0);
+        let nu = value.max(&zero);
+        let ratio = &nu / viscosity;
+        // Prevents divisions by zero where nothing moves.
+        let floor = 1e-6 * viscosity / distance.pow(2.0);
+        let vorticity = (squared_vorticity + floor.pow(2.0)).sqrt();
+        let layer = (KARMAN * distance).pow(2.0);
+        let near_wall = 1.0 - &ratio / (1.0 + &ratio * damping(&ratio));
+        // Close to walls, the turbulence reduces the vorticity that generates it. The
+        // correction for large reductions keeps the result positive and smooth.
+        let change = &nu / &layer * near_wall;
+        let limit = -0.7 * &vorticity;
+        let excess = change.min(&limit);
+        let correction = &vorticity * (0.49 * &vorticity + 0.9 * &excess)
+            / (-0.5 * &vorticity - excess)
+            - &limit;
+        let strain = &vorticity + change.max(&limit) + correction;
+        let r = (&nu / (&strain * layer)).min(&Expr::constant(10.0));
+        let g = &r + 0.3 * (r.pow(6.0) - &r);
+        let decay = &g * (65.0 / (g.pow(6.0) + 64.0)).pow(1.0 / 6.0);
+        let steepness = sum(slopes.iter().map(|slope| slope.pow(2.0)));
+        let source = PRODUCTION * strain * former.max(&zero)
+            - DESTRUCTION * decay * (&nu / distance).pow(2.0)
+            + GRADIENT / DIFFUSION * steepness;
+        // Inaccurate solutions can have negative values. These generate turbulence as
+        // well, or else a flow without any would be a solution.
+        let negative = value - &nu;
+        let recovery = DESTRUCTION * (&negative / distance).pow(2.0)
+            - RECOVERY * PRODUCTION * &vorticity * &negative;
+        let cube = (&negative / viscosity).pow(3.0);
+        let spreading = nu + negative * (16.0 + &cube) / (16.0 - cube);
+        ViscosityBalance {
+            source: source + recovery,
+            diffusivity: (viscosity + spreading) / DIFFUSION,
+        }
+    }
+}
+
 /// How fast a field can change at most next to a boundary, compared to its values there.
 ///
 /// It is one divided by the height of the cells for linear elements.
-fn steepest_slope(problem: &Problem, field: Field) -> Expr {
+pub(crate) fn steepest_slope(problem: &Problem, field: Field) -> Expr {
     let axes = 0..problem.dimension();
     let pairs = axes.clone().flat_map(|i| axes.clone().map(move |j| (i, j)));
     let square = sum(pairs.map(|(i, j)| Expr::normal(i) * cell_metric(i, j) * Expr::normal(j)));
@@ -596,7 +632,7 @@ struct WallLayer {
 }
 
 /// The part of the turbulence that is effective so close to a wall.
-fn damping(ratio: &Expr) -> Expr {
+pub(crate) fn damping(ratio: &Expr) -> Expr {
     let cube = ratio.pow(3.0);
     &cube / (&cube + VISCOUS.powi(3))
 }

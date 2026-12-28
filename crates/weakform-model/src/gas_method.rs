@@ -48,7 +48,9 @@ pub(crate) fn choose_element(
             false => Element::DiscontinuousLinear,
         });
     }
-    let reason = if setup.problem.dimension() == 3 {
+    let reason = if section.get("turbulent").is_some() {
+        Some("turbulent flow")
+    } else if setup.problem.dimension() == 3 {
         Some("3D")
     } else {
         reason_for_volumes(setup, section, domains, heat_capacity_ratio)?
