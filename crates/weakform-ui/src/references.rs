@@ -309,7 +309,7 @@ impl Model {
 
     /// Lets something stand out as long as the pointer is on what stands for it.
     pub(crate) fn point_at(&mut self, ui: &Ui, places: References) {
-        if !ui.input.is_down.contains(&true) && !places.is_empty() {
+        if !ui.input.is_holding() && !places.is_empty() {
             self.preview = Some(places);
         }
     }

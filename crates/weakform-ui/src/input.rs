@@ -142,6 +142,12 @@ impl Input {
         }
     }
 
+    /// Whether a button is down since an earlier frame.
+    pub fn is_holding(&self) -> bool {
+        let mut buttons = self.is_down.iter().zip(&self.pressed);
+        buttons.any(|(is_down, is_new)| *is_down && !is_new)
+    }
+
     /// Forgets what changed, when a frame has been drawn.
     pub fn finish(&mut self) {
         self.moved = [0.0; 2];

@@ -226,7 +226,8 @@ impl Viewer {
                     self.last_change = Some(Instant::now());
                 }
                 place(scene, camera);
-                let is_still = !ui.input.is_down.contains(&true);
+                // A press only turns the picture once the pointer moves.
+                let is_still = !ui.input.is_down.contains(&true) || ui.input.travelled < 3.0;
                 if has_places && response.is_hovered && (is_still || response.is_clicked) {
                     found = place_at(scene, at, wanted);
                     name = found.as_ref().map(|found| found.name.clone());

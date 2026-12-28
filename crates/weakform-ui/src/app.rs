@@ -951,7 +951,10 @@ impl Model {
 
     fn arrange(&mut self, ui: &mut Ui) {
         const GAP: f64 = 8.0;
-        self.preview = None;
+        // What was pressed keeps standing out until it is selected.
+        if !ui.input.is_holding() {
+            self.preview = None;
+        }
         if let Some(target) = ui.memory.pointed.take() {
             self.point_at(ui, self.places_of_target(target));
         }
@@ -1873,7 +1876,7 @@ impl Model {
         self.places.seen.take_if(|_| !has_places);
         if has_places {
             marked = self.standing_out(ui);
-            let preview = self.preview.take();
+            let preview = self.preview.clone();
             let width = area.width();
             // The marks of a choice are about what is chosen.
             let listed = preview.as_ref().filter(|_| ui.wanted_place().is_none());
@@ -3427,6 +3430,25 @@ mod tests {
         assert_eq!(point(&mut user, "air_z_min"), "air_z_min");
         // What is about nothing changes nothing.
         assert_eq!(point(&mut user, "Definitions"), "air_y_min");
+        // The highlight never goes back to the old selection during a click.
+        point(&mut user, "steel");
+        user.send([Event::Pressed(Button::Left)]);
+        assert_eq!(shown(&user), "core");
+        user.send([Event::Moved([1.0, 1.0])]);
+        assert_eq!(shown(&user), "core");
+        point(&mut user, "steel");
+        user.send([Event::Released(Button::Left)]);
+        assert_eq!(shown(&user), "core");
+        // In the picture, a press only becomes a rotation when the pointer moves.
+        user.send([Event::Moved([560.0, 420.0])]);
+        let seen = |user: &User| user.app.model.places.seen.clone();
+        let pointed = seen(&user);
+        assert!(pointed.is_some());
+        user.send([Event::Pressed(Button::Left)]);
+        assert_eq!(seen(&user), pointed);
+        user.send([Event::Moved([580.0, 420.0])]);
+        assert_eq!(seen(&user), None);
+        user.send([Event::Released(Button::Left)]);
         user.click("Results");
         assert_eq!(point(&mut user, "Derived Values"), "air_z_min");
         let places = |name: &str| {
