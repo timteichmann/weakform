@@ -54,6 +54,7 @@ pub enum Icon {
     Circle,
     Domain,
     Grid,
+    Link,
 }
 
 impl Icon {
@@ -61,6 +62,7 @@ impl Icon {
     /// others, and `O` is an ellipse with its middle, radii and first and last angle.
     fn path(self) -> &'static str {
         match self {
+            Icon::Link => "O 8.5 12 5.5 5.5 0 360 O 15.5 12 5.5 5.5 0 360",
             Icon::Add => "M 12 5 L 12 19 M 5 12 L 19 12",
             Icon::Cross => "M 7 7 L 17 17 M 17 7 L 7 17",
             Icon::Down => "M 7 10 L 12 15 L 17 10",
@@ -230,6 +232,7 @@ pub fn section_icon(root: &str) -> (Icon, usize) {
         "sound" => (Icon::Sound, 2),
         "porous" | "species" | "electrolyte" | "electrode" | "reaction" => (Icon::Drops, 2),
         "equation" | "global" => (Icon::Function, 2),
+        "coupling" => (Icon::Link, 2),
         "study" | "sweep" | "optimization" => (Icon::Clock, 3),
         "results" | "graph" | "fields" | "output" => (Icon::Chart, 3),
         "plot" => (Icon::Picture, 3),

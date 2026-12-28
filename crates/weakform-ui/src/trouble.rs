@@ -35,7 +35,10 @@ impl Model {
             self.tab = Tab::Sketch;
         }
         let Some(line) = problem.line else {
-            self.show_page(Page::Model);
+            self.show_page(match problem.message == NO_DOMAIN {
+                true => Page::Geometry,
+                false => Page::Physics,
+            });
             self.selected_section = None;
             self.picked.clear();
             return;

@@ -1,25 +1,25 @@
 //! The application: what it knows, and how its window is arranged.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use weakform_model::ImportedDrawing;
 use weakform_render::{Face, Image, Look, MARK, Picture, View};
 
-use crate::catalog::{self, CONDITIONS, GROUPS, Place, RESULTS, STUDY};
+use crate::catalog::{self, MATERIALS, PHYSICS};
 use crate::change::Draft;
-use crate::controls::{CORNER, Entry, Memory, Pointer, ROW, Style, Ui, id, width};
+use crate::controls::{CORNER, Entry, Memory, Pointer, Style, Ui, choice_widths, id, width};
 use crate::display::{Display, Gallery, Limits};
 use crate::editor::Editor;
 use crate::export::Content;
 use crate::forms::Hint;
-use crate::icons::{Icon, section_icon};
+use crate::icons::Icon;
 use crate::input::{Command, Decoration, Event, Input, Key};
 use crate::list::Row;
 use crate::messages::{with_labels, with_listed_labels};
 use crate::outline::with_value;
-use crate::outline::{self, Item, Part, styles};
+use crate::outline::{self, Part, styles};
 use crate::paint::{Paint, Rect};
 use crate::places::Places;
 use crate::popup::{Popup, Purpose};
@@ -76,8 +76,11 @@ impl Tab {
 /// What the panel on the left is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
-    /// What describes the device.
-    Model,
+    /// What the device looks like.
+    Geometry,
+    /// What it is made of and what happens in it.
+    Physics,
+    Mesh,
     /// How it is solved.
     Study,
     /// What is made of the solution.
@@ -85,8 +88,19 @@ pub enum Page {
 }
 
 impl Page {
-    pub(crate) const ALL: [Page; 3] = [Page::Model, Page::Study, Page::Results];
-    pub(crate) const NAMES: [&str; 3] = ["Model", "Study", "Results"];
+    pub(crate) const ALL: [Page; 5] = [
+        Page::Geometry,
+        Page::Physics,
+        Page::Mesh,
+        Page::Study,
+        Page::Results,
+    ];
+    pub(crate) const NAMES: [&str; 5] = ["Geometry", "Physics", "Mesh", "Study", "Results"];
+
+    /// Whether it describes the model, and not what is done with it.
+    pub(crate) fn is_setup(self) -> bool {
+        matches!(self, Page::Geometry | Page::Physics | Page::Mesh)
+    }
 
     pub(crate) fn index(self) -> usize {
         self as usize
@@ -144,7 +158,7 @@ pub(crate) struct Model {
     changed: Option<Instant>,
     pub mesh: Option<Box<MeshView>>,
     /// The mesh of the present solution if it is another one.
-    refined: Option<Box<MeshView>>,
+    pub(crate) refined: Option<Box<MeshView>>,
     /// Names that formulas could use when the model had no mistakes.
     pub known: Vec<String>,
     pub problem: Option<Problem>,
@@ -195,7 +209,9 @@ pub(crate) struct Model {
     pub popup: Option<Popup>,
     page: Page,
     /// The sections that were selected on the pages when they were left.
-    left_sections: [Option<String>; 3],
+    left_sections: [Option<String>; 5],
+    /// Sections of which those below are not listed.
+    pub folded: HashSet<String>,
     /// The line of the text that has to become visible.
     pub wanted_line: Option<usize>,
     /// The section whose settings are visible.
@@ -209,7 +225,7 @@ pub(crate) struct Model {
     /// Height of all settings in the panel.
     pub form_height: f64,
     pub display_height: f64,
-    list_height: f64,
+    pub list_height: f64,
     pub sketcher: Sketcher,
     /// The content of the drawing file.
     pub drawing: Option<ImportedDrawing>,
@@ -287,8 +303,9 @@ impl App {
             referring: Vec::new(),
             referring_values: Vec::new(),
             popup: None,
-            page: Page::Model,
+            page: Page::Geometry,
             left_sections: Default::default(),
+            folded: HashSet::new(),
             wanted_line: None,
             selected_section: None,
             hint: None,
@@ -300,7 +317,7 @@ impl App {
             sketcher: Sketcher::default(),
             drawing: None,
             drawing_camera: None,
-            left_width: 280.0,
+            left_width: 330.0,
             right_width: 360.0,
             bottom_height: 150.0,
             theme: &LIGHT,
@@ -533,8 +550,9 @@ impl Model {
         self.unfolded.clear();
         self.picked.clear();
         self.selected_section = None;
-        self.page = Page::Model;
+        self.page = Page::Geometry;
         self.left_sections = Default::default();
+        self.folded.clear();
         self.edits.clear();
         self.wanted = None;
         self.sketcher = Sketcher::default();
@@ -732,8 +750,15 @@ impl Model {
                     {
                         self.known.clone_from(&view.quantities);
                     }
-                    if view.is_some() {
-                        self.mesh = view;
+                    if let Some(mut view) = view {
+                        if let Some(old) = &self.mesh {
+                            view.show_shared(old.is_shared);
+                            // With a mistake, nobody knows better ones.
+                            if self.problem.is_some() {
+                                view.couplings.clone_from(&old.couplings);
+                            }
+                        }
+                        self.mesh = Some(view);
                         self.number += 1;
                     }
                     if !has_same_solution(&self.solving_text, &self.checked) {
@@ -1371,14 +1396,22 @@ impl Model {
         self.left_sections[self.page.index()] = self.selected_section.take();
         self.page = page;
         let parts = self.parts();
-        let is_there = |name: &String| parts.iter().any(|part| part.name() == *name);
-        self.selected_section = self.left_sections[page.index()].take().filter(is_there);
+        let is_there = |name: &String| {
+            parts.iter().any(|part| part.name() == *name) || self.coupling(name).is_some()
+        };
+        let left = self.left_sections[page.index()].clone();
+        self.selected_section = left.filter(is_there);
+        self.left_sections[page.index()] = None;
         // What was picked has settings and results. A study is about all of the model.
         if page != Page::Study && !self.picked.is_empty() {
             self.selected_section = None;
         }
         match page {
-            Page::Model if self.tab.is_result() => self.tab = Tab::Mesh,
+            _ if page.is_setup() && self.tab.is_result() => self.tab = Tab::Mesh,
+            // Places are picked there.
+            Page::Physics | Page::Mesh if matches!(self.tab, Tab::Sketch | Tab::Drawing) => {
+                self.tab = Tab::Mesh;
+            }
             Page::Results if !self.tab.is_result() && self.tab != Tab::Text => {
                 let own = self.selected_section.as_deref();
                 let own = own.and_then(|name| self.tab_of(name));
@@ -1391,24 +1424,18 @@ impl Model {
         }
     }
 
-    /// The page on which a section can be changed.
-    pub fn page_of(&self, part: &Part) -> Page {
-        match self.topic_of(part).map(|topic| topic.group) {
-            Some(STUDY) => Page::Study,
-            Some(RESULTS) => Page::Results,
-            _ => Page::Model,
-        }
-    }
-
     /// Shows the settings of a section.
     pub fn select(&mut self, section: String) {
         let parts = self.parts();
         if let Some(part) = parts.iter().find(|part| part.name() == section) {
             self.show_page(self.page_of(part));
+        } else if self.coupling(&section).is_some() {
+            self.show_page(Page::Physics);
         }
+        self.show_mesh_of(&section);
         // Those of an optimization are below each other.
-        self.selected_section = Some(match self.page {
-            Page::Study => section.split('.').next().unwrap_or("").to_owned(),
+        self.selected_section = Some(match section.starts_with("optimization.") {
+            true => section.split('.').next().unwrap_or("").to_owned(),
             _ => section,
         });
         self.picked.clear();
@@ -1427,8 +1454,9 @@ impl Model {
         let Some(page) = part.map(|part| self.page_of(part)) else {
             return;
         };
-        let width = head.width() / Page::ALL.len() as f64;
-        let right = head.left + width * (page.index() + 1) as f64;
+        let names = Page::NAMES.map(|name| (name, 0));
+        let widths = choice_widths(&names, head.width() - 6.0);
+        let right = head.left + 3.0 + widths[..=page.index()].iter().sum::<f64>();
         let dot = Rect::new(right - 11.0, head.top + 6.0, 6.0, 6.0);
         ui.paint.fill_round(dot, 3.0, ui.theme.error);
     }
@@ -1539,109 +1567,14 @@ impl Model {
         is_known.then(|| Part::implied(name))
     }
 
-    /// The section whose settings are visible. One of the study always is.
+    /// The section whose settings are visible. Pages about a single thing always show one.
     pub fn shown_section(&self) -> Option<&str> {
         let selected = self.selected_section.as_deref();
-        selected.or((self.page == Page::Study).then_some("study"))
-    }
-
-    /// The group in which a section is listed.
-    pub(crate) fn group_of(&self, part: &Part) -> &'static str {
-        match self.topic_of(part) {
-            Some(topic) if topic.place.is_some() => CONDITIONS,
-            Some(topic) => topic.group,
-            // What nobody knows is shown at the end.
-            None => CONDITIONS,
-        }
-    }
-
-    /// The list of a page. Every page has a row that is always there, and groups to which
-    /// sections can be added.
-    fn section_list(&mut self, ui: &mut Ui, area: Rect) {
-        let mut parts = self.parts();
-        for name in ["mesh", "study"] {
-            if parts.iter().all(|part| part.name() != name) {
-                parts.splice(0..0, self.implied(name));
-            }
-        }
-        // Those of one physics stand together. The tables of an optimization are on its form.
-        parts.retain(|part| part.path[0] != "optimization" || part.path.len() == 1);
-        let paths: Vec<Vec<String>> = parts.iter().map(|part| part.path.clone()).collect();
-        parts.sort_by_key(|part| {
-            let above = &part.path[..part.path.len() - 1];
-            let is_condition = self.group_of(part) == CONDITIONS;
-            is_condition.then(|| paths.iter().position(|path| path == above))
-        });
-        let groups: &[(&str, &str)] = match self.page {
-            Page::Model => &GROUPS,
-            Page::Study => &[(STUDY, "Variation")],
-            Page::Results => &[(RESULTS, "Evaluations")],
-        };
-        let clip = ui.paint.set_clip(area);
-        let offset = ui.scroll(id(("list", self.page.index())), area, self.list_height);
-        let start = area.top + 2.0 - offset;
-        let mut rows = Rect {
-            left: area.left + 6.0,
-            right: area.right - 10.0,
-            top: start,
-            bottom: f64::INFINITY,
-        };
-        let first = rows.take_top(ROW);
-        let is_selected = self.selected_section.is_none() && self.picked.is_empty();
-        match self.page {
-            Page::Model => {
-                if Self::root_row(ui, first, Icon::Cube, 0, "Overview", is_selected) {
-                    self.selected_section = None;
-                    self.picked.clear();
-                }
-            }
-            Page::Study => {
-                if let Some(part) = parts.iter().find(|part| part.name() == "study") {
-                    self.section_row(ui, first, part);
-                }
-            }
-            Page::Results => {
-                if Self::root_row(ui, first, Icon::Picture, 3, "Solution", is_selected) {
-                    self.selected_section = None;
-                    self.picked.clear();
-                    if self.has_tab(Tab::Quantity) {
-                        self.tab = Tab::Quantity;
-                    }
-                }
-            }
-        }
-        (self.referring, self.referring_values) = self.referring(&parts);
-        for (group, title) in groups {
-            let mut head = rows.take_top(ROW);
-            let button = head.take_right(ROW);
-            self.offer_button(ui, button, group);
-            head.take_left(6.0);
-            ui.title(title, head, ui.theme.soft);
-            for part in &parts {
-                if self.group_of(part) == *group && part.name() != "study" {
-                    self.section_row(ui, rows.take_top(ROW), part);
-                }
-            }
-            rows.take_top(4.0);
-        }
-        self.list_height = rows.top - start + 12.0;
-        ui.paint.set_clip(clip);
-    }
-
-    /// A button with a list of what can be added to a group.
-    fn offer_button(&mut self, ui: &mut Ui, place: Rect, group: &str) {
-        let hint = format!("Add: {group}");
-        let control = id(("add", group));
-        let is_possible = group != CONDITIONS
-            || self.has_conditions(Place::Boundary)
-            || self.has_conditions(Place::Domain);
-        if ui.tool_button(control, place.inset(2.0), Icon::Add, &hint, is_possible) {
-            let at = [place.left, place.bottom + 2.0];
-            match group {
-                CONDITIONS => self.offer_conditions(None, at),
-                _ => self.offer_sections(group, at),
-            }
-        }
+        selected.or(match self.page {
+            Page::Study => Some("study"),
+            Page::Mesh if self.picked.is_empty() => Some("mesh"),
+            _ => None,
+        })
     }
 
     /// The ground of a row that can be selected. Returns whether it was clicked.
@@ -1661,7 +1594,7 @@ impl Model {
     }
 
     /// The first row of a list, for all of it. Returns whether it was clicked.
-    fn root_row(
+    pub(crate) fn root_row(
         ui: &mut Ui,
         place: Rect,
         icon: Icon,
@@ -1679,102 +1612,6 @@ impl Model {
         is_clicked
     }
 
-    /// A row for a section.
-    fn section_row(&mut self, ui: &mut Ui, place: Rect, part: &Part) {
-        let theme = ui.theme;
-        let name = part.name();
-        let is_selected = self.shown_section() == Some(name.as_str());
-        let is_referring = self.referring.contains(&name);
-        let is_over = ui.is_over(place);
-        if is_over {
-            self.point_at(ui, self.references(part));
-        }
-        let ground = Rect {
-            top: place.top + 1.0,
-            bottom: place.bottom - 1.0,
-            ..place
-        };
-        if is_selected {
-            ui.paint.fill_round(ground, CORNER, theme.selected);
-        } else if is_over || is_referring {
-            ui.paint.fill_round(ground, CORNER, theme.hover);
-        }
-        if is_referring {
-            let bar = Rect {
-                right: ground.left + 3.0,
-                ..ground
-            };
-            ui.paint.fill_round(bar, 1.5, MARK);
-        }
-        let mut head = place;
-        let cross = head.take_right(ROW);
-        if is_over && !is_permanent(&name) {
-            let control = id(("remove", &name));
-            if ui.tool_button(control, cross.inset(3.0), Icon::Cross, "Delete", true) {
-                self.remove_section(&name);
-            }
-        }
-        if ui.touch(id(("section", &name)), head).is_clicked {
-            if name == "sketch" {
-                self.tab = Tab::Sketch;
-            } else if part.path[0] == "drawing" && self.has_tab(Tab::Drawing) {
-                self.tab = Tab::Drawing;
-            } else if let Some(tab) = self.tab_of(&name).filter(|tab| self.has_tab(*tab)) {
-                self.tab = tab;
-            }
-            self.selected_section = Some(name);
-            if self.page != Page::Study {
-                self.picked.clear();
-            }
-        }
-        let topic = self.topic_of(part);
-        let title = match topic {
-            Some(topic) if !topic.has_name() => topic.title.to_owned(),
-            Some(topic) if topic.place.is_some() => part.path[topic.path.len()..].join("."),
-            Some(_) => part.path[1..].join("."),
-            None => part.name(),
-        };
-        head.take_left(8.0);
-        let (icon, kind) = section_icon(&part.path[0]);
-        let at = [head.left + 10.0, head.middle()[1]];
-        let mistake = self
-            .trouble()
-            .filter(|problem| !self.is_incomplete(problem));
-        let line = mistake.and_then(|problem| problem.line);
-        if line.is_some_and(|line| (part.line..part.end).contains(&line)) {
-            ui.paint.icon(Icon::Warning, at, 16.0, theme.error);
-        } else {
-            ui.paint.icon(icon, at, 17.0, theme.kinds[kind]);
-        }
-        head.take_left(26.0);
-        ui.short_label(&title, head, theme.ink);
-        head.take_left(width(&title) + 12.0);
-        if head.width() < 40.0 {
-            return;
-        }
-        let remark = match topic {
-            Some(topic) if topic.place.is_some() => {
-                let label = |item: &Item| topic.setting(&item.key).map(|setting| setting.label);
-                let labels: Vec<&str> = part.items.iter().filter_map(label).collect();
-                match labels.is_empty() {
-                    true => self.physics_title(&part.path[..topic.path.len()]),
-                    false => labels.join(", "),
-                }
-            }
-            Some(topic) if topic.kinds.is_empty() && topic.has_name() => topic.title.to_owned(),
-            Some(topic) if !topic.kinds.is_empty() => {
-                let keys: Vec<&str> = part.items.iter().map(|item| item.key.as_str()).collect();
-                topic
-                    .kind_of(&keys)
-                    .map_or("", |kind| kind.title)
-                    .to_owned()
-            }
-            _ if part.is_implied() => "Automatic".to_owned(),
-            _ => String::new(),
-        };
-        ui.short_label(&remark, head, theme.faint);
-    }
-
     /// The settings of the selected section, or something about the whole model.
     fn right_panel(&mut self, ui: &mut Ui, area: Rect) {
         Self::panel(ui, area);
@@ -1785,10 +1622,13 @@ impl Model {
             known.or_else(|| self.implied(name))
         });
         let picked = self.picked();
+        let chosen = self.selected_section.as_ref();
+        let coupling = chosen.and_then(|name| self.coupling(name)).cloned();
         match selected {
             _ if !picked.is_empty() && self.page != Page::Study => {
                 self.picked_panel(ui, area, &parts, &picked)
             }
+            _ if let Some(coupling) = coupling => self.coupling_panel(ui, area, &coupling),
             Some(part) => self.section_panel(ui, area, &part),
             None if self.page == Page::Results => match self.has_tab(Tab::Quantity) {
                 true => self.display_panel(ui, area),
@@ -1832,21 +1672,28 @@ impl Model {
         area.left += 12.0;
         area.right -= 12.0;
         let parts = self.parts();
-        for (group, title) in GROUPS {
-            let members = parts.iter().filter(|part| self.group_of(part) == group);
+        for (group, title) in [
+            (MATERIALS, "Materials"),
+            (PHYSICS, "Physics"),
+            ("", "Conditions"),
+        ] {
+            let is_condition = |part: &Part| self.place_of(part).is_some();
+            let members = parts.iter().filter(|part| match group {
+                "" => is_condition(part),
+                _ => self.group_of(part) == group && !is_condition(part),
+            });
             let text = match group {
-                "materials" => {
+                MATERIALS => {
                     let names = members.filter_map(|part| part.path.get(1).cloned());
                     names.collect::<Vec<_>>().join(", ")
                 }
-                "physics" => {
+                PHYSICS => {
                     let titles = members.filter_map(|part| Some(self.topic_of(part)?.title));
                     let mut titles: Vec<&str> = titles.collect();
                     titles.dedup();
                     titles.join(", ")
                 }
-                CONDITIONS => members.count().to_string(),
-                _ => continue,
+                _ => members.count().to_string(),
             };
             let mut row = area.take_top(26.0);
             ui.short_label(title, row, theme.soft);
@@ -2004,6 +1851,9 @@ impl Model {
             self.text_view(ui, area);
             return;
         }
+        if self.tab == Tab::Mesh {
+            self.mesh_choice(ui, &mut area);
+        }
         if let Some(mesh) = self.refined.as_ref().filter(|_| self.tab == Tab::Mesh) {
             let mut row = area.take_top(30.0);
             row.take_left(14.0);
@@ -2042,7 +1892,10 @@ impl Model {
             }
         }
         let outcome = self.outcome;
-        let number = self.number;
+        let mut number = self.number;
+        if self.tab == Tab::Mesh && self.visible_mesh().is_some_and(|mesh| mesh.is_shared) {
+            number = id((number, "shared"));
+        }
         let mut from_mesh;
         let (picture, number, camera) = match self.tab {
             Tab::Sketch | Tab::Drawing | Tab::Text | Tab::Mesh => {
@@ -2477,6 +2330,7 @@ fn centered(ui: &mut Ui, area: Rect, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::Place;
     use crate::change::split_list;
     use crate::input::{Button, Modifiers};
 
@@ -2523,6 +2377,14 @@ mod tests {
                 panic!("no {text} in {texts:?}");
             };
             self.click_at(*place);
+        }
+
+        /// Pages come before everything else with the same name.
+        fn show(&mut self, page: &str) {
+            let mut texts = self.app.texts().iter();
+            let found = texts.find(|(text, _)| text == page);
+            let place = found.unwrap_or_else(|| panic!("no page {page}")).1;
+            self.click_at(place);
         }
 
         fn key(&mut self, key: Key) {
@@ -2586,6 +2448,7 @@ mod tests {
         wait(&mut user.app, |app| app.model.lacks_physics());
 
         // Material, physics and conditions
+        user.show("Physics");
         user.click("Add: materials");
         user.click("Material");
         user.write("steel");
@@ -2599,7 +2462,7 @@ mod tests {
         for (name, temperature) in [("circle1", "400"), ("line1", "300")] {
             // Away from the button, of which the hint would be found
             user.send([Event::Moved([1.0, 1.0])]);
-            user.click("Add: conditions");
+            user.click("Add Condition: Heat Transfer");
             user.write("Temperature");
             user.write(name);
             user.write(temperature);
@@ -2610,7 +2473,7 @@ mod tests {
             texts
                 .iter()
                 .rev()
-                .find(|(text, _)| text == "Boundaries")
+                .find(|(text, at)| text == "Boundaries" && at[0] > 1000.0)
                 .unwrap()
                 .1[1]
         }]);
@@ -2723,10 +2586,10 @@ mod tests {
         };
         settle(&mut user);
         // Without physics, there is nothing to choose from.
-        assert!(!has_text(&user, "Add: conditions"));
-        user.click("Overview");
         user.key(Key::Function(5));
         assert_eq!(user.app.model.activity, Activity::Idle);
+        user.show("Physics");
+        assert!(!has_text(&user, "Add Condition: Heat Transfer"));
         user.click("Add: materials");
         user.click("Material");
         user.write("steel");
@@ -2734,13 +2597,13 @@ mod tests {
         user.write("Heat Transfer");
         settle(&mut user);
         assert_eq!(user.app.model.problem, None);
-        user.click("Add: conditions");
+        user.click("Add Condition: Heat Transfer");
         user.write("Temperature");
         user.write("x_min");
         settle(&mut user);
         assert!(has_text(&user, "Input required"), "{}", user.text());
         assert!(!has_text(&user, "1 error"));
-        user.click("Overview");
+        user.show("Geometry");
         user.key(Key::Function(5));
         let selected = user.app.model.selected_section.as_deref();
         assert_eq!(selected, Some("heat.x_min"));
@@ -2761,10 +2624,15 @@ mod tests {
             draft.set("plot.field", "color", Some("T"));
         });
         user.app.frame([], SIZE, 1.0);
-        user.app.model.selected_section = Some("heat".to_owned());
-        user.app.frame([], SIZE, 1.0);
-        // The first page only describes the device.
-        for title in ["Materials", "Physics", "Heat Transfer"] {
+        // Every page only has what belongs to it, and the names that can be used.
+        assert!(has_text(&user, "Base Shape") && has_text(&user, "Parameters"));
+        assert!(!has_text(&user, "Mesh Settings") && !has_text(&user, "Couplings"));
+        user.show("Mesh");
+        assert!(has_text(&user, "Mesh Settings") && has_text(&user, "Parameters"));
+        assert!(!has_text(&user, "Base Shape") && !has_text(&user, "Heat Transfer"));
+        user.show("Physics");
+        user.show("Heat Transfer");
+        for title in ["Materials", "Couplings", "Heat Transfer", "Parameters"] {
             assert!(has_text(&user, title), "{title}");
         }
         for title in ["Parametric Sweep", "Derived Values", "Field Plot"] {
@@ -2793,7 +2661,7 @@ mod tests {
         assert!(has_text(&user, "Derived Values") && has_text(&user, "Field Plot"));
         assert!(!has_text(&user, "Materials") && !has_text(&user, "Parametric Sweep"));
         // Each page remembers what was selected, and a mistake leads to the right one.
-        user.click("Model");
+        user.show("Physics");
         assert_eq!(user.app.model.selected_section.as_deref(), Some("heat"));
         user.app
             .model
@@ -2826,6 +2694,7 @@ mod tests {
     #[test]
     fn settings_are_changed_and_removed_in_forms() {
         let mut user = User::new();
+        user.show("Mesh");
         user.click("Mesh Settings");
         assert!(!user.text().contains("[mesh]"));
         user.fill("Element size", "0.1");
@@ -2984,7 +2853,7 @@ mod tests {
     #[test]
     fn a_mesh_is_refined_for_a_quantity_and_shown() {
         let mut user = plate();
-        user.click("Mesh");
+        user.show("Mesh");
         user.click("Add: mesh");
         user.write("Adaptive Refinement");
         assert!(
@@ -3447,7 +3316,7 @@ mod tests {
         assert_eq!(texts.filter(|(text, _)| *text == result.1).count(), 2);
 
         // The same place has settings and results.
-        user.click("Model");
+        user.show("Physics");
         assert!(has_text(&user, "Domain: core") && has_text(&user, "Thermal conductivity"));
         user.click("Results");
         assert!(has_text(&user, "Domain: core") && has_text(&user, "Average: T"));
@@ -3500,16 +3369,16 @@ mod tests {
         });
         user.app.frame([], SIZE, 1.0);
         let counts = |user: &User| Page::ALL.map(|page| user.app.model.referring_count(page));
-        assert_eq!(counts(&user), [0; 3]);
+        assert_eq!(counts(&user), [0; 5]);
         // A shape stands for its domain, and what it makes is picked on other pages.
         user.app.model.select("shape.core".to_owned());
         user.app.frame([], SIZE, 1.0);
-        assert_eq!(counts(&user), [3, 1, 2]);
+        assert_eq!(counts(&user), [0, 3, 0, 1, 2]);
         user.click("Results");
         assert!(has_text(&user, "Domain: core") && has_text(&user, "Formula: hot/2"));
-        assert!(has_text(&user, "Other Pages: Model") && has_text(&user, "Other Pages: Study"));
+        assert!(has_text(&user, "Other Pages: Physics") && has_text(&user, "Other Pages: Study"));
         assert!(!has_text(&user, "other"));
-        assert_eq!(counts(&user), [4, 1, 2]);
+        assert_eq!(counts(&user), [1, 3, 0, 1, 2]);
         // Entries lead to their pages, and the place remains picked.
         let click_right = |user: &mut User, text: &str| {
             let texts = user.app.texts().iter();
@@ -3521,7 +3390,7 @@ mod tests {
         assert_eq!(user.app.model.page(), Page::Study);
         assert!(has_text(&user, "Design Variables"));
         assert_eq!(user.app.model.picked().len(), 1);
-        user.click("Model");
+        user.show("Physics");
         assert!(has_text(&user, "Domain: core") && has_text(&user, "Other Pages: Results"));
         click_right(&mut user, "hot");
         assert_eq!(user.app.model.page(), Page::Results);
@@ -3552,11 +3421,12 @@ mod tests {
             user.send([Event::Moved(place)]);
             shown(user)
         };
+        user.show("Physics");
         pick(&mut user, "air_y_min", false);
         assert_eq!(point(&mut user, "steel"), "core");
         assert_eq!(point(&mut user, "air_z_min"), "air_z_min");
         // What is about nothing changes nothing.
-        assert_eq!(point(&mut user, "Mesh Settings"), "air_y_min");
+        assert_eq!(point(&mut user, "Definitions"), "air_y_min");
         user.click("Results");
         assert_eq!(point(&mut user, "Derived Values"), "air_z_min");
         let places = |name: &str| {
@@ -3565,6 +3435,111 @@ mod tests {
         };
         assert_eq!(places("half"), places("hot"));
         assert_eq!(places("half").boundaries.len(), 1);
+    }
+
+    #[test]
+    fn a_gas_shows_its_couplings_and_its_mesh() {
+        let mut user = User::new();
+        let text = [
+            "[geometry]",
+            "[sketch]",
+            "a = point 0, 0",
+            "b = point 2, 0",
+            "c = point 2, 1",
+            "d = point 0, 1",
+            "e = point 0, -1",
+            "f = point 2, -1",
+            "face = line a, b",
+            "outside = line b, c, d, a",
+            "foot = line b, f, e, a",
+            "air = domain face, outside",
+            "plate = domain face, foot",
+            "[mesh]",
+            "size = 0.5",
+            "[material.air]",
+            "domains = air",
+            "viscosity = 1",
+            "conductivity = 1",
+            "[material.plate]",
+            "domains = plate",
+            "conductivity = 1",
+            "density = 1",
+            "heat_capacity = 1",
+            "[gas]",
+            "domains = air",
+            "heat_capacity_ratio = 1.4",
+            "gas_constant = 1",
+            "initial = 1, 0, 0, 1",
+            "[heat]",
+            "domains = plate",
+            "initial = 1",
+            "[heat.foot]",
+            "temperature = 1",
+            "[study]",
+            "end = 1",
+        ];
+        user.app
+            .model
+            .editor
+            .set_lines(text.map(str::to_owned).to_vec());
+        let settle = |user: &mut User| {
+            user.app.frame([], SIZE, 1.0);
+            wait(&mut user.app, |app| {
+                app.model.check_start.is_none() && app.model.editor.text() == app.model.checked
+            });
+            user.app.frame([], SIZE, 1.0);
+            assert_eq!(user.app.model.problem, None);
+        };
+        settle(&mut user);
+
+        // Conditions are below their physics unless they are folded away.
+        user.show("Physics");
+        assert!(has_text(&user, "foot"));
+        user.app.model.folded.insert("heat".to_owned());
+        user.app.frame([], SIZE, 1.0);
+        assert!(
+            !user
+                .app
+                .texts()
+                .iter()
+                .any(|(text, at)| text == "foot" && at[0] < 300.0)
+        );
+
+        // What is exchanged is listed, and can be reduced.
+        let couplings = user.app.model.couplings().to_vec();
+        assert_eq!(couplings.len(), 1);
+        user.app.model.select(crate::couplings::key(&couplings[0]));
+        user.app.frame([], SIZE, 1.0);
+        assert_eq!(user.app.model.marked().boundaries.len(), 1);
+        user.click("Contact Type");
+        user.click("Insulated Contact");
+        user.write(&couplings[0].boundaries[0]);
+        settle(&mut user);
+        assert!(
+            user.text().contains("contact = insulated"),
+            "{}",
+            user.text()
+        );
+        assert!(user.app.model.couplings().is_empty());
+
+        // The gas gets a mesh of its own, and loses it again.
+        user.show("Compressible Flow");
+        user.click("Shared");
+        user.click("Separate");
+        settle(&mut user);
+        assert!(user.text().contains("[mesh.gas]"));
+        assert!(user.app.model.visible_mesh().unwrap().has_gas_mesh());
+        user.click("Shared Mesh");
+        assert!(user.app.model.visible_mesh().unwrap().is_shared);
+        user.app.model.select("mesh.gas".to_owned());
+        assert_eq!(user.app.model.page(), Page::Mesh);
+        assert!(!user.app.model.visible_mesh().unwrap().is_shared);
+        user.show("Physics");
+        user.click("Separate");
+        user.click("Shared");
+        settle(&mut user);
+        assert!(!user.text().contains("[mesh.gas]"));
+        assert!(!user.app.model.visible_mesh().unwrap().has_gas_mesh());
     }
 
     #[test]

@@ -126,18 +126,18 @@ tolerance | Relative tolerance | n | !0.01
 cells | Max. elements | n | 200000
 fraction | Error fraction | n | 0.5
 physics | Physics | physics | all
-[periodic.*] Periodic Boundary Pair | mesh | form
+[periodic.*] Periodic Boundary Pair | motion | form
 boundaries | Source, destination | boundaries
-[rotation] Rotation | mesh | form | plane
+[rotation] Rotation | motion | form | plane
 boundaries | Sliding circle | boundaries
 angle | Rotation angle | n ° | !0
 center | Center | c m: x y | 0, 0
 outer | Outer part rotates | sw
-[sector.*] Rotational Periodicity | mesh | form | plane
+[sector.*] Rotational Periodicity | motion | form | plane
 boundaries | Source, destination | boundaries
 antiperiodic | Antiperiodic | sw | | Opposite sign in the next sector
 center | Center | c m: x y | 0, 0
-[moving_mesh] Moving Mesh | mesh | form
+[moving_mesh] Moving Mesh | motion | form
 domains | Domains | domains
 [moving_mesh@b]
 displacement | Displacement | given v m
@@ -402,7 +402,7 @@ domains | Domains | domains | all
 heat_capacity_ratio | Ratio of specific heats | n | !1.4
 gas_constant | Specific gas constant | n J/(kg·K) | !287
 initial | Initial state (ρ, v, p) | given f | !$gas | Density, velocity components, pressure
-method | Discretization | one: elements volumes | | Empty: volumes for supersonic flow and in 3D
+method | Discretization | one: elements volumes | automatic | Empty: volumes for supersonic flow and in 3D
 order | Element order | one: 0 1 | 1 | Elements only
 gravity | Gravity | given v m/s²
 source | Heat source | n W/m³
@@ -414,7 +414,7 @@ velocity | Wall velocity | given v m/s
 [gas@d]
 source | Heat source | n W/m³
 [coupling@b] Coupling | couplings | form
-contact | Contact | one: insulated slip | | Gas interface; empty: pressure, friction, heat
+contact | Contact | one: insulated slip | !insulated | Gas interface; empty: pressure, friction, heat
 
 [electric] Electric Fields | physics | form
 kind | Formulation | one: currents static | !currents

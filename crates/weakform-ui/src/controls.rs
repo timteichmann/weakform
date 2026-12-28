@@ -151,6 +151,13 @@ pub struct Ui<'a> {
     pub is_enabled: bool,
 }
 
+/// The widths of buttons next to each other, which have the same room besides their names.
+pub fn choice_widths(names: &[(&str, usize)], room: f64) -> Vec<f64> {
+    let widths = names.iter().map(|(name, _)| width(name));
+    let rest = room - widths.clone().sum::<f64>();
+    widths.map(|own| own + rest / names.len() as f64).collect()
+}
+
 impl Ui<'_> {
     pub fn is_over(&self, area: Rect) -> bool {
         let visible = area.common(&self.paint.clip());
@@ -407,10 +414,10 @@ impl Ui<'_> {
         let theme = self.theme;
         self.paint.fill_round(area, CORNER + 1.0, theme.hover);
         let mut row = area.inset(3.0);
-        let part = row.width() / names.len() as f64;
+        let parts = choice_widths(names, row.width());
         let mut result = None;
         for (index, (name, count)) in names.iter().enumerate() {
-            let place = row.take_left(part);
+            let place = row.take_left(parts[index]);
             let response = self.touch(crate::controls::id((id, index)), place);
             if response.is_clicked {
                 result = Some(index);

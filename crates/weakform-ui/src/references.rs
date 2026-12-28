@@ -6,6 +6,7 @@ use weakform_render::Scene;
 use crate::catalog::{Form, Input, Place, RESULTS, Table};
 use crate::change::{replace_word, split_accuracy, split_list};
 use crate::controls::Ui;
+use crate::couplings::key;
 use crate::evaluations::evaluation;
 use crate::forms::key_of;
 use crate::outline::{Item, Part};
@@ -403,6 +404,9 @@ impl Model {
         }
         let parts = self.parts();
         let selected = self.selected_section.as_ref();
+        if let Some(coupling) = selected.and_then(|name| self.coupling(name)) {
+            return self.places_of_coupling(coupling);
+        }
         let part = parts.iter().find(|part| Some(&part.name()) == selected);
         // Nothing disturbs the look at a solution before something in it is asked for.
         let is_own = || selected.and_then(|name| self.tab_of(name)) == Some(self.tab);
@@ -480,8 +484,13 @@ impl Model {
         let selected = self.selected_section.as_ref();
         let others = parts
             .iter()
-            .filter(|part| Some(&part.name()) != selected || self.page() != Page::Model);
-        let sections = others.filter(refers).map(Part::name).collect();
+            .filter(|part| Some(&part.name()) != selected || !self.page().is_setup());
+        let mut sections: Vec<String> = others.filter(refers).map(Part::name).collect();
+        for coupling in self.couplings() {
+            if self.is_coupled_at(coupling, &chosen) {
+                sections.push(key(coupling));
+            }
+        }
         let values = self.values().into_iter().filter(|item| {
             let places = self.places_of_values(std::slice::from_ref(item));
             places.meets(&chosen)
@@ -503,6 +512,10 @@ impl Model {
     pub(crate) fn referring_count(&self, page: Page) -> usize {
         let values = match page {
             Page::Results => self.referring_values.len(),
+            Page::Physics => {
+                let keys = self.couplings().iter().map(key);
+                keys.filter(|key| self.referring.contains(key)).count()
+            }
             _ => 0,
         };
         self.referring_sections(&self.parts(), page).len() + values

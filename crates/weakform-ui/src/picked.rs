@@ -3,7 +3,7 @@
 use weakform_render::{Face, MARK};
 
 use crate::app::{Model, Page};
-use crate::catalog::{CONDITIONS, Place};
+use crate::catalog::{MATERIALS, Place};
 use crate::change::{Draft, split_list};
 use crate::controls::{Pointer, Ui, id, width};
 use crate::evaluations::{VALUES, value_control};
@@ -14,8 +14,6 @@ use crate::outline::Part;
 use crate::paint::Rect;
 use crate::popup::{Popup, library};
 use crate::references::{OWN_NAME, Picked, Target, has_places};
-
-const MATERIALS: &str = "materials";
 
 /// What marks a material of the model in a list that also has those of the library.
 const OWN: char = '=';
@@ -67,11 +65,25 @@ impl Model {
         } else if has_names {
             let head = rows.take_top(32.0);
             ui.title("Referenced By", head, theme.soft);
-            let mut referring = self.referring_sections(parts, Page::Model);
+            let mut referring: Vec<&Part> = Page::ALL
+                .into_iter()
+                .filter(|page| page.is_setup())
+                .flat_map(|page| self.referring_sections(parts, page))
+                .collect();
             // What was given for the places matters most.
             referring.sort_by_key(|part| !self.is_applied(part));
             for part in referring {
                 self.card(ui, &mut rows, part, (place, &names));
+            }
+            let chosen = self.marked();
+            for coupling in self.couplings().to_vec() {
+                if self.is_coupled_at(&coupling, &chosen) {
+                    let line = Rect::new(rows.left, rows.top, rows.width(), 1.0);
+                    ui.paint.fill(line, theme.edge);
+                    rows.take_top(4.0);
+                    self.coupling_row(ui, &mut rows, &coupling, 0.0);
+                    rows.take_top(4.0);
+                }
             }
             let line = Rect::new(rows.left, rows.top, rows.width(), 1.0);
             ui.paint.fill(line, theme.edge);
@@ -86,7 +98,7 @@ impl Model {
             if self.has_conditions(place)
                 && let Some(at) = Self::add_button(ui, &mut line, ("picked", "Condition"))
             {
-                self.offer_conditions(Some((place, names)), at);
+                self.offer_conditions(Some((place, names)), None, at);
             }
         }
         self.other_pages(ui, &mut rows, parts);
@@ -98,7 +110,11 @@ impl Model {
     fn other_pages(&mut self, ui: &mut Ui, rows: &mut Rect, parts: &[Part]) {
         let theme = ui.theme;
         let present = self.page();
-        for page in Page::ALL.into_iter().filter(|page| *page != present) {
+        for page in Page::ALL {
+            // Those of the model are listed together.
+            if page == present || page.is_setup() && present.is_setup() {
+                continue;
+            }
             let mut sections = self.referring_sections(parts, page);
             sections.sort_by_key(|part| !self.is_applied(part));
             let mut values = self.values();
@@ -212,7 +228,8 @@ impl Model {
     /// Whether a section is a material or a condition. Others are only about what a place
     /// belongs to.
     fn is_applied(&self, part: &Part) -> bool {
-        self.topic_of(part).is_some() && [MATERIALS, CONDITIONS].contains(&self.group_of(part))
+        let topic = self.topic_of(part);
+        topic.is_some_and(|topic| topic.group == MATERIALS || topic.place.is_some())
     }
 
     /// A section that can be unfolded to change its settings.

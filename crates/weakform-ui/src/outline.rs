@@ -37,10 +37,6 @@ impl Part {
             items: Vec::new(),
         }
     }
-
-    pub fn is_implied(&self) -> bool {
-        self.line == usize::MAX
-    }
 }
 
 /// The text before a comment.

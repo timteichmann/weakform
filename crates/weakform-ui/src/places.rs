@@ -303,7 +303,7 @@ impl Model {
         if self.tab.is_result() {
             self.show_page(Page::Results);
         } else if self.page() == Page::Study {
-            self.show_page(Page::Model);
+            self.show_page(Page::Physics);
         }
         self.selected_section = None;
         if is_adding(ui) {

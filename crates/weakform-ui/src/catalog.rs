@@ -6,18 +6,16 @@ use std::sync::OnceLock;
 
 const TEXT: &str = include_str!("catalog.txt");
 
-/// The groups of sections that describe the device, in this order.
-pub const GROUPS: [(&str, &str); 6] = [
-    ("definitions", "Definitions"),
-    ("geometry", "Geometry"),
-    ("mesh", "Mesh"),
-    ("materials", "Materials"),
-    ("physics", "Physics"),
-    (CONDITIONS, "Conditions"),
-];
-
-/// The group of what applies to boundaries or domains, whatever physics it belongs to.
-pub const CONDITIONS: &str = "conditions";
+/// The group of names that all other settings can use.
+pub const DEFINITIONS: &str = "definitions";
+pub const GEOMETRY: &str = "geometry";
+pub const MESH: &str = "mesh";
+pub const MATERIALS: &str = "materials";
+pub const PHYSICS: &str = "physics";
+/// The group of what moves or repeats parts of the device.
+pub const MOTION: &str = "motion";
+/// The group of what physics exchange with each other.
+pub const COUPLINGS: &str = "couplings";
 /// The group of the settings that tell how a model is solved.
 pub const STUDY: &str = "study";
 /// The group of what is made of a solution.

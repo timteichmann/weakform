@@ -131,9 +131,9 @@ const BEAM: Tutorial = Tutorial {
         },
         Step {
             title: "Material",
-            task: "Materials: +, Material, steel.",
+            task: "Tab Physics, Materials: +, Material, steel.",
             remark: "Library values appear in gray. A value entered in a field replaces them.",
-            path: &["Add: materials", "Material", "steel"],
+            path: &["<Physics", "Add: materials", "Material", "steel"],
             is_done: |model| has_section(model, "material"),
             perform: |model| change(model, "material.steel", &[("like", "steel")]),
         },
@@ -141,23 +141,29 @@ const BEAM: Tutorial = Tutorial {
             title: "Physics",
             task: "Physics: +, Solid Mechanics.",
             remark: "Any number of physics can be combined. Couplings follow from shared domains.",
-            path: &["Add: physics", "Solid Mechanics"],
+            path: &["<Physics", "Add: physics", "Solid Mechanics"],
             is_done: |model| has_section(model, "solid"),
             perform: |model| change(model, "solid", &[]),
         },
         Step {
             title: "Support",
-            task: "Click face x_min in the picture. Conditions: +, Fixed support.",
+            task: "Click face x_min in the picture. +, Condition: Fixed support.",
             remark: "Drag: rotate. Right button: move. Wheel: zoom.",
-            path: &["@x_min", "Add Condition", "Fixed support"],
+            path: &["<Physics", "@x_min", "Condition", "Fixed support"],
             is_done: |model| condition(model, "solid", "x_min", "fixed").is_some(),
             perform: |model| change(model, "solid.x_min", &[("fixed", "")]),
         },
         Step {
             title: "Load",
-            task: "Conditions: +, Surface traction, x_max. Set z = -1e6.",
+            task: "Solid Mechanics: +, Surface traction, x_max. Set z = -1e6.",
             remark: "1 MPa on 20 × 20 mm: F = 400 N downwards.",
-            path: &["Add: conditions", "Surface traction", "x_max", "z"],
+            path: &[
+                "<Physics",
+                "Add Condition: Solid Mechanics",
+                "Surface traction",
+                "x_max",
+                "z",
+            ],
             is_done: |model| {
                 is_list(
                     condition(model, "solid", "x_max", "force"),
@@ -202,9 +208,9 @@ const BEAM: Tutorial = Tutorial {
         },
         Step {
             title: "Parameter",
-            task: "Tab Model, Definitions: +, Parameters. Name: load, value: 1e6.",
+            task: "Definitions: +, Parameters. Name: load, value: 1e6.",
             remark: "Parameters can be used in every field, also in formulas.",
-            path: &["Model", "Add: definitions", "Parameters"],
+            path: &["Add: definitions", "Parameters"],
             is_done: |model| {
                 value(model, "parameters", "load").is_some_and(|text| !text.is_empty())
             },
@@ -212,9 +218,9 @@ const BEAM: Tutorial = Tutorial {
         },
         Step {
             title: "Load with parameter",
-            task: "Conditions, x_max: Surface traction z = -load.",
+            task: "Tab Physics, x_max: Surface traction z = -load.",
             remark: "Dependent settings are solved again with the new value.",
-            path: &["Model", "<x_max", "z"],
+            path: &["<Physics", "<x_max", "z"],
             is_done: |model| {
                 let force = condition(model, "solid", "x_max", "force");
                 force.is_some_and(|force| force.contains("load"))
@@ -338,10 +344,10 @@ const PLATE: Tutorial = Tutorial {
         },
         Step {
             title: "Material",
-            task: "Materials: +, Material, aluminium.",
+            task: "Tab Physics, Materials: +, Material, aluminium.",
             remark: "Heat transfer needs the conductivity, solid mechanics Young's modulus and \
                      Poisson's ratio.",
-            path: &["Add: materials", "Material", "aluminium"],
+            path: &["<Physics", "Add: materials", "Material", "aluminium"],
             is_done: |model| has_section(model, "material"),
             perform: |model| change(model, "material.aluminium", &[("like", "aluminium")]),
         },
@@ -349,23 +355,28 @@ const PLATE: Tutorial = Tutorial {
             title: "Heat transfer",
             task: "Physics: +, Heat Transfer.",
             remark: "Boundaries without a condition are insulated.",
-            path: &["Add: physics", "Heat Transfer"],
+            path: &["<Physics", "Add: physics", "Heat Transfer"],
             is_done: |model| has_section(model, "heat"),
             perform: |model| change(model, "heat", &[]),
         },
         Step {
             title: "Hot hole",
-            task: "Tab Mesh. Click the circle. Conditions: +, Temperature = 400.",
+            task: "Click the circle in the picture. +, Condition: Temperature = 400.",
             remark: "Temperatures in K.",
-            path: &["Mesh", "@circle1", "Add Condition", "Temperature"],
+            path: &["<Physics", "Mesh", "@circle1", "Condition", "Temperature"],
             is_done: |model| has_condition(model, "heat", "temperature"),
             perform: |model| change(model, "heat.circle1", &[("temperature", "400")]),
         },
         Step {
             title: "Cooling",
-            task: "Conditions: +, Convection, line3. h = 50, ambient temperature 293.15.",
+            task: "Heat Transfer: +, Convection, line3. h = 50, ambient temperature 293.15.",
             remark: "Further edges: field Boundaries.",
-            path: &["Add: conditions", "Convection", "line3"],
+            path: &[
+                "<Physics",
+                "Add Condition: Heat Transfer",
+                "Convection",
+                "line3",
+            ],
             is_done: |model| has_condition(model, "heat", "convection"),
             perform: |model| change(model, "heat.line3", &[("convection", "50, 293.15")]),
         },
@@ -373,15 +384,20 @@ const PLATE: Tutorial = Tutorial {
             title: "Solid mechanics",
             task: "Physics: +, Solid Mechanics.",
             remark: "Thermal expansion follows from the temperature in the same domain.",
-            path: &["Add: physics", "Solid Mechanics"],
+            path: &["<Physics", "Add: physics", "Solid Mechanics"],
             is_done: |model| has_section(model, "solid"),
             perform: |model| change(model, "solid", &[]),
         },
         Step {
             title: "Support",
-            task: "Conditions: +, Fixed support, line4.",
+            task: "Solid Mechanics: +, Fixed support, line4.",
             remark: "Boundaries without a condition are free.",
-            path: &["Add: conditions", "Fixed support", "line4"],
+            path: &[
+                "<Physics",
+                "Add Condition: Solid Mechanics",
+                "Fixed support",
+                "line4",
+            ],
             is_done: |model| {
                 let parts = model.parts();
                 let mut parts = parts.iter().filter(|part| part.path[0] == "solid");
@@ -410,9 +426,9 @@ const PLATE: Tutorial = Tutorial {
         },
         Step {
             title: "Accuracy",
-            task: "Tab Model, Mesh Settings. Accuracy: fine. Solve again and compare.",
+            task: "Tab Mesh, Mesh Settings. Accuracy: fine. Solve again and compare.",
             remark: "Automatic alternative: Mesh, Adaptive Refinement with a derived value as goal.",
-            path: &["Model", "<Mesh Settings", "Accuracy", "fine"],
+            path: &["<Mesh", "<Mesh Settings", "Accuracy", "fine"],
             is_done: |model| value(model, "mesh", "accuracy").is_some_and(|text| text == "fine"),
             perform: |model| change(model, "mesh", &[("accuracy", "fine")]),
         },

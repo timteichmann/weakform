@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use weakform_fem::State;
 use weakform_mesh::Mesh;
 use weakform_model::{
-    Cut, Display, History, ImportedDrawing, Meshes, ModelError, OscillatingResult, Progress,
-    Simulation, Solution, Suggestion, TimeSteps, known_names, mesh_scene, plain_results,
-    read_drawing, read_mesh, read_optimization, read_quantities, read_sweep,
+    Coupling, Cut, Display, History, ImportedDrawing, Meshes, ModelError, OscillatingResult,
+    Progress, Simulation, Solution, Suggestion, TimeSteps, known_names, mesh_scene, plain_results,
+    read_drawing, read_mesh, read_optimization, read_quantities, read_sweep, shared_mesh_scene,
 };
 use weakform_render::{Curves, Face, Picture, Scene};
 
@@ -37,6 +37,12 @@ pub struct MeshView {
     pub notes: Vec<String>,
     /// Kinds of equations that were chosen automatically.
     pub methods: Vec<String>,
+    /// Which physics depend on each other.
+    pub couplings: Vec<Coupling>,
+    /// The other one of two pictures, if a gas has a mesh of its own.
+    hidden: Option<Scene>,
+    /// Whether the picture shows the mesh that all other physics share.
+    pub is_shared: bool,
     pub suggestions: Vec<Suggestion>,
     /// The estimated relative error of a solution on it.
     pub error: Option<f64>,
@@ -312,8 +318,11 @@ fn limits(mesh: &Mesh) -> [[f64; 3]; 2] {
 impl MeshView {
     fn new(mesh: &Mesh, axes: &[&str]) -> Self {
         let mut scene = mesh_scene(mesh, "");
-        for (known, name) in scene.axes.iter_mut().zip(axes) {
-            (*name).clone_into(known);
+        let mut hidden = shared_mesh_scene(mesh);
+        for scene in [&mut scene].into_iter().chain(&mut hidden) {
+            for (known, name) in scene.axes.iter_mut().zip(axes) {
+                (*name).clone_into(known);
+            }
         }
         MeshView {
             scene,
@@ -322,6 +331,9 @@ impl MeshView {
             cells: mesh.cell_count(),
             notes: Vec::new(),
             methods: Vec::new(),
+            couplings: Vec::new(),
+            hidden,
+            is_shared: false,
             suggestions: Vec::new(),
             error: None,
             dimension: mesh.axes(),
@@ -333,6 +345,22 @@ impl MeshView {
 }
 
 impl MeshView {
+    /// Whether a gas has a mesh of its own.
+    pub fn has_gas_mesh(&self) -> bool {
+        self.hidden.is_some()
+    }
+
+    /// Shows the mesh that other physics share or that of the gas. Returns whether this is new.
+    pub fn show_shared(&mut self, is_shared: bool) -> bool {
+        let is_new = self.is_shared != is_shared;
+        if let Some(hidden) = self.hidden.as_mut().filter(|_| is_new) {
+            std::mem::swap(hidden, &mut self.scene);
+            self.is_shared = is_shared;
+            return true;
+        }
+        false
+    }
+
     /// The names of the domains next to a boundary.
     pub fn domains_at(&self, boundary: &str) -> Vec<String> {
         let index = self.boundaries.iter().position(|name| name == boundary);
@@ -412,6 +440,7 @@ fn check(source: Source, meshes: &Meshes) -> Message {
     let mut quantities = Vec::new();
     let mut notes = Vec::new();
     let mut methods = Vec::new();
+    let mut couplings = Vec::new();
     let mut suggestions = Vec::new();
     let (mesh, problem, unknowns) = match simulation {
         Ok(simulation) => {
@@ -420,6 +449,7 @@ fn check(source: Source, meshes: &Meshes) -> Message {
             quantities = simulation.quantities();
             notes = simulation.mesh_notes().to_vec();
             methods = simulation.method_notes().to_vec();
+            couplings = simulation.couplings().to_vec();
             suggestions = simulation.suggestions(None).unwrap_or_default();
             (Some(problem.mesh().clone()), None, problem.dof_count())
         }
@@ -436,6 +466,7 @@ fn check(source: Source, meshes: &Meshes) -> Message {
         Box::new(MeshView {
             notes,
             methods,
+            couplings,
             suggestions,
             quantities,
             ..MeshView::new(&mesh, axes)

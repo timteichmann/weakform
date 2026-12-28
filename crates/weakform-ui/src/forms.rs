@@ -548,6 +548,9 @@ impl Model {
                 self.unknown_row(ui, rows, &section, item);
             }
         }
+        if section == "gas" {
+            self.gas_mesh_rows(ui, rows);
+        }
         rows.take_top(8.0);
         self.add_buttons(ui, rows, part, topic);
     }
@@ -663,18 +666,25 @@ impl Model {
     }
 
     /// What the conditions of a section can belong to.
-    fn condition_places(&self, part: &Part) -> Vec<Place> {
+    pub(crate) fn condition_places(&self, part: &Part) -> Vec<Place> {
         match self.place_of(part) {
             Some(_) => Vec::new(),
             None => catalog::places(&part.path),
         }
     }
 
-    /// Opens a list of all conditions of the model. If nothing is picked, another list asks
-    /// for the place.
-    pub(crate) fn offer_conditions(&mut self, picked: Option<(Place, Vec<String>)>, at: [f64; 2]) {
+    /// Opens a list of all conditions of the model, or only of those for one section. If
+    /// nothing is picked, another list asks for the place.
+    pub(crate) fn offer_conditions(
+        &mut self,
+        picked: Option<(Place, Vec<String>)>,
+        section: Option<&str>,
+        at: [f64; 2],
+    ) {
         let mut rows = Vec::new();
-        for part in self.parts() {
+        let mut parts = self.parts();
+        parts.retain(|part| section.is_none_or(|section| part.name() == section));
+        for part in parts {
             let mut path = part.path.clone();
             path.push(String::new());
             for place in self.condition_places(&part) {
@@ -685,9 +695,11 @@ impl Model {
                     continue;
                 }
                 let title = self.physics_title(&part.path);
-                let remark = match place {
-                    Place::Boundary => title,
-                    Place::Domain => format!("{title}, domain"),
+                let remark = match (place, section) {
+                    (Place::Boundary, None) => title,
+                    (Place::Domain, None) => format!("{title}, domain"),
+                    (Place::Boundary, Some(_)) => "Boundary".to_owned(),
+                    (Place::Domain, Some(_)) => "Domain".to_owned(),
                 };
                 let settings = topic.settings.iter();
                 rows.extend(settings.filter(|s| self.suits(s.space)).map(|setting| Row {
