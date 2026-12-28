@@ -22,6 +22,8 @@ OUTPUT = ROOT / "target" / "validation"
 # largest relative differences. None is only printed.
 # `values`: the published final value and the largest relative difference.
 # `extremes`: the same for the highest or lowest value over time and the time of it.
+# `periodic`: the length of a period, and for every result the kind of mean over the last
+# period (`mean` or `rms`), its published value and the largest relative difference.
 # `measured`: a file with measured values, and the largest root mean square of the differences
 # on each line compared to the largest value there.
 CASES = {
@@ -81,6 +83,32 @@ CASES = {
         {},
         {"measured": ("steel_plates.csv", 0.05)},
     ),
+    **{
+        # Exact solution, table for three phases in the description of problem 30 of the TEAM
+        # workshops, ref. Compumag2026. Losses are those of the whole rotor and of its steel.
+        f"induction_motor_{speed}": (
+            "validation/induction_motor.model",
+            {"speed": speed, "periods": periods},
+            {
+                "periodic": (
+                    1 / 60,
+                    {
+                        "torque": ("mean", torque, 0.02),
+                        "voltage": ("rms", voltage, 0.02),
+                        "rotor_loss": ("mean", rotor_loss, 0.02),
+                        "steel_loss": ("mean", steel_loss, 0.02),
+                    },
+                )
+            },
+        )
+        # Near the speed of the field, the start takes longer to fade.
+        for speed, periods, torque, voltage, rotor_loss, steel_loss in (
+            (0, 5, 3.825857, 0.637157, 1455.644, 17.40541),
+            (200, 5, 6.505013, 0.845368, 1179.541, 16.98615),
+            (400, 8, -3.89264, 1.477981, 120.0092, 1.383889),
+            (1200, 3, -2.24996, 0.556196, 1878.926, 12.01166),
+        )
+    },
 }
 
 
@@ -97,6 +125,14 @@ def oscillation(times, values):
     if len(rises) < 2:
         return mean, (highest - lowest) / 2, 0.0
     return mean, (highest - lowest) / 2, (len(rises) - 1) / (rises[-1] - rises[0])
+
+
+def mean_of_period(times, values, period, kind):
+    """The mean or root mean square of the last period, from steps of equal length."""
+    late = [v for t, v in zip(times, values) if t > times[-1] - period * (1 - 1e-6)]
+    if kind == "rms":
+        return math.sqrt(sum(v * v for v in late) / len(late))
+    return sum(late) / len(late)
 
 
 def solve(name, model, parameters):
@@ -171,6 +207,10 @@ def main():
             kind = f"{pick.__name__} {result}"
             results.append(compare(kind, found, value, limits[0]))
             results.append(compare(f"time of {kind}", moment, time, limits[1]))
+        period, means = expected.get("periodic", (None, {}))
+        for result, (kind, *values) in means.items():
+            found = mean_of_period(table["time"], table[result], period, kind)
+            results.append(compare(f"{result} {kind}", found, *values))
         if "measured" in expected:
             results.append(compare_lines(final, *expected["measured"]))
     sys.exit(not all(results))

@@ -1,0 +1,196 @@
+# Induction motor with three phases, problem 30 of the TEAM workshops. A steel rotor with a
+# sleeve of aluminium turns in the field of six windings, which turns with 377 rad/s. Air
+# surrounds the thin stator. The exact solution of the linear problem is known.
+
+[parameters]
+speed = 200              # rad/s
+current = 2045.175*sqrt(2)
+frequency = 60
+periods = 5
+steps = 80               # in each period
+
+[geometry]
+
+[sketch]
+o = point 0, 0
+a30 = point 0.032*cos(-22.5*pi/180), 0.032*sin(-22.5*pi/180)
+a40 = point 0.052*cos(-22.5*pi/180), 0.052*sin(-22.5*pi/180)
+b30 = point 0.032*cos(22.5*pi/180), 0.032*sin(22.5*pi/180)
+b40 = point 0.052*cos(22.5*pi/180), 0.052*sin(22.5*pi/180)
+a31 = point 0.032*cos(37.5*pi/180), 0.032*sin(37.5*pi/180)
+a41 = point 0.052*cos(37.5*pi/180), 0.052*sin(37.5*pi/180)
+b31 = point 0.032*cos(82.5*pi/180), 0.032*sin(82.5*pi/180)
+b41 = point 0.052*cos(82.5*pi/180), 0.052*sin(82.5*pi/180)
+a32 = point 0.032*cos(97.5*pi/180), 0.032*sin(97.5*pi/180)
+a42 = point 0.052*cos(97.5*pi/180), 0.052*sin(97.5*pi/180)
+b32 = point 0.032*cos(142.5*pi/180), 0.032*sin(142.5*pi/180)
+b42 = point 0.052*cos(142.5*pi/180), 0.052*sin(142.5*pi/180)
+a33 = point 0.032*cos(157.5*pi/180), 0.032*sin(157.5*pi/180)
+a43 = point 0.052*cos(157.5*pi/180), 0.052*sin(157.5*pi/180)
+b33 = point 0.032*cos(202.5*pi/180), 0.032*sin(202.5*pi/180)
+b43 = point 0.052*cos(202.5*pi/180), 0.052*sin(202.5*pi/180)
+a34 = point 0.032*cos(217.5*pi/180), 0.032*sin(217.5*pi/180)
+a44 = point 0.052*cos(217.5*pi/180), 0.052*sin(217.5*pi/180)
+b34 = point 0.032*cos(262.5*pi/180), 0.032*sin(262.5*pi/180)
+b44 = point 0.052*cos(262.5*pi/180), 0.052*sin(262.5*pi/180)
+a35 = point 0.032*cos(277.5*pi/180), 0.032*sin(277.5*pi/180)
+a45 = point 0.052*cos(277.5*pi/180), 0.052*sin(277.5*pi/180)
+b35 = point 0.032*cos(322.5*pi/180), 0.032*sin(322.5*pi/180)
+b45 = point 0.052*cos(322.5*pi/180), 0.052*sin(322.5*pi/180)
+w30 = arc o, a30, b30
+v30 = arc o, b30, a31
+w40 = arc o, a40, b40
+v40 = arc o, b40, a41
+l0 = line a30, a40
+m0 = line b30, b40
+w31 = arc o, a31, b31
+v31 = arc o, b31, a32
+w41 = arc o, a41, b41
+v41 = arc o, b41, a42
+l1 = line a31, a41
+m1 = line b31, b41
+w32 = arc o, a32, b32
+v32 = arc o, b32, a33
+w42 = arc o, a42, b42
+v42 = arc o, b42, a43
+l2 = line a32, a42
+m2 = line b32, b42
+w33 = arc o, a33, b33
+v33 = arc o, b33, a34
+w43 = arc o, a43, b43
+v43 = arc o, b43, a44
+l3 = line a33, a43
+m3 = line b33, b43
+w34 = arc o, a34, b34
+v34 = arc o, b34, a35
+w44 = arc o, a44, b44
+v44 = arc o, b44, a45
+l4 = line a34, a44
+m4 = line b34, b44
+w35 = arc o, a35, b35
+v35 = arc o, b35, a30
+w45 = arc o, a45, b45
+v45 = arc o, b45, a40
+l5 = line a35, a45
+m5 = line b35, b45
+rim_1 = circle 0, 0, 0.02
+rim_2 = circle 0, 0, 0.03
+slide = circle 0, 0, 0.031
+rim_5 = circle 0, 0, 0.057
+outside = circle 0, 0, 0.5
+a_1 = domain l0, w40, m0, w30
+space_0 = domain m0, v40, l1, v30
+b_2 = domain l1, w41, m1, w31
+space_1 = domain m1, v41, l2, v31
+c_1 = domain l2, w42, m2, w32
+space_2 = domain m2, v42, l3, v32
+a_2 = domain l3, w43, m3, w33
+space_3 = domain m3, v43, l4, v33
+b_1 = domain l4, w44, m4, w34
+space_4 = domain m4, v44, l5, v34
+c_2 = domain l5, w45, m5, w35
+space_5 = domain m5, v45, l0, v35
+steel = domain rim_1
+aluminium = domain rim_2; rim_1
+rotor_gap = domain slide; rim_2
+stator_gap = domain w30, v30, w31, v31, w32, v32, w33, v33, w34, v34, w35, v35; slide
+surroundings = domain outside; rim_5
+stator = domain rim_5; w40, v40, w41, v41, w42, v42, w43, v43, w44, v44, w45, v45
+
+[mesh]
+size = 0.05
+
+[mesh.curves]
+rim_2 = 0.0015
+slide = 0.001
+rim_1 = 0.003
+rim_5 = 0.003
+w30 = 0.002
+w31 = 0.002
+w32 = 0.002
+w33 = 0.002
+w34 = 0.002
+w35 = 0.002
+w40 = 0.003
+w41 = 0.003
+w42 = 0.003
+w43 = 0.003
+w44 = 0.003
+w45 = 0.003
+v30 = 0.002
+v31 = 0.002
+v32 = 0.002
+v33 = 0.002
+v34 = 0.002
+v35 = 0.002
+v40 = 0.003
+v41 = 0.003
+v42 = 0.003
+v43 = 0.003
+v44 = 0.003
+v45 = 0.003
+l0 = 0.003
+l1 = 0.003
+l2 = 0.003
+l3 = 0.003
+l4 = 0.003
+l5 = 0.003
+m0 = 0.003
+m1 = 0.003
+m2 = 0.003
+m3 = 0.003
+m4 = 0.003
+m5 = 0.003
+
+[material.rotor_steel]
+domains = steel
+relative_permeability = 30
+electrical_conductivity = 1.6e6
+
+[material.aluminium]
+domains = aluminium
+electrical_conductivity = 3.72e7
+
+[material.stator_steel]
+domains = stator
+relative_permeability = 30
+
+[magnetic]
+
+[magnetic.outside]
+insulated
+
+[coil.a]
+domains = a_1
+return = a_2
+current = current*cos(2*pi*frequency*t)
+resistance = 0
+
+[coil.b]
+domains = b_1
+return = b_2
+current = current*cos(2*pi*frequency*t + 2*pi/3)
+resistance = 0
+
+[coil.c]
+domains = c_1
+return = c_2
+current = current*cos(2*pi*frequency*t - 2*pi/3)
+resistance = 0
+
+[rotation]
+boundaries = slide
+angle = speed*t*180/pi
+
+[study]
+end = periods/frequency
+step = 1/frequency/steps
+
+[results]
+torque = torque(steel, aluminium): z
+voltage = average: voltage_a
+rotor_loss = integral: induction_heating
+steel_loss = integral(steel): induction_heating
+
+[output]
+table = induction_motor.csv
