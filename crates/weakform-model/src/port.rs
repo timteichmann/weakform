@@ -533,9 +533,9 @@ pub(crate) fn add_port(
     let dimension = setup.problem.dimension();
     let Some(shape) = find_shape(setup, ids) else {
         let message = match setup.is_axisymmetric() {
-            true => "Port: straight boundary across the axis required",
-            false if dimension == 2 => "Port: straight boundary required",
-            false => "Port: plane rectangle, circle or ring required",
+            true => "Straight boundary across the axis required",
+            false if dimension == 2 => "Straight boundary required",
+            false => "Plane rectangle, circle or ring required",
         };
         return Err(entry.error(message));
     };
@@ -562,7 +562,7 @@ pub(crate) fn add_port(
             regions.push(Region::Side(id, *domain));
             let values = [permittivity, permeability].map(crate::formula::constant);
             let [Some(permittivity), Some(permeability)] = values else {
-                return Err(entry.error("Port: constant material required"));
+                return Err(entry.error("Constant material required"));
             };
             found.push([permittivity, permeability]);
         }
@@ -571,14 +571,14 @@ pub(crate) fn add_port(
         return Err(entry.error("Port not adjacent to a domain with [waves]"));
     };
     if found.iter().any(|other| *other != found[0]) {
-        return Err(entry.error("Port: single material required"));
+        return Err(entry.error("Single material required"));
     }
     let omega = wave.angular_frequency;
     let speed = (permittivity * permeability).sqrt().recip();
     let square = (omega / speed).powi(2) - mode.cutoff.powi(2);
     if square <= 0.0 {
         let message = format!(
-            "Port: {} only above {:.6e} Hz",
+            "{} only above {:.6e} Hz",
             entry.value,
             mode.cutoff * speed / TAU
         );
