@@ -5181,6 +5181,41 @@ fn a_plate_at_rest_warms_a_fast_gas() {
 }
 
 #[test]
+fn friction_acts_on_a_gas_around_the_axis_of_a_pipe() {
+    // Slow flow has a parabolic profile (law of Hagen and Poiseuille).
+    for method in ["elements", "volumes"] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            axisymmetric
+            rectangle = 0, 0, 1, 3
+            [mesh]
+            divisions = 16, 20
+            [material.gas]
+            viscosity = 0.02
+            conductivity = 0.1
+            [gas]
+            method = {method}
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1, 0, 0.2*(1 - r^2), 1
+            [gas.y_min]
+            state = 1, 0, 0.2*(1 - r^2), p
+            [gas.y_max]
+            pressure = 1
+            [gas.x_max]
+            wall = insulated
+            [results]
+            friction = average(x_max): friction_z
+            flow = integral(y_max): rho*vz
+            "
+        ));
+        check(&results, "friction", 4.0 * 0.02 * 0.1, 0.05);
+        check(&results, "flow", 0.1 * PI, 0.05);
+    }
+}
+
+#[test]
 fn volumes_capture_shocks_in_front_of_blunt_bodies() {
     // The pressure at the nose is the highest one, for which the formula of Rayleigh is exact.
     let results = solve(

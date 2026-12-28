@@ -386,7 +386,7 @@ pub(crate) fn add_gas(
                     }
                     "slip" => {
                         entry.switch()?;
-                        add_slip_wall(setup, flow, friction.as_ref(), motion, region)
+                        add_slip_wall(setup, flow, friction.as_ref(), motion, (edge, region))
                     }
                     _ => {
                         let Some(friction) = &friction else {
@@ -422,7 +422,7 @@ pub(crate) fn add_gas(
                     let velocity = wall_velocity(setup, motion, others, edge);
                     add_wall(setup, flow, friction, region, (None, velocity))[..dimension].to_vec()
                 }
-                _ => add_slip_wall(setup, flow, friction.as_ref(), motion, region),
+                _ => add_slip_wall(setup, flow, friction.as_ref(), motion, (edge, region)),
             };
             push(setup, others, (edge, motion), &force)?;
             continue;
@@ -447,7 +447,7 @@ pub(crate) fn add_gas(
             let velocity = wall_velocity(setup, motion, others, edge);
             add_wall(setup, flow, friction, region, (None, velocity))[..dimension].to_vec()
         } else {
-            add_slip_wall(setup, flow, friction.as_ref(), motion, region)
+            add_slip_wall(setup, flow, friction.as_ref(), motion, (edge, region))
         };
         push(setup, others, (edge, motion), &force)?;
     }
@@ -509,8 +509,10 @@ fn add_slip_wall(
     flow: &GasFlow<'_>,
     friction: Option<&Friction>,
     motion: Option<&MeshMotion>,
-    region: Region,
+    (edge, region): (Edge, Region),
 ) -> Vec<Expr> {
+    // Nothing passes through the axis of symmetry, which has no area.
+    let friction = friction.filter(|_| !setup.axis.contains(&edge.boundary));
     let (problem, field, gas) = (&mut setup.problem, flow.active.field, &flow.gas);
     let leaving = add_compressible_boundary(problem, region, field, gas, motion, None);
     let mut force = leaving[1..=problem.dimension()].to_vec();
