@@ -105,6 +105,14 @@ pub enum Symbol {
     /// What passes a face between control volumes per area according to the balance of a
     /// field in the cells around it. Its derivatives are not known.
     Exchange(Slot),
+    /// What becomes of control volumes and their faces when the vertices of the mesh are
+    /// displaced by a field. Its derivatives are not known.
+    ///
+    /// On faces, a value is a component of the current area with its normal, and a rate the
+    /// volume over which the face sweeps per time, beyond that with the mean velocity of the
+    /// vertices on both sides. In volumes, a value is the current size and a rate its growth.
+    /// All are compared to the initial size.
+    Moved(Slot),
     /// 1 on the boundary with this index and 0 elsewhere.
     Boundary(usize),
 }

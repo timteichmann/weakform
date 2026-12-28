@@ -235,6 +235,18 @@ fn change_to_face(difference: &Expr, ahead: &Expr, small: &Expr) -> Expr {
     ahead * (behind * difference + small) / (squares + 2.0 * small)
 }
 
+/// The same without any new extremes, for quantities that must stay positive next to much
+/// larger values.
+///
+/// The function above can exceed the range by a tenth of the difference where the change
+/// turns around.
+pub(crate) fn bounded_change_to_face(difference: &Expr, ahead: &Expr, small: &Expr) -> Expr {
+    let behind = 2.0 * ahead - difference;
+    let squares = behind.pow(2.0) + difference.pow(2.0);
+    let common = (&behind * difference).max(&Expr::constant(0.0));
+    ahead * (common + small) / (squares + 2.0 * small)
+}
+
 /// The mean of a quantity in two neighboring volumes.
 fn between(value: &Expr) -> Expr {
     (value + other_side(value)) / 2.0

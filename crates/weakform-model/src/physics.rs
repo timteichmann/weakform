@@ -563,6 +563,13 @@ pub(crate) fn add_physics(
             flow: flow.as_ref().map(|flow| (&flow.velocity, flow.pressure)),
             porous: porous.as_ref(),
         };
+        if setup.problem.element(gas.active.field) == Element::Linear {
+            let mut fields = vec![gas.active.field];
+            if let Some(species) = species.as_ref().filter(|_| is_mixture) {
+                fields.extend(species.parts.iter().map(|part| part.field));
+            }
+            separate_sides(setup, &gas.active, &fields, structure);
+        }
         let place = add_gas(setup, gas, &others, &mut initial)?;
         if let Some(species) = species.as_ref().filter(|_| is_mixture) {
             add_mixture(setup, species, gas, &place, &mut initial)?;

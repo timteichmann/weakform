@@ -51,6 +51,13 @@ pub enum Region {
     /// [`Field::ahead`] is the best way to use gradients here, because the Jacobian neglects
     /// how other derivatives depend on the values.
     VolumeFaces(DomainId),
+    /// The parts of the facets of a boundary or interface that belong to the control volumes
+    /// of a domain, seen from that domain like [`Region::Side`].
+    ///
+    /// Only the values at the vertices count, so that a flux through the boundary depends on
+    /// the volume it leaves and not on others. Curved facets are straight, like the volumes.
+    /// At an axis of symmetry, the first coordinate is that of the middle of the part.
+    VolumeSides(BoundaryId, DomainId),
     /// Where two bodies meet in their current shape, as seen from one of them, see
     /// [`Problem::add_meeting`].
     ///
@@ -65,9 +72,10 @@ impl Region {
     /// Replaces what the region already determines in an expression.
     pub(crate) fn resolve(self, expr: &Expr) -> Expr {
         expr.substitute(&|symbol| match (symbol, self) {
-            (Symbol::Boundary(index), Region::Boundary(own) | Region::Side(own, _)) => {
-                Some(f64::from(u8::from(own.0 == index)).into())
-            }
+            (
+                Symbol::Boundary(index),
+                Region::Boundary(own) | Region::Side(own, _) | Region::VolumeSides(own, _),
+            ) => Some(f64::from(u8::from(own.0 == index)).into()),
             (Symbol::Boundary(_), _) => Some(0.0.into()),
             _ => None,
         })
@@ -82,7 +90,7 @@ impl Region {
     pub(crate) fn is_on_boundary(self) -> bool {
         matches!(
             self,
-            Region::Boundary(_) | Region::Side(..) | Region::Meeting(..)
+            Region::Boundary(_) | Region::Side(..) | Region::VolumeSides(..) | Region::Meeting(..)
         )
     }
 

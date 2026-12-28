@@ -3,7 +3,8 @@
 use weakform_fem::{Field, Problem, Region, cell_size};
 use weakform_symbolic::Expr;
 
-use crate::compressible::{Gas, GasRegions, MeshMotion, PENALTY, through};
+use crate::compressible::{Gas, GasRegions, PENALTY, through};
+use crate::volumes::bounded_change_to_face;
 
 /// A substance in a gas, given by its concentration on the same elements as the gas.
 ///
@@ -80,24 +81,61 @@ impl Substance<'_> {
                 *u = &*u - w;
             }
         }
-        for &region in &place.cells {
+        // Balances of volumes only consist of what passes their faces.
+        let cells = place.cells.iter().filter(|_| !place.has_volumes());
+        for &region in cells {
             for (axis, u) in velocity.iter().enumerate() {
                 let test = self.concentration.derivative_slot(0, axis);
                 problem.add_term(region, test, -(u * self.concentration.value(0)));
             }
         }
-        let mass = self.gas.mass_flux(self.flow, motion);
-        let flux = carried(&mass, &self.inside().fraction, &self.outside().fraction);
+        let mass = self.gas.mass_flux(self.flow, place);
+        let [near, far] = match place.has_volumes() {
+            true => self.fractions_at_face(),
+            false => [self.inside().fraction, self.outside().fraction],
+        };
+        let flux = carried(&mass, &near, &far);
         for &region in &place.facets {
             problem.add_term(region, self.concentration.value_slot(0), flux.clone());
         }
     }
 
+    /// The amounts per mass on both sides of a face between control volumes, which change
+    /// linearly up to there as far as this leads to no new extremes.
+    fn fractions_at_face(&self) -> [Expr; 2] {
+        /// Differences below this part of the larger fraction may lead to new extremes that are
+        /// even smaller.
+        const NEGLIGIBLE: f64 = 1e-6;
+        /// Keeps derivatives finite where there is nothing of the substance.
+        const TINY: f64 = 1e-60;
+        let (here, there) = (self.inside(), self.outside());
+        let unit = self.density_unit();
+        let change = |side: &Side, amount: Expr, density: Expr| {
+            (amount - unit * density * &side.fraction) / &side.density
+        };
+        let ahead = [
+            change(&here, self.concentration.ahead(0), self.flow.ahead(0)),
+            change(
+                &there,
+                self.concentration.neighbor_ahead(0),
+                self.flow.neighbor_ahead(0),
+            ),
+        ];
+        let difference = &there.fraction - &here.fraction;
+        let largest = here.fraction.pow(2.0).max(&there.fraction.pow(2.0));
+        let small = NEGLIGIBLE.powi(2) * largest + TINY;
+        let change = |ahead: &Expr| bounded_change_to_face(&difference, ahead, &small);
+        [
+            &here.fraction + change(&ahead[0]),
+            &there.fraction - change(&ahead[1]),
+        ]
+    }
+
     /// Adds the change in time.
     pub fn add_storage(&self, problem: &mut Problem, place: &GasRegions) {
         let slot = self.concentration.value_slot(0);
-        let change = MeshMotion::change(place.motion.as_ref(), self.concentration, 0);
-        for &region in &place.cells {
+        let change = place.change(self.concentration, 0);
+        for &region in &place.stores {
             problem.add_term(region, slot, change.clone());
         }
     }
@@ -109,6 +147,9 @@ impl Substance<'_> {
                 let test = self.concentration.derivative_slot(0, axis);
                 problem.add_term(region, test, -(diffusivity * flux));
             }
+        }
+        if place.has_volumes() {
+            return;
         }
         let (inside, outside) = (self.inside(), self.outside());
         let density = 0.5 * (&inside.density + &outside.density);

@@ -7,12 +7,14 @@ use std::sync::{Arc, PoisonError};
 
 use weakform_kernels::{for_each_chunk, thread_count, vectorized};
 use weakform_linalg::{CsrMatrix, RowBlock};
+use weakform_mesh::facet_vertices;
 use weakform_symbolic::{LANES, Lanes, Part, Program, Slot, Symbol};
 
 use crate::assembly::{
     Kernel, Layout, LocalMap, Location, Piece, Remote, Residual, Rules, Side, uses_neighbors,
 };
 use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES};
+use crate::moved::{MovedCell, on_face};
 use crate::volume::{CellBuffers, CellPlan};
 use crate::{Problem, Region, State};
 
@@ -62,6 +64,8 @@ pub(crate) enum Input {
     CornerSlope(usize, usize),
     CellMetric(usize, usize),
     Domain(usize),
+    /// What became of a part of a facet when the mesh moved.
+    Moved(Slot),
     /// The same everywhere.
     Constant(f64),
     Field {
@@ -196,6 +200,7 @@ impl Problem {
             Symbol::Field(slot) => field(slot, false),
             Symbol::Neighbor(slot) => field(slot, true),
             Symbol::Exchange(_) => unreachable!("only control volumes have faces"),
+            Symbol::Moved(slot) => Input::Moved(slot),
         });
         let inputs = inputs.collect();
         Points {
@@ -450,6 +455,10 @@ impl Worker {
         self.sides.clear();
         let is_metric = |input: &Input| matches!(input, Input::CellMetric(..));
         let has_metric = points.inputs.iter().any(is_metric);
+        let has_moved = points
+            .inputs
+            .iter()
+            .any(|input| matches!(input, Input::Moved(_)));
         let mut ends = [0; GROUP];
         for (piece, end) in group.iter().zip(&mut ends) {
             let sides = (
@@ -470,6 +479,18 @@ impl Worker {
             } else {
                 Default::default()
             };
+            let moved_cells = points.inputs.iter().map(|input| match *input {
+                Input::Moved(slot) => {
+                    let field = &problem.fields[slot.field.0];
+                    Some(MovedCell::new(problem, field, piece.cell, state))
+                }
+                _ => None,
+            });
+            let moved_cells: Vec<Option<MovedCell>> = match has_moved {
+                true => moved_cells.collect(),
+                false => Vec::new(),
+            };
+            let start = self.weights.len();
             let is_in = |domain| problem.mesh.cell_domain(piece.cell).0 == domain;
             let visit = |weight: f64,
                          location: &Location,
@@ -488,12 +509,21 @@ impl Worker {
                         .resize(self.inputs.len() + symbols, [0.0; LANES]);
                 }
                 let lanes = &mut self.inputs[point / LANES * symbols..];
-                for (input, lanes) in points.inputs.iter().zip(lanes) {
+                for (index, (input, lanes)) in points.inputs.iter().zip(lanes).enumerate() {
                     lanes[point % LANES] = match *input {
                         Input::Coordinate(axis) => location.position[axis],
                         Input::Normal(axis) => location.normal[axis],
                         Input::Offset(axis) => location.offset[axis],
                         Input::SecondNormal(axis) => location.second_normal[axis],
+                        Input::Moved(slot) => {
+                            // The points are the vertices of the facet.
+                            let facet = piece.facet.expect("checked with the region");
+                            let own = facet_vertices(problem.mesh.dimension(), facet);
+                            let corner = own[point - start];
+                            let cell = moved_cells[index].as_ref().expect("made above");
+                            let rate = cell.rates[corner];
+                            on_face(slot, &cell.side(facet, corner), [rate; 2], weight)
+                        }
                         Input::CellSize => location.cell_size,
                         Input::SurfaceSize => location.surface_size,
                         Input::CellBend => location.cell_bend,

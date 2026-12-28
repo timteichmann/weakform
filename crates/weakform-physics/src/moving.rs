@@ -165,7 +165,13 @@ impl MovingDomains {
         let displacement = part.mesh.displacement;
         let axes = 0..problem.dimension();
         let growth = self.expansion(problem, domain)?;
+        let moved = |part| {
+            let slot = displacement.value_slot(0);
+            Expr::symbol(Symbol::Moved(Slot { part, ..slot }))
+        };
         Some(MeshMotion {
+            swept: (1.0 - approaching()) * moved(Part::Rate),
+            growth: (1.0 - approaching()) * moved(Part::Rate) / moved(Part::Value),
             velocity: axes
                 .map(|axis| (1.0 - approaching()) * displacement.rate(axis))
                 .collect(),
@@ -185,7 +191,7 @@ impl MovingDomains {
     /// The moving domain on the other side of a boundary, if there is just one there.
     fn beyond(&self, problem: &Problem, region: Region) -> Option<&MovingDomain> {
         let (boundary, own) = match region {
-            Region::Side(boundary, own) => (boundary, own),
+            Region::Side(boundary, own) | Region::VolumeSides(boundary, own) => (boundary, own),
             Region::Meeting(index, side) => {
                 return self.find(problem.meeting_domain(index, 1 - side));
             }
@@ -427,6 +433,7 @@ fn domains_of(problem: &Problem, region: Region) -> Vec<DomainId> {
         Region::Volume => (0..mesh.domain_names().len()).map(DomainId).collect(),
         Region::Domain(domain)
         | Region::Side(_, domain)
+        | Region::VolumeSides(_, domain)
         | Region::Volumes(domain)
         | Region::VolumeFaces(domain) => vec![domain],
         Region::Boundary(boundary) => {
@@ -447,6 +454,11 @@ fn domains_of(problem: &Problem, region: Region) -> Vec<DomainId> {
 /// Pairs of different axes, each only once.
 fn planes(dimension: usize) -> impl Iterator<Item = [usize; 2]> {
     (0..dimension).flat_map(|l| (0..l).map(move |k| [k, l]))
+}
+
+/// Whether terms belong to the faces of control volumes, also at boundaries.
+fn is_around_volumes(region: Region) -> bool {
+    is_between(region) || matches!(region, Region::VolumeSides(..))
 }
 
 /// Whether terms belong to faces between control volumes.
@@ -499,6 +511,9 @@ impl MovingDomain {
             }
             // It refers to the initial area.
             Symbol::Exchange(_) => Some(Expr::symbol(symbol) / self.area_growth(dimension, region)),
+            Symbol::Moved(slot) if slot.part.is_rate() && !matches!(region, Region::Volumes(_)) => {
+                Some(Expr::symbol(symbol) / self.area_growth(dimension, region))
+            }
             // The way to a neighbor. What changes along it with a gradient stays the same.
             Symbol::Offset(axis) if axis < dimension => {
                 let change = displacement.neighbor(axis) - displacement.value(axis);
@@ -636,17 +651,23 @@ impl MovingDomain {
 
     /// A component of the current surface vector for an initial area of one.
     fn surface_vector(&self, dimension: usize, region: Region, axis: usize) -> Expr {
+        if is_around_volumes(region) {
+            return self.moved(axis);
+        }
         let row = &self.mesh.deformation.cofactor[axis];
         let vector = sum((0..dimension).map(|k| &row[k] * Expr::normal(k)));
-        if is_between(region) {
-            // Has to be the same from both sides.
-            (&vector + other_side(&vector)) / 2.0
-        } else if matches!(region, Region::Meeting(_, 1)) {
+        if matches!(region, Region::Meeting(_, 1)) {
             // Belongs to the surface of the other body, whose normal is seen reversed.
             other_side(&vector)
         } else {
             vector
         }
+    }
+
+    /// The current size of a volume or the current area of one of its faces along an axis,
+    /// compared to the initial one.
+    fn moved(&self, component: usize) -> Expr {
+        Expr::symbol(Symbol::Moved(self.mesh.displacement.value_slot(component)))
     }
 
     fn area_growth(&self, dimension: usize, region: Region) -> Expr {
@@ -657,9 +678,8 @@ impl MovingDomain {
 
     fn growth(&self, problem: &Problem, region: Region) -> Expr {
         match region {
-            Region::Volume | Region::Domain(_) | Region::Volumes(_) => {
-                self.mesh.deformation.volume.clone()
-            }
+            Region::Volume | Region::Domain(_) => self.mesh.deformation.volume.clone(),
+            Region::Volumes(_) => self.moved(0),
             _ => self.area_growth(problem.dimension(), region),
         }
     }

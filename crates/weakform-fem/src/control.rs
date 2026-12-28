@@ -15,6 +15,7 @@ use weakform_symbolic::{LANES, Lanes, Part, Program, Slot, Symbol};
 
 use crate::assembly::{Kernel, Remote, Shape, Side};
 use crate::basis::Element;
+use crate::moved::{Moved, MovedCell, on_face};
 use crate::problem::Coordinates;
 use crate::{Error, Problem, Region, State};
 
@@ -46,6 +47,8 @@ pub(crate) struct ControlVolumes {
     starts: Vec<usize>,
     faces: Vec<Face>,
     cells: Vec<u32>,
+    /// The volumes around the corners of each cell.
+    members: Vec<[u32; 4]>,
     /// For each edge of each cell, the faces that belong to it as seen from both ends.
     edge_faces: Vec<[[u32; 2]; 6]>,
 }
@@ -68,6 +71,7 @@ impl ControlVolumes {
             starts: Vec::new(),
             faces: Vec::new(),
             cells: cells.clone().map(|cell| cell as u32).collect(),
+            members: Vec::new(),
             edge_faces: Vec::new(),
         };
         // Both volumes, the way between them, the area and the slopes at both ends of each
@@ -103,6 +107,7 @@ impl ControlVolumes {
                     *total += share * value;
                 }
             }
+            volumes.members.push(members);
             for (edge, [a, b]) in EDGE_VERTICES.into_iter().enumerate() {
                 if a.max(b) >= corners {
                     continue;
@@ -210,6 +215,15 @@ impl ControlVolumes {
     }
 }
 
+/// The current shape of all volumes, see [`Symbol::Moved`].
+struct MovedVolumes {
+    /// The sizes.
+    shares: Vec<Moved>,
+    faces: Vec<Moved>,
+    /// Velocities of the centers.
+    rates: Vec<Point>,
+}
+
 /// Where the value of a symbol comes from.
 enum Input {
     Coordinate(usize),
@@ -219,6 +233,8 @@ enum Input {
     Offset(usize),
     /// The place among the exchanges.
     Exchange(usize),
+    /// The place among the displacements.
+    Moved(usize, Slot),
     CellSize,
     CellMetric(usize, usize),
     Constant(f64),
@@ -309,6 +325,53 @@ impl Problem {
         Ok(ControlVolumes::new(self, domain, fields))
     }
 
+    /// The current shape of all volumes in a mesh displaced by a field.
+    fn moved_volumes(&self, volumes: &ControlVolumes, field: usize, state: &State) -> MovedVolumes {
+        let corners = self.mesh.dimension() + 1;
+        let cells = map(volumes.cells.len().div_ceil(PART), |part| {
+            let cells = volumes.cells[part * PART..].iter().take(PART);
+            let shape = |cell: &u32| {
+                let cell = MovedCell::new(self, &self.fields[field], *cell as usize, state);
+                let shares = std::array::from_fn(|corner| match corner < corners {
+                    true => cell.share(corner),
+                    false => Moved::default(),
+                });
+                let faces = std::array::from_fn(|edge| {
+                    let [a, b] = EDGE_VERTICES[edge];
+                    match a.max(b) < corners {
+                        true => cell.face(edge),
+                        false => Moved::default(),
+                    }
+                });
+                (shares, faces, cell.rates)
+            };
+            cells
+                .map(shape)
+                .collect::<Vec<([Moved; 4], [Moved; 6], [Point; 4])>>()
+        });
+        let mut moved = MovedVolumes {
+            shares: vec![Moved::default(); volumes.count()],
+            faces: vec![Moved::default(); volumes.faces.len()],
+            rates: vec![[0.0; 3]; volumes.count()],
+        };
+        let cells = cells.iter().flatten();
+        for (place, (shares, faces, rates)) in cells.enumerate() {
+            for corner in 0..corners {
+                let volume = volumes.members[place][corner] as usize;
+                moved.shares[volume].add(&shares[corner], 1.0);
+                moved.rates[volume] = rates[corner];
+            }
+            for (edge, [a, b]) in EDGE_VERTICES.into_iter().enumerate() {
+                if a.max(b) < corners {
+                    let [here, there] = volumes.edge_faces[place][edge];
+                    moved.faces[here as usize].add(&faces[edge], 1.0);
+                    moved.faces[there as usize].add(&faces[edge], -1.0);
+                }
+            }
+        }
+        moved
+    }
+
     /// What passes each face per area for each [`Symbol::Exchange`] of a kernel.
     ///
     /// The slopes of the test functions at both ends of an edge belong to the area between
@@ -369,6 +432,7 @@ impl Problem {
             let place = volumes.fields.iter().position(|&f| f == slot.field.0);
             place.expect("volumes have all fields of the kernel")
         };
+        let mut moved: Vec<(usize, MovedVolumes)> = Vec::new();
         let mut gradients: Vec<((usize, usize, bool), Vec<Point>)> = Vec::new();
         let mut input = |slot: Slot, is_other: bool| {
             let place = place_of(slot);
@@ -419,6 +483,15 @@ impl Problem {
                         .position(|(other, _)| *other == slot);
                     Input::Exchange(place.expect("compiled with the kernel"))
                 }
+                Symbol::Moved(slot) => {
+                    let known = moved.iter().position(|(field, _)| *field == slot.field.0);
+                    let place = known.unwrap_or_else(|| {
+                        let parts = self.moved_volumes(volumes, slot.field.0, state);
+                        moved.push((slot.field.0, parts));
+                        moved.len() - 1
+                    });
+                    Input::Moved(place, slot)
+                }
                 Symbol::CellSize => Input::CellSize,
                 Symbol::CellMetric(row, column) => Input::CellMetric(row, column),
                 Symbol::Time => Input::Constant(state.time),
@@ -460,6 +533,7 @@ impl Problem {
             inputs,
             gradients: gradients.into_iter().map(|(_, values)| values).collect(),
             exchanges: self.exchanges(kernel, volumes, state),
+            moved: moved.into_iter().map(|(_, parts)| parts).collect(),
             entries,
             tests,
         };
@@ -665,6 +739,8 @@ struct Balance<'a> {
     gradients: Vec<Vec<Point>>,
     /// What passes each face per area, for each [`Symbol::Exchange`].
     exchanges: Vec<Vec<f64>>,
+    /// The current shape for each displacement.
+    moved: Vec<MovedVolumes>,
     /// For the values in the volume and in its neighbor.
     entries: [Vec<Entry>; 2],
     /// Place of the field and component.
@@ -791,6 +867,19 @@ impl Balance<'_> {
                     Input::Normal(axis) => face.map_or(f64::NAN, |face| face.area[axis] / area),
                     Input::Offset(axis) => offset[axis],
                     Input::Exchange(place) => self.exchanges[place][index],
+                    Input::Moved(place, slot) if face.is_some() => {
+                        let moved = &self.moved[place];
+                        let rates = [volume, other].map(|volume| moved.rates[volume]);
+                        on_face(slot, &moved.faces[index], rates, area)
+                    }
+                    Input::Moved(place, slot) => {
+                        let share = &self.moved[place].shares[volume];
+                        let amount = match slot.part.is_rate() {
+                            true => share.growth,
+                            false => share.amount,
+                        };
+                        amount / volumes.sizes[volume]
+                    }
                     Input::CellSize if face.is_some() => length(offset),
                     Input::CellSize => volumes.sizes[volume].powf(1.0 / 3.0),
                     Input::CellMetric(row, column) => {

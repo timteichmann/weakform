@@ -42,7 +42,8 @@ pub(crate) fn add_mixture(
         has_diffusion |= setup.has_property(domain, "diffusivity")?;
     }
     if has_diffusion && setup.problem.element(flow.active.field) == Element::Constant {
-        let message = "\"diffusivity\" in gas requires \"order = 1\" in [gas]";
+        let message =
+            "\"diffusivity\" in gas requires \"order = 1\" or \"method = volumes\" in [gas]";
         return Err(ModelError::new(section.line, message));
     }
     let mut diffusivities = Vec::new();
@@ -116,7 +117,7 @@ pub(crate) fn add_mixture(
         }
     }
     for (opening, entering) in place.openings.iter().zip(&entering) {
-        let region = Region::Side(opening.boundary, opening.domain);
+        let region = place.regions.side(opening.boundary, opening.domain);
         for (substance, fraction) in substances.iter().zip(entering) {
             let problem = &mut setup.problem;
             substance.add_opening(problem, region, &opening.mass, fraction.as_ref());

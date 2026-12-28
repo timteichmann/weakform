@@ -99,11 +99,22 @@ pub(crate) fn create_gas<'a>(
             .require("heat_capacity_ratio")?
             .error("Value > 1 required"));
     }
-    let element = match section.get("order") {
-        None => Element::Constant,
+    let has_volumes = match section.get("method") {
+        None => false,
         Some(entry) => match entry.value.as_str() {
-            "0" => Element::Constant,
-            "1" => Element::DiscontinuousLinear,
+            "elements" => false,
+            "volumes" => true,
+            _ => return Err(entry.error("Valid values: \"elements\", \"volumes\"")),
+        },
+    };
+    let element = match section.get("order") {
+        None if has_volumes => Element::Linear,
+        None => Element::Constant,
+        Some(entry) => match (entry.value.as_str(), has_volumes) {
+            ("1", true) => Element::Linear,
+            (_, true) => return Err(entry.error("\"method = volumes\" requires order 1")),
+            ("0", _) => Element::Constant,
+            ("1", _) => Element::DiscontinuousLinear,
             _ => return Err(entry.error("Valid values: 0, 1")),
         },
     };
@@ -193,8 +204,10 @@ pub(crate) fn add_gas(
         let message = "[moving_mesh] must contain all or no domains of [gas]";
         return Err(ModelError::new(section.line, message));
     }
-    let place = GasRegions {
-        motion: motions.into_iter().flatten().next(),
+    let motion = motions.into_iter().flatten().next();
+    let cells = GasRegions {
+        motion: motion.clone(),
+        stores: domains.iter().map(|&id| Region::Domain(id)).collect(),
         cells: domains.iter().map(|&id| Region::Domain(id)).collect(),
         facets: domains
             .iter()
@@ -207,15 +220,19 @@ pub(crate) fn add_gas(
             )
             .collect(),
     };
+    let place = match setup.problem.element(field) {
+        Element::Linear => GasRegions::volumes(domains, motion),
+        _ => cells,
+    };
     add_compressible_flow(&mut setup.problem, &place, field, gas);
-    if setup.problem.element(field) != Element::Constant {
+    if setup.problem.element(field) == Element::DiscontinuousLinear {
         add_shock_capturing(&mut setup.problem, &place, field, gas);
     }
     add_compressible_storage(&mut setup.problem, &place, field);
     let friction = read_friction(setup, domains)?;
     if let Some((viscosity, conductivity)) = &friction {
         if setup.problem.element(field) == Element::Constant {
-            let message = "Wall friction requires \"order = 1\"";
+            let message = "Wall friction requires \"order = 1\" or \"method = volumes\"";
             return Err(ModelError::new(section.line, message));
         }
         let problem = &mut setup.problem;
@@ -275,7 +292,7 @@ pub(crate) fn add_gas(
             }
             open = rest;
             for edge in selected {
-                let region = Region::Side(edge.boundary, edge.domain);
+                let region = place.side(edge.boundary, edge.domain);
                 let problem = &mut setup.problem;
                 let force = match entry.key.as_str() {
                     "state" => {
@@ -322,7 +339,7 @@ pub(crate) fn add_gas(
     }
     // Everything else is a wall along which the gas slides, unless it exchanges heat.
     for edge in open {
-        let region = Region::Side(edge.boundary, edge.domain);
+        let region = place.side(edge.boundary, edge.domain);
         if let Beyond::Other(material) = edge.beyond
             && let Some(porous) = others.porous.filter(|porous| is_beyond(edge, porous))
         {

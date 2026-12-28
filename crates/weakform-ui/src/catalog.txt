@@ -386,7 +386,8 @@ domains | Domains | domains | all
 heat_capacity_ratio | Ratio of specific heats | n | !1.4
 gas_constant | Specific gas constant | n J/(kg·K) | !287
 initial | Initial state (ρ, v, p) | given f | !$gas | Density, velocity components, pressure
-order | Element order | one: 0 1 | 0
+method | Discretization | one: elements volumes | elements | Volumes: strong shocks, hypersonic flow
+order | Element order | one: 0 1 | 0 | Elements only
 gravity | Gravity | given v m/s²
 source | Heat source | n W/m³
 [gas@b]

@@ -88,7 +88,7 @@ pub(crate) struct Geometry {
 }
 
 impl Geometry {
-    fn new([a, b, c, d]: [Point; 4]) -> Self {
+    pub(crate) fn new([a, b, c, d]: [Point; 4]) -> Self {
         Self::from_columns(a, [b, c, d].map(|p| std::array::from_fn(|i| p[i] - a[i])))
     }
 
@@ -161,6 +161,18 @@ impl Geometry {
             facet: reference.facet,
         }
     }
+}
+
+/// The volume of a cell with straight sides, and the gradients of the linear functions of its
+/// corners.
+pub(crate) fn volume_and_slopes(cell: &Geometry, dimension: usize) -> (f64, [Point; 4]) {
+    let mut slopes = [[0.0; 3]; 4];
+    for (d, slope) in cell.inverse[..dimension].iter().enumerate() {
+        slopes[d + 1] = *slope;
+        (0..3).for_each(|i| slopes[0][i] -= slope[i]);
+    }
+    let parts = [1.0, 1.0, 2.0, 6.0][dimension];
+    (cell.determinant / parts, slopes)
 }
 
 /// The map from the reference cell at one point with its basis functions there.
@@ -268,14 +280,7 @@ impl Shape {
     /// The volume of the cell without its bends, and the gradients of the linear
     /// functions of its corners.
     pub(crate) fn volume_and_slopes(&self) -> (f64, [Point; 4]) {
-        let inverse = &self.straight.inverse[..self.dimension];
-        let mut slopes = [[0.0; 3]; 4];
-        for (d, slope) in inverse.iter().enumerate() {
-            slopes[d + 1] = *slope;
-            (0..3).for_each(|i| slopes[0][i] -= slope[i]);
-        }
-        let parts = [1.0, 1.0, 2.0, 6.0][self.dimension];
-        (self.straight.determinant / parts, slopes)
+        volume_and_slopes(&self.straight, self.dimension)
     }
 
     pub(crate) fn is_curved(&self) -> bool {
@@ -497,6 +502,33 @@ pub(crate) struct Rules {
     pub straight: Vec<Vec<ReferencePoint>>,
     /// The map of curved cells adds to the degree of the integrands.
     pub curved: Vec<Vec<ReferencePoint>>,
+    /// Whether each point is a vertex that stands for the part of the facet around it, see
+    /// [`Region::VolumeSides`].
+    is_at_vertices: bool,
+}
+
+/// Every vertex of a facet with an equal share of it.
+fn vertices_of_facets(dimension: usize) -> Vec<Vec<ReferencePoint>> {
+    let corners = reference_nodes(dimension);
+    // The size of the reference simplex of a facet is that of quadrature rules.
+    let size: f64 = quadrature::simplex(dimension - 1, 1)
+        .iter()
+        .map(|p| p.1)
+        .sum();
+    let point = |facet: usize, vertex: usize| {
+        let mut tables = Tables::reference(dimension, corners[vertex]);
+        tables.facet = Some(facet);
+        ReferencePoint {
+            position: corners[vertex],
+            weight: size / dimension as f64,
+            tables,
+        }
+    };
+    let facets = (0..=dimension).map(|facet| {
+        let vertices = facet_vertices(dimension, facet).iter();
+        vertices.map(|&vertex| point(facet, vertex)).collect()
+    });
+    facets.collect()
 }
 
 fn reference_points(mesh: &Mesh, region: Region, degree: usize) -> Vec<Vec<ReferencePoint>> {
@@ -516,6 +548,7 @@ fn reference_points(mesh: &Mesh, region: Region, degree: usize) -> Vec<Vec<Refer
         Region::Volumes(_) | Region::VolumeFaces(_) => {
             unreachable!("control volumes need no quadrature")
         }
+        Region::VolumeSides(..) => vertices_of_facets(dimension),
         Region::Boundary(_)
         | Region::Side(..)
         | Region::InnerFacets
@@ -634,7 +667,9 @@ impl Problem {
             Symbol::Offset(axis) => location.offset[axis],
             Symbol::SecondNormal(axis) => location.second_normal[axis],
             Symbol::Boundary(_) => unreachable!("follows from the region"),
-            Symbol::Exchange(_) => unreachable!("only control volumes have faces"),
+            Symbol::Exchange(_) | Symbol::Moved(_) => {
+                unreachable!("only for control volumes")
+            }
             Symbol::CellSize => location.cell_size,
             Symbol::SurfaceSize => location.surface_size,
             Symbol::CellBend => location.cell_bend,
@@ -663,7 +698,9 @@ impl Problem {
             | Region::InnerFacetsOf(_)
             | Region::VolumeFaces(_)
             | Region::Meeting(..) => return true,
-            Region::Boundary(boundary) | Region::Side(boundary, _) => boundary,
+            Region::Boundary(boundary)
+            | Region::Side(boundary, _)
+            | Region::VolumeSides(boundary, _) => boundary,
         };
         let mut facets = self.mesh.boundary_facets().iter();
         facets.all(|f| f.boundary != boundary || self.mesh.adjacent(f.cell, f.facet).is_some())
@@ -681,6 +718,15 @@ impl Problem {
                 }
                 Symbol::SecondNormal(_) => matches!(region, Region::Meeting(..)),
                 Symbol::Exchange(_) => matches!(region, Region::VolumeFaces(_)),
+                Symbol::Moved(slot) => {
+                    let is_vector = (self.fields.get(slot.field.0))
+                        .is_some_and(|field| field.components >= self.mesh.dimension());
+                    is_vector
+                        && matches!(
+                            region,
+                            Region::Volumes(_) | Region::VolumeFaces(_) | Region::VolumeSides(..)
+                        )
+                }
                 Symbol::Field(slot) | Symbol::Neighbor(slot)
                     if slot.part.is_ahead() && !matches!(region, Region::VolumeFaces(_)) =>
                 {
@@ -771,7 +817,9 @@ impl Problem {
                     |symbol: &Symbol| matches!(symbol, Symbol::Field(_) | Symbol::Neighbor(_));
                 let derivatives = graph.compile(&outputs[residuals.len()..]);
                 // Where bodies meet and what passes volumes depends on more than the formulas.
+                let is_moved = |symbol: &Symbol| matches!(symbol, Symbol::Moved(_));
                 let is_linear = !derivatives.symbols().iter().any(is_field)
+                    && !derivatives.symbols().iter().any(is_moved)
                     && !matches!(region, Region::Meeting(..))
                     && region.volumes_of().is_none();
                 self.check_symbols(&program, region)?;
@@ -1007,7 +1055,7 @@ impl Problem {
                     touch: None,
                 })
                 .collect(),
-            Region::Side(boundary, domain) => self
+            Region::Side(boundary, domain) | Region::VolumeSides(boundary, domain) => self
                 .mesh
                 .boundary_facets()
                 .iter()
@@ -1095,6 +1143,7 @@ impl Problem {
             } else {
                 Vec::new()
             },
+            is_at_vertices: matches!(region, Region::VolumeSides(..)),
         }
     }
 
@@ -1148,18 +1197,33 @@ impl Problem {
             // Both sides of an interface have to agree.
             cell_size = cell_size.min(neighbor.size());
         }
+        let outline;
+        let shape = if rules.is_at_vertices && shape.bends.is_some() {
+            outline = Shape {
+                bends: None,
+                ..shape.clone()
+            };
+            &outline
+        } else {
+            shape
+        };
         let points = match shape.bends {
             None => &rules.straight,
             Some(_) => &rules.curved,
         };
         let points = &points[piece.facet.unwrap_or(0)];
+        // The middle of the part of the facet around a vertex is elsewhere.
+        let middle = (rules.is_at_vertices).then(|| {
+            let positions = points.iter().map(|p| shape.straight.map(p.position)[0]);
+            positions.sum::<f64>() / points.len() as f64
+        });
         for point in points {
             let Mapped {
                 position,
                 geometry,
                 normal,
                 weight,
-            } = self.map_point(shape, piece.facet, point);
+            } = self.map_point(shape, piece.facet, point, middle);
             let place = (piece.cell, piece.facet);
             let mut location = self.location(shape, place, position, normal, &geometry);
             location.cell_size = cell_size;
@@ -1208,13 +1272,16 @@ impl Problem {
         }
     }
 
+    /// `middle` is the distance of a facet's middle from an axis if the point stands for all
+    /// that is closer to it than to other vertices.
     fn map_point<'a>(
         &self,
         shape: &'a Shape,
         facet: Option<usize>,
         point: &ReferencePoint,
+        middle: Option<f64>,
     ) -> Mapped<'a> {
-        let (position, geometry) = shape.at(point.position, &point.tables);
+        let (mut position, geometry) = shape.at(point.position, &point.tables);
         let (normal, measure) = match facet {
             None => (shape.normal(&geometry), geometry.determinant),
             Some(facet) => {
@@ -1224,11 +1291,19 @@ impl Problem {
                 (normal, geometry.determinant * slope)
             }
         };
+        let mut place = position;
+        if let Some(middle) = middle {
+            place[0] = (place[0] + middle) / 2.0;
+            if self.coordinates == Coordinates::Axisymmetric && position[0] <= 0.0 {
+                // Formulas may divide by the distance from the axis.
+                position[0] = place[0];
+            }
+        }
         Mapped {
             position,
             geometry,
             normal,
-            weight: point.weight * measure * self.circumference(position),
+            weight: point.weight * measure * self.circumference(place),
         }
     }
 
@@ -1266,7 +1341,7 @@ impl Problem {
         } in &touch.points
         {
             let point = &points[index];
-            let mapped = self.map_point(surface, Some(facet), point);
+            let mapped = self.map_point(surface, Some(facet), point, None);
             let tables = Tables::reference(self.mesh.dimension(), place);
             let (position, geometry) = beyond.at(place, &tables);
             let mut location = Location {

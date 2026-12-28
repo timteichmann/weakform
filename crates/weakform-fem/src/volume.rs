@@ -155,6 +155,7 @@ impl CellPlan {
             Input::Offset(_) | Input::SecondNormal(_) => {
                 unreachable!("cells have no other side")
             }
+            Input::Moved(_) => unreachable!("only for control volumes"),
             Input::CellSize => CellInput::CellSize,
             Input::SurfaceSize => CellInput::SurfaceSize,
             Input::CellBend => CellInput::CellBend,

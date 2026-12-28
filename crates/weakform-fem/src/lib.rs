@@ -18,6 +18,7 @@ mod eigen;
 mod error;
 mod harmonic;
 mod meeting;
+mod moved;
 mod output;
 mod problem;
 mod quadrature;

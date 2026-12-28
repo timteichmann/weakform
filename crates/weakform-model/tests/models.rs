@@ -3509,8 +3509,17 @@ fn a_squeezed_ring_rolls_half_as_far_as_the_lid() {
     check(&results, "movement", 1.5e-3, 0.01);
 }
 
+/// The entries of `[gas]` for elements and for control volumes, both with slopes.
+const GAS_METHODS: [&str; 2] = ["order = 1", "method = volumes"];
+
 #[test]
 fn a_gas_seeps_through_a_hot_plug() {
+    for method in GAS_METHODS {
+        check_a_gas_seeps_through_a_hot_plug(method);
+    }
+}
+
+fn check_a_gas_seeps_through_a_hot_plug(method: &str) {
     // The pressure is 1 in front of the plug with this permeability. The temperature of
     // the gas rises by the energy of its movement as it slows down.
     let start = 1.0 + 0.5 * 0.1_f64.powi(2) / 3.5;
@@ -3534,7 +3543,7 @@ fn a_gas_seeps_through_a_hot_plug() {
         conductivity = 0.35
         [gas]
         domains = duct
-        order = 1
+        {method}
         heat_capacity_ratio = 1.4
         gas_constant = 1
         initial = 1, 0.1, 1
@@ -3660,6 +3669,12 @@ fn a_sponge_is_squeezed() {
 
 #[test]
 fn a_gas_pushes_at_a_soft_filter() {
+    for method in GAS_METHODS {
+        check_a_gas_pushes_at_a_soft_filter(method);
+    }
+}
+
+fn check_a_gas_pushes_at_a_soft_filter(method: &str) {
     let permeability = 2.0 * 0.1 / (1.0 - 0.5_f64.powi(2));
     let results = solve(&format!(
         "
@@ -3681,7 +3696,7 @@ fn a_gas_pushes_at_a_soft_filter() {
         poisson_ratio = 0
         [gas]
         domains = duct
-        order = 1
+        {method}
         heat_capacity_ratio = 1.4
         gas_constant = 1
         initial = 1, 0.1, 1
@@ -3712,7 +3727,13 @@ fn a_gas_pushes_at_a_soft_filter() {
 
 #[test]
 fn a_porous_piston_compresses_a_gas() {
-    let results = solve(
+    for method in GAS_METHODS {
+        check_a_porous_piston_compresses_a_gas(method);
+    }
+}
+
+fn check_a_porous_piston_compresses_a_gas(method: &str) {
+    let results = solve(&format!(
         "
         [geometry]
         interval = 0, 2
@@ -3732,7 +3753,7 @@ fn a_porous_piston_compresses_a_gas() {
         poisson_ratio = 0
         [gas]
         domains = duct
-        order = 1
+        {method}
         heat_capacity_ratio = 1.4
         gas_constant = 1
         initial = 1, 0, 1
@@ -3758,8 +3779,8 @@ fn a_porous_piston_compresses_a_gas() {
         in_pores = integral(plug): 0.5*pp
         air = integral(duct): rho
         moved = at(1): ux
-        ",
-    );
+        "
+    ));
     // Whatever leaves the chamber is in the pores.
     let [air, pores] = ["air", "in_pores"].map(|name| find(&results, name));
     assert!(air < 0.95, "{air}");
@@ -4876,6 +4897,118 @@ fn linear_elements_capture_strong_shocks() {
 }
 
 #[test]
+fn volumes_capture_shocks_in_front_of_blunt_bodies() {
+    // The pressure at the nose is the highest one, for which the formula of Rayleigh is exact.
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        o = point 0, 0
+        nose = point -1, 0
+        top = point 0, 1
+        front = point -1.6, 0
+        corner = point -1.6, 1.4
+        rear = point 0, 3
+        body = arc o, top, nose
+        symmetry = line nose, front
+        inlet = line front, corner, rear
+        outlet = line rear, top
+        gas = domain body, symmetry, inlet, outlet
+        [mesh]
+        size = 0.1
+        [gas]
+        method = volumes
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1.4, 10, 0, 1
+        [gas.inlet]
+        state = 1.4, 10, 0, 1
+        [gas.outlet]
+        state = rho, vx, vy, p
+        [results]
+        highest = max: p
+        lowest = min: p
+        ",
+    );
+    check(&results, "highest", 129.217, 0.02);
+    assert!(results[1].1 > 0.0, "{}", results[1].1);
+}
+
+#[test]
+fn walls_keep_volumes_of_gas_apart() {
+    // Each gas keeps its mass and pressure, although vertices are at the same places.
+    let results = solve(
+        "
+        [geometry]
+        shapes = below, above
+        [shape.below]
+        box = 0, 0, 0, 1, 0.5, 0.5
+        [shape.above]
+        box = 0, 0, 0.5, 1, 0.5, 1
+        [mesh]
+        size = 0.3
+        [material.gas]
+        [gas]
+        method = volumes
+        initial = 1, 0, 0, 0, 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        [gas.below_z_min]
+        state = 2, 0, 0, 0, 2
+        [shell]
+        boundaries = below/above
+        thickness = 0.1
+        youngs_modulus = 1e9
+        poisson_ratio = 0
+        [shell.ends]
+        boundaries = below_x_min, below_x_max
+        clamped
+        [study]
+        end = 2
+        [results]
+        below = integral(below): rho
+        above = integral(above): rho
+        ",
+    );
+    check(&results, "above", 0.25, 1e-6);
+    assert!(results[0].1 > 0.35, "{}", results[0].1);
+}
+
+#[test]
+fn a_gas_around_a_ball_stays_at_rest() {
+    // The cells are curved and the volumes are not.
+    let results = solve(
+        "
+        [geometry]
+        axisymmetric
+        [sketch]
+        o = point 0, 0
+        a = point 0, -1
+        b = point 0, 1
+        c = point 0, 3
+        d = point 0, -3
+        body = arc o, a, b
+        out = arc o, d, c
+        top = line b, c
+        bottom = line d, a
+        gas = domain body, top, out, bottom
+        [mesh]
+        size = 0.5
+        [gas]
+        method = volumes
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1, 0, 0, 1
+        [study]
+        end = 5
+        [results]
+        fastest = max: speed
+        ",
+    );
+    assert!(results[0].1 < 1e-9, "{}", results[0].1);
+}
+
+#[test]
 fn a_ramp_turns_supersonic_flow_by_a_shock() {
     let results = solve(
         "
@@ -4955,8 +5088,14 @@ fn detonations_have_the_speed_of_chapman_and_jouguet() {
 
 #[test]
 fn gas_exchanges_heat_and_forces_with_walls() {
+    for method in GAS_METHODS {
+        check_gas_exchanges_heat_and_forces_with_walls(method);
+    }
+}
+
+fn check_gas_exchanges_heat_and_forces_with_walls(method: &str) {
     // Resting gas between a hot wall and a solid.
-    let results = solve(
+    let results = solve(&format!(
         "
         [geometry]
         interval = 0, 2
@@ -4978,7 +5117,7 @@ fn gas_exchanges_heat_and_forces_with_walls() {
         heat_capacity = 0.1
         [gas]
         domains = air
-        order = 1
+        {method}
         heat_capacity_ratio = 1.4
         gas_constant = 1
         initial = 1, 0, 1
@@ -5001,8 +5140,8 @@ fn gas_exchanges_heat_and_forces_with_walls() {
         gas = at(0.9999): T_gas
         force = reaction(x_max): ux
         movement = at(1.0001): ux
-        ",
-    );
+        "
+    ));
     let heat: f64 = 1.0 / (1.0 / 0.02 + 1.0 / 0.03);
     let surface = 1.0 + heat / 0.03;
     check(&results, "heat", -heat, 1e-3);
@@ -9196,9 +9335,15 @@ fn a_piston_drives_a_shock() {
 
 #[test]
 fn a_heavy_block_bounces_on_a_gas() {
+    for method in GAS_METHODS {
+        check_a_heavy_block_bounces_on_a_gas(method);
+    }
+}
+
+fn check_a_heavy_block_bounces_on_a_gas(method: &str) {
     // The block is far heavier than the gas and moves slowly, so that the pressure is the
     // same everywhere. For small movements it is a spring with the stiffness gamma*p/length.
-    let results = solve(
+    let results = solve(&format!(
         "
         [geometry]
         interval = 0, 1.1
@@ -9216,7 +9361,7 @@ fn a_heavy_block_bounces_on_a_gas() {
         domains = air
         [gas]
         domains = air
-        order = 1
+        {method}
         heat_capacity_ratio = 1.4
         gas_constant = 1
         initial = 1, 0, 1
@@ -9231,8 +9376,8 @@ fn a_heavy_block_bounces_on_a_gas() {
         [results]
         lowest = at(1.05): ux
         pressure = at(0.5): p
-        ",
-    );
+        "
+    ));
     // After half of a period, the block is as far beyond the balance as it was before it.
     // The energy of the gas gives the lowest point exactly: work of the load = compression.
     let excess = |depth: f64| ((1.0 - depth).powf(-0.4) - 1.0) / 0.4 - 1.01 * depth;

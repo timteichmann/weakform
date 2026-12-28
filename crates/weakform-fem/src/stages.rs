@@ -37,8 +37,10 @@ impl Problem {
             }
             let own: Vec<_> = own.map(|term| graph.insert(&term.coefficient)).collect();
             for symbol in graph.compile(&own).symbols() {
-                if let Symbol::Field(slot) | Symbol::Neighbor(slot) | Symbol::Exchange(slot) =
-                    symbol
+                if let Symbol::Field(slot)
+                | Symbol::Neighbor(slot)
+                | Symbol::Exchange(slot)
+                | Symbol::Moved(slot) = symbol
                 {
                     needs[slot.field.0] = true;
                 }

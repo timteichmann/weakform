@@ -1518,8 +1518,18 @@ density, velocity and pressure. Names in formulas: `rho`, `vx`, ..., `p`, `T`,
 
 `order = 0` (default) captures shocks without oscillations. `order = 1` is more
 accurate and required for friction, which a material with `viscosity` and `conductivity`
-adds. At shocks, it flattens the slopes in the cells to keep the solution from
-overshooting, which takes more time. A stationary flow is
+adds, unless `method = volumes` is used. At shocks, it flattens the slopes in the cells to keep the solution from
+overshooting, which takes more time.
+
+`method = volumes` describes the gas by balances of small volumes around the points of the
+mesh, with slopes of density, velocity and pressure between them. It captures shocks of
+any strength, such as those in front of blunt bodies at Mach 20, and gases that expand almost
+to a vacuum. In smooth flows it is as accurate as `order = 1`, with fewer unknowns. Friction,
+`[species]`, `[moving_mesh]` and all other physics work in the same way. Volumes have flat
+sides, so curved walls need cells that are small enough. Streams that part so fast that nothing
+at all remains between them have no solution.
+
+A stationary flow is
 found more easily if `initial` resembles it: `z/length` may be used, for example, to
 describe how the pressure falls.
 
@@ -1543,7 +1553,7 @@ place: friction pulls at the liquid along it, and heat passes if the gas has a
 The gas carries the substances of `[species]` in the same domains. They move with the
 mass: `a/rho` never leaves the range of the values that start or enter. `concentration` at
 a boundary with a `state` is that of the gas that enters there, and at a wall it is kept
-by diffusion. A `diffusivity` is optional and needs `order = 1`; the flux follows from
+by diffusion. A `diffusivity` is optional and needs `order = 1` or `method = volumes`; the flux follows from
 the fraction `a/rho`. The properties of the gas do not depend on its composition.
 Together with a `source` in `[gas]`, this describes flames and explosions, see
 `examples/detonation.model`.

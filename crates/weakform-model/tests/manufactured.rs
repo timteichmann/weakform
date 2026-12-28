@@ -546,7 +546,7 @@ fn solids_in_magnetic_fields_converge() {
 
 /// A gas with a substance in a region that moves. The first entry is the strength of a
 /// vortex that drifts with the wind.
-fn windy(strength: f64, order: usize, n: usize) -> String {
+fn windy(strength: f64, order: &str, n: usize) -> String {
     let state = |x: &str, y: &str| {
         let (x, y) = (
             format!("({x} - 0.4 - 0.5*t)"),
@@ -584,7 +584,7 @@ fn windy(strength: f64, order: usize, n: usize) -> String {
         boundaries = x_min, x_max, y_min, y_max
         displacement = 0.1*sin(4*t)*sin(3*y + x), 0.1*sin(5*t)*cos(2*x - y)
         [gas]
-        order = {order}
+        {order}
         heat_capacity_ratio = 1.4
         gas_constant = 1
         initial = {density}, {vx}, {vy}, {pressure}
@@ -611,7 +611,7 @@ fn windy(strength: f64, order: usize, n: usize) -> String {
 
 #[test]
 fn a_moving_mesh_does_not_disturb_wind() {
-    for order in [0, 1] {
+    for order in ["order = 0", "order = 1", "method = volumes"] {
         for (name, error) in solve(&windy(0.0, order, 6)) {
             println!("{name}: {error:.1e}");
             // The substance is not uniform.
@@ -626,7 +626,8 @@ fn a_moving_mesh_does_not_disturb_wind() {
 #[test]
 fn a_vortex_drifts_through_a_moving_mesh() {
     let orders = ["density", "velocity", "pressure", "substance"].map(|name| (name, 1.8));
-    check_orders(|n| windy(0.5, 1, n), 8, &orders);
+    check_orders(|n| windy(0.5, "order = 1", n), 8, &orders);
+    check_orders(|n| windy(0.5, "method = volumes", n), 12, &orders);
 }
 
 /// The inside of a shock, where friction and conduction balance the compression, drifts
