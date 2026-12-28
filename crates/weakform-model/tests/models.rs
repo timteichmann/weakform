@@ -5362,6 +5362,44 @@ fn heat_capacities_of_gases_vary() {
 }
 
 #[test]
+fn a_piston_compresses_a_gas_in_a_cylinder() {
+    // Slow compression keeps the entropy. The gas reaches the axis, where nothing passes.
+    for method in ["elements", "volumes"] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            axisymmetric
+            rectangle = 0, 0, 0.5, 1
+            [mesh]
+            size = 0.25
+            [material.gas]
+            viscosity = 1e-3
+            conductivity = 1e-3
+            [gas]
+            method = {method}
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1, 0, 0, 1
+            [moving_mesh]
+            [moving_mesh.y_max]
+            displacement = 0, -0.2*(t/20)^2*(3 - 2*t/20)
+            [moving_mesh.x_max]
+            displacement = 0, free
+            [study]
+            end = 20
+            [results]
+            pressure = average: p
+            volume = integral: 1
+            mass = integral: rho
+            "
+        ));
+        check(&results, "pressure", 0.8_f64.powf(-1.4), 2e-3);
+        check(&results, "volume", 0.8 * PI / 4.0, 1e-6);
+        check(&results, "mass", PI / 4.0, 1e-3);
+    }
+}
+
+#[test]
 fn turbulence_slows_a_supersonic_gas_at_a_cold_plate() {
     // Published friction for this model at a Reynolds number of the lost momentum of 5700
     // (ref. NasaTurbulence2026, see validation/supersonic_plate.csv).
