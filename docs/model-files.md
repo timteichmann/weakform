@@ -615,7 +615,9 @@ shapes, and a negative one is the excess of a press or shrink fit. Friction acts
 against the movement in a study in time, and otherwise as if all loads had grown
 steadily from zero. The name `contact_pressure` can be used on boundaries. Where solids
 slide by any distance or have `contact_with`, the `contact_conductance` of other physics
-applies to the same boundaries and only acts where the solids touch.
+applies to the same boundaries and only acts where the solids touch. Natural frequencies are those
+of solids that stay together where they touch in the stationary state, and slide there without
+friction.
 A body needs something that holds it in each direction in which forces push it: a support,
 friction or a `symmetry`. Otherwise it would move away, which is an error.
 

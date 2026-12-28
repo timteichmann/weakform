@@ -246,11 +246,19 @@ pub(crate) fn read_contact(
     if matches!(study, StudyKind::Harmonic(_)) {
         return Err(entry.error("Not available for frequency-domain studies"));
     }
+    if matches!(study, StudyKind::Buckling) {
+        // The turning of pressed surfaces would matter as well.
+        return Err(entry.error("Not available for buckling"));
+    }
     let gap = read_gap(setup, section)?;
     let friction = match section.get("friction") {
         Some(entry) => Some(entry.formula(&setup.given)?),
         None => None,
     };
+    let has_energy = matches!(study, StudyKind::Modes);
+    if let Some(entry) = section.get("friction").filter(|_| has_energy) {
+        return Err(entry.error("Not available for modes"));
+    }
     setup
         .problem
         .separate(solid.field, boundaries(entry, target)?);
@@ -295,6 +303,7 @@ pub(crate) fn read_contact(
             gap: &gap,
             friction: friction.as_ref(),
             is_incremental: matches!(study, StudyKind::Transient),
+            has_energy,
         };
         contact.add(&mut setup.problem);
     }

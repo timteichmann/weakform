@@ -163,6 +163,9 @@ pub struct Contact<'a> {
     /// Whether friction acts against the movement in each time step. Otherwise,
     /// it acts against the whole displacement, as if it grew steadily.
     pub is_incremental: bool,
+    /// Whether the forces follow from an energy, which makes the equations symmetric as modes
+    /// need them. Without friction, the solutions are the same.
+    pub has_energy: bool,
 }
 
 /// Holds a body in place that nothing supports before it touches another one.
@@ -252,7 +255,15 @@ impl Contact<'_> {
                 along_normal(&jump)
             };
             let overlap = overlap - self.gap;
-            let pressure = (&spring * overlap - along_normal(&force)).max(&0.0.into());
+            let tension = along_normal(&force);
+            let pressure = (&spring * overlap - &tension).max(&0.0.into());
+            if self.has_energy {
+                // The variation of this contains the same pressure, and otherwise only what
+                // vanishes with the overlap or the tension of an open gap.
+                let energy = growth * (pressure.pow(2.0) - tension.pow(2.0)) / (2.0 * spring);
+                self.add_variation(problem, &energy);
+                break;
+            }
             let mut traction: Vec<Expr> = normal.iter().map(|n| -&pressure * n).collect();
             if let Some(friction) = self.friction {
                 let slip: Vec<Expr> = if self.is_incremental {
@@ -285,6 +296,32 @@ impl Contact<'_> {
                     problem.add_term(opposite, test, -beyond(region, &force, domain));
                 }
                 problem.add_term(region, test, force);
+            }
+        }
+    }
+
+    /// Adds the variation of an energy per area as seen from the first side.
+    fn add_variation(&self, problem: &mut Problem, energy: &Expr) {
+        let [(region, domain), (opposite, _)] = self.interface.sides;
+        let found = std::cell::RefCell::new(Vec::new());
+        energy.substitute(&|symbol| {
+            if let Symbol::Field(slot) | Symbol::Neighbor(slot) = symbol
+                && slot.field == self.displacement.id()
+                && !slot.part.is_rate()
+                && !found.borrow().contains(&symbol)
+            {
+                found.borrow_mut().push(symbol);
+            }
+            None
+        });
+        for symbol in found.into_inner() {
+            let change = energy.derivative(symbol);
+            match symbol {
+                Symbol::Field(slot) => problem.add_term(region, slot, change),
+                Symbol::Neighbor(slot) => {
+                    problem.add_term(opposite, slot, beyond(region, &change, domain));
+                }
+                _ => {}
             }
         }
     }

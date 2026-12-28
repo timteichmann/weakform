@@ -7149,6 +7149,85 @@ fn a_channel_that_was_stretched_heats_turbulent_flow_like_a_long_one() {
     );
 }
 
+fn first_frequency(text: &str) -> f64 {
+    let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+    let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+    solutions[0].frequency.unwrap()
+}
+
+#[test]
+fn blocks_that_are_pressed_together_vibrate_like_one() {
+    let material = "
+            [material.m]
+            youngs_modulus = 100
+            poisson_ratio = 0.3
+            density = 1";
+    // Along the column only, between two walls. The wave takes this time to come back.
+    let expected = (100.0_f64 * 0.7 / (1.3 * 0.4)).sqrt() / 2.0;
+    let result = first_frequency(&format!(
+        "
+            [geometry]
+            rectangle = 0, 0, 0.2, 1
+            [mesh]
+            divisions = 2, 10
+            [domains]
+            a = 0, 0, 0.2, 0.5
+            b = 0, 0.5, 0.2, 1
+            {material}
+            [solid]
+            [solid.y_min]
+            fixed
+            [solid.y_max]
+            displacement = 0, -0.01
+            [solid.sides]
+            boundaries = x_min, x_max
+            displacement = 0, free
+            [solid.between]
+            boundaries = a/b
+            contact
+            [study]
+            modes = 1"
+    ));
+    assert!(
+        (result / expected - 1.0).abs() < 0.01,
+        "{result} {expected}"
+    );
+    for solid in ["", "large_deformation"] {
+        let result = first_frequency(&format!(
+            "
+            [shape.low]
+            box = 0, 0, 0, 0.3, 0.3, 0.5
+            [shape.high]
+            box = 0, 0, 0.55, 0.3, 0.3, 1.05
+            [geometry]
+            shapes = low, high
+            [mesh]
+            size = 0.2
+            {material}
+            [solid]
+            {solid}
+            [solid.low_z_min]
+            fixed
+            [solid.high_z_max]
+            displacement = 0, 0, -0.0501
+            [solid.sides_x]
+            boundaries = low_x_min, low_x_max, high_x_min, high_x_max
+            displacement = 0, free, free
+            [solid.sides_y]
+            boundaries = low_y_min, low_y_max, high_y_min, high_y_max
+            displacement = free, 0, free
+            [solid.low_z_max]
+            contact_with = high_z_min
+            [study]
+            modes = 1"
+        ));
+        assert!(
+            (result / expected - 1.0).abs() < 0.01,
+            "{result} {expected}"
+        );
+    }
+}
+
 #[test]
 fn refinement_resolves_a_sharp_corner() {
     let text = std::fs::read_to_string("../../examples/bend.model").unwrap();
