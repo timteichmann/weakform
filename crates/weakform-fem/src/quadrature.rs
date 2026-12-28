@@ -125,6 +125,40 @@ fn triangle_orbits(degree: usize) -> Option<&'static [Orbit]> {
     }
 }
 
+/// The rule with 14 points for tetrahedra that treats all corners alike and is exact up to
+/// degree 5.
+///
+/// It consists of two groups of four points on the lines from the corners to the middle, and
+/// one of six on those between the middles of opposite edges. The six conditions for
+/// polynomials that treat all corners alike determine their places and weights. They were
+/// solved with Newton's method.
+fn tetrahedron_of_degree_5() -> Vec<([f64; 3], f64)> {
+    const NEAR_CORNERS: [(f64, f64); 2] = [
+        (0.073_493_043_116_361_95, 0.092_735_250_310_891_23),
+        (0.112_687_925_718_015_85, 0.310_885_919_263_300_6),
+    ];
+    const NEAR_EDGES: (f64, f64) = (0.042_546_020_777_081_47, 0.045_503_704_125_649_65);
+    // The reference tetrahedron has a volume of 1/6.
+    let near_corners = NEAR_CORNERS.into_iter().flat_map(|(weight, x)| {
+        (0..4).map(move |corner| {
+            let place = |axis: usize| if axis + 1 == corner { 1.0 - 3.0 * x } else { x };
+            (std::array::from_fn(place), weight / 6.0)
+        })
+    });
+    let (weight, x) = NEAR_EDGES;
+    let near_edges = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]].map(|pair| {
+        let place = |axis: usize| {
+            if pair.contains(&(axis + 1)) {
+                0.5 - x
+            } else {
+                x
+            }
+        };
+        (std::array::from_fn(place), weight / 6.0)
+    });
+    near_corners.chain(near_edges).collect()
+}
+
 /// Points and weights that integrate polynomials up to `degree` exactly.
 ///
 /// The domain is the reference simplex of the given dimension, whose corners
@@ -138,6 +172,9 @@ pub(crate) fn simplex(dimension: usize, degree: usize) -> Vec<([f64; 3], f64)> {
             (std::array::from_fn(place), 1.0 / 24.0)
         });
         return corners.collect();
+    }
+    if matches!((dimension, degree), (3, 4 | 5)) {
+        return tetrahedron_of_degree_5();
     }
     if dimension == 2
         && let Some(orbits) = triangle_orbits(degree)
