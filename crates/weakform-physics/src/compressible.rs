@@ -810,10 +810,14 @@ impl Gas {
     }
 
     /// The state at an opening behind the wave that a given pressure sends into the gas.
+    ///
+    /// Gas that enters has the temperature and the shares of the surroundings, if they are
+    /// given. Pressure and velocity are the same on both sides of the place where it meets the
+    /// gas that was there before.
     fn behind_wave(
         &self,
         inside: &FlowState,
-        given: &Expr,
+        (given, surroundings): (&Expr, Option<&(Expr, Vec<Expr>)>),
         motion: Option<&MeshMotion>,
     ) -> FlowState {
         /// Prevents divisions by zero and powers of negative numbers.
@@ -826,8 +830,25 @@ impl Gas {
         let sound = inside.squared_sound().sqrt();
         let speed = through(&inside.relative);
         // All pressures are relative to that inside.
-        let entering = 0.5 * density * speed.min(&zero).pow(2.0);
-        let given = given / (1.0 + entering / given) / pressure;
+        let resting = surroundings.map(|(temperature, shares)| {
+            let gas_constant = self.gas_constant(shares);
+            (gas_constant * temperature, self.ratio(temperature, shares))
+        });
+        // What is left of the temperature at rest at a certain speed, at least that of sound.
+        let cooled = |speed: &Expr, (square, ratio): &(Expr, Expr)| {
+            let part = 1.0 - (ratio - 1.0) / (2.0 * ratio) * speed.pow(2.0) / square;
+            part.max(&(2.0 / (ratio + 1.0)))
+        };
+        let inwards = speed.min(&zero);
+        let given = match &resting {
+            Some(resting) => {
+                let exponent = &resting.1 / (&resting.1 - 1.0);
+                let exact = constant(&|g| g / (g - 1.0));
+                given * power(&cooled(&inwards, resting), &exponent, exact)
+            }
+            None => given / (1.0 + 0.5 * density * inwards.pow(2.0) / given),
+        };
+        let given = given / pressure;
 
         // A fan of waves stays outside from where the gas leaves with the speed of sound.
         let sonic = (2.0 + (ratio - 1.0) * &speed / &sound) / (ratio + 1.0);
@@ -835,12 +856,12 @@ impl Gas {
         let exponent = 2.0 * ratio / (ratio - 1.0);
         let sonic = power(&sonic, &exponent, constant(&|g| 2.0 * g / (g - 1.0)));
         let low = given.min(&Expr::constant(1.0)).max(&sonic);
-        let cooled = power(
+        let expanded = power(
             &low,
             &(1.0 / exponent),
             constant(&|g| (g - 1.0) / (2.0 * g)),
         );
-        let fan = 2.0 / (ratio - 1.0) * &sound * (1.0 - cooled);
+        let fan = 2.0 / (ratio - 1.0) * &sound * (1.0 - expanded);
 
         // A shock only moves inwards if it is stronger than one that stands still.
         let mach = speed.max(&zero) / &sound;
@@ -861,7 +882,28 @@ impl Gas {
             .map(|(axis, u)| u + &change * Expr::normal(axis))
             .collect();
         let shares = inside.shares.clone();
-        self.known_state((&density, velocity, pressure * low * high), shares, motion)
+        let pressure = pressure * low * high;
+        let (Some((temperature, outer)), Some(resting)) = (surroundings, resting) else {
+            return self.known_state((&density, velocity, pressure), shares, motion);
+        };
+        // It enters straight, and cools down as it gains speed.
+        let inwards = through(&relative(&velocity, motion)).min(&zero);
+        let is_entering = -&inwards / (inwards.abs() + TINY);
+        let blend = |own: &Expr, other: &Expr| own + &is_entering * (other - own);
+        let straight = through(&velocity);
+        let temperature = temperature * cooled(&straight, &resting);
+        let entering = &pressure / (self.gas_constant(outer) * temperature);
+        let density = blend(&density, &entering);
+        let velocity = velocity.iter().enumerate();
+        let velocity = velocity
+            .map(|(axis, u)| blend(u, &(&straight * Expr::normal(axis))))
+            .collect();
+        let shares = shares
+            .iter()
+            .zip(outer)
+            .map(|(own, other)| blend(own, other));
+        let shares = shares.collect();
+        self.known_state((&density, velocity, pressure), shares, motion)
     }
 
     /// The state at an opening through which gas enters that was at rest with a certain
@@ -1210,9 +1252,14 @@ pub fn add_compressible_boundary(
 /// What is known of a gas beyond an opening, if not its whole state.
 pub enum GasOpening {
     /// The pressure into which the gas flows. Gas that enters has this total pressure and the
-    /// entropy of that inside. Gas that leaves faster than sound does not notice it, unless it
-    /// is high enough to push a shock inwards.
-    Pressure(Expr),
+    /// entropy of that inside, if nothing is known of the gas outside. Gas that leaves faster
+    /// than sound does not notice it, unless it is high enough to push a shock inwards.
+    Pressure {
+        pressure: Expr,
+        /// Temperature of the gas outside, which is at rest, and the shares of the substances
+        /// with properties of their own in its mass.
+        surroundings: Option<(Expr, Vec<Expr>)>,
+    },
     /// Gas that comes from a large vessel at rest, not faster than sound.
     Reservoir {
         pressure: Expr,
@@ -1239,7 +1286,13 @@ pub fn add_gas_opening(
     let faces = motion.map(|motion| motion.of_faces(region));
     let inside = gas.inside(flow, faces.as_ref());
     let state = match opening {
-        GasOpening::Pressure(pressure) => gas.behind_wave(&inside, pressure, faces.as_ref()),
+        GasOpening::Pressure {
+            pressure,
+            surroundings,
+        } => {
+            let surroundings = surroundings.as_ref();
+            gas.behind_wave(&inside, (pressure, surroundings), faces.as_ref())
+        }
         GasOpening::Reservoir {
             pressure,
             temperature,

@@ -1546,6 +1546,7 @@ value, far from the temperatures of the model, the last one is kept.
 | `state = rho, vx, ..., p` | boundary | Gas on the other side, for inflow and outflow |
 | `state = rho, vx, ..., p` with these names | boundary | Outlet of a supersonic flow |
 | `pressure = p` | boundary | Outlet into a space with this pressure |
+| `pressure = p`, `total_temperature = T` | boundary | The same if gas can also enter, which then has this temperature at rest |
 | `total_pressure = p`, `total_temperature = T` | boundary | Inlet from a vessel in which the gas is at rest |
 | `direction = 1, 0` | with `total_pressure` | Direction in which the gas enters, perpendicular to the boundary by default |
 | `turbulence = 3` | openings | How turbulent the entering gas is, see below |
@@ -1681,7 +1682,7 @@ or more, which `max: a/rho` shows. `concentration` at
 a boundary with a `state` is that of the gas that enters there, and at a wall it is kept
 by diffusion. A `diffusivity` is optional and needs `order = 1` or `method = volumes`; the flux follows from
 the fraction `a/rho`. `fraction` gives `a/rho` of the gas that enters instead, which is the
-only way at a `total_pressure`.
+only way at a `total_pressure`, and also applies to gas that enters at a `pressure`.
 
 The properties of the gas depend on its composition if the substances have a `gas_constant`:
 
@@ -1703,7 +1704,8 @@ fraction = 1, 0
 Concentrations are then masses per volume, and `[gas]` describes the rest of `rho`. This needs
 `method = volumes`, which is chosen automatically. `viscosity` and other properties of the material
 can depend on `helium/rho`. Substances that spread carry their heat along. Gas that enters at
-a `pressure` has the composition inside. Where gases of different temperature and composition
+a `pressure` has the composition inside, unless a `total_temperature` and a `fraction` are given.
+Where gases of different temperature and composition
 meet, the pressure is disturbed by about a percent, less on finer meshes. If a reaction turns
 substances into each other, their energy counted from `T = 0` stays the same, to which `source`
 in `[gas]` adds the heat of the reaction.

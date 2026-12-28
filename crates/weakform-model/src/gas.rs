@@ -514,15 +514,22 @@ pub(crate) fn add_gas(
                         continue;
                     }
                     "pressure" | "total_pressure" => {
-                        if entry.key == "pressure"
-                            && !gas.parts.is_empty()
-                            && let Some((amounts, _)) = amounts_at(setup, edge.boundary)?
-                        {
-                            let message = "Not available at \"pressure\"; gas that enters there has the composition inside";
-                            return Err(amounts.error(message));
-                        }
                         if entry.key == "pressure" {
-                            warn_of_entering(setup, flow, edge);
+                            let is_warm = section.get("total_temperature").is_some();
+                            let amounts = amounts_at(setup, edge.boundary)?;
+                            if let Some((amounts, _)) = &amounts
+                                && !gas.parts.is_empty()
+                                && !is_warm
+                            {
+                                let message =
+                                    "\"total_temperature\" required next to \"pressure\" in [gas]";
+                                return Err(amounts.error(message));
+                            }
+                            if !is_warm {
+                                warn_of_entering(setup, flow, edge, "total_temperature");
+                            } else if !gas.parts.is_empty() && amounts.is_none() {
+                                warn_of_entering(setup, flow, edge, "fraction");
+                            }
                         }
                         let shares = entering_shares(setup, flow, edge.boundary, None)?;
                         let opening = read_opening((section, entry), &names, dimension, shares)?;
@@ -740,7 +747,12 @@ fn read_opening(
 ) -> Result<GasOpening, ModelError> {
     let pressure = entry.formula(names)?;
     if entry.key == "pressure" {
-        return Ok(GasOpening::Pressure(pressure));
+        let temperature = section.get("total_temperature");
+        let temperature = temperature.map(|entry| entry.formula(names)).transpose()?;
+        return Ok(GasOpening::Pressure {
+            pressure,
+            surroundings: temperature.map(|temperature| (temperature, shares)),
+        });
     }
     let direction = match section.get("direction") {
         Some(entry) => {
@@ -869,12 +881,12 @@ const RETURNING: f64 = 0.01;
 
 /// Warns of a gas that enters where only the pressure outside is known.
 ///
-/// Its temperature and composition are those inside, so nothing determines them if this goes
-/// on.
-fn warn_of_entering(setup: &mut Setup<'_>, flow: &GasFlow<'_>, edge: Edge) {
+/// Its temperature or composition is that inside without the `missing` entry, so nothing
+/// determines it if this goes on.
+fn warn_of_entering(setup: &mut Setup<'_>, flow: &GasFlow<'_>, edge: Edge, missing: &str) {
     let name = &setup.problem.mesh().boundary_names()[edge.boundary.0];
     let message = format!(
-        "Gas enters at \"{name}\" with \"pressure\", temperature and composition not unique; \"total_pressure\" or \"state\" required"
+        "Gas enters at \"{name}\" with \"pressure\", solution not unique; \"{missing}\" required"
     );
     let (field, gas) = (flow.active.field, &flow.gas);
     let axes = 0..setup.problem.dimension();

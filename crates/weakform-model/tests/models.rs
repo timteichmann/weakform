@@ -3788,6 +3788,58 @@ fn check_a_porous_piston_compresses_a_gas(method: &str) {
 }
 
 #[test]
+fn gas_that_enters_at_a_pressure_has_the_given_temperature_and_composition() {
+    let flow = |method: &str, others: &str, results: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            interval = 0, 1
+            [mesh]
+            divisions = 20
+            [gas]
+            {method}
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1, -0.4, 1
+            [gas.x_min]
+            # The gas leaves here and does not notice the temperature outside.
+            pressure = 1
+            total_temperature = 5
+            [gas.x_max]
+            pressure = 1.2
+            total_temperature = 1.4
+            {others}
+            [study]
+            end = 10
+            step = 0.05
+            [results]
+            {results}
+            "
+        ))
+    };
+    // The entropy of the gas outside remains.
+    let expected = 1.2 / (1.2_f64 / 1.4).powf(1.4);
+    for method in GAS_METHODS {
+        let results = flow(method, "", "low = min: p/rho^1.4\nhigh = max: p/rho^1.4");
+        check(&results, "low", expected, 1e-4);
+        check(&results, "high", expected, 1e-4);
+    }
+    let species = "
+            [species]
+            names = helium
+            gas_constant = 7
+            heat_capacity_ratio = 1.667
+            initial = 0
+            [species.x_max]
+            fraction = 0.25";
+    let sums =
+        "share = at(0.5): helium/rho\ntotal = at(0.5): T + vx^2/2/(0.75*3.5 + 0.25*7*1.667/0.667)";
+    let results = flow("method = volumes", species, sums);
+    check(&results, "share", 0.25, 1e-6);
+    check(&results, "total", 1.4, 1e-4);
+}
+
+#[test]
 fn a_gas_and_a_sponge_may_slide_together() {
     // A hot gas enters a sponge, and both move along the surface between them.
     let solve_at = |method: &str, speed: f64| {
