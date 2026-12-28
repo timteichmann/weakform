@@ -4897,6 +4897,140 @@ fn linear_elements_capture_strong_shocks() {
 }
 
 #[test]
+fn a_magnetic_field_slows_down_a_liquid_metal() {
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, -1, 6, 1
+        [mesh]
+        divisions = 12, 24
+        [material.metal]
+        density = 1
+        viscosity = 1
+        electrical_conductivity = 4
+        [flow]
+        order = 2
+        [flow.walls]
+        boundaries = y_min, y_max
+        wall
+        [flow.x_min]
+        pressure = 6
+        [flow.x_max]
+        pressure = 0
+        [electric]
+        kind = currents
+        magnetic_field = 0, 2.5, 0
+        [electric.y_min]
+        potential = 0
+        [results]
+        middle = at(3, 0): vx
+        side = at(3, 0.8): vx
+        ",
+    );
+    // The profile of Hartmann for a number of 5, with walls that conduct perfectly.
+    let speed = |y: f64| (1.0 - (5.0 * y).cosh() / 5.0_f64.cosh()) / 25.0;
+    check(&results, "middle", speed(0.0), 0.01);
+    check(&results, "side", speed(0.8), 0.01);
+}
+
+#[test]
+fn a_current_pinches_what_it_flows_through() {
+    let results = solve(
+        "
+        [geometry]
+        axisymmetric
+        rectangle = 0, 0, 0.5, 1
+        [mesh]
+        divisions = 24, 4
+        [material.metal]
+        density = 1
+        viscosity = 1
+        electrical_conductivity = 2
+        [flow]
+        zero_pressure_at = 0.5, 0
+        [flow.walls]
+        boundaries = x_max, y_min, y_max
+        wall
+        [electric]
+        kind = currents
+        magnetic_field = 0, 3*r, 0
+        [electric.y_min]
+        potential = 2
+        [electric.y_max]
+        potential = 0
+        [results]
+        pressure = at(0, 0.5): p
+        ",
+    );
+    // The current of 4 upwards pulls everything towards the axis.
+    check(
+        &results,
+        "pressure",
+        4.0 * 3.0 * 0.5 * 0.5_f64.powi(2),
+        1e-3,
+    );
+}
+
+#[test]
+fn a_magnetic_field_brakes_a_supersonic_gas() {
+    // The gas generates a part of the current, all of whose power stays in it.
+    let (conductivity, flux_density, field, mass) = (0.8, 0.8, -0.5, 4.2);
+    let state = |momentum: f64, enthalpy: f64| {
+        let square = momentum.powi(2) - 4.0 * (mass - mass / 7.0) * mass * enthalpy / 3.5;
+        let speed = (momentum + square.sqrt()) / (2.0 * (mass - mass / 7.0));
+        (speed, (enthalpy - 0.5 * speed.powi(2)) / 3.5)
+    };
+    let slopes = |[momentum, enthalpy]: [f64; 2]| {
+        let (speed, _) = state(momentum, enthalpy);
+        let current = conductivity * (field - speed * flux_density);
+        [current * flux_density, current * field / mass]
+    };
+    let (mut values, step) = ([mass * 3.0 + 1.0, 3.5 / 1.4 + 4.5], 0.001);
+    for _ in 0..900 {
+        let first = slopes(values);
+        let middle = slopes([0, 1].map(|i| values[i] + 0.5 * step * first[i]));
+        values = [0, 1].map(|i| values[i] + step * middle[i]);
+    }
+    let (speed, temperature) = state(values[0], values[1]);
+    for method in GAS_METHODS {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 0.1
+            [mesh]
+            divisions = 40, 4
+            [material.air]
+            electrical_conductivity = 0.8
+            [gas]
+            {method}
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1.4, 3, 0, 1
+            source = joule_heating
+            [gas.x_min]
+            state = 1.4, 3, 0, 1
+            [gas.x_max]
+            state = rho, vx, vy, p
+            [electric]
+            kind = currents
+            magnetic_field = 0, 0, 0.8
+            [electric.y_min]
+            potential = 0
+            [electric.y_max]
+            potential = 0.05
+            [results]
+            pressure = at(0.9,0.05): p
+            speed = at(0.9,0.05): vx
+            density = at(0.9,0.05): rho
+            "
+        ));
+        check(&results, "speed", speed, 1e-3);
+        check(&results, "density", mass / speed, 1e-3);
+        check(&results, "pressure", mass / speed * temperature, 1e-3);
+    }
+}
+
+#[test]
 fn volumes_capture_shocks_in_front_of_blunt_bodies() {
     // The pressure at the nose is the highest one, for which the formula of Rayleigh is exact.
     let results = solve(

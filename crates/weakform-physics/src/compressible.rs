@@ -671,14 +671,26 @@ pub fn add_gas_weight(
     gas: &Gas,
     gravity: &[Expr],
 ) {
+    let weight = gravity.iter().map(|g| g * gas.value(flow, 0));
+    add_gas_force(problem, region, flow, gas, &weight.collect::<Vec<_>>());
+}
+
+/// Adds a force on a gas per volume, together with its work.
+pub fn add_gas_force(
+    problem: &mut Problem,
+    region: Region,
+    flow: Field,
+    gas: &Gas,
+    force: &[Expr],
+) {
     check(problem, flow);
-    let work = gravity.iter().enumerate();
-    let work = sum(work.map(|(axis, g)| g * gas.value(flow, axis + 1)));
-    for (axis, g) in gravity.iter().enumerate() {
-        let weight = g * gas.value(flow, 0) / gas.unit(flow, axis + 1);
-        problem.add_term(region, flow.value_slot(axis + 1), -weight);
+    let (_, velocity, _) = gas.primitive(flow);
+    for (axis, f) in force.iter().enumerate() {
+        let part = f / gas.unit(flow, axis + 1);
+        problem.add_term(region, flow.value_slot(axis + 1), -part);
     }
-    let last = gravity.len() + 1;
+    let last = force.len() + 1;
+    let work = sum(force.iter().zip(&velocity).map(|(f, u)| f * u));
     problem.add_term(region, flow.value_slot(last), -work / gas.unit(flow, last));
 }
 

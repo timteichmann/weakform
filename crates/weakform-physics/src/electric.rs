@@ -51,3 +51,22 @@ pub fn joule_heating(problem: &Problem, potential: Field, conductivity: &Expr) -
     let field = electric_field(problem, potential);
     conductivity * sum(field.iter().map(|e| e.pow(2.0)))
 }
+
+/// The electric field that a conductor feels because it moves through a magnetic field.
+pub fn motional_field(velocity: &[Expr; 3], flux_density: &[Expr; 3]) -> [Expr; 3] {
+    cross(velocity, flux_density)
+}
+
+/// The force of a magnetic field on a current, per volume.
+///
+/// With the heat that the current generates, its work is all that the electric field does.
+pub fn lorentz_force(current: &[Expr; 3], flux_density: &[Expr; 3]) -> [Expr; 3] {
+    cross(current, flux_density)
+}
+
+fn cross(a: &[Expr; 3], b: &[Expr; 3]) -> [Expr; 3] {
+    std::array::from_fn(|i| {
+        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+        &a[j] * &b[k] - &a[k] * &b[j]
+    })
+}

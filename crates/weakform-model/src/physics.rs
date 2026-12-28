@@ -434,7 +434,18 @@ pub(crate) fn add_physics(
     let mut contacts = Vec::new();
     if let Some(electric) = &electric {
         let charges = body.as_ref().map_or(&[][..], |body| &body.charges);
-        contacts = add_electric(setup, electric, heat.as_ref(), charges, study, &mut initial)?;
+        let flow = flow.as_ref();
+        if let Some(entry) = electric.potential.section.get("magnetic_field")
+            && flow.is_some_and(|flow| flow.swirl.is_some())
+        {
+            return Err(entry.error("Not compatible with \"swirl\""));
+        }
+        let fluids = MovingConductors {
+            gas: gas.as_ref(),
+            flow: flow.map(|flow| &flow.velocity),
+        };
+        let others = (heat.as_ref(), &fluids);
+        contacts = add_electric(setup, electric, others, charges, study, &mut initial)?;
         if !charges.is_empty() && matches!(study, StudyKind::Modes) {
             setup.vibrating.push(electric.potential.field);
         }
@@ -2321,32 +2332,108 @@ fn current_density(
         && heat.domains.contains(&domain)
         && let Some(coefficient) = setup.optional_property(domain, "seebeck_coefficient")?
     {
-        for (axis, value) in driving.iter_mut().enumerate() {
+        let axes = 0..setup.problem.dimension();
+        for (axis, value) in axes.zip(&mut driving) {
             *value = &*value - &coefficient * heat.field.derivative(0, axis);
         }
     }
     setup.directional_product(domain, "electrical_conductivity", &driving)
 }
 
+/// Fluids in which currents may flow.
+struct MovingConductors<'a> {
+    gas: Option<&'a GasFlow<'a>>,
+    flow: Option<&'a Active<'a>>,
+}
+
+impl MovingConductors<'_> {
+    /// The velocity in a domain along the axes of the model.
+    fn velocity(&self, domain: DomainId) -> Option<Vec<Expr>> {
+        if let Some(gas) = self.gas.filter(|gas| gas.active.domains.contains(&domain)) {
+            return Some(gas.gas.primitive(gas.active.field).1);
+        }
+        let flow = self.flow.filter(|flow| flow.domains.contains(&domain));
+        flow.map(|flow| velocity_of(flow.field))
+    }
+
+    fn add_force(&self, setup: &mut Setup<'_>, domain: DomainId, force: &[Expr]) {
+        let region = Region::Domain(domain);
+        if let Some(gas) = self.gas.filter(|gas| gas.active.domains.contains(&domain)) {
+            add_gas_force(
+                &mut setup.problem,
+                region,
+                gas.active.field,
+                &gas.gas,
+                force,
+            );
+        } else if let Some(flow) = self.flow.filter(|flow| flow.domains.contains(&domain)) {
+            let force = balanced(setup, flow, domain, force);
+            add_force_everywhere(setup, flow, &[region], &force);
+        }
+    }
+}
+
+/// A vector with three components at right angles, of which the model describes the first ones.
+fn in_space(vector: &[Expr]) -> [Expr; 3] {
+    std::array::from_fn(|i| vector.get(i).cloned().unwrap_or_else(|| 0.0.into()))
+}
+
+/// Reads a given magnetic flux density, with the components along the axes of the model first.
+fn read_magnetic_field(
+    setup: &Setup<'_>,
+    electric: &Electric<'_>,
+) -> Result<Option<[Expr; 3]>, ModelError> {
+    let Some(entry) = electric.potential.section.get("magnetic_field") else {
+        return Ok(None);
+    };
+    if !electric.is_conducting {
+        return Err(entry.error("\"kind = currents\" required"));
+    }
+    let values = entry.formulas(&setup.names, 3)?;
+    let [x, y, z] = [0, 1, 2].map(|i| values[i].clone());
+    Ok(Some(match setup.is_axisymmetric() {
+        // The angle grows from z to r and not from r to z.
+        true => [x, z, -y],
+        false => [x, y, z],
+    }))
+}
+
 /// Returns the interfaces that resist the current, with their conductance.
 fn add_electric(
     setup: &mut Setup<'_>,
     electric: &Electric<'_>,
-    heat: Option<&Active<'_>>,
+    (heat, fluids): (Option<&Active<'_>>, &MovingConductors<'_>),
     charges: &[(DomainId, [Expr; 3])],
     study: StudyKind,
     initial: &mut Vec<Initial>,
 ) -> Result<Vec<(Interface, Expr)>, ModelError> {
     let active = &electric.potential;
     let field = electric_field(&setup.problem, active.field);
+    let magnetic = read_magnetic_field(setup, electric)?;
     let mut fluxes = Vec::new();
     let mut powers = Vec::new();
+    let mut forces = Vec::new();
     for &domain in &active.domains {
         let region = Region::Domain(domain);
         let mut flux: Vec<Expr>;
         if electric.is_conducting {
-            flux = current_density(setup, domain, &field, heat)?;
-            powers.push((domain, sum(field.iter().zip(&flux).map(|(e, j)| e * j))));
+            let velocity = magnetic.as_ref().and_then(|_| fluids.velocity(domain));
+            if let Some((magnetic, velocity)) = magnetic.as_ref().zip(velocity) {
+                // Currents across the plane of the model meet no resistance elsewhere.
+                let moved = motional_field(&in_space(&velocity), magnetic);
+                let field = in_space(&field);
+                let felt: Vec<Expr> = field.iter().zip(&moved).map(|(e, m)| e + m).collect();
+                let current = current_density(setup, domain, &felt, heat)?;
+                powers.push((domain, sum(felt.iter().zip(&current).map(|(e, j)| e * j))));
+                let force = lorentz_force(&in_space(&current), magnetic);
+                let force = force[..velocity.len()].to_vec();
+                fluids.add_force(setup, domain, &force);
+                forces.push((domain, force));
+                flux = current[..velocity.len()].to_vec();
+            } else {
+                flux = current_density(setup, domain, &field, heat)?;
+                powers.push((domain, sum(field.iter().zip(&flux).map(|(e, j)| e * j))));
+            }
             let mut total = flux.clone();
             // Changing fields also cause a displacement current.
             if let StudyKind::Harmonic(frequency) = study
@@ -2386,6 +2473,11 @@ fn add_electric(
         setup.output("current_density", flux);
         let power = setup.piecewise(&powers);
         setup.define("joule_heating", power)?;
+        if magnetic.is_some() {
+            let force = setup.piecewise_vector(&forces);
+            setup.define_vector("lorentz_", &force)?;
+            setup.output("lorentz_force", force);
+        }
     } else {
         setup.define_vector("D", &flux)?;
         setup.output("electric_displacement", flux);

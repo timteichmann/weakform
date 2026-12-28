@@ -42,7 +42,7 @@ pub use anisotropic::{Orthotropic, Piezoelectric, diagonal, turned};
 pub use buckling::{add_buckling, linear_rate};
 pub use compressible::{
     Gas, GasRegions, MeshMotion, Pores, Seepage, add_compressible_boundary, add_compressible_flow,
-    add_compressible_storage, add_gas_seepage, add_gas_weight, add_no_slip_wall,
+    add_compressible_storage, add_gas_force, add_gas_seepage, add_gas_weight, add_no_slip_wall,
     add_shock_capturing, add_slip_friction, add_viscous_flow,
 };
 pub use contact::{
@@ -55,7 +55,7 @@ pub use elasticity::{
 };
 pub use electric::{
     VACUUM_PERMITTIVITY, add_charge, add_electric_currents, add_electrostatics, electric_field,
-    joule_heating,
+    joule_heating, lorentz_force, motional_field,
 };
 pub use electrochemistry::{Electrolyte, Kinetics, Salt, Spheres};
 pub use field_stress::{add_field_forces, add_outer_field_forces, field_stress};

@@ -857,10 +857,21 @@ currents, `Dx`, ... for static fields.
 | `charge = 1e-9` | boundary, `static` | Total charge |
 | `circuit = 12, 0.3` | boundary, `currents` | Source with a voltage and a resistance in series |
 | `floating` | boundary | A conductor that is not connected |
+| `magnetic_field = 0, 0, 1.5` | `[electric]`, `currents` | Flux density in which gases and liquids move |
 
-The last four describe electrodes: the potential is the same everywhere on the boundary and
+`current`, `charge`, `circuit` and `floating` describe electrodes: the potential is the same everywhere on the boundary and
 follows from the entry. The heat generated at a `contact_conductance` goes to both sides in
 equal parts.
+
+A `magnetic_field` induces a voltage in the fluids of `[gas]` and `[flow]` that move through
+it, `J = electrical_conductivity*(E + v×B)`. It pushes at the currents with the force
+`lorentz_x`, ... per volume, which acts on the fluids by itself. To let the currents also heat
+a gas, give it the `source = joule_heating`. The field always has three components, along
+`x, y, z` or, with `axisymmetric`, along `r`, around the axis and along `z`. They can be formulas
+and contain `Bx` and `By` of `[magnetic]`. Currents across the plane of a model are not driven by
+a potential, as if they returned outside without any resistance. The field of the currents in
+the fluid itself is left out, so it has to be weak in comparison: `4e-7*pi` times the
+conductivity, the speed and the size must be far below 1.
 
 In planar models, currents and charges are those per depth.
 `average(NAME): V` and `reaction(NAME): V` give the potential and what flows in.
