@@ -511,11 +511,13 @@ impl SurfaceMesh {
         for _ in 0..8 {
             let mut segments = HashSet::default();
             for face in &self.faces {
+                let boundary = face.segments();
                 for (_, vertices) in face.inside_triangles() {
                     let circle = face.circle(vertices);
                     let shortest = circle.shortest;
                     if circle.radius > 1.3 * shortest
-                        && let Some((edge, segment)) = face.encroached_segment(circle.center)
+                        && let Some((edge, segment)) =
+                            boundary.encroached(&face.chart, circle.center)
                     {
                         let ends =
                             [0, 1].map(|i| self.points[self.edges[edge].vertices[segment + i]]);
@@ -1327,6 +1329,7 @@ impl SurfaceMesh {
         if needed > self.wishes.limit as f64 {
             return Err(MeshError::too_large(needed));
         }
+        let boundary = face.segments();
         while let Some((triangle, vertices)) = queue.pop() {
             let face = &self.faces[index];
             if !face.triangulation.exists(triangle, vertices)
@@ -1350,7 +1353,7 @@ impl SurfaceMesh {
             if radius <= 0.72 * wanted && (radius <= 1.3 * shortest || is_tiny) && !is_long {
                 continue;
             }
-            if face.encroached_segment(center).is_some() {
+            if boundary.encroached(&face.chart, center).is_some() {
                 continue;
             }
             if self.points.len() > self.wishes.limit {
@@ -1392,8 +1395,12 @@ impl SurfaceMesh {
         let mut segments = HashSet::default();
         triangles.sort_unstable();
         triangles.dedup();
+        let mut boundary = None;
         for (index, triangle, vertices) in triangles {
             let face = &self.faces[index];
+            // The segments are divided at the end.
+            let known = boundary.take().filter(|(face, _)| *face == index);
+            let (_, boundary) = boundary.insert(known.unwrap_or_else(|| (index, face.segments())));
             if !face.triangulation.exists(triangle, vertices) {
                 continue;
             }
@@ -1409,8 +1416,8 @@ impl SurfaceMesh {
                 let ends = [0, 1].map(|i| self.edges[edge].vertices[segment + i]);
                 distance(self.points[ends[0]], self.points[ends[1]]) > 0.5 * shortest
             };
-            let crossed = face.crossed_segment(middle, center);
-            if let Some(segment) = face.encroached_segment(center) {
+            let crossed = boundary.crossed(middle, center);
+            if let Some(segment) = boundary.encroached(&face.chart, center) {
                 segments.insert(segment);
             } else if let Some(segment) = crossed.filter(is_long) {
                 segments.insert(segment);
@@ -1606,33 +1613,125 @@ impl FaceMesh {
             .map(|t| (t, self.triangulation.vertices(t)))
     }
 
+    /// The segments of its boundary as they are now.
+    fn segments(&self) -> Segments {
+        let segments = self.edges.iter().flat_map(|edge| {
+            let pairs = edge.vertices.windows(2).enumerate();
+            pairs.map(|(index, pair)| {
+                let ends = [pair[0], pair[1]].map(|v| self.triangulation.point(v));
+                ((edge.edge, index), ends)
+            })
+        });
+        Segments::new(segments.collect())
+    }
+}
+
+/// The segments of the boundary of a face, with a tree to find some of them.
+struct Segments {
+    /// Index of the edge and the segment, and the ends in the chart.
+    all: Vec<((usize, usize), [Point2; 2])>,
+    /// The boxes around the segments from 2k to 2k + 1, then those around pairs of
+    /// boxes and so on. Consecutive segments are close to each other.
+    levels: Vec<Vec<SegmentBox>>,
+}
+
+#[derive(Clone, Copy)]
+struct SegmentBox {
+    /// The range of the middles.
+    low: Point2,
+    high: Point2,
+    /// The largest distances of the ends from the middles.
+    reach: Point2,
+}
+
+impl Segments {
+    fn new(all: Vec<((usize, usize), [Point2; 2])>) -> Self {
+        let own = |(_, [a, b]): &(_, [Point2; 2])| {
+            let middle = [0, 1].map(|i| 0.5 * (a[i] + b[i]));
+            SegmentBox {
+                low: middle,
+                high: middle,
+                reach: [0, 1].map(|i| 0.5 * (a[i] - b[i]).abs()),
+            }
+        };
+        let unite = |pair: &[SegmentBox]| {
+            let mut all = pair[0];
+            for other in &pair[1..] {
+                for i in 0..2 {
+                    all.low[i] = all.low[i].min(other.low[i]);
+                    all.high[i] = all.high[i].max(other.high[i]);
+                    all.reach[i] = all.reach[i].max(other.reach[i]);
+                }
+            }
+            all
+        };
+        let boxes: Vec<SegmentBox> = all.iter().map(own).collect();
+        let mut levels = vec![boxes.chunks(2).map(unite).collect::<Vec<_>>()];
+        while let Some(last) = levels.last().filter(|last| last.len() > 1) {
+            levels.push(last.chunks(2).map(unite).collect());
+        }
+        Segments { all, levels }
+    }
+
+    /// The first segment for which a condition holds that no segment in a box without
+    /// `may_hold` meets.
+    fn find(
+        &self,
+        may_hold: impl Fn(&SegmentBox) -> bool,
+        holds: impl Fn([Point2; 2]) -> bool,
+    ) -> Option<(usize, usize)> {
+        let mut stack = vec![(self.levels.len() - 1, 0)];
+        while let Some((level, index)) = stack.pop() {
+            if !self.levels[level].get(index).is_some_and(&may_hold) {
+                continue;
+            }
+            if level > 0 {
+                stack.extend([(level - 1, 2 * index + 1), (level - 1, 2 * index)]);
+                continue;
+            }
+            let segments = self.all[2 * index..].iter().take(2);
+            if let Some((segment, _)) = segments.into_iter().find(|(_, ends)| holds(*ends)) {
+                return Some(*segment);
+            }
+        }
+        None
+    }
+
     /// Edge and segment index of a segment that separates two points.
-    fn crossed_segment(&self, from: Point2, to: Point2) -> Option<(usize, usize)> {
+    fn crossed(&self, from: Point2, to: Point2) -> Option<(usize, usize)> {
         let side = |a: Point2, b: Point2, p: Point2| {
             (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0.0
         };
-        self.edges.iter().find_map(|edge| {
-            let segment = edge.vertices.windows(2).position(|pair| {
-                let [a, b] = [pair[0], pair[1]].map(|v| self.triangulation.point(v));
-                side(a, b, from) != side(a, b, to) && side(from, to, a) != side(from, to, b)
-            })?;
-            Some((edge.edge, segment))
+        let may_hold = |group: &SegmentBox| {
+            // Rounding must not matter for segments along an axis.
+            (0..2).all(|i| {
+                let reach = group.reach[i] + 1e-9 * (group.high[i] - group.low[i]);
+                from[i].min(to[i]) <= group.high[i] + reach
+                    && from[i].max(to[i]) >= group.low[i] - reach
+            })
+        };
+        self.find(may_hold, |[a, b]| {
+            side(a, b, from) != side(a, b, to) && side(from, to, a) != side(from, to, b)
         })
     }
 
     /// Edge and segment index of a segment whose diametral circle contains the point.
-    fn encroached_segment(&self, point: Point2) -> Option<(usize, usize)> {
-        let metric = shape(&self.chart, point);
-        self.edges.iter().find_map(|edge| {
-            let segment = edge.vertices.windows(2).position(|pair| {
-                encroaches(
-                    self.triangulation.point(pair[0]),
-                    self.triangulation.point(pair[1]),
-                    point,
-                    metric,
-                )
-            })?;
-            Some((edge.edge, segment))
-        })
+    fn encroached(&self, chart: &Chart, point: Point2) -> Option<(usize, usize)> {
+        let metric = shape(chart, point);
+        let [a, b, c] = metric;
+        let may_hold = |group: &SegmentBox| {
+            let [low, high] = [group.low, group.high].map(|p| [p[0] - point[0], p[1] - point[1]]);
+            // The smallest size of a number in a range.
+            let least = |low: f64, high: f64| low.max(-high).max(0.0);
+            let [p, q] = [b * low[1], b * high[1]];
+            let distance = [
+                least(a * low[0] + p.min(q), a * high[0] + p.max(q)),
+                c * least(low[1], high[1]),
+            ];
+            let radius = stretch(group.reach, [a, b.abs(), c]);
+            let square = |[u, v]: Point2| u * u + v * v;
+            square(distance) <= (1.0 + 1e-9) * square(radius)
+        };
+        self.find(may_hold, |[a, b]| encroaches(a, b, point, metric))
     }
 }
