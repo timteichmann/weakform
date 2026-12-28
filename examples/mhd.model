@@ -1,0 +1,75 @@
+# Supersonic flow of conducting gas over a wedge. A magnetic field perpendicular to the flow
+# induces a current between the wedge and the electrode above. It slows the gas down and
+# changes the shock.
+
+[parameters]
+# In Pa and K
+pressure = 10e3
+temperature = 300
+inflow_mach = 3
+# In T. Without it, the pressure on the wedge is 20.5 kPa.
+field = 1
+
+# State ahead of the shock
+density = pressure/(287*temperature)
+inflow_speed = inflow_mach*sqrt(1.4*287*temperature)
+
+[geometry]
+
+[sketch]
+a = point 0, 0
+b = point 0.05, 0
+c = point 0.2, 0.15*tan(10*pi/180)
+d = point 0.2, 0.15
+e = point 0.05, 0.15
+f = point 0, 0.15
+floor = line a, b
+wedge = line b, c
+outlet = line c, d
+electrode = line d, e
+top = line e, f
+inlet = line f, a
+gas = domain floor, wedge, outlet, electrode, top, inlet
+
+# For the electric potential
+[mesh]
+size = 0.015
+
+# Independent of it, fine enough for the shock
+[mesh.gas]
+size = 0.004
+
+[material.plasma]
+electrical_conductivity = 50
+
+[gas]
+heat_capacity_ratio = 1.4
+gas_constant = 287
+source = joule_heating
+initial = density, inflow_speed, 0, pressure
+
+[gas.inlet]
+state = density, inflow_speed, 0, pressure
+
+[gas.outlet]
+state = rho, vx, vy, p
+
+[electric]
+kind = currents
+magnetic_field = 0, 0, field
+
+[electric.wedge]
+potential = 0
+
+[electric.electrode]
+potential = 0
+
+[results]
+wall_pressure = average(wedge): p
+behind = at(0.15, 0.05): p
+heating = integral: joule_heating
+
+[plot.pressure]
+title = Pressure and current density
+color = p
+arrows = Jx, Jy

@@ -32,7 +32,7 @@ macro_rules! example {
 }
 
 /// Examples in the order of their physics.
-const EXAMPLES: [Example; 34] = [
+const EXAMPLES: [Example; 35] = [
     example!(
         "cantilever",
         "solid",
@@ -121,6 +121,12 @@ const EXAMPLES: [Example; 34] = [
         "gas",
         "Oblique Shock",
         "Compressible flow, Mach 2.5"
+    ),
+    example!(
+        "mhd",
+        "gas",
+        "Supersonic MHD Flow",
+        "Lorentz force, separate gas mesh"
     ),
     example!("fuse", "electric", "Fuse", "Joule heating, transient"),
     example!(
