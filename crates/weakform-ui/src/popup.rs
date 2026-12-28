@@ -76,7 +76,7 @@ impl Purpose {
     /// Endings of the files that can be chosen.
     fn endings(&self) -> Vec<&'static str> {
         match self {
-            Purpose::Open => vec![".model", ".step", ".stp", ".stl", ".dxf", ".msh"],
+            Purpose::Open => vec![".model", ".step", ".stp", ".stl", ".dxf", ".msh", "points"],
             Purpose::Save => vec![".model"],
             Purpose::Export(content) => vec![content.ending()],
             Purpose::Value(target) => target.endings.clone(),

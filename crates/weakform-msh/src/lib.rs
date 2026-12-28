@@ -8,7 +8,7 @@
 use std::str::FromStr;
 
 use weakform_geometry::hash::{HashMap, HashSet};
-use weakform_mesh::{Mesh, Point, facet_vertices};
+use weakform_mesh::{Mesh, Point, Polyhedral, divide_polygons, facet_vertices};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MshError {
@@ -78,11 +78,15 @@ fn shape(kind: usize) -> Result<(usize, usize), MshError> {
         8 => (1, 3),
         2 => (2, 3),
         9 => (2, 6),
+        3 => (2, 4),
         4 => (3, 4),
         11 => (3, 10),
+        7 => (3, 5),
+        6 => (3, 6),
+        5 => (3, 8),
         _ => {
             let message = format!(
-                "element type {kind} not supported; supported: linear and quadratic lines, triangles, tetrahedra"
+                "element type {kind} not supported; supported: linear and quadratic lines, triangles, tetrahedra, linear quadrilaterals, hexahedra, prisms, pyramids"
             );
             return Err(MshError::Invalid(message));
         }
@@ -288,14 +292,189 @@ impl Numbering {
 ///
 /// Its dimension is that of the elements with the highest one.
 pub fn read_msh(data: &[u8], unit: f64) -> Result<Mesh, MshError> {
-    let file = read(&String::from_utf8_lossy(data))?;
+    let mut file = read(&String::from_utf8_lossy(data))?;
     let dimension = file.elements.iter().map(|e| e.dimension).max();
+    if (file.elements.iter()).any(|e| Some(e.dimension) == dimension && !faces_of(e).is_empty()) {
+        file = divide(file)?;
+    }
     match dimension {
         Some(1) => build::<2>(&file, unit),
         Some(2) => build::<3>(&file, unit),
         Some(3) => build::<4>(&file, unit),
         _ => Err(MshError::Invalid("mesh without cells".to_owned())),
     }
+}
+
+/// The sides of cells that are no triangles or tetrahedra as places among their nodes.
+/// Seen from outside, their order is counterclockwise.
+fn faces_of(element: &Element) -> &'static [&'static [usize]] {
+    match (element.dimension, element.nodes.len()) {
+        (2, 4) => &[&[0, 1, 2, 3]],
+        (3, 5) => &[
+            &[0, 3, 2, 1],
+            &[0, 1, 4],
+            &[1, 2, 4],
+            &[2, 3, 4],
+            &[3, 0, 4],
+        ],
+        (3, 6) => &[
+            &[0, 2, 1],
+            &[3, 4, 5],
+            &[0, 1, 4, 3],
+            &[1, 2, 5, 4],
+            &[2, 0, 3, 5],
+        ],
+        (3, 8) => &[
+            &[0, 3, 2, 1],
+            &[4, 5, 6, 7],
+            &[0, 1, 5, 4],
+            &[1, 2, 6, 5],
+            &[2, 3, 7, 6],
+            &[3, 0, 4, 7],
+        ],
+        _ => &[],
+    }
+}
+
+fn sorted(nodes: &[usize]) -> Vec<usize> {
+    let mut nodes = nodes.to_vec();
+    nodes.sort_unstable();
+    nodes
+}
+
+/// Divides cells of all shapes into triangles or tetrahedra, and their sides alike.
+fn divide(file: File) -> Result<File, MshError> {
+    const TETRAHEDRON: [&[usize]; 4] = [&[0, 2, 1], &[0, 1, 3], &[1, 2, 3], &[2, 0, 3]];
+    let dimension = file.elements.iter().map(|e| e.dimension).max().unwrap_or(0);
+    let (cells, others): (Vec<Element>, Vec<Element>) = file
+        .elements
+        .into_iter()
+        .partition(|e| e.dimension == dimension);
+    let is_curved = |e: &Element| faces_of(e).is_empty() && e.nodes.len() > dimension + 1;
+    if cells.iter().any(is_curved) {
+        let message =
+            "quadratic cells not supported next to quadrilaterals, hexahedra, prisms and pyramids";
+        return Err(MshError::Invalid(message.to_owned()));
+    }
+    // Points in the order of the numbers of the nodes, so that sides are divided alike.
+    let mut tags = sorted(
+        &cells
+            .iter()
+            .flat_map(|e| e.nodes.clone())
+            .collect::<Vec<_>>(),
+    );
+    tags.dedup();
+    let place = |node: &usize| tags.binary_search(node).expect("all nodes are there");
+    let mut points = Vec::new();
+    for tag in &tags {
+        match file.nodes.get(tag) {
+            Some(point) => points.push(*point),
+            None => return syntax(format!("node {tag} missing")),
+        }
+    }
+    // A cell in several groups may be listed several times.
+    let mut known = HashSet::default();
+    let cells: Vec<Element> = cells
+        .into_iter()
+        .filter(|e| known.insert(sorted(&e.nodes)))
+        .collect();
+    let error = |cell: usize| {
+        let nodes = &cells[cell].nodes;
+        MshError::Invalid(format!("degenerate cell with nodes {nodes:?}"))
+    };
+    let mut elements = Vec::new();
+    let mut add = |corners: &[usize], group: Group| {
+        elements.push(Element {
+            dimension: corners.len() - 1,
+            nodes: corners.to_vec(),
+            group,
+        });
+    };
+    if dimension == 2 {
+        let polygons = cells.iter().map(|cell| {
+            let mut corners: Vec<usize> = cell.nodes.iter().map(place).collect();
+            let [a, b, c] = [0, 1, 2].map(|i| points[corners[i]]);
+            // The third corner is on the same side of the first line if the shape is convex.
+            if measure(&[a, b, c]) < 0.0 {
+                corners.reverse();
+            }
+            corners
+        });
+        let polygons: Vec<Vec<usize>> = polygons.collect();
+        let divided = divide_polygons(&mut points, &polygons).map_err(|e| error(e.cell))?;
+        for (corners, origin) in divided.0.iter().zip(divided.1) {
+            add(corners, cells[origin].group);
+        }
+        for element in others.iter().filter(|e| e.dimension == 1) {
+            let corners = element.nodes[..2].iter();
+            let corners = corners.map(|node| tags.binary_search(node).ok());
+            if let Some(corners) = corners.collect::<Option<Vec<usize>>>() {
+                add(&corners, element.group);
+            }
+        }
+    } else {
+        let mut numbers: HashMap<Vec<usize>, usize> = HashMap::default();
+        let (mut faces, mut sides) = (Vec::new(), Vec::new());
+        for (index, cell) in cells.iter().enumerate() {
+            let own = match faces_of(cell) {
+                [] => &TETRAHEDRON,
+                own => own,
+            };
+            let own: Vec<Vec<usize>> = own
+                .iter()
+                .map(|face| face.iter().map(|&i| place(&cell.nodes[i])).collect())
+                .collect();
+            // Programs may turn cells inside out. The sum over all sides is their volume.
+            let origin = points[own[0][0]];
+            let volume: f64 = own
+                .iter()
+                .flat_map(|face| (1..face.len() - 1).map(|i| [face[0], face[i], face[i + 1]]))
+                .map(|[a, b, c]| measure(&[origin, points[a], points[b], points[c]]))
+                .sum();
+            for mut face in own {
+                if volume < 0.0 {
+                    face.reverse();
+                }
+                let count = faces.len();
+                let number = *numbers.entry(sorted(&face)).or_insert(count);
+                if number == count {
+                    faces.push(face);
+                    sides.push((index, None));
+                } else if sides[number].1.replace(index).is_some() {
+                    let place = points[face[0]];
+                    let message = format!("facet shared by more than two cells at {place:?}");
+                    return Err(MshError::Invalid(message));
+                }
+            }
+        }
+        let mesh = Polyhedral {
+            points,
+            faces,
+            sides,
+            cell_count: cells.len(),
+        };
+        let divided = mesh.divide().map_err(|e| error(e.cell))?;
+        points = divided.points;
+        for (corners, origin) in divided.cells.iter().zip(divided.origins) {
+            add(corners, cells[origin].group);
+        }
+        for element in others.iter().filter(|e| e.dimension == 2) {
+            let corners: Option<Vec<usize>> = element
+                .nodes
+                .iter()
+                .map(|node| tags.binary_search(node).ok())
+                .collect();
+            let face = corners.and_then(|corners| numbers.get(&sorted(&corners)));
+            for triangle in face.map_or(&[][..], |&face| &divided.triangles[face]) {
+                add(triangle, element.group);
+            }
+        }
+    }
+    Ok(File {
+        names: file.names,
+        nodes: points.into_iter().enumerate().collect(),
+        elements,
+    })
 }
 
 fn build<const N: usize>(file: &File, unit: f64) -> Result<Mesh, MshError> {

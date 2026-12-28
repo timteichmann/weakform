@@ -39,6 +39,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "weakform-foam"
+version = "0.1.0"
+dependencies = [
+ "weakform-geometry",
+ "weakform-mesh",
+]
+
+[[package]]
 name = "weakform-geometry"
 version = "0.1.0"
 
@@ -68,6 +76,7 @@ version = "0.1.0"
 dependencies = [
  "weakform-dxf",
  "weakform-fem",
+ "weakform-foam",
  "weakform-geometry",
  "weakform-kernels",
  "weakform-mesh",

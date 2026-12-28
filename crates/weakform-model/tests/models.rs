@@ -11597,3 +11597,49 @@ fn antennas_have_their_directivity() {
     );
     assert!(message.unwrap().contains("closed surface"));
 }
+
+#[test]
+fn polyhedral_meshes_carry_all_physics() {
+    // A single cube in the format of OpenFOAM, whose lengths are in meters.
+    let case = std::env::temp_dir().join(format!("weakform_foam_{}", std::process::id()));
+    let mesh = case.join("constant/polyMesh");
+    std::fs::create_dir_all(&mesh).unwrap();
+    let corners = "(0 0 0) (1 0 0) (0 1 0) (1 1 0) (0 0 1) (1 0 1) (0 1 1) (1 1 1)";
+    let faces = "4(0 4 6 2) 4(1 3 7 5) 4(0 1 5 4) 4(2 6 7 3) 4(0 2 3 1) 4(4 5 7 6)";
+    let patch = |name: &str, count: usize, start: usize| {
+        format!("{name} {{ type patch; nFaces {count}; startFace {start}; }}\n")
+    };
+    let patches = [("left", 1, 0), ("right", 1, 1), ("sides", 4, 2)];
+    let patches: String = patches
+        .map(|(name, n, start)| patch(name, n, start))
+        .concat();
+    for (name, text) in [
+        ("points", format!("8({corners})")),
+        ("faces", format!("6({faces})")),
+        ("owner", "6{0}".to_owned()),
+        ("neighbour", "0()".to_owned()),
+        ("boundary", format!("3({patches})")),
+    ] {
+        std::fs::write(mesh.join(name), text).unwrap();
+    }
+    let text = "
+        [geometry]
+        foam = constant/polyMesh/points
+        [material.cube]
+        conductivity = 2
+        [heat]
+        [heat.left]
+        temperature = 1
+        [heat.right]
+        temperature = 4
+        [results]
+        heat = reaction(right): T
+        middle = at(0.5, 0.4, 0.3): T
+        ";
+    let mut simulation = Simulation::new(text, &case, &[]).unwrap();
+    std::fs::remove_dir_all(&case).unwrap();
+    let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+    let results = simulation.results(&solutions[0].state).unwrap();
+    check(&results, "heat", 6.0, 1e-9);
+    check(&results, "middle", 2.5, 1e-9);
+}

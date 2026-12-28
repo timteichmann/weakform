@@ -552,7 +552,7 @@ impl Model {
         self.directory = path.parent().map(Path::to_owned).unwrap_or_default();
         self.path = None;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let has_unit = matches!(key, "step" | "dxf");
+        let has_unit = matches!(key, "step" | "dxf" | "foam");
         let unit = if has_unit { "" } else { "unit = 0.001\n" };
         let entry = with_value(key, &name);
         self.reset(&format!("[geometry]\n{entry}\n{unit}"));
@@ -1529,7 +1529,11 @@ impl Model {
         let has_own_mesh = || {
             let parts = self.parts();
             let geometry = parts.iter().find(|part| part.name() == "geometry");
-            geometry.is_some_and(|part| part.items.iter().any(|item| item.key == "msh"))
+            geometry.is_some_and(|part| {
+                part.items
+                    .iter()
+                    .any(|item| ["msh", "foam"].contains(&item.key.as_str()))
+            })
         };
         let is_known = name == "study" || name == "mesh" && !has_own_mesh();
         is_known.then(|| Part::implied(name))

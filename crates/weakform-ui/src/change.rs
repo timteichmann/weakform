@@ -84,6 +84,7 @@ fn is_formula(key: &str) -> bool {
         "stl",
         "dxf",
         "msh",
+        "foam",
         "surfaces",
         "results",
     ];

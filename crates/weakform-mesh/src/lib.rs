@@ -10,6 +10,7 @@ mod curved;
 mod delaunay2;
 mod delaunay3;
 mod distance;
+mod divide;
 mod extract;
 mod generate;
 mod layers;
@@ -30,6 +31,7 @@ mod wrap;
 
 pub use automatic::{DomainSizing, Gap, Meshes, Reason, Shape, SizeNote, Sizing};
 pub use distance::NearestFacet;
+pub use divide::{Divided, Indivisible, Polyhedral, divide_polygons};
 pub use generate::{box_mesh, interval_mesh, rectangle_mesh};
 pub use layers::BoundaryLayers;
 pub use locate::Locator;

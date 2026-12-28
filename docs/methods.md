@@ -117,7 +117,8 @@ Files without a directory are in that of the row above.
 | Areas between curves on surfaces (spread of points) | `weakform-solids/src/region.rs`, `weakform-dxf/src/regions.rs` | paths with bends that avoid corners | `round_shapes`, `regions_follow_from_loose_curves` |
 | STEP files | `weakform-step` | names from products, tolerance from the file | `topology_and_units_are_read`, `curved_surfaces_are_read` |
 | STL files (inside or outside) | `weakform-stl` | angles of 5 and 30 degrees for common faces and names | `closed_surfaces_become_bodies_and_cavities`, `thin_triangles_become_faces` |
-| MSH files | `weakform-msh` | - | `solids_are_read`, `curved_cells_are_read` |
+| Polyhedral meshes of OpenFOAM | `weakform-foam`, `divide.rs` | cells and faces are divided from a corner that follows from a fixed order without a pattern; those that are not convex, or whose worst part gets four times better, from their middle | `polyhedra_with_different_faces_are_read`, `layers_between_empty_patches_are_planar`, `faces_may_lie_in_the_same_plane` |
+| MSH files | `weakform-msh` | quadrilaterals, hexahedra, prisms and pyramids are divided like other polyhedra | `solids_are_read`, `curved_cells_are_read`, `cells_of_other_shapes_are_divided` |
 | DXF files | `weakform-dxf` | tolerances | `regions_follow_from_loose_curves`, `blocks_repeat_in_rows_and_columns` |
 
 ## Data

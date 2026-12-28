@@ -204,3 +204,40 @@ fn mistakes_are_reported() {
     assert!(matches!(read(&wrong), Err(MshError::Invalid(_))));
     assert!(read("").is_err());
 }
+
+#[test]
+fn cells_of_other_shapes_are_divided() {
+    // A cube, a pyramid on top of it with a tetrahedron at its side, a prism next to the cube,
+    // and the sides of some of them.
+    let text = "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$PhysicalNames\n3\n2 1 \"floor\"\n\
+        3 2 \"block\"\n3 3 \"roof\"\n$EndPhysicalNames\n$Nodes\n12\n\
+        11 0 0 0\n2 1 0 0\n13 1 1 0\n4 0 1 0\n5 0 0 1\n16 1 0 1\n7 1 1 1\n8 0 1 1\n\
+        9 0.5 0.5 2\n10 2 0 0\n1 2 0 1\n12 0.5 -1 1.5\n$EndNodes\n$Elements\n6\n\
+        1 5 2 2 1 11 2 13 4 5 16 7 8\n2 7 2 3 2 5 8 7 16 9\n3 6 2 2 3 2 10 13 16 1 7\n\
+        4 4 2 3 2 5 16 9 12\n5 3 2 1 1 11 2 13 4\n6 2 2 1 1 2 10 13\n$EndElements\n";
+    let mesh = read_msh(text.as_bytes(), 1.0).unwrap();
+    let floor = mesh.boundary("floor").unwrap();
+    assert!((mesh.boundary_measure(floor) - 1.5).abs() < 1e-14);
+    let volume = |name: &str| -> f64 {
+        let domain = mesh.domain(name).unwrap();
+        let cells = (0..mesh.cell_count()).filter(|&cell| mesh.cell_domain(cell) == domain);
+        cells.map(|cell| mesh.cell_measure(cell)).sum()
+    };
+    assert!((volume("block") - 1.5).abs() < 1e-14);
+    // The tetrahedron has the triangle 5, 16, 9 of the pyramid as its base.
+    let edges = [[1.0, 0.0, 0.0], [0.5, 0.5, 1.0], [0.5, -1.0, 0.5]];
+    let determinant: f64 = edges[0][0] * (edges[1][1] * edges[2][2] - edges[1][2] * edges[2][1]);
+    let expected = 1.0 / 3.0 + determinant.abs() / 6.0;
+    assert!((volume("roof") - expected).abs() < 1e-14);
+    // Quadrilaterals of a planar mesh, one of them with corners in clockwise order.
+    let text = "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$Nodes\n6\n1 0 0 0\n2 1 0 0\n3 3 0 0\n\
+        4 0 1 0\n5 1 1 0\n6 3 2 0\n$EndNodes\n$Elements\n3\n1 3 2 0 1 1 2 5 4\n\
+        2 3 2 0 1 2 5 6 3\n3 1 2 0 7 1 2\n$EndElements\n";
+    let mesh = read_msh(text.as_bytes(), 1.0).unwrap();
+    let area: f64 = (0..mesh.cell_count())
+        .map(|cell| mesh.cell_measure(cell))
+        .sum();
+    assert!((area - 4.0).abs() < 1e-14);
+    assert_eq!(mesh.cell_count(), 4);
+    assert!(mesh.boundary("face_7").is_some());
+}

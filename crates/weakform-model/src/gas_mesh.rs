@@ -108,7 +108,8 @@ pub(crate) fn build_meshes(
     };
     entry.positive(names)?;
     let geometry = document.section("geometry");
-    let fixed = ["msh", "surfaces"].map(|key| geometry.and_then(|section| section.peek(key)));
+    let fixed =
+        ["msh", "foam", "surfaces"].map(|key| geometry.and_then(|section| section.peek(key)));
     if fixed.iter().any(Option::is_some) {
         return Err(entry.error("Not compatible with a given mesh or \"surfaces\""));
     }

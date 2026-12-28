@@ -48,7 +48,7 @@ Early development. Implemented so far:
 - A library of common materials, tables of measured properties and functions of the user
 - Import of STEP files with solids and assemblies, including spline surfaces
 - Import of STL files
-- Import of meshes from MSH files
+- Import of meshes from MSH files, and of polyhedral ones in the format of OpenFOAM
 - Import of DXF drawings, whose enclosed regions are found automatically
 - Solids made of simple shapes and imported parts by union, difference and intersection,
   such as the air around a part
@@ -111,6 +111,7 @@ install -Dm644 desktop/weakform.svg -t ~/.local/share/icons/hicolor/scalable/app
 | `weakform-stl` | STL import |
 | `weakform-dxf` | DXF import |
 | `weakform-msh` | MSH import |
+| `weakform-foam` | Import of polyhedral meshes from OpenFOAM |
 | `weakform-mesh` | Meshes and mesh generation |
 | `weakform-fem` | Discretization, assembly, nonlinear solution, output |
 | `weakform-physics` | Weak forms of the individual physics |

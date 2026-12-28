@@ -103,10 +103,21 @@ changes them for one run.
 | `stl = part.stl` | Solids from an STL file, with `unit = 0.001` for millimeters |
 | `dxf = part.dxf` | A planar drawing from a DXF file |
 | `msh = part.msh` | A mesh from an MSH file, with `unit = 0.001` for millimeters |
+| `foam = case` | A polyhedral mesh in the format of OpenFOAM, see below |
 | `shapes = part, air` | Solids described by sections `[shape.NAME]` |
 
 or is followed by a `[sketch]`. Sketches and drawings can also be turned into solids. With
 `axisymmetric`, a rectangle, sketch or drawing is rotated around the axis `x = 0`; formulas then use `r` and `z`.
+
+**Polyhedral meshes** in the format of OpenFOAM are directories. `foam` can name the case, its
+directory `constant/polyMesh`, or the file `points` in it. The files must be uncompressed text
+in the ASCII format, and their lengths are in meters unless `unit` is given. Patches become
+boundaries, and zones of cells domains. The remaining cells are the domain `rest`. A mesh with
+patches of the type `empty` consists of a single layer of cells and becomes two-dimensional.
+If the layer lies in the plane of `x` and `z`, `z` is called `y`. Cells are divided into
+tetrahedra or triangles, and all physics work as usual. Gases and flows with
+`method = volumes` use polyhedra around the points of the mesh. MSH files may also contain
+quadrilaterals, hexahedra, prisms and pyramids, which are divided in the same way.
 
 **Surfaces.** Thin parts such as tanks, pipes and car bodies need no mesh across their
 thickness. `surfaces = wall, lid` keeps nothing but these boundaries and interfaces of any

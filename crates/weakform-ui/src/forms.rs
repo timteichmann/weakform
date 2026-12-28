@@ -1994,7 +1994,7 @@ impl Model {
                 "domains" => has_key(&["interval", "rectangle", "box"]),
                 "drawing" | "drawing.domains" | "drawing.boundaries" => has_key(&["dxf"]),
                 "mesh.curves" => has_sketch || has_key(&["dxf"]),
-                "layer.*" => has_sketch || has_key(&["dxf", "msh"]),
+                "layer.*" => has_sketch || has_key(&["dxf", "msh", "foam"]),
                 "shape.*" => has_key(&["shapes"]),
                 _ => true,
             }

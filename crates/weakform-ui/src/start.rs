@@ -369,7 +369,7 @@ mod tests {
         for example in &EXAMPLES {
             let lines: Vec<String> = example.text.lines().map(str::to_owned).collect();
             for part in crate::outline::read(&lines) {
-                let is_input = |key: &str| ["step", "stl", "dxf", "msh"].contains(&key);
+                let is_input = |key: &str| ["step", "stl", "dxf", "msh", "foam"].contains(&key);
                 let has_input = part.name() == "geometry"
                     && part.items.iter().any(|item| is_input(&item.key))
                     || part.path[0] == "table" && part.items.iter().any(|item| item.key == "file");

@@ -29,6 +29,7 @@ outside | Extrapolation | one: constant linear | constant
 > STL File | stl | unit wrap surfaces
 > DXF File | dxf | unit axisymmetric extrude revolve divisions surfaces
 > MSH File | msh | unit axisymmetric extrude revolve divisions surfaces
+> OpenFOAM Mesh | foam | unit axisymmetric extrude revolve divisions surfaces
 > Solid Shapes | shapes | surfaces
 interval | Interval | c m: x0 x1 | !0, 1
 rectangle | Rectangle | c m: x0 y0 x1 y1 | !0, 0, 1, 1
@@ -37,6 +38,7 @@ step | STEP file | file .step .stp
 stl | STL file | file .stl
 dxf | DXF file | file .dxf
 msh | MSH file | file .msh
+foam | OpenFOAM mesh | file points | | File "points" in polyMesh
 shapes | Domain shapes | shapes
 unit | Length unit | n m
 wrap | Wrap width | n m | off | Closes gaps up to twice the width; loses smaller details

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use weakform_dxf::{Selection, read_chains, read_dxf};
+use weakform_foam::read_foam;
 use weakform_geometry::{Sketch, Solid};
 use weakform_mesh::{
     BoundaryId, BoundaryLayers, Layer, LooseSurface, MOST_CELLS, Mesh, MeshError, MeshOptions,
@@ -178,6 +179,7 @@ fn mesh_geometry(
         "stl",
         "dxf",
         "msh",
+        "foam",
         "shapes",
     ];
     let mut chosen = kinds.iter().filter_map(|kind| geometry.get(kind));
@@ -190,7 +192,7 @@ fn mesh_geometry(
     let accuracy = read_accuracy(document)?;
     match (shape, sketch) {
         (None, None) => {
-            let message = "[geometry]: \"interval\", \"rectangle\", \"box\", \"step\", \"stl\", \"dxf\", \"msh\", \"shapes\" or [sketch] required";
+            let message = "[geometry]: \"interval\", \"rectangle\", \"box\", \"step\", \"stl\", \"dxf\", \"msh\", \"foam\", \"shapes\" or [sketch] required";
             Err(ModelError::new(geometry.line, message))
         }
         (Some(_), Some(sketch)) => {
@@ -208,13 +210,19 @@ fn mesh_geometry(
                 notes,
             )
         }
-        (Some(entry), None) if entry.key == "msh" => {
+        (Some(entry), None) if ["msh", "foam"].contains(&entry.key.as_str()) => {
             let path = directory.join(&entry.value);
-            let data = std::fs::read(&path)
-                .map_err(|error| entry.error(format!("{}: {error}", path.display())))?;
-            // The files do not tell their unit.
-            let unit = geometry.require("unit")?.positive(names)?;
-            let mesh = read_msh(&data, unit).map_err(|error| entry.error(error))?;
+            let mesh = if entry.key == "foam" {
+                let unit = geometry.get("unit").map(|unit| unit.positive(names));
+                read_foam(&path, unit.transpose()?.unwrap_or(1.0))
+                    .map_err(|error| entry.error(error))?
+            } else {
+                let data = std::fs::read(&path)
+                    .map_err(|error| entry.error(format!("{}: {error}", path.display())))?;
+                // The files do not tell their unit.
+                let unit = geometry.require("unit")?.positive(names)?;
+                read_msh(&data, unit).map_err(|error| entry.error(error))?
+            };
             if !is_swept(geometry, document) {
                 return Ok(mesh);
             }
