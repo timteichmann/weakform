@@ -5661,6 +5661,35 @@ fn openings_of_a_gas_follow_its_waves() {
 }
 
 #[test]
+fn gas_that_returns_through_an_open_outlet_is_warned_of() {
+    for (speed, count) in [(2.0, 0), (-2.0, 1)] {
+        let text = format!(
+            "
+            [geometry]
+            interval = 0, 1
+            [mesh]
+            divisions = 10
+            [gas]
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1.4, {speed}, 1
+            [gas.x_min]
+            state = 1.4, {speed}, 1
+            [gas.x_max]
+            state = rho, vx, p
+            [study]
+            end = 0.1
+            "
+        );
+        let mut simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+        let warnings = simulation.warnings(&solutions[0].state).unwrap();
+        assert_eq!(warnings.len(), count, "{warnings:?}");
+        assert!(warnings.iter().all(|w| w.contains("x_max")), "{warnings:?}");
+    }
+}
+
+#[test]
 fn a_ramp_turns_supersonic_flow_by_a_shock() {
     let results = solve(
         "

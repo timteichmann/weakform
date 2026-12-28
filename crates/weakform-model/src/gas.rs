@@ -3,7 +3,7 @@
 use weakform_fem::{Element, Field, Region, approaching};
 use weakform_mesh::{BoundaryId, DomainId};
 use weakform_physics::*;
-use weakform_symbolic::{Expr, Symbol, sum};
+use weakform_symbolic::{Expr, FieldId, Symbol, sum};
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
@@ -496,6 +496,12 @@ pub(crate) fn add_gas(
                         let leaving = add_compressible_boundary(
                             problem, region, field, gas, motion, outside_of,
                         );
+                        if values[1..=dimension]
+                            .iter()
+                            .all(|v| has_field(v, &|id| id == field.id()))
+                        {
+                            warn_of_return(setup, edge, &leaving[0], &values);
+                        }
                         openings.push(Opening {
                             boundary: edge.boundary,
                             domain: edge.domain,
@@ -794,6 +800,27 @@ fn start_turbulence(
     Ok(())
 }
 
+/// Warns of a gas that comes back through the outlet of a supersonic flow.
+///
+/// The state outside is the one inside, so nothing tells how much enters.
+fn warn_of_return(setup: &mut Setup<'_>, edge: Edge, leaving: &Expr, state: &[Expr]) {
+    /// The speed of what enters, compared to one close to that of sound, that is no error of
+    /// the mesh.
+    const RETURNING: f64 = 0.01;
+    let name = &setup.problem.mesh().boundary_names()[edge.boundary.0];
+    let message = format!(
+        "Backflow at outlet \"{name}\", solution not unique; outlet further downstream or \"pressure\" required"
+    );
+    let (density, pressure) = (&state[0], &state[state.len() - 1]);
+    setup.checks.push(Check {
+        message,
+        region: own_side(setup, edge),
+        value: -leaving / (density * pressure).sqrt(),
+        limit: RETURNING,
+        is_for_volumes: false,
+    });
+}
+
 /// The side of a boundary with the cells of the gas.
 fn own_side(setup: &Setup<'_>, edge: Edge) -> Region {
     let meshes = &setup.gas_mesh;
@@ -869,7 +896,7 @@ fn add_wall(
     // Results cannot use fields that only exist beyond the wall. The gas has nearly the same
     // temperature and velocity there.
     let field = flow.active.field;
-    let own = |value: &Expr, inside: Expr| match has_other_fields(value, field) {
+    let own = |value: &Expr, inside: Expr| match has_field(value, &|id| id != field.id()) {
         true => inside,
         false => value.clone(),
     };
@@ -896,12 +923,12 @@ fn add_wall(
     )
 }
 
-/// Whether a formula contains other fields than one.
-fn has_other_fields(value: &Expr, own: Field) -> bool {
+/// Whether a formula contains any of the fields that are asked for.
+fn has_field(value: &Expr, is_meant: &dyn Fn(FieldId) -> bool) -> bool {
     let is_found = std::cell::Cell::new(false);
     value.substitute(&|symbol| {
         if let Symbol::Field(slot) = symbol {
-            is_found.set(is_found.get() || slot.field != own.id());
+            is_found.set(is_found.get() || is_meant(slot.field));
         }
         None
     });
