@@ -26,6 +26,9 @@ OUTPUT = ROOT / "target" / "validation"
 # period (`mean` or `rms`), its published value and the largest relative difference.
 # `measured`: a file with measured values, and the largest root mean square of the differences
 # on each line compared to the largest value there.
+# `curve`: a file with published values, the column that selects the case and its value, the
+# result along the curve, and the largest root mean square of the differences of the other one
+# compared to its largest value.
 CASES = {
     # Case FSI3 of ref. Turek2006, finest results of method 3 in table 3 of ref. Turek2010.
     "flutter": (
@@ -109,6 +112,18 @@ CASES = {
             (1200, 3, -2.24996, 0.556196, 1878.926, 12.01166),
         )
     },
+    **{
+        # Curves of the full model in figure 2 of ref. Marquis2019, solved on a coarse mesh.
+        f"lithium_ion_cell_{rate}": (
+            "validation/lithium_ion_cell.model",
+            {"rate": rate},
+            {
+                "values": {"capacity": (capacity, 0.02)},
+                "curve": ("lithium_ion_cell.csv", "rate", rate, "capacity", "voltage", 0.005),
+            },
+        )
+        for rate, capacity in ((0.1, 24.569), (1, 24.008), (3, 22.881))
+    },
 }
 
 
@@ -184,6 +199,27 @@ def compare_lines(final, file, limit):
     return is_right
 
 
+def compare_curve(table, file, key, case, along, name, limit):
+    """Compares a result with a published curve, as far as both of them reach."""
+    with open(ROOT / "validation" / file) as rows:
+        rows = [row for row in csv.DictReader(rows) if float(row[key]) == case]
+    points = [(float(row[along]), float(row[name])) for row in rows]
+    # The first row is the state before the current flows.
+    places, values = table[along][1:], table[name][1:]
+    squares = []
+    for x, published in points:
+        if places[0] <= x <= places[-1]:
+            i = max(1, next(i for i, place in enumerate(places) if place >= x))
+            share = (x - places[i - 1]) / (places[i] - places[i - 1])
+            value = values[i - 1] + share * (values[i] - values[i - 1])
+            squares.append((value - published) ** 2)
+    error = math.sqrt(sum(squares) / len(squares)) / max(value for _, value in points)
+    is_right = error <= limit
+    text = f"  {name:22} differs by {error:.2%} of the largest published value"
+    print(f"{text}{'' if is_right else '  TOO FAR'}")
+    return is_right
+
+
 def main():
     names = [n for n in CASES if not sys.argv[1:] or any(a in n for a in sys.argv[1:])]
     if not names:
@@ -213,6 +249,8 @@ def main():
             results.append(compare(f"{result} {kind}", found, *values))
         if "measured" in expected:
             results.append(compare_lines(final, *expected["measured"]))
+        if "curve" in expected:
+            results.append(compare_curve(table, *expected["curve"]))
     sys.exit(not all(results))
 
 
