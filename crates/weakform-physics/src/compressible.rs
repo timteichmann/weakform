@@ -10,7 +10,9 @@
 //! around the vertices describe the flow instead, see [`GasRegions::volumes`]. They capture
 //! shocks of any strength.
 
-use weakform_fem::{BoundaryId, Coordinates, DomainId, Field, Problem, Region, cell_size};
+use weakform_fem::{
+    BoundaryId, Coordinates, DomainId, Field, Problem, Region, cell_metric, cell_size,
+};
 use weakform_symbolic::{Expr, sum};
 
 use crate::caloric::{PureGas, power};
@@ -472,15 +474,17 @@ impl Gas {
             .collect()
     }
 
-    /// How much slopes on both sides of a facet are flattened, see
-    /// [`add_shock_capturing`].
+    /// How much slopes on both sides of a facet are flattened, compared to the square of the
+    /// size of the cell along them, see [`add_shock_capturing`].
     pub(crate) fn shock_strength(&self, flow: Field, motion: Option<&MeshMotion>) -> Expr {
-        const STRENGTH: f64 = 1.0;
+        /// Jumps of the pressure, compared to its size, below which less and less is flattened.
+        const WEAK: f64 = 0.1;
         let (inside, outside) = (self.inside(flow, motion), self.outside(flow, motion));
         let speed = self.wave_speed(&inside).max(&self.wave_speed(&outside));
         let jump = (&inside.pressure - &outside.pressure).abs();
         let lower = inside.pressure.min(&outside.pressure);
-        STRENGTH * cell_size().pow(2.0) * speed * jump / lower
+        let jump = jump / lower;
+        speed * jump.pow(2.0) / (&jump + WEAK)
     }
 
     /// The mass that flows through a facet inside the gas, per area and time.
@@ -1048,15 +1052,22 @@ pub fn add_compressible_flow(problem: &mut Problem, place: &GasRegions, flow: Fi
 ///
 /// The slopes within a cell are flattened in proportion to the jumps of the pressure at
 /// its facets, down to a constant value at strong shocks. In smooth flow, the jumps are
-/// much smaller than the slopes and change next to nothing. All quantities are conserved.
+/// much smaller than the slopes, and what they do falls with their square. All quantities are
+/// conserved.
 /// This is an own method.
+///
+/// The size of the cell along each direction determines how much is taken away there. One size
+/// for all directions would act like a high viscosity across long thin cells at walls.
 pub fn add_shock_capturing(problem: &mut Problem, place: &GasRegions, flow: Field, gas: &Gas) {
     check(problem, flow);
     let strength = gas.shock_strength(flow, place.motion.as_ref());
+    let squares = squared_sizes(problem.dimension());
     for &region in &place.facets {
         for i in 0..flow.components() {
-            for axis in 0..problem.dimension() {
-                let slope = &strength * flow.derivative(i, axis);
+            for (axis, squares) in squares.iter().enumerate() {
+                let slopes = squares.iter().enumerate();
+                let slope = sum(slopes.map(|(k, square)| square * flow.derivative(i, k)));
+                let slope = &strength * slope;
                 problem.add_term(region, flow.derivative_slot(i, axis), slope);
             }
         }
@@ -1591,4 +1602,26 @@ pub fn add_no_slip_wall(
     add_through_facets(problem, &[region], (flow, gas), 1, &leaving);
     add_ring_pressure(problem, region, (flow, gas));
     leaving
+}
+
+/// The square of the size of the current cell along each direction, as a symmetric matrix.
+///
+/// Its determinant is that of a cube with the [`cell_size`].
+fn squared_sizes(dimension: usize) -> Vec<Vec<Expr>> {
+    // The inverse of the metric by its cofactors, which are cyclic in three dimensions.
+    let metric = |i: usize, j: usize| cell_metric(i % 3, j % 3);
+    let cofactor = |i: usize, j: usize| match dimension {
+        1 => 1.0.into(),
+        2 if i == j => cell_metric(1 - i, 1 - i),
+        2 => -cell_metric(i, j),
+        _ => {
+            metric(i + 1, j + 1) * metric(i + 2, j + 2)
+                - metric(i + 1, j + 2) * metric(i + 2, j + 1)
+        }
+    };
+    let determinant = sum((0..dimension).map(|j| cell_metric(0, j) * cofactor(0, j)));
+    let scale = cell_size().pow(2.0) * determinant.pow(1.0 / dimension as f64 - 1.0);
+    (0..dimension)
+        .map(|i| (0..dimension).map(|j| cofactor(i, j) * &scale).collect())
+        .collect()
 }

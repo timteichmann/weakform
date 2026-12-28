@@ -5124,7 +5124,7 @@ fn a_plate_at_rest_warms_a_fast_gas() {
     // is that of Blasius, an insulated wall reaches the stagnation temperature, and heat passes
     // a colder one in proportion to the friction. The displaced flow raises the
     // pressure and the friction slightly.
-    let plate = |wall: &str, size: f64, first: f64, growth: f64| {
+    let plate = |method: &str, wall: &str, size: f64, first: f64, growth: f64| {
         solve(&format!(
             "
             [geometry]
@@ -5152,7 +5152,7 @@ fn a_plate_at_rest_warms_a_fast_gas() {
             viscosity = 2.8e-5*T*1.4
             conductivity = 9.8e-5*T*1.4
             [gas]
-            method = volumes
+            method = {method}
             heat_capacity_ratio = 1.4
             gas_constant = 1
             initial = 1.4, 2, 0, 1
@@ -5173,11 +5173,13 @@ fn a_plate_at_rest_warms_a_fast_gas() {
             "
         ))
     };
-    let warm = plate("insulated", 0.04, 1e-3, 1.3);
+    let warm = plate("volumes", "insulated", 0.04, 1e-3, 1.3);
     check(&warm, "temperature", 1.8, 0.02);
-    let cold = plate("1", 0.02, 5e-4, 1.12);
-    check(&cold, "friction", 0.664, 0.05);
-    check(&cold, "analogy", 1.0, 0.05);
+    for method in ["elements", "volumes"] {
+        let cold = plate(method, "1", 0.02, 5e-4, 1.12);
+        check(&cold, "friction", 0.664, 0.05);
+        check(&cold, "analogy", 1.0, 0.05);
+    }
 }
 
 #[test]

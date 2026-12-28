@@ -626,8 +626,9 @@ fn a_moving_mesh_does_not_disturb_wind() {
 #[test]
 fn a_vortex_drifts_through_a_moving_mesh() {
     let orders = ["density", "velocity", "pressure", "substance"].map(|name| (name, 1.8));
-    check_orders(|n| windy(0.5, "order = 1", n), 8, &orders);
-    check_orders(|n| windy(0.5, "method = volumes", n), 12, &orders);
+    for method in ["order = 1", "method = volumes"] {
+        check_orders(|n| windy(0.5, method, n), 12, &orders);
+    }
 }
 
 /// The inside of a shock, where friction and conduction balance the compression, drifts
