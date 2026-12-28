@@ -1084,6 +1084,11 @@ pub fn add_no_slip_wall(
         .zip(&penalty)
         .map(|(flux, penalty)| through(flux) + 2.0 * penalty)
         .collect();
+    // Friction only does work on a wall that moves. What the gas loses by slipping a little
+    // stays in it as heat.
+    let slip = inside.velocity.iter().zip(velocity).zip(&penalty);
+    let kept = sum(slip.map(|((u, w), force)| force * (u - w)));
+    leaving[dimension] = &leaving[dimension] - kept;
     for axis in 0..dimension {
         let force = &state.pressure * Expr::normal(axis);
         leaving[dimension] = &leaving[dimension] + &force * &velocity[axis];
