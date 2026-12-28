@@ -873,6 +873,7 @@ currents, `Dx`, ... for static fields.
 | `circuit = 12, 0.3` | boundary, `currents` | Source with a voltage and a resistance in series |
 | `floating` | boundary | A conductor that is not connected |
 | `magnetic_field = 0, 0, 1.5` | `[electric]`, `currents` | Flux density in which gases and liquids move |
+| `displacement_current` | `[electric]`, `currents` | In studies in time, changing fields also pass a current, see below |
 
 `current`, `charge`, `circuit` and `floating` describe electrodes: the potential is the same everywhere on the boundary and
 follows from the entry. The heat generated at a `contact_conductance` goes to both sides in
@@ -887,6 +888,11 @@ and contain `Bx` and `By` of `[magnetic]`. Currents across the plane of a model 
 a potential, as if they returned outside without any resistance. The field of the currents in
 the fluid itself is left out, so it has to be weak in comparison: `4e-7*pi` times the
 conductivity, the speed and the size must be far below 1.
+
+In a study with a `frequency`, a `relative_permittivity` adds the displacement current. In time, the
+switch `displacement_current` adds it, with a permittivity of 1 where a material gives none. This is
+for poor conductors whose charges need as long as the voltage changes, `8.854e-12*relative_permittivity`
+divided by the conductivity. In metals, it only costs time.
 
 In planar models, currents and charges are those per depth.
 `average(NAME): V` and `reaction(NAME): V` give the potential and what flows in.

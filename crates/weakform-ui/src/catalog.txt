@@ -430,6 +430,7 @@ domains | Domains | domains | all
 order | Element order | one: 1 2 | 2
 initial | Initial potential | given n V | 0
 magnetic_field | Magnetic flux density | c T: B1 B2 B3 | | Induced voltage and Lorentz force in flows
+displacement_current | Displacement current | sw | | Charging of poor conductors in time
 typical_size | Potential scale | given n V
 [electric@b]
 potential | Electric potential | given n V

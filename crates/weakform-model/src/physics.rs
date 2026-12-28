@@ -490,7 +490,7 @@ pub(crate) fn add_physics(
         separate_sides(setup, &flow.velocity, &fields, structure);
     }
     let first_term = setup.problem.term_count();
-    let mut contacts = Vec::new();
+    let mut currents = Currents::default();
     if let Some(electric) = &electric {
         let charges = body.as_ref().map_or(&[][..], |body| &body.charges);
         let flow = flow.as_ref();
@@ -504,7 +504,7 @@ pub(crate) fn add_physics(
             flow: flow.map(|flow| &flow.velocity),
         };
         let others = (heat.as_ref(), &fluids);
-        contacts = add_electric(setup, electric, others, charges, study, &mut initial)?;
+        currents = add_electric(setup, electric, others, charges, study, &mut initial)?;
         if !charges.is_empty() && matches!(study, StudyKind::Modes) {
             setup.vibrating.push(electric.potential.field);
         }
@@ -601,7 +601,7 @@ pub(crate) fn add_physics(
         add_heat(
             setup,
             heat,
-            electric.as_ref().map(|electric| (electric, &contacts[..])),
+            electric.as_ref().map(|electric| (electric, &currents)),
             &heating,
             &fluids,
             has_rates,
@@ -1168,6 +1168,7 @@ pub(crate) fn stabilize(
         if let Some(entry) = active.section.get("stabilized") {
             entry.switch()?;
         }
+        // What volumes carry is the difference of terms on their faces.
         let along = velocity.iter().enumerate();
         let along = sum(along.map(|(axis, v)| v * active.field.derivative(0, axis)));
         setup.streamlines.push(Streamlines {
@@ -1330,7 +1331,7 @@ fn add_melting(
 fn add_heat(
     setup: &mut Setup<'_>,
     heat: &Active<'_>,
-    electric: Option<(&Electric<'_>, &[(Interface, Expr)])>,
+    electric: Option<(&Electric<'_>, &Currents)>,
     induction: &[(DomainId, Expr)],
     fluids: &Fluids,
     has_rates: bool,
@@ -1375,18 +1376,13 @@ fn add_heat(
             let conductivity = setup.first_value(domain, "conductivity")? + turbulent;
             add_transport(setup, heat, stream, &capacity, &conductivity)?;
         }
-        if let Some((electric, _)) = electric
-            && electric.is_conducting
-            && electric.potential.domains.contains(&domain)
-        {
-            let field = electric_field(&setup.problem, electric.potential.field);
-            let current = current_density(setup, domain, &field, Some(heat))?;
-            let power = sum(field.iter().zip(&current).map(|(e, j)| e * j));
-            add_heat_source(&mut setup.problem, region, temperature, &power);
+        let inside = electric.and_then(|(_, currents)| currents.inside(domain));
+        if let Some(Current { density, power }) = inside {
+            add_heat_source(&mut setup.problem, region, temperature, power);
             if let Some(coefficient) = setup.optional_property(domain, "seebeck_coefficient")? {
                 // The effect of Peltier, for absolute temperatures.
                 let carried = &coefficient * temperature.value(0);
-                let carried: Vec<Expr> = current.iter().map(|j| &carried * j).collect();
+                let carried: Vec<Expr> = density.iter().map(|j| &carried * j).collect();
                 let gradient: Vec<Expr> = carried.iter().map(|value| -value).collect();
                 add_flux(&mut setup.problem, region, temperature, 0, &gradient);
                 for (flow, carried) in flow.iter_mut().zip(&carried) {
@@ -1399,8 +1395,8 @@ fn add_heat(
             add_heat_source(&mut setup.problem, region, temperature, power);
         }
     }
-    if let Some((electric, contacts)) = electric {
-        for (interface, conductance) in contacts {
+    if let Some((electric, currents)) = electric {
+        for (interface, conductance) in &currents.contacts {
             let mut sides = interface.sides.iter();
             if sides.all(|(_, domain)| heat.domains.contains(domain)) {
                 let (problem, potential) = (&mut setup.problem, electric.potential.field);
@@ -2459,6 +2455,28 @@ fn current_density(
     setup.directional_product(domain, "electrical_conductivity", &driving)
 }
 
+/// The currents in conductors, as far as they heat them.
+#[derive(Default)]
+struct Currents {
+    inside: Vec<(DomainId, Current)>,
+    /// Interfaces that resist the current, with their conductance.
+    contacts: Vec<(Interface, Expr)>,
+}
+
+impl Currents {
+    fn inside(&self, domain: DomainId) -> Option<&Current> {
+        let mut inside = self.inside.iter();
+        inside.find_map(|(id, current)| (*id == domain).then_some(current))
+    }
+}
+
+struct Current {
+    /// Along the axes of the model.
+    density: Vec<Expr>,
+    /// What it takes from the field that the moving conductor feels, per volume.
+    power: Expr,
+}
+
 /// Fluids in which currents may flow.
 struct MovingConductors<'a> {
     gas: Option<&'a GasFlow<'a>>,
@@ -2518,7 +2536,6 @@ fn read_magnetic_field(
     }))
 }
 
-/// Returns the interfaces that resist the current, with their conductance.
 fn add_electric(
     setup: &mut Setup<'_>,
     electric: &Electric<'_>,
@@ -2526,17 +2543,28 @@ fn add_electric(
     charges: &[(DomainId, [Expr; 3])],
     study: StudyKind,
     initial: &mut Vec<Initial>,
-) -> Result<Vec<(Interface, Expr)>, ModelError> {
+) -> Result<Currents, ModelError> {
     let active = &electric.potential;
     let field = electric_field(&setup.problem, active.field);
     let magnetic = read_magnetic_field(setup, electric)?;
+    let displaces = match active.section.get("displacement_current") {
+        Some(entry) if !electric.is_conducting => {
+            return Err(entry.error("\"kind = currents\" required"));
+        }
+        Some(entry) => {
+            entry.switch()?;
+            true
+        }
+        None => false,
+    };
     let mut fluxes = Vec::new();
-    let mut powers = Vec::new();
+    let mut inside = Vec::new();
     let mut forces = Vec::new();
     for &domain in &active.domains {
         let region = Region::Domain(domain);
         let mut flux: Vec<Expr>;
         if electric.is_conducting {
+            let power: Expr;
             let velocity = magnetic.as_ref().and_then(|_| fluids.velocity(domain));
             if let Some((magnetic, velocity)) = magnetic.as_ref().zip(velocity) {
                 // Currents across the plane of the model meet no resistance elsewhere.
@@ -2544,7 +2572,7 @@ fn add_electric(
                 let field = in_space(&field);
                 let felt: Vec<Expr> = field.iter().zip(&moved).map(|(e, m)| e + m).collect();
                 let current = current_density(setup, domain, &felt, heat)?;
-                powers.push((domain, sum(felt.iter().zip(&current).map(|(e, j)| e * j))));
+                power = sum(felt.iter().zip(&current).map(|(e, j)| e * j));
                 let force = lorentz_force(&in_space(&current), magnetic);
                 let force = force[..velocity.len()].to_vec();
                 fluids.add_force(setup, domain, &force);
@@ -2552,7 +2580,7 @@ fn add_electric(
                 flux = current[..velocity.len()].to_vec();
             } else {
                 flux = current_density(setup, domain, &field, heat)?;
-                powers.push((domain, sum(field.iter().zip(&flux).map(|(e, j)| e * j))));
+                power = sum(field.iter().zip(&flux).map(|(e, j)| e * j));
             }
             let mut total = flux.clone();
             // Changing fields also cause a displacement current.
@@ -2566,6 +2594,20 @@ fn add_electric(
                     *total = &*total + &factor * displaced;
                 }
             }
+            if displaces && matches!(study, StudyKind::Transient) {
+                let axes = 0..field.len();
+                let rates = axes.map(|axis| -active.field.derivative_rate(0, axis));
+                let rates: Vec<Expr> = rates.collect();
+                let displaced = match setup.has_property(domain, "relative_permittivity")? {
+                    true => setup.directional_product(domain, "relative_permittivity", &rates)?,
+                    false => rates,
+                };
+                for (total, displaced) in total.iter_mut().zip(displaced) {
+                    *total = &*total + VACUUM_PERMITTIVITY * displaced;
+                }
+            }
+            let density = flux.clone();
+            inside.push((domain, Current { density, power }));
             add_outflow(setup, region, active.field, &total);
         } else {
             flux = if setup.has_property(domain, "relative_permittivity")? {
@@ -2591,7 +2633,9 @@ fn add_electric(
     if electric.is_conducting {
         setup.define_vector("J", &flux)?;
         setup.output("current_density", flux);
-        let power = setup.piecewise(&powers);
+        let powers = inside.iter();
+        let powers = powers.map(|(domain, current)| (*domain, current.power.clone()));
+        let power = setup.piecewise(&powers.collect::<Vec<_>>());
         setup.define("joule_heating", power)?;
         if magnetic.is_some() {
             let force = setup.piecewise_vector(&forces);
@@ -2653,7 +2697,7 @@ fn add_electric(
             return Err(no_condition(section, &known));
         }
     }
-    Ok(contacts)
+    Ok(Currents { inside, contacts })
 }
 
 /// Adds a conductor whose potential is not known, but the same everywhere.

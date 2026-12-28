@@ -12294,6 +12294,249 @@ fn polyhedral_meshes_carry_all_physics() {
 }
 
 #[test]
+fn a_moving_liquid_is_heated_by_the_currents_it_feels() {
+    // A liquid moves with a speed of 1 through a field of 1 and between electrodes, half of
+    // whose voltage drives the current of 1.5.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 4, 4
+        [material.f]
+        density = 1
+        viscosity = 1e-3
+        conductivity = 1
+        heat_capacity = 1
+        electrical_conductivity = 1
+        [flow]
+        order = 2
+        [flow.all]
+        boundaries = x_min, y_min, y_max
+        velocity = 1, 0
+        [electric]
+        kind = currents
+        magnetic_field = 0, 0, 1
+        [electric.y_min]
+        potential = 0
+        [electric.y_max]
+        potential = 0.5
+        [heat]
+        order = 2
+        [heat.x_min]
+        temperature = 0
+        [results]
+        power = integral: joule_heating
+        carried = integral(x_max): T*vx
+        back = reaction(x_min): T
+        ",
+    );
+    check(&results, "power", 2.25, 1e-9);
+    let balance = find(&results, "carried") - find(&results, "back");
+    assert!((balance - 2.25).abs() < 1e-3, "{balance}");
+}
+
+#[test]
+fn sources_do_not_disturb_what_a_flow_carries() {
+    for method in ["order = 1", "method = volumes"] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 0.25
+            [mesh]
+            divisions = 16, 2
+            [material.f]
+            density = 1
+            viscosity = 1
+            conductivity = 1e-3
+            heat_capacity = 1
+            [flow]
+            {method}
+            [flow.sides]
+            boundaries = x_min, y_min, y_max
+            velocity = 1, 0
+            [heat]
+            order = 1
+            source = 2*x
+            [heat.x_min]
+            temperature = 0
+            [results]
+            middle = at(0.5, 0.125): T
+            "
+        ));
+        // Far from the outlet, conduction adds 2e-3*x to x^2.
+        check(&results, "middle", 0.251, 5e-3);
+    }
+}
+
+#[test]
+fn changing_voltages_displace_charges() {
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 2
+        [material.m]
+        electrical_conductivity = 1e-9
+        relative_permittivity = 100
+        [electric]
+        kind = currents
+        displacement_current
+        [electric.x_min]
+        potential = t
+        [electric.x_max]
+        potential = 0
+        [study]
+        end = 1
+        step = 0.25
+        [results]
+        current = reaction(x_min): V
+        ",
+    );
+    check(&results, "current", 1e-9 + 100.0 * 8.854_187_8e-12, 1e-6);
+}
+
+#[test]
+fn a_stationary_state_keeps_the_salt_in_the_pores() {
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 2e-4
+        [domains]
+        a = 0, 1e-4
+        b = 1e-4, 2e-4
+        [mesh]
+        divisions = 8
+        [material.a]
+        domains = a
+        porosity = 0.2
+        ionic_conductivity = 1
+        diffusivity = 1e-9
+        transference_number = 0.4
+        [material.b]
+        domains = b
+        ionic_conductivity = 1
+        diffusivity = 1e-9
+        transference_number = 0.4
+        [electrolyte]
+        initial = 1000
+        [electrode.l]
+        boundaries = x_min
+        current = 100
+        exchange_current = 10
+        equilibrium = 0
+        [electrode.r]
+        boundaries = x_max
+        potential = 0
+        exchange_current = 10
+        equilibrium = 0
+        [results]
+        in_pores = integral(a): 0.2*ce
+        free = integral(b): ce
+        amount = in_pores + free
+        ",
+    );
+    check(&results, "amount", 0.12, 1e-6);
+}
+
+#[test]
+fn waves_leave_lossy_materials_without_reflection() {
+    // The loss tangent is 1.
+    let results = oscillate(
+        "
+        [geometry]
+        rectangle = 0, 0, 0.3, 0.05
+        [mesh]
+        divisions = 60, 1
+        [material.m]
+        loss_tangent = 0.4
+        electrical_conductivity = 0.6*2*pi*1e9*8.8541878e-12
+        [waves]
+        polarization = out_of_plane
+        [waves.x_min]
+        open
+        incoming = 1
+        [waves.x_max]
+        open
+        [study]
+        frequency = 1e9
+        [results]
+        start = at(0, 0.02): Ez
+        end = at(0.3, 0.02): Ez
+        largest = max(x_max): Ez
+        ",
+    );
+    let decay = (0.5 * (2.0_f64.sqrt() - 1.0)).sqrt() * TAU * 1e9 / SPEED_OF_LIGHT;
+    let end = (-0.3 * decay).exp();
+    let amplitudes = [results[0].1[1], results[1].1[1], results[2].1[0]];
+    for (amplitude, expected) in amplitudes.into_iter().zip([1.0, end, end]) {
+        assert!((amplitude / expected - 1.0).abs() < 1e-4, "{amplitude}");
+    }
+}
+
+#[test]
+fn walls_that_move_feel_the_current_friction() {
+    // The gap between both plates becomes twice as wide.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 2, 2
+        [material.f]
+        density = 1e-9
+        viscosity = 1
+        [flow]
+        deforms
+        [flow.y_min]
+        wall
+        mesh_displacement = 0, 0
+        [flow.y_max]
+        velocity = 1, 0
+        mesh_displacement = 0, 1
+        [flow.sides]
+        boundaries = x_min, x_max
+        velocity = free, 0
+        mesh_displacement = 0, free
+        [results]
+        mean = average(y_min): friction_x
+        largest = max(y_min): friction_x
+        ",
+    );
+    check(&results, "mean", 0.5, 1e-6);
+    check(&results, "largest", 0.5, 1e-6);
+}
+
+#[test]
+fn the_pressure_on_a_solid_turns_with_it() {
+    // A quarter turn and a compression by 5 %.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 2, 2
+        [material.s]
+        youngs_modulus = 1e9
+        poisson_ratio = 0
+        [solid]
+        large_deformation
+        out_of_plane = stress
+        [solid.i]
+        boundaries = x_min, x_max, y_min, y_max
+        displacement = -0.95*y - x, x - y
+        [results]
+        mean = average(y_min): contact_pressure
+        largest = max(y_min): contact_pressure
+        ",
+    );
+    let pressure = 0.5e9 * (1.0 / 0.95 - 0.95);
+    check(&results, "mean", pressure, 1e-6);
+    check(&results, "largest", pressure, 1e-6);
+}
+
+#[test]
 fn a_moving_mesh_around_an_axis_does_not_disturb_wind() {
     let results = solve(
         "
@@ -12454,177 +12697,5 @@ fn an_enclosed_gas_keeps_its_mass() {
         // The mean of 1/T for a uniform slope is ln(2)/300.
         let pressure = 1.2 * 287.0 * 300.0 / 2.0_f64.ln();
         check(&results, "pressure", pressure, 5e-3);
-    }
-}
-
-#[test]
-fn a_stationary_state_keeps_the_salt_in_the_pores() {
-    let results = solve(
-        "
-        [geometry]
-        interval = 0, 2e-4
-        [domains]
-        a = 0, 1e-4
-        b = 1e-4, 2e-4
-        [mesh]
-        divisions = 8
-        [material.a]
-        domains = a
-        porosity = 0.2
-        ionic_conductivity = 1
-        diffusivity = 1e-9
-        transference_number = 0.4
-        [material.b]
-        domains = b
-        ionic_conductivity = 1
-        diffusivity = 1e-9
-        transference_number = 0.4
-        [electrolyte]
-        initial = 1000
-        [electrode.l]
-        boundaries = x_min
-        current = 100
-        exchange_current = 10
-        equilibrium = 0
-        [electrode.r]
-        boundaries = x_max
-        potential = 0
-        exchange_current = 10
-        equilibrium = 0
-        [results]
-        in_pores = integral(a): 0.2*ce
-        free = integral(b): ce
-        amount = in_pores + free
-        ",
-    );
-    check(&results, "amount", 0.12, 1e-6);
-}
-
-#[test]
-fn waves_leave_lossy_materials_without_reflection() {
-    // The loss tangent is 1.
-    let results = oscillate(
-        "
-        [geometry]
-        rectangle = 0, 0, 0.3, 0.05
-        [mesh]
-        divisions = 60, 1
-        [material.m]
-        loss_tangent = 0.4
-        electrical_conductivity = 0.6*2*pi*1e9*8.8541878e-12
-        [waves]
-        polarization = out_of_plane
-        [waves.x_min]
-        open
-        incoming = 1
-        [waves.x_max]
-        open
-        [study]
-        frequency = 1e9
-        [results]
-        start = at(0, 0.02): Ez
-        end = at(0.3, 0.02): Ez
-        largest = max(x_max): Ez
-        ",
-    );
-    let decay = (0.5 * (2.0_f64.sqrt() - 1.0)).sqrt() * TAU * 1e9 / SPEED_OF_LIGHT;
-    let end = (-0.3 * decay).exp();
-    let amplitudes = [results[0].1[1], results[1].1[1], results[2].1[0]];
-    for (amplitude, expected) in amplitudes.into_iter().zip([1.0, end, end]) {
-        assert!((amplitude / expected - 1.0).abs() < 1e-4, "{amplitude}");
-    }
-}
-
-#[test]
-fn walls_that_move_feel_the_current_friction() {
-    // The gap between both plates becomes twice as wide.
-    let results = solve(
-        "
-        [geometry]
-        rectangle = 0, 0, 1, 1
-        [mesh]
-        divisions = 2, 2
-        [material.f]
-        density = 1e-9
-        viscosity = 1
-        [flow]
-        deforms
-        [flow.y_min]
-        wall
-        mesh_displacement = 0, 0
-        [flow.y_max]
-        velocity = 1, 0
-        mesh_displacement = 0, 1
-        [flow.sides]
-        boundaries = x_min, x_max
-        velocity = free, 0
-        mesh_displacement = 0, free
-        [results]
-        mean = average(y_min): friction_x
-        largest = max(y_min): friction_x
-        ",
-    );
-    check(&results, "mean", 0.5, 1e-6);
-    check(&results, "largest", 0.5, 1e-6);
-}
-
-#[test]
-fn the_pressure_on_a_solid_turns_with_it() {
-    // A quarter turn and a compression by 5 %.
-    let results = solve(
-        "
-        [geometry]
-        rectangle = 0, 0, 1, 1
-        [mesh]
-        divisions = 2, 2
-        [material.s]
-        youngs_modulus = 1e9
-        poisson_ratio = 0
-        [solid]
-        large_deformation
-        out_of_plane = stress
-        [solid.i]
-        boundaries = x_min, x_max, y_min, y_max
-        displacement = -0.95*y - x, x - y
-        [results]
-        mean = average(y_min): contact_pressure
-        largest = max(y_min): contact_pressure
-        ",
-    );
-    let pressure = 0.5e9 * (1.0 / 0.95 - 0.95);
-    check(&results, "mean", pressure, 1e-6);
-    check(&results, "largest", pressure, 1e-6);
-}
-
-#[test]
-fn sources_do_not_disturb_what_a_flow_carries() {
-    for method in ["order = 1", "method = volumes"] {
-        let results = solve(&format!(
-            "
-            [geometry]
-            rectangle = 0, 0, 1, 0.25
-            [mesh]
-            divisions = 16, 2
-            [material.f]
-            density = 1
-            viscosity = 1
-            conductivity = 1e-3
-            heat_capacity = 1
-            [flow]
-            {method}
-            [flow.sides]
-            boundaries = x_min, y_min, y_max
-            velocity = 1, 0
-            [heat]
-            order = 1
-            source = 2*x
-            [heat.x_min]
-            temperature = 0
-            [results]
-            middle = at(0.5, 0.125): T
-            "
-        ));
-        // Far from the outlet, conduction adds 2e-3*x to x^2.
-        check(&results, "middle", 0.251, 5e-3);
     }
 }
