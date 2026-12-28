@@ -1070,7 +1070,7 @@ fn scene_of(
         let count = mesh.vertices().len() + mesh.edges().len();
         let nodes = Nodes {
             mesh,
-            color: vec![domain.0 as f64; count],
+            color: vec![meshes.original(domain).0 as f64; count],
             displacement: Vec::new(),
             factor: 0.0,
             vector: Vec::new(),
