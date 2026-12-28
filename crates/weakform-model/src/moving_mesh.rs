@@ -14,6 +14,8 @@ use crate::setup::{Setup, components};
 /// A region with a mesh that moves, which may contain a fluid.
 pub(crate) struct MovingRegion<'a> {
     pub active: Active<'a>,
+    /// The domains whose cells move, also those of a mesh of its own for a gas.
+    cells: Vec<DomainId>,
     mesh: MovingMesh,
 }
 
@@ -49,6 +51,13 @@ pub(crate) fn create_moving_mesh<'a>(
     let dimension = setup.problem.dimension();
     let name = "mesh_displacement";
     let active = create_field(setup, section, name, dimension, Element::Quadratic)?;
+    // Both meshes have vertices of their own, so that one field serves for them.
+    let mut cells = active.domains.clone();
+    if setup.gas_mesh.exists() {
+        let copies = setup.gas_mesh.copies(&active.domains).into_iter();
+        cells.extend(copies.filter(|copy| !active.domains.contains(copy)));
+        setup.problem.restrict(active.field, &cells);
+    }
     // Movements far below the size of the cells do not matter. This is also needed to
     // recognize rounding errors where the whole mesh moves in the same way.
     let size = shortest_edge(setup.problem.mesh());
@@ -57,19 +66,23 @@ pub(crate) fn create_moving_mesh<'a>(
     let moved: Vec<Expr> = (0..dimension).map(|i| active.field.value(i)).collect();
     setup.define_vector("mesh_", &moved)?;
     let mesh = MovingMesh::new(&mut setup.problem, active.field);
-    setup.mesh_volume = Some((active.domains.clone(), mesh.deformation.volume.clone()));
+    setup.mesh_volume = Some((cells.clone(), mesh.deformation.volume.clone()));
     let sponge = match setup.document.section("porous") {
         Some(porous) => setup.active_domains(porous)?,
         None => Vec::new(),
     };
-    for &domain in &active.domains {
+    for &domain in &cells {
         if sponge.contains(&domain) {
             setup.shapes.add_sponge(domain, mesh.clone());
         } else {
             setup.shapes.add_space(domain, mesh.clone());
         }
     }
-    Ok(Some(MovingRegion { active, mesh }))
+    Ok(Some(MovingRegion {
+        active,
+        cells,
+        mesh,
+    }))
 }
 
 /// The distance between the vertices of a cell that are closest to each other.
@@ -94,7 +107,7 @@ pub(crate) fn add_moving_mesh(
     solid: Option<&Active<'_>>,
 ) -> Result<(), ModelError> {
     let active = &region.active;
-    for &domain in &active.domains {
+    for &domain in &region.cells {
         region
             .mesh
             .add_smoothing(&mut setup.problem, Region::Domain(domain));
@@ -107,6 +120,12 @@ pub(crate) fn add_moving_mesh(
         for &(boundary, domain) in &contacts {
             let side = Region::Side(boundary, domain);
             region.mesh.follow(&mut setup.problem, side, solid.field);
+            let meshes = &setup.gas_mesh;
+            let (boundary, copy) = (meshes.own_boundary(boundary), meshes.copy(domain));
+            if copy != domain {
+                let side = Region::Side(boundary, copy);
+                region.mesh.follow(&mut setup.problem, side, solid.field);
+            }
         }
     }
     constrain_edges(setup, region, &contacts)
@@ -126,16 +145,17 @@ fn constrain_edges(
     for facet in geometry.boundary_facets() {
         let mut sides = geometry
             .facet_sides(facet)
-            .map(|(cell, _)| active.domains.contains(&geometry.cell_domain(cell)));
+            .map(|(cell, _)| region.cells.contains(&geometry.cell_domain(cell)));
         let (first, second) = (sides.next(), sides.next());
         let is_edge = first != second && (first == Some(true) || second == Some(true));
-        let is_contact = contacts.iter().any(|&(id, _)| id == facet.boundary);
+        let original = setup.gas_mesh.original_boundary(facet.boundary);
+        let is_contact = contacts.iter().any(|&(id, _)| id == original);
         if is_edge && !is_contact && outer.iter().all(|(id, _)| *id != facet.boundary) {
             outer.push((facet.boundary, fixed.clone()));
         }
     }
     for (id, values) in &mut outer {
-        if setup.axis.contains(id) {
+        if setup.axis.contains(&setup.gas_mesh.original_boundary(*id)) {
             values[1..].fill(None);
         }
     }
@@ -153,6 +173,11 @@ fn constrain_edges(
                 return Err(entry.error(message));
             };
             *values = components(entry, &setup.given, dimension)?;
+            let given = values.clone();
+            let own = setup.gas_mesh.own_boundary(*id);
+            if let Some((_, values)) = outer.iter_mut().find(|(other, _)| *other == own) {
+                *values = given;
+            }
         }
     }
     for (id, values) in outer {

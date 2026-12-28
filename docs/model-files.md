@@ -1593,8 +1593,8 @@ each of their cells. Results and images use the cells of the gas for its quantit
 `[output]` writes a second file whose name ends with `_gas`. `[refinement]` changes both
 meshes unless its entry `meshes` selects one. The other one then keeps its cells, as does a
 mesh without any of the selected `physics`, and its errors are not part of the estimated ones.
-A mesh of its own does not work together with `[moving_mesh]`, `[periodic]`, `[species]` in
-the gas, `surfaces` and meshes from files. If `viscosity` or `conductivity` of the gas depend on
+With `[moving_mesh]`, both meshes follow the solids at their edges, each with its own cells.
+A mesh of its own does not work together with `[periodic]`, `surfaces` and meshes from files. If `viscosity` or `conductivity` of the gas depend on
 other physics, both need the same mesh.
 
 At a boundary with a `pressure`, gas that leaves faster than sound does not notice the pressure
@@ -1657,8 +1657,9 @@ place: friction pulls at the liquid along it, and heat passes if the gas has a
 `conductivity`. Gas enters and leaves the pores of `[porous]` with its heat.
 
 The gas carries the substances of `[species]` in the same domains. They move with the
-mass: `a/rho` stays in the range of the values that start or enter, except for small errors
-where the mesh is coarse, such as in a jet that is only two cells wide. `concentration` at
+mass: `a/rho` stays in the range of the values that start or enter where the mesh resolves the
+layers between them. In jets that are only a few cells wide, it can exceed this range by a tenth
+or more, which `max: a/rho` shows. `concentration` at
 a boundary with a `state` is that of the gas that enters there, and at a wall it is kept
 by diffusion. A `diffusivity` is optional and needs `order = 1` or `method = volumes`; the flux follows from
 the fraction `a/rho`. `fraction` gives `a/rho` of the gas that enters instead, which is the

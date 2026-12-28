@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use weakform_fem::{Element, Problem, Region};
+use weakform_fem::{Element, Field, Problem, Region};
 use weakform_mesh::{BoundaryId, DomainId, Mesh, Meshes};
 use weakform_render::Scene;
 use weakform_symbolic::{Expr, Slot, Symbol, sum};
@@ -193,7 +193,13 @@ fn contains(value: &Expr, is_wanted: &dyn Fn(Slot) -> bool) -> bool {
 }
 
 /// Lets the terms of the gas and of other physics use the fields on both meshes.
-pub(crate) fn connect_meshes(setup: &mut Setup<'_>, gas: &GasFlow<'_>) -> Result<(), ModelError> {
+///
+/// `carried` are the substances in the gas, each with what other physics know of it.
+pub(crate) fn connect_meshes(
+    setup: &mut Setup<'_>,
+    gas: &GasFlow<'_>,
+    carried: &[[Field; 2]],
+) -> Result<(), ModelError> {
     if !setup.gas_mesh.exists() {
         return Ok(());
     }
@@ -202,18 +208,23 @@ pub(crate) fn connect_meshes(setup: &mut Setup<'_>, gas: &GasFlow<'_>) -> Result
     let is_other = |setup: &Setup<'_>, slot: Slot| {
         let turbulence = gas.turbulence.iter();
         let mut turbulence = turbulence.flat_map(|t| [t.strength.id(), t.distance.id()]);
+        let mut moved = setup.mesh_displacement.iter();
         slot.field != own.id()
+            && !moved.any(|field| field.id() == slot.field)
             && !turbulence.any(|field| field == slot.field)
+            && !carried.iter().any(|[field, _]| field.id() == slot.field)
             && !setup.problem.is_uniform(slot.field)
     };
     let mut overlaps: Vec<(DomainId, usize)> = Vec::new();
     for [original, copy] in setup.gas_mesh.pairs.clone() {
         let overlap = setup.problem.add_overlap([&[original], &[copy]]);
         overlaps.push((copy, overlap));
-        for i in 0..own.components() {
-            let difference = gas.seen.value(i) - own.neighbor(i);
-            let region = Region::Overlap(overlap, 0);
-            (setup.problem).add_term(region, gas.seen.value_slot(i), difference);
+        for [field, seen] in [[own, gas.seen]].iter().chain(carried) {
+            for i in 0..field.components() {
+                let difference = seen.value(i) - field.neighbor(i);
+                let region = Region::Overlap(overlap, 0);
+                (setup.problem).add_term(region, seen.value_slot(i), difference);
+            }
         }
     }
     // The other side of each boundary on which both have something in common.
@@ -224,7 +235,7 @@ pub(crate) fn connect_meshes(setup: &mut Setup<'_>, gas: &GasFlow<'_>) -> Result
         else {
             let is_inner = matches!(region, Region::VolumeFaces(_) | Region::InnerFacetsOf(_));
             let is_mixed = |slot| is_other(setup, slot);
-            if is_inner && test.field == own.id() && contains(value, &is_mixed) {
+            if is_inner && !is_mixed(*test) && contains(value, &is_mixed) {
                 let message =
                     "[mesh.gas]: viscosity and conductivity must not depend on other physics";
                 return Err(ModelError::new(gas.active.section.line, message));
@@ -272,8 +283,14 @@ pub(crate) fn connect_meshes(setup: &mut Setup<'_>, gas: &GasFlow<'_>) -> Result
             return (*region, value);
         }
         let find = |list: &[(Region, usize)]| list.iter().find(|(r, _)| r == region).map(|l| l.1);
+        let mut value = value;
         let region = match find(&seams) {
-            Some(seam) => Region::Meeting(seam, usize::from(is_received)),
+            Some(seam) => {
+                if matches!(region, Region::VolumeSides(..)) {
+                    value = known.shapes.smooth_faces(&known.problem, domain, &value);
+                }
+                Region::Meeting(seam, usize::from(is_received))
+            }
             None => {
                 let overlap = overlaps.iter().find(|(copy, _)| *copy == domain);
                 Region::Overlap(overlap.expect("the domain is a copy").1, 1)

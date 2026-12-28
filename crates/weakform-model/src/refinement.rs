@@ -312,6 +312,14 @@ pub(crate) fn read_refinement(
     Ok(refinement)
 }
 
+/// Whether a field belongs to the cells of the mesh of the gas.
+fn is_in_gas(setup: &Setup<'_>, field: &MainField) -> bool {
+    let mut domains = setup.all_domains().into_iter();
+    let mut parts = field.parts.iter();
+    let part = parts.next().expect("each field has one");
+    !domains.any(|domain| setup.problem.is_active(part.id(), domain))
+}
+
 /// The mesh that is not refined: the one that is not selected, or on which no error is known.
 fn read_kept(
     setup: &Setup<'_>,
@@ -321,7 +329,7 @@ fn read_kept(
     let has_own_mesh = setup.gas_mesh.exists();
     let is_known = |side: Side| {
         let mut fields = fields.iter();
-        fields.any(|field| (field.physics == "gas") == (side == Side::Gas))
+        fields.any(|field| is_in_gas(setup, field) == (side == Side::Gas))
     };
     let sides = [Side::Shared, Side::Gas];
     let selected = match section.get("meshes") {

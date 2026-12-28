@@ -9,6 +9,7 @@ use crate::ModelError;
 use crate::contact::add_barrier;
 use crate::document::{Entry, Section};
 use crate::formula::split_list;
+use crate::gas_mesh::AVERAGES;
 use crate::physics::{
     Active, Fluids, Initial, add_transport, boundaries, conditions, create_field, no_condition,
     prescribe, read_element, read_flow_method,
@@ -24,6 +25,11 @@ pub(crate) struct Species<'a> {
     pub names: Vec<String>,
     /// The concentration of each substance.
     pub parts: Vec<Active<'a>>,
+    /// The domains with the cells in which they are, which are others than those known to users
+    /// if a gas with a mesh of its own carries them.
+    pub cells: Vec<DomainId>,
+    /// What other physics know of them in this case.
+    pub seen: Vec<Field>,
 }
 
 /// An electric field that moves ions.
@@ -55,20 +61,40 @@ pub(crate) fn create_species<'a>(
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let mut parts = Vec::new();
+    let domains = setup.active_domains(section)?;
+    let has_own_mesh = gas.is_some() && setup.gas_mesh.exists();
+    let cells = match has_own_mesh {
+        true => setup.gas_mesh.copies(&domains),
+        false => domains.clone(),
+    };
+    let (mut parts, mut seen) = (Vec::new(), Vec::new());
     for name in &names {
         if !is_name(name) {
             return Err(entry.error(format!("Invalid species name: \"{name}\"")));
         }
         let part = create_field(setup, section, name, 1, element)?;
-        setup.define_unknown(name, part.field, 0)?;
+        if has_own_mesh {
+            setup.problem.restrict(part.field, &cells);
+            let average = setup
+                .problem
+                .add_field(&format!("{name}_average"), 1, AVERAGES);
+            setup.problem.restrict(average, &domains);
+            let value = setup.either(&cells, &part.field.value(0), &average.value(0));
+            setup.define(name, value)?;
+            setup.unknowns.push((name.clone(), part.field, 0));
+            seen.push(average);
+        } else {
+            setup.define_unknown(name, part.field, 0)?;
+        }
         parts.push(part);
     }
     Ok(Some(Species {
         section,
-        domains: setup.active_domains(section)?,
+        domains,
         names,
         parts,
+        cells,
+        seen,
     }))
 }
 
@@ -90,20 +116,49 @@ impl Species<'_> {
     ) -> Result<(), ModelError> {
         if let Some(entry) = self.section.get("initial") {
             let values = entry.formulas(&setup.given, self.parts.len())?;
-            for (part, value) in self.parts.iter().zip(values) {
-                initial.push((part.field, 0, value));
+            for (part, value) in self.parts.iter().zip(&values) {
+                initial.push((part.field, 0, value.clone()));
+            }
+            for (&seen, value) in self.seen.iter().zip(values) {
+                initial.push((seen, 0, value));
             }
         }
         if let Some(entry) = self.section.get("source") {
             let supplies = self.values(setup, entry)?;
             for (part, supply) in self.parts.iter().zip(supplies) {
-                for &domain in &self.domains {
+                for &domain in &self.cells {
                     let region = Region::Domain(domain);
                     add_source(&mut setup.problem, region, part.field, &supply);
                 }
             }
         }
         Ok(())
+    }
+
+    /// The parts of the mesh of the gas that belong to a target.
+    fn own_regions(&self, setup: &Setup<'_>, target: &Target) -> Vec<Region> {
+        let meshes = &setup.gas_mesh;
+        let mesh = setup.problem.mesh();
+        match target {
+            Target::Domains(domains) => {
+                let copies = meshes.copies(domains).into_iter();
+                copies.map(Region::Domain).collect()
+            }
+            Target::Boundaries(boundaries) => {
+                let mut regions = Vec::new();
+                for &boundary in boundaries {
+                    let own = meshes.own_boundary(boundary);
+                    let facets = mesh.boundary_facets().iter();
+                    for facet in facets.filter(|facet| facet.boundary == own) {
+                        let region = Region::Side(own, mesh.cell_domain(facet.cell));
+                        if !regions.contains(&region) {
+                            regions.push(region);
+                        }
+                    }
+                }
+                regions
+            }
+        }
     }
 
     /// Adds what a section below `[species]` supplies, and returns whether it does so.
@@ -123,7 +178,10 @@ impl Species<'_> {
                 let place = if is_boundary { "boundary" } else { "domain" };
                 return Err(entry.error(format!("Only available for a {place}")));
             }
-            let (regions, names) = setup.load_regions(section, target, &self.domains)?;
+            let (mut regions, names) = setup.load_regions(section, target, &self.domains)?;
+            if !self.seen.is_empty() {
+                regions = self.own_regions(setup, target);
+            }
             let supplies = entry.formulas(&names, self.parts.len())?;
             for (part, supply) in self.parts.iter().zip(supplies) {
                 for &region in &regions {

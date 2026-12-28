@@ -363,6 +363,22 @@ impl MovingDomains {
         }
     }
 
+    /// Takes the current areas of faces around control volumes on a boundary from the
+    /// deformation, for terms that move to a surface which another mesh shares.
+    pub fn smooth_faces(&self, problem: &Problem, domain: DomainId, expr: &Expr) -> Expr {
+        let Some(moving) = self.find(domain) else {
+            return expr.clone();
+        };
+        let displacement = moving.mesh.displacement.id();
+        let dimension = problem.dimension();
+        expr.substitute(&|symbol| match symbol {
+            Symbol::Moved(slot) if slot.field == displacement && slot.part == Part::Value => {
+                Some(moving.surface_vector(dimension, Region::Domain(domain), slot.component))
+            }
+            _ => None,
+        })
+    }
+
     /// Turns a flux per current area into one per initial area.
     pub fn initial_flux(&self, problem: &Problem, domain: DomainId, flux: &[Expr]) -> Vec<Expr> {
         let Some(moving) = self.find(domain) else {

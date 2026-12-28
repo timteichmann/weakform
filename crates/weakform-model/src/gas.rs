@@ -8,7 +8,7 @@ use weakform_symbolic::{Expr, Symbol, sum};
 use crate::ModelError;
 use crate::document::{Entry, Section};
 use crate::formula::{Names, constant, split_list};
-use crate::gas_mesh::{AVERAGES, own_mesh};
+use crate::gas_mesh::AVERAGES;
 use crate::gas_method::choose_element;
 use crate::mixture::{amounts_at, entering_shares, initial_shares};
 use crate::physics::{
@@ -160,7 +160,13 @@ pub(crate) fn create_gas<'a>(
         }
         None => None,
     };
-    let describe = |field: Field, share: &Expr| {
+    // The same with what other physics know of the substances.
+    let mut seen_gas = gas.clone();
+    let averages = species.iter().flat_map(|species| &species.seen);
+    for ((field, _), &average) in seen_gas.parts.iter_mut().zip(averages) {
+        *field = average;
+    }
+    let describe = |gas: &Gas, field: Field, share: &Expr| {
         let (density, velocity, pressure) = gas.primitive(field);
         let temperature = gas.temperature(field);
         let sound = gas.sound(field);
@@ -182,10 +188,10 @@ pub(crate) fn create_gas<'a>(
         values
     };
     let own = share_of(&cells);
-    let mut values = describe(field, &own);
+    let mut values = describe(&gas, field, &own);
     if setup.gas_mesh.exists() {
         // Other cells know the mean of what is there.
-        let others = describe(seen, &(share_of(&active.domains) * (1.0 - &own)));
+        let others = describe(&seen_gas, seen, &(share_of(&active.domains) * (1.0 - &own)));
         let pairs = values.iter().zip(&others);
         values = pairs
             .map(|(own, other)| setup.either(&cells, own, other))
@@ -299,14 +305,6 @@ pub(crate) fn add_gas(
     let (gas, field) = (&flow.gas, flow.active.field);
     let (section, domains) = (flow.active.section, &flow.cells);
     let mut edges = find_edges(setup, section, &flow.active.domains)?;
-    if let Some(own) = own_mesh(setup.document)
-        && setup.document.section("moving_mesh").is_some()
-    {
-        return Err(ModelError::new(
-            own.line,
-            "Not compatible with [moving_mesh]",
-        ));
-    }
     let shell = others.solid.map_or(&[][..], |solid| &solid.boundaries);
     for edge in edges.iter_mut().filter(|e| shell.contains(&e.boundary)) {
         match edge.beyond {
@@ -845,6 +843,10 @@ fn wall_velocity(
     let Some(motion) = motion else {
         return axes.map(|_| Expr::constant(0.0)).collect();
     };
+    if setup.gas_mesh.exists() {
+        // The mesh of the gas follows the solid.
+        return motion.velocity.clone();
+    }
     if let Some(solid) = others.solid.filter(|solid| is_beyond(edge, solid)) {
         // Steps towards a stationary solution do not describe a movement.
         return axes

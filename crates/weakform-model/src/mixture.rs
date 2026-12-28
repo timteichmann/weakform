@@ -101,10 +101,6 @@ pub(crate) fn add_mixture(
         let message = "[species] and [gas] must have the same domains";
         return Err(ModelError::new(section.line, message));
     }
-    if setup.gas_mesh.exists() {
-        let message = "[species] in [gas]: not compatible with [mesh.gas]";
-        return Err(ModelError::new(section.line, message));
-    }
     if let Some(entry) = section.get("charges") {
         return Err(entry.error("Not compatible with [gas]"));
     }
@@ -210,7 +206,8 @@ pub(crate) fn add_mixture(
                         let message = "Wall requires \"diffusivity\"";
                         return Err(entry.error(message));
                     }
-                    let region = Region::Side(boundary, domain);
+                    let meshes = &setup.gas_mesh;
+                    let region = Region::Side(meshes.own_boundary(boundary), meshes.copy(domain));
                     for (index, value) in values.iter().enumerate() {
                         if let Some(value) = value {
                             let diffusivity = &diffusivities[index];
@@ -232,7 +229,9 @@ pub(crate) fn add_mixture(
         }
     }
     for (opening, entering) in place.openings.iter().zip(&entering) {
-        let region = place.regions.side(opening.boundary, opening.domain);
+        let meshes = &setup.gas_mesh;
+        let boundary = meshes.own_boundary(opening.boundary);
+        let region = (place.regions).side(boundary, meshes.copy(opening.domain));
         for (substance, fraction) in substances.iter().zip(entering) {
             let problem = &mut setup.problem;
             substance.add_opening(problem, region, &opening.mass, fraction.as_ref());

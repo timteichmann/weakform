@@ -5364,7 +5364,9 @@ fn heat_capacities_of_gases_vary() {
 #[test]
 fn a_piston_compresses_a_gas_in_a_cylinder() {
     // Slow compression keeps the entropy. The gas reaches the axis, where nothing passes.
-    for method in ["elements", "volumes"] {
+    // Its mesh may be another one than that of the piston.
+    let own = "[mesh.gas]\nsize = 0.2";
+    for (method, mesh) in [("elements", ""), ("volumes", ""), ("volumes", own)] {
         let results = solve(&format!(
             "
             [geometry]
@@ -5372,6 +5374,7 @@ fn a_piston_compresses_a_gas_in_a_cylinder() {
             rectangle = 0, 0, 0.5, 1
             [mesh]
             size = 0.25
+            {mesh}
             [material.gas]
             viscosity = 1e-3
             conductivity = 1e-3
@@ -5813,20 +5816,63 @@ fn gas_has_a_mesh_of_its_own_along_a_curved_wall() {
     check(&results, "length", PI / 2.0, 1e-4);
     check(&results, "passing", heat * PI / 2.0, 0.05);
 
-    // Other sections either work together with this or say that they do not.
-    for (more, message) in [
-        (
-            "[moving_mesh]\ndomains = air",
-            "Not compatible with [moving_mesh]",
-        ),
-        (
-            "[species]\ndomains = air\nnames = a",
-            "[species] in [gas]: not compatible",
-        ),
-    ] {
-        let error = Simulation::new(&model(0.08, more), Path::new(""), &[]);
-        let error = error.err().expect(more).to_string();
-        assert!(error.contains(message), "{error}");
+    let error = Simulation::new(&model(0.08, "[periodic]\nx = 1"), Path::new(""), &[]);
+    let error = error.err().expect("not possible").to_string();
+    assert!(error.contains("Not compatible with [periodic]"), "{error}");
+}
+
+#[test]
+fn substances_use_the_mesh_of_the_gas() {
+    // What enters, spreads, reacts and depends on other physics is the same as with one mesh.
+    let model = |mesh: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 2, 1
+            [mesh]
+            {mesh}
+            [material.air]
+            viscosity = 0.01
+            conductivity = 0.05
+            diffusivity = 0.02
+            electrical_conductivity = 1 + a
+            [gas]
+            method = volumes
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1, 0.2, 0, 1
+            [gas.x_min]
+            state = 1, 0.2, 0, 1
+            [gas.x_max]
+            pressure = 1
+            [species]
+            names = a, b
+            source = -0.5*a*(1 + V), 0.5*a*(1 + V)
+            initial = 1, 0
+            [species.x_min]
+            concentration = 1, 0
+            [species.y_min]
+            concentration = 0.5, free
+            [species.y_max]
+            inflow = 0, 0.05
+            [electric]
+            kind = currents
+            [electric.x_min]
+            potential = 0
+            [electric.x_max]
+            potential = 1
+            [results]
+            mean = average: a
+            near = average(y_max): b
+            leaves = integral(x_max): b*vx
+            current = reaction(x_max): V
+            "
+        ))
+    };
+    let one = model("size = 0.1");
+    let two = model("size = 0.2\n[mesh.gas]\nsize = 0.1");
+    for (name, value) in &one {
+        check(&two, name, *value, 1e-3);
     }
 }
 
@@ -10243,6 +10289,9 @@ fn a_heavy_block_bounces_on_a_gas() {
     for method in GAS_METHODS {
         check_a_heavy_block_bounces_on_a_gas(method);
     }
+    // The mesh of the gas follows the block with other cells.
+    let own = "method = volumes\n[mesh.gas]\ndivisions = 22";
+    check_a_heavy_block_bounces_on_a_gas(own);
 }
 
 fn check_a_heavy_block_bounces_on_a_gas(method: &str) {

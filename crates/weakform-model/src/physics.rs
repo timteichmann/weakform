@@ -703,7 +703,13 @@ pub(crate) fn add_physics(
     add_periodic_boundaries(setup)?;
     setup.couplings = find_couplings(setup);
     if let Some(gas) = &gas {
-        connect_meshes(setup, gas)?;
+        let species = species.iter().filter(|_| is_mixture);
+        let carried = species.flat_map(|species| {
+            let parts = species.parts.iter().map(|part| part.field);
+            parts.zip(species.seen.iter().copied())
+        });
+        let carried: Vec<[Field; 2]> = carried.map(|(own, seen)| [own, seen]).collect();
+        connect_meshes(setup, gas, &carried)?;
     }
     Ok(initial)
 }
