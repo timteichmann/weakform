@@ -5044,6 +5044,76 @@ fn a_magnetic_field_brakes_a_supersonic_gas() {
 }
 
 #[test]
+fn cells_become_small_where_shocks_matter() {
+    // A wedge of 10 degrees at Mach 3 compresses the gas by an oblique shock, whose angle
+    // follows from the jump conditions.
+    let turn = 10.0_f64.to_radians();
+    let normal = |angle: f64| (3.0 * angle.sin()).powi(2);
+    let turned = |angle: f64| {
+        let divisor = 9.0 * (1.4 + (2.0 * angle).cos()) + 2.0;
+        (2.0 / angle.tan() * (normal(angle) - 1.0) / divisor).atan()
+    };
+    let (mut low, mut high) = (0.35, 0.8);
+    for _ in 0..50 {
+        let middle = 0.5 * (low + high);
+        match turned(middle) < turn {
+            true => low = middle,
+            false => high = middle,
+        }
+    }
+    let pressure = 1.0 + 2.8 / 2.4 * (normal(low) - 1.0);
+    let end = turn.tan();
+    let model = |mesh: &str| {
+        format!(
+            "
+            [geometry]
+            [sketch]
+            a = point 0, 0
+            b = point 0.3, 0
+            c = point 1.3, {end}
+            d = point 1.3, 1
+            e = point 0, 1
+            floor = line a, b
+            wedge = line b, c
+            outlet = line c, d
+            far = line d, e, a
+            air = domain floor, wedge, outlet, far
+            [mesh]
+            size = 0.1
+            [material.air]
+            electrical_conductivity = 1
+            [gas]
+            method = volumes
+            {mesh}
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1.4, 3, 0, 1
+            [gas.far]
+            state = 1.4, 3, 0, 1
+            [gas.outlet]
+            state = rho, vx, vy, p
+            [electric]
+            kind = currents
+            [electric.floor]
+            potential = 0
+            [electric.far]
+            potential = 1
+            [refinement]
+            goal = force, 1 %
+            cells = 2000
+            [results]
+            force = integral(wedge): p
+            "
+        )
+    };
+    let force = pressure * end.hypot(1.0);
+    for mesh in ["", "mesh_size = 0.1"] {
+        let results = solve(&model(mesh));
+        check(&results, "force", force, 5e-3);
+    }
+}
+
+#[test]
 fn a_plate_at_rest_warms_a_fast_gas() {
     // With a Prandtl number of one and a viscosity proportional to the temperature, the friction
     // is that of Blasius and an insulated wall reaches the stagnation temperature. The
@@ -5397,7 +5467,6 @@ fn gas_has_a_mesh_of_its_own_along_a_curved_wall() {
 
     // Other sections either work together with this or say that they do not.
     for (more, message) in [
-        ("[refinement]", "[refinement]: not compatible"),
         (
             "[moving_mesh]\ndomains = air",
             "Not compatible with [moving_mesh]",

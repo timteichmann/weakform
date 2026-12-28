@@ -226,10 +226,6 @@ pub(crate) fn read_refinement(
     goal: Option<(Target, f64)>,
     is_transient: bool,
 ) -> Result<Refinement, ModelError> {
-    if setup.gas_mesh.exists() {
-        let message = "[refinement]: not compatible with \"mesh_size\" in [gas]";
-        return Err(ModelError::new(section.line, message));
-    }
     let goal = goal.map(|(target, accuracy)| (Arc::new(target), accuracy));
     let names = &setup.given;
     if let Some(entry) = section.get("goal").filter(|_| is_transient) {

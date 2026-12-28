@@ -25,7 +25,7 @@ Files without a directory are in that of the row above.
 | Fatigue (Basquin, Goodman, Smith, Watson and Topper) | `weakform-model/src/fatigue.rs` | equivalent stress with the sign of the pressure, limits | `stresses_shorten_the_life` |
 | Loads at which structures buckle (inner product with the stiffness) | `weakform-physics/src/buckling.rs`, `eigen.rs` | when and how far the search moves to the first factor | `columns_buckle`, `plates_buckle`, `shells_buckle` |
 | Oscillations as complex systems (preconditioner) | `harmonic.rs` | the equations are evaluated for five real values in place of the imaginary unit | `samples_determine_cubic_polynomials`, `damped_bar_follows_its_resonance` |
-| Influence of errors on a result | `adjoint.rs` | - | `the_influence_predicts_changes` |
+| Influence of errors on a result | `adjoint.rs` | - | `the_influence_predicts_changes`, `cells_become_small_where_shocks_matter` |
 | Error indicators and choice of cells | `refine.rs`, `weakform-model/src/refinement.rs` | when to stop | `adaptive_refinement_restores_the_order` |
 | Sizes from second derivatives | `adapt.rs` | limits of ratios | `new_meshes_resolve_thin_layers_with_few_cells` |
 | Transfer between meshes | `refine.rs` | projection only where cells were refined | `solutions_are_transferred_exactly`, `fields_are_transferred_between_unrelated_meshes` |

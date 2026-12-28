@@ -1554,9 +1554,10 @@ then only applies to the gas. Both meshes may lie at the same place, for example
 `[electric]` in the gas, and need not fit together at walls. What they exchange leaves one
 and reaches the other: heat, forces, currents. Other physics know the mean state of the gas in
 each of their cells. Results and images use the cells of the gas for its quantities, and
-`[output]` writes a second file whose name ends with `_gas`. This does not work together with
-`[refinement]`, `[moving_mesh]`, `[periodic]`, `[species]` in the gas, `surfaces` and meshes from files. If
-`viscosity` or `conductivity` of the gas depend on other physics, both need the same mesh.
+`[output]` writes a second file whose name ends with `_gas`. `[refinement]` changes both
+meshes. This does not work together with `[moving_mesh]`, `[periodic]`, `[species]` in the
+gas, `surfaces` and meshes from files. If `viscosity` or `conductivity` of the gas depend on
+other physics, both need the same mesh.
 
 A stationary flow is found more easily if `initial` resembles it: `z/length` may be used, for example, to
 describe how the pressure falls.

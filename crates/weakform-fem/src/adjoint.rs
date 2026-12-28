@@ -61,9 +61,12 @@ impl Problem {
         let matrix = Arc::make_mut(&mut system.matrix);
         matrix.set_zero();
         let residual = self.assemble(&system.kernels, state, &factors, Some(matrix));
-        if !residual.remote.is_empty() {
-            return Ok(None);
+        // Slopes couple volumes that are not neighbors.
+        let mut rows = vec![Vec::new(); matrix.size()];
+        for part in &residual.remote {
+            part.add_entries(&mut rows);
         }
+        let matrix = matrix.with_entries(rows);
         for (row, fixed) in fixed.iter_mut().enumerate() {
             *fixed |= matrix.row(row).1.iter().all(|&value| value == 0.0);
         }
