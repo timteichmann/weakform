@@ -239,12 +239,21 @@ fn change_to_face(difference: &Expr, ahead: &Expr, small: &Expr) -> Expr {
 /// larger values.
 ///
 /// The function above can exceed the range by a tenth of the difference where the change
-/// turns around.
-pub(crate) fn bounded_change_to_face(difference: &Expr, ahead: &Expr, small: &Expr) -> Expr {
+/// turns around. It also takes away a part of any curvature, which acts like more friction in
+/// thin layers. With a `sharpness` of one instead of zero, hardly anything is taken away: with
+/// the ratio `r` of both slopes, the change without limits is multiplied by
+/// `1 - (1 - r)^4 / (1 + r^2)^2`, which stays within the bounds for second order.
+pub(crate) fn bounded_change_to_face(
+    difference: &Expr,
+    ahead: &Expr,
+    small: &Expr,
+    sharpness: &Expr,
+) -> Expr {
     let behind = 2.0 * ahead - difference;
     let squares = behind.pow(2.0) + difference.pow(2.0);
     let common = (&behind * difference).max(&Expr::constant(0.0));
-    ahead * (common + small) / (squares + 2.0 * small)
+    let share = 2.0 * (common + small) / (squares + 2.0 * small);
+    0.5 * ahead * &share * (1.0 + sharpness * (1.0 - &share))
 }
 
 /// The mean of a quantity in two neighboring volumes.

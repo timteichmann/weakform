@@ -5035,6 +5035,59 @@ fn a_magnetic_field_brakes_a_supersonic_gas() {
 }
 
 #[test]
+fn a_plate_at_rest_warms_a_fast_gas() {
+    // With a Prandtl number of one and a viscosity proportional to the temperature, the friction
+    // is that of Blasius and an insulated wall reaches the stagnation temperature. The
+    // friction at single points depends on how the cells there lie.
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        a = point -0.1, 0
+        b = point 0, 0
+        c = point 0.8, 0
+        d = point 0.8, 0.25
+        e = point -0.1, 0.25
+        front = line a, b
+        plate = line b, c
+        outlet = line c, d
+        far = line d, e, a
+        air = domain front, plate, outlet, far
+        [mesh]
+        size = 0.04
+        [mesh.layers]
+        boundaries = front, plate
+        first = 5e-4
+        count = 16
+        [material.air]
+        viscosity = 2.8e-5*T*1.4
+        conductivity = 9.8e-5*T*1.4
+        [gas]
+        method = volumes
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1.4, 2, 0, 1
+        [gas.far]
+        state = 1.4, 2, 0, 1
+        [gas.outlet]
+        state = rho, vx, vy, p
+        [gas.plate]
+        wall = insulated
+        [results]
+        friction_1 = at(0.3, 0.0004): 1.4*T*vx/y*sqrt(x*1e-5)
+        friction_2 = at(0.4, 0.0004): 1.4*T*vx/y*sqrt(x*1e-5)
+        friction_3 = at(0.5, 0.0004): 1.4*T*vx/y*sqrt(x*1e-5)
+        friction_4 = at(0.6, 0.0004): 1.4*T*vx/y*sqrt(x*1e-5)
+        friction_5 = at(0.7, 0.0004): 1.4*T*vx/y*sqrt(x*1e-5)
+        friction = (friction_1 + friction_2 + friction_3 + friction_4 + friction_5)/5
+        temperature = at(0.5, 0): 1.4*T
+        ",
+    );
+    check(&results, "friction", 0.664, 0.05);
+    check(&results, "temperature", 1.8, 0.02);
+}
+
+#[test]
 fn volumes_capture_shocks_in_front_of_blunt_bodies() {
     // The pressure at the nose is the highest one, for which the formula of Rayleigh is exact.
     let results = solve(

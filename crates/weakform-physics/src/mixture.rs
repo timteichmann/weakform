@@ -124,7 +124,8 @@ impl Substance<'_> {
         let difference = &there.fraction - &here.fraction;
         let largest = here.fraction.pow(2.0).max(&there.fraction.pow(2.0));
         let small = NEGLIGIBLE.powi(2) * largest + TINY;
-        let change = |ahead: &Expr| bounded_change_to_face(&difference, ahead, &small);
+        let sharpness = Expr::constant(0.0);
+        let change = |ahead: &Expr| bounded_change_to_face(&difference, ahead, &small, &sharpness);
         [
             &here.fraction + change(&ahead[0]),
             &there.fraction - change(&ahead[1]),

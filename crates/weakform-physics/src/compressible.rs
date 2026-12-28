@@ -301,8 +301,11 @@ impl Gas {
             (side.state.primitive(), ahead)
         });
         let [(here, ahead), (there, other_ahead)] = &ends;
+        /// Changes of the pressure per volume, compared to its size, at which a shock begins
+        /// to count as one and at which it does so completely.
+        const SHOCK: [f64; 2] = [0.1, 0.4];
         /// Differences below this part of the smaller value may cause slight oscillations.
-        const NEGLIGIBLE: f64 = 1e-3;
+        const NEGLIGIBLE: f64 = 1e-2;
         let sound =
             |state: &FlowState| self.heat_capacity_ratio * &state.pressure / &state.conserved[0];
         let last = here.len() - 1;
@@ -313,10 +316,22 @@ impl Gas {
             };
             NEGLIGIBLE.powi(2) * size
         };
+        // Halfway through a shock or a strong expansion, the gradient can vanish.
+        let (pressure, other) = (&here[last], &there[last]);
+        let jump = (other - pressure).abs() / pressure.min(other);
+        let shock = inside.jump().max(&outside.jump()).max(&(0.4 * jump));
+        // The pressure hardly changes across thin layers along walls, which need this most.
+        let sharpness = (1.0 - &shock / SHOCK[0]).max(&Expr::constant(0.0));
+        let shock = ((shock - SHOCK[0]) / (SHOCK[1] - SHOCK[0]))
+            .max(&Expr::constant(0.0))
+            .min(&Expr::constant(1.0));
         let sides = [(here, ahead, 1.0), (there, other_ahead, -1.0)];
         let [near, far] = sides.map(|(values, ahead, sign)| {
             let mut changes: Vec<Expr> = (0..=last)
-                .map(|i| bounded_change_to_face(&(&there[i] - &here[i]), &ahead[i], &small(i)))
+                .map(|i| {
+                    let difference = &there[i] - &here[i];
+                    bounded_change_to_face(&difference, &ahead[i], &small(i), &sharpness)
+                })
                 .collect();
             // What enters or leaves must not take more than the volume has. So states that
             // differ by the same in the opposite way need a density and a pressure as well.
@@ -337,10 +352,6 @@ impl Gas {
             let conserved = self.conserved(&values[0], &values[1..last], &values[last]);
             self.state(conserved, motion)
         });
-        // Halfway through a shock or a strong expansion, the gradient can vanish.
-        let (pressure, other) = (&here[last], &there[last]);
-        let jump = (other - pressure).abs() / pressure.min(other);
-        let shock = inside.jump().max(&outside.jump()).max(&(0.4 * jump));
         self.sharp_flux(&near, &far, &shock)
     }
 
@@ -371,12 +382,10 @@ impl Gas {
     /// Flux through a face between two states that takes all waves between them into account
     /// (HLLEM).
     ///
-    /// This is unstable along strong shocks. Where `shock`, the change of the pressure per volume
-    /// compared to its size, is large, the contact between both states is therefore smeared.
+    /// This is unstable along strong shocks. The contact between both states is therefore smeared
+    /// as far as `shock` approaches one.
     fn sharp_flux(&self, inside: &FlowState, outside: &FlowState, shock: &Expr) -> Vec<Expr> {
-        /// Changes at which this begins and at which nothing is left of the contact.
-        const SHOCK: [f64; 2] = [0.1, 0.4];
-        let (zero, one) = (Expr::constant(0.0), Expr::constant(1.0));
+        let zero = Expr::constant(0.0);
         let last = inside.conserved.len() - 1;
         let [root, other_root] = [inside, outside].map(|state| state.conserved[0].sqrt());
         let weight = &other_root / (&root + &other_root);
@@ -399,10 +408,7 @@ impl Gas {
         let fastest = (through(&outside.relative) + own_sound(outside))
             .max(&(&relative + &sound))
             .max(&zero);
-        let spreading = ((shock - SHOCK[0]) / (SHOCK[1] - SHOCK[0]))
-            .max(&zero)
-            .min(&one);
-        let kept = (1.0 - spreading) * &sound / (&sound + relative.abs());
+        let kept = (1.0 - shock) * &sound / (&sound + relative.abs());
 
         // The parts of the jump that move with the gas: density, and velocity along the face.
         let density = &root * &other_root;
