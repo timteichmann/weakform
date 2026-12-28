@@ -59,7 +59,7 @@ pub(crate) fn periodic_pairs(document: &Document, mesh: &Mesh) -> Vec<[BoundaryI
     pairs.collect()
 }
 
-fn names_of(section: &Section) -> Option<[&str; 2]> {
+pub(crate) fn names_of(section: &Section) -> Option<[&str; 2]> {
     split_list(&section.get("boundaries")?.value)
         .try_into()
         .ok()

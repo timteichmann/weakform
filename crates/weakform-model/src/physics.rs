@@ -31,6 +31,7 @@ use crate::plot::extent;
 use crate::porous::{add_porous, balanced_density, biot_coefficient, create_porous, without_pores};
 use crate::pulses::{add_pulses, create_pulses};
 use crate::radiation::add_surface_radiation;
+use crate::rotation::create_joints;
 use crate::setup::{Check, MainField, Setup, Target, components, magnitude};
 use crate::shell::{ActiveShell, add_shell, check_surface, create_shell, define_surface_normal};
 use crate::species::{Drift, add_species, create_species};
@@ -85,6 +86,8 @@ struct Magnetic<'a> {
     /// Set if the field oscillates fast compared to everything else.
     angular_frequency: Option<f64>,
     coils: Vec<Coil<'a>>,
+    /// Where the field continues after a rotation.
+    joints: Vec<Joint>,
 }
 
 struct MagneticPart<'a> {
@@ -249,7 +252,7 @@ pub(crate) fn add_physics(
     let plate = create_plate(setup)?;
     let mut shell = create_shell(setup, solid.as_ref())?;
     let electric = create_electric(setup)?;
-    let magnetic = create_magnetic(setup, study)?;
+    let mut magnetic = create_magnetic(setup, study)?;
     let pulses = create_pulses(setup, study)?;
     let mut waves = match pulses {
         Some(_) => None,
@@ -283,6 +286,12 @@ pub(crate) fn add_physics(
     let species = create_species(setup, carrier.map(|gas| gas.active.field))?;
     let equations = create_equations(setup)?;
     let globals = create_globals(setup)?;
+    if let Some(magnetic) = &mut magnetic {
+        let fields: Vec<Field> = magnetic.parts.iter().map(|p| p.potential.field).collect();
+        magnetic.joints = create_joints(setup, &magnetic.parts[0].potential.domains, &fields)?;
+    } else {
+        create_joints(setup, &[], &[])?;
+    }
     if matches!(study, StudyKind::Modes) {
         let vibrating = [&solid, &sound]
             .into_iter()
@@ -2466,6 +2475,7 @@ fn create_magnetic<'a>(
         parts,
         angular_frequency,
         coils,
+        joints: Vec::new(),
     }))
 }
 
@@ -2612,11 +2622,13 @@ fn add_magnetic_part(
     }
     let flux_density = flux_density(&setup.problem, active.field);
     let mut strengths = Vec::new();
+    let mut relatives = Vec::new();
     for &domain in &active.domains {
         let region = Region::Domain(domain);
         let relative = setup
             .optional_property(domain, "relative_permeability")?
             .unwrap_or_else(|| 1.0.into());
+        relatives.push((domain, relative.clone()));
         let permeability = VACUUM_PERMEABILITY * relative;
         let mut strength: Vec<Expr> = flux_density.iter().map(|b| b / &permeability).collect();
         if let Some(magnetization) = setup.vector_property(domain, "magnetization", dimension)? {
@@ -2650,6 +2662,15 @@ fn add_magnetic_part(
         }
     }
     let strength = setup.piecewise_vector(&strengths);
+    if !magnetic.joints.is_empty() {
+        let relative = setup.piecewise(&relatives);
+        let reluctivity = 1.0 / (VACUUM_PERMEABILITY * relative);
+        // The curl of the test function times the field, as a product with its gradient.
+        let flux = [-&strength[1], strength[0].clone()];
+        for joint in &magnetic.joints {
+            add_joint(&mut setup.problem, joint, active.field, &flux, &reluctivity);
+        }
+    }
     for (axis, value) in magnetic_axes(setup).iter().zip(&strength) {
         setup.define(&format!("H{axis}{suffix}"), value.clone())?;
     }

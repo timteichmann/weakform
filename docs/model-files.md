@@ -893,6 +893,51 @@ source = current_a + current_b + current_c
 In three dimensions, the current must flow in closed loops or end at the outside: around
 the axis `z`, `direction` is `-y, x, 0`. Its length has no meaning.
 
+**Turning parts** of motors and generators, for models in a plane, need a circle in the air gap
+as a boundary between the part that turns and the rest, with a domain of its own for the air on
+each side:
+
+```
+[rotation]
+boundaries = slide
+angle = 360*50*t           # in degrees
+```
+
+| Entry | Meaning |
+|---|---|
+| `boundaries` | The circle |
+| `angle` | Formula of the time and of single numbers such as `[global.NAME]`, in degrees |
+| `center` | Center of the circle, `0, 0` by default |
+| `outer` | The outer part turns instead of the inner one |
+
+Neither the mesh nor the coordinates turn. In the turning part, `x`, `y`, `Bx`, ...
+belong to axes that turn with it, so `magnetization` stays as it is given for the angle 0, and
+`at(x, y)` is a place on the part. Images and files show it turned. A `torque` needs cells of
+air between the listed domains and the circle. A study in time with magnets should begin
+with `start = stationary` in `[study]`, or their field appears within the first step.
+
+A machine with several equal poles needs only one of them, between two cuts from the center
+to the outside:
+
+```
+[sector.rotor]
+boundaries = rotor_cut_1, rotor_cut_2
+antiperiodic
+
+[sector.stator]
+boundaries = stator_cut_1, stator_cut_2
+antiperiodic
+```
+
+| Entry | Meaning |
+|---|---|
+| `boundaries` | Both cuts, or the parts of them on one side of the circle |
+| `antiperiodic` | Fields and currents have the opposite sign in the next sector, as for a single pole. Without it, they are the same |
+| `center` | Center of the rotation, `0, 0` by default |
+
+Torques and heat are those of one sector. The voltage of a coil is that of the whole machine
+with the number of sectors as its `copies`.
+
 In three dimensions, `order = 1` selects elements with a constant flux density per
 cell. They need fewer unknowns for the same mesh but many more for the same
 accuracy.
@@ -1276,6 +1321,7 @@ Without `[study]`, or without `end`, the stationary state is computed.
 |---|---|
 | `end` | Time up to which the model is solved |
 | `step` | Constant time step, divided only where the solver finds no solution |
+| `start` | `initial` values (default), or `stationary` for the state in which nothing changes yet at the time 0 |
 | `tolerance` | Error per step relative to the largest value of each unknown, 1e-3 |
 | `first_step`, `largest_step` | Limits of the time step, `end`/10000 and `end`/10 |
 | `iterations` | Largest number of Newton iterations, 25 |

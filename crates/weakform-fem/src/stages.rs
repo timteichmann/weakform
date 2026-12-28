@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use weakform_symbolic::{Graph, Symbol};
 
+use crate::meeting::Way;
 use crate::problem::{Constraint, FieldData, Problem, Region};
 
 impl Problem {
@@ -26,7 +27,12 @@ impl Problem {
             // The displacement determines which points meet.
             for term in own.clone() {
                 if let Region::Meeting(index, _) = term.region {
-                    needs[self.meetings[index].displacement.id().0] = true;
+                    match &self.meetings[index].way {
+                        Way::Displacement(displacement) => needs[displacement.id().0] = true,
+                        Way::Turning(turning) => {
+                            turning.fields().for_each(|field| needs[field] = true);
+                        }
+                    }
                 }
             }
             let own: Vec<_> = own.map(|term| graph.insert(&term.coefficient)).collect();
@@ -53,7 +59,7 @@ impl Problem {
         let mut order: Vec<usize> = (0..count).filter(|field| solved.contains(field)).collect();
         order.sort_by_key(|&field| needs[field].iter().filter(|needs| **needs).count());
         let mut is_known = vec![false; count];
-        let mut stages = Vec::new();
+        let mut parts: Vec<Vec<bool>> = Vec::new();
         for field in order {
             if is_known[field] {
                 continue;
@@ -64,8 +70,20 @@ impl Problem {
             for (known, part) in is_known.iter_mut().zip(&part) {
                 *known |= part;
             }
-            stages.push(self.with_equations_of(&part));
+            // A few numbers are not worth a matrix of their own.
+            let is_small = |part: &[bool]| {
+                let mut fields = self.fields.iter().zip(part).filter(|(_, is_in)| **is_in);
+                fields.all(|(field, _)| field.element.is_uniform())
+            };
+            match parts.last_mut() {
+                Some(last) if is_small(last) && is_small(&part) => {
+                    last.iter_mut().zip(&part).for_each(|(a, b)| *a |= b);
+                }
+                _ => parts.push(part),
+            }
         }
+        let stages = parts.iter().map(|part| self.with_equations_of(part));
+        let mut stages: Vec<Problem> = stages.collect();
         if stages.len() < 2 {
             stages.clear();
         }

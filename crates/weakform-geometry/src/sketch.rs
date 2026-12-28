@@ -94,10 +94,38 @@ impl Sketch {
             scale(points.fold([0.0; 3], add), 1.0 / list.len().max(1) as f64)
         };
         let shift = sub(middle(second), middle(first));
+        self.repeat_moved(first, second, |point| add(point, shift))
+    }
+
+    /// Like [`Sketch::repeat`] for copies that are turned around a center.
+    pub fn repeat_turned(&mut self, first: &[usize], second: &[usize], center: Point) -> bool {
+        let edges = &self.geometry.edges;
+        // The angle of the point that is farthest away.
+        let angle = |list: &[usize]| {
+            let ends = list.iter().flat_map(|&edge| [0.0, 1.0].map(|t| (edge, t)));
+            let ways = ends.map(|(edge, t)| sub(edges[edge].curve.point(t), center));
+            let distance = |way: &Point| way[0].hypot(way[1]);
+            let farthest = ways.max_by(|a, b| distance(a).total_cmp(&distance(b)));
+            farthest.map_or(0.0, |way| way[1].atan2(way[0]))
+        };
+        let (sin, cos) = (angle(second) - angle(first)).sin_cos();
+        self.repeat_moved(first, second, |point| {
+            let [x, y, _] = sub(point, center);
+            add(center, [cos * x - sin * y, sin * x + cos * y, 0.0])
+        })
+    }
+
+    fn repeat_moved(
+        &mut self,
+        first: &[usize],
+        second: &[usize],
+        movement: impl Fn(Point) -> Point,
+    ) -> bool {
+        let edges = &self.geometry.edges;
         let tolerance = 1e-6 * self.geometry.diagonal();
         let is_copy = |edge: usize, other: usize, opposite: bool| {
             (0..=4).map(|i| f64::from(i) / 4.0).all(|t| {
-                let point = add(edges[edge].curve.point(t), shift);
+                let point = movement(edges[edge].curve.point(t));
                 let copy = edges[other].curve.point(if opposite { 1.0 - t } else { t });
                 distance(point, copy) < tolerance
             })

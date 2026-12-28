@@ -11,7 +11,7 @@ use weakform_symbolic::Symbol;
 
 use crate::assembly::{Kernel, Remote, Residual};
 use crate::basis::Element;
-use crate::meeting::Meetings;
+use crate::meeting::{Meetings, Way};
 use crate::problem::{FieldData, Term};
 use crate::{Error, Problem, Region, State};
 
@@ -1508,7 +1508,10 @@ impl Problem {
         };
         let size = (0..self.mesh.dimension()).map(extent).fold(0.0, f64::hypot);
         self.meetings.iter().any(|meeting| {
-            let mut range = self.dof_range(self.data(meeting.displacement));
+            let Way::Displacement(displacement) = meeting.way else {
+                return false;
+            };
+            let mut range = self.dof_range(self.data(displacement));
             range.any(|dof| {
                 let change = step[dof] * scale[dof];
                 change.abs() > size || (state.values[dof] + change).abs() > LARGEST_WAY * size

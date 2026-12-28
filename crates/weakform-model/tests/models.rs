@@ -1343,6 +1343,233 @@ fn coils_need_a_supply() {
     assert!(error.contains("duplicate coil"), "{error}");
 }
 
+/// A magnet in a uniform field turns towards it.
+#[test]
+fn a_turning_magnet_feels_the_field() {
+    let model = |rotation: &str| {
+        solve(&format!(
+            "
+            [parameters]
+            sheet = 1e5
+            [geometry]
+            [sketch]
+            c1 = circle 0, 0, 0.02
+            c2 = circle 0, 0, 0.025
+            c3 = circle 0, 0, 0.05
+            magnet = domain c1
+            inner = domain c2; c1
+            outer = domain c3; c2
+            [mesh]
+            size = 0.004
+            [material.magnet]
+            domains = magnet
+            magnetization = 8e5, 0
+            [magnetic]
+            [magnetic.c3]
+            current_density = sheet*x/0.05
+            [rotation]
+            boundaries = c2
+            {rotation}
+            [results]
+            torque = torque(magnet): z"
+        ))
+    };
+    let largest = -4e-7 * PI * 1e5 * 8e5 * PI * 0.02_f64.powi(2);
+    let expected = |angle: f64| largest * angle.to_radians().cos();
+    check(&model("angle = 37.3"), "torque", expected(37.3), 1e-4);
+    check(&model("angle = -200"), "torque", expected(200.0), 1e-4);
+    let results = model("angle = 360*t\n[study]\nend = 0.1\nstep = 0.02\nstart = stationary");
+    check(&results, "torque", expected(36.0), 1e-4);
+}
+
+/// The torque of a machine with four poles, or of the sector of one pole.
+fn four_poles(is_whole: bool, angle: f64) -> Vec<(String, f64)> {
+    let radii = [0.03, 0.032, 0.034, 0.05];
+    let names = ["core", "inner", "outer", "yoke"];
+    let mut sketch = "o = point 0, 0\n".to_owned();
+    let mut sectors = String::new();
+    for (i, (radius, name)) in radii.iter().zip(names).enumerate() {
+        if is_whole {
+            let hole = if i > 0 {
+                format!("; c{}", i - 1)
+            } else {
+                String::new()
+            };
+            sketch += &format!("c{i} = circle 0, 0, {radius}\n{name} = domain c{i}{hole}\n");
+            continue;
+        }
+        let (below, hole) = match i.checked_sub(1) {
+            None => (["o".to_owned(), "o".to_owned()], String::new()),
+            Some(i) => ([format!("a{i}"), format!("b{i}")], format!(", c{i}")),
+        };
+        let [first, second] = below;
+        sketch += &format!(
+            "a{i} = point {radius}*cos(0.3), {radius}*sin(0.3)
+            b{i} = point -{radius}*sin(0.3), {radius}*cos(0.3)
+            c{i} = arc o, a{i}, b{i}
+            d{i} = line {first}, a{i}
+            e{i} = line b{i}, {second}
+            {name} = domain d{i}, c{i}, e{i}{hole}\n"
+        );
+        sectors += &format!("[sector.s{i}]\nboundaries = d{i}, e{i}\nantiperiodic\n");
+    }
+    solve(&format!(
+        "
+        [geometry]
+        [sketch]
+        {sketch}
+        [mesh]
+        size = 0.0025
+        [mesh.curves]
+        c1 = 0.001
+        [material.core]
+        domains = core
+        relative_permeability = 1.05
+        magnetization = 3e7*x, -3e7*y
+        [material.yoke]
+        domains = yoke
+        relative_permeability = 1 + 2000/(1 + (B/1.2)^4)
+        [magnetic]
+        [magnetic.c3]
+        insulated
+        [magnetic.c2]
+        current_density = 6e4*x*y/(x^2 + y^2)
+        {sectors}
+        [rotation]
+        boundaries = c1
+        angle = {angle}
+        [results]
+        torque = torque(core): z"
+    ))
+}
+
+#[test]
+fn one_pole_stands_for_the_machine() {
+    for angle in [25.0, 130.0] {
+        let whole = find(&four_poles(true, angle), "torque");
+        assert!(whole.abs() > 50.0);
+        check(&four_poles(false, angle), "torque", whole / 4.0, 1e-3);
+    }
+}
+
+/// The flux through a coil follows the cosine of the angle of a round magnet.
+#[test]
+fn turning_magnets_induce_a_voltage() {
+    let model = |study: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            [sketch]
+            c1 = circle 0, 0, 0.02
+            c2 = circle 0, 0, 0.022
+            c3 = circle 0, 0, 0.05
+            left = circle -0.03, 0, 0.003
+            right = circle 0.03, 0, 0.003
+            magnet = domain c1
+            inner = domain c2; c1
+            go = domain right
+            back = domain left
+            outer = domain c3; c2; left; right
+            [mesh]
+            size = 0.004
+            [material.magnet]
+            domains = magnet
+            magnetization = 0, 8e5
+            [magnetic]
+            [magnetic.c3]
+            insulated
+            [coil.a]
+            domains = go
+            return = back
+            turns = 10
+            length = 0.1
+            current = 0
+            [rotation]
+            boundaries = c2
+            angle = 360*t
+            {study}
+            [results]
+            flux = average: flux_a
+            voltage = average: voltage_a"
+        ))
+    };
+    let flux = find(&model(""), "flux");
+    let results = model("[study]\nend = 0.25\nstep = 0.0025\nstart = stationary");
+    assert!(flux.abs() > 1e-3);
+    assert!(find(&results, "flux").abs() < 1e-4 * flux.abs());
+    check(&results, "voltage", -TAU * flux, 1e-2);
+}
+
+/// The currents in a slowly turning conductor resist its movement.
+#[test]
+fn a_field_brakes_a_turning_conductor() {
+    let results = solve(
+        "
+        [parameters]
+        sheet = 1e5
+        sigma = 1e6
+        speed = 5
+        [geometry]
+        [sketch]
+        c1 = circle 0, 0, 0.02
+        c2 = circle 0, 0, 0.025
+        c3 = circle 0, 0, 0.05
+        rotor = domain c1
+        inner = domain c2; c1
+        outer = domain c3; c2
+        [mesh]
+        size = 0.004
+        [material.metal]
+        domains = rotor
+        electrical_conductivity = sigma
+        [magnetic]
+        [magnetic.c3]
+        current_density = sheet*x/0.05
+        [rotation]
+        boundaries = c2
+        angle = 360*speed*t
+        [study]
+        end = 0.02
+        step = 0.0005
+        start = stationary
+        [results]
+        torque = torque(rotor): z
+        heat = integral: induction_heating",
+    );
+    let (speed, field) = (TAU * 5.0, 4e-7 * PI * 1e5);
+    let torque = 1e6 * speed * field.powi(2) * PI * 0.02_f64.powi(4) / 4.0;
+    check(&results, "torque", -torque, 1e-3);
+    check(&results, "heat", torque * speed, 1e-3);
+}
+
+#[test]
+fn turning_parts_need_a_circle() {
+    let message = |boundary: &str, sector: &str| {
+        let text = format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 2, 1
+            [domains]
+            left = 0, 0, 1, 1
+            right = 1, 0, 2, 1
+            [magnetic]
+            {sector}
+            [rotation]
+            boundaries = {boundary}
+            angle = 10"
+        );
+        let error = Simulation::new(&text, Path::new(""), &[]).err();
+        error.expect("it is wrong").to_string()
+    };
+    let error = message("left/right", "");
+    assert!(
+        error.contains("circle around the center required"),
+        "{error}"
+    );
+    let error = message("left/right", "[sector.a]\nboundaries = x_min, x_max");
+    assert!(error.contains("Not a sector"), "{error}");
+}
+
 /// A current in the surface of a thick conductor penetrates to a depth `d`.
 #[test]
 fn oscillating_field_heats_a_conductor() {

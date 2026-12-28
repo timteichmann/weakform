@@ -6,6 +6,7 @@
 //! integrated over the same points, so that forces are in balance.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use weakform_geometry::vector::{add, cross, distance, dot, norm, scale, sub};
 use weakform_kernels::map;
@@ -14,6 +15,7 @@ use weakform_symbolic::Slot;
 
 use crate::assembly::{Piece, Rules, Side, Touch, TouchingPoint};
 use crate::basis::{Tables, reference_nodes};
+use crate::turning::Turning;
 use crate::{Field, Problem, Region, State};
 
 /// The cells that meet each cell.
@@ -22,10 +24,19 @@ pub(crate) type Meetings = HashMap<usize, BTreeSet<usize>>;
 /// Two surfaces that may touch.
 #[derive(Clone)]
 pub(crate) struct Meeting {
-    pub(crate) displacement: Field,
+    pub(crate) way: Way,
     /// Cells with the index of their facet, for both surfaces. Integrals are taken over
     /// the first one.
-    sides: [Vec<(usize, usize)>; 2],
+    pub(crate) sides: [Vec<(usize, usize)>; 2],
+}
+
+/// What tells which places belong together.
+#[derive(Clone)]
+pub(crate) enum Way {
+    /// The current shape of both bodies.
+    Displacement(Field),
+    /// A rotation around a point.
+    Turning(Box<Turning>),
 }
 
 /// How deep a surface may get into the other one, compared to the size of its facets.
@@ -340,13 +351,7 @@ impl Problem {
     pub fn add_meeting(&mut self, displacement: Field, sides: [&[Region]; 2]) -> usize {
         assert_eq!(displacement.components(), self.mesh.dimension());
         assert!(self.data(displacement).element.is_nodal());
-        let mut sides: [Vec<(usize, usize)>; 2] = sides.map(|regions| {
-            let pieces = regions
-                .iter()
-                .flat_map(|&region| self.pieces(region, false, None));
-            let facets = pieces.map(|piece| (piece.cell, piece.facet.expect("on a boundary")));
-            facets.collect()
-        });
+        let mut sides = self.facets_of(sides);
         let areas = [0, 1].map(|side| self.area(&sides[side]));
         let sizes = [0, 1].map(|side| areas[side] / sides[side].len() as f64);
         let is_similar = (sizes[0] - sizes[1]).abs() < 0.01 * sizes[0];
@@ -354,10 +359,21 @@ impl Problem {
             sides.swap(0, 1);
         }
         self.meetings.push(Meeting {
-            displacement,
+            way: Way::Displacement(displacement),
             sides,
         });
         self.meetings.len() - 1
+    }
+
+    /// The cells at some boundaries, with the index of their facet.
+    pub(crate) fn facets_of(&self, sides: [&[Region]; 2]) -> [Vec<(usize, usize)>; 2] {
+        sides.map(|regions| {
+            let pieces = regions
+                .iter()
+                .flat_map(|&region| self.pieces(region, false, None));
+            let facets = pieces.map(|piece| (piece.cell, piece.facet.expect("on a boundary")));
+            facets.collect()
+        })
     }
 
     /// The size of some facets, which are cells with the index of a facet each.
@@ -427,12 +443,20 @@ impl Problem {
     }
 
     /// The points where two surfaces meet, as pieces of the first or second body.
-    pub(crate) fn meeting_pieces(&self, index: usize, state: &State, rules: &Rules) -> Vec<Piece> {
+    pub(crate) fn meeting_pieces(
+        &self,
+        index: usize,
+        state: &State,
+        rules: &Rules,
+    ) -> Arc<Vec<Piece>> {
         /// Facets that a thread processes at a time.
         const PART: usize = 8;
         let meeting = &self.meetings[index];
         let dimension = self.mesh.dimension();
-        let displacement = meeting.displacement;
+        let displacement = match &meeting.way {
+            Way::Displacement(displacement) => *displacement,
+            Way::Turning(turning) => return self.turning_pieces(turning, &meeting.sides, state),
+        };
         let others = &meeting.sides[1];
         let targets = map(others.len().div_ceil(PART), |part| {
             let facets = others[part * PART..].iter().take(PART);
@@ -495,6 +519,7 @@ impl Problem {
                         neighbor: Some(hits[0].0),
                         touch: Some(Touch {
                             points: hits.iter().map(|&(_, hit)| hit).collect(),
+                            own: None,
                             is_opposite: false,
                         }),
                         ..piece
@@ -503,7 +528,7 @@ impl Problem {
             }
             pieces
         });
-        pieces.concat()
+        Arc::new(pieces.concat())
     }
 
     /// Adds the cells that meet in a state to those that are known.
@@ -521,7 +546,7 @@ impl Problem {
         let meetings: BTreeSet<usize> = regions.iter().filter_map(Region::meeting).collect();
         for index in meetings {
             let rules = self.rules(Region::Meeting(index, 0), degree, degree + 2);
-            for piece in self.meeting_pieces(index, state, &rules) {
+            for piece in self.meeting_pieces(index, state, &rules).iter() {
                 let other = piece.neighbor.expect("pieces meet something");
                 current.extend([[piece.cell, other], [other, piece.cell]]);
             }

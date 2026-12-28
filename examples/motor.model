@@ -1,11 +1,14 @@
 # Cross-section of a motor with eight poles, 48 slots, magnets buried in the rotor and an
-# air gap of 0.6 mm. The torque depends on the angle between the currents and the magnets.
-# At 0, the largest currents are in front of the poles of the magnets.
+# air gap of 0.6 mm. It turns by a sixth of the way between two like poles, after which
+# the torque repeats.
 
 [parameters]
-# Amplitude of the current per area of a slot.
-density = 5e6
+turns = 4                # of each slot
+current = 250            # amplitude in A
+# At 0, the largest currents are in front of the poles of the magnets.
 angle = 30
+speed = 50               # turns per second
+depth = 0.1
 # Magnetization of the magnets, for a remanence of 1.2 T.
 strength = 955e3
 
@@ -15,7 +18,8 @@ dxf = motor.dxf
 [drawing.domains]
 stator = 0.127981, 0.00223391
 rotor = 0.0295442, 0.00520945
-air_gap = 0.0802878, 0.00140143
+air_gap = 0.08045, 0.0014
+rotor_gap = 0.08015, 0.0014
 coil_1 = 0.0947966, 0.0062133
 coil_2 = 0.0931746, 0.0185336
 coil_3 = 0.0899584, 0.0305367
@@ -118,13 +122,18 @@ size = 4e-3
 
 [mesh.curves]
 gap = 5e-4
+slide = 5e-4
 
 [material.steel]
 domains = stator, rotor
 relative_permeability = 1 + 5000/(1 + (B/1.4)^12)
 
+[material.copper]
+domains = coil_1, coil_2, coil_3, coil_4, coil_5, coil_6, coil_7, coil_8, coil_9, coil_10, coil_11, coil_12, coil_13, coil_14, coil_15, coil_16, coil_17, coil_18, coil_19, coil_20, coil_21, coil_22, coil_23, coil_24, coil_25, coil_26, coil_27, coil_28, coil_29, coil_30, coil_31, coil_32, coil_33, coil_34, coil_35, coil_36, coil_37, coil_38, coil_39, coil_40, coil_41, coil_42, coil_43, coil_44, coil_45, coil_46, coil_47, coil_48
+like = copper
+
 [material.air]
-domains = air_gap, coil_1, coil_2, coil_3, coil_4, coil_5, coil_6, coil_7, coil_8, coil_9, coil_10, coil_11, coil_12, coil_13, coil_14, coil_15, coil_16, coil_17, coil_18, coil_19, coil_20, coil_21, coil_22, coil_23, coil_24, coil_25, coil_26, coil_27, coil_28, coil_29, coil_30, coil_31, coil_32, coil_33, coil_34, coil_35, coil_36, coil_37, coil_38, coil_39, coil_40, coil_41, coil_42, coil_43, coil_44, coil_45, coil_46, coil_47, coil_48, barrier_1, barrier_2, barrier_3, barrier_4, barrier_5, barrier_6, barrier_7, barrier_8, barrier_9, barrier_10, barrier_11, barrier_12, barrier_13, barrier_14, barrier_15, barrier_16, barrier_17, barrier_18, barrier_19, barrier_20, barrier_21, barrier_22, barrier_23, barrier_24, barrier_25, barrier_26, barrier_27, barrier_28, barrier_29, barrier_30, barrier_31, barrier_32
+domains = air_gap, rotor_gap, barrier_1, barrier_2, barrier_3, barrier_4, barrier_5, barrier_6, barrier_7, barrier_8, barrier_9, barrier_10, barrier_11, barrier_12, barrier_13, barrier_14, barrier_15, barrier_16, barrier_17, barrier_18, barrier_19, barrier_20, barrier_21, barrier_22, barrier_23, barrier_24, barrier_25, barrier_26, barrier_27, barrier_28, barrier_29, barrier_30, barrier_31, barrier_32
 relative_permeability = 1
 
 [material.magnet_1]
@@ -213,32 +222,46 @@ magnetization = -strength*0.713250, -strength*-0.700909
 boundaries = outside, bore
 insulated
 
-[magnetic.phase_a_forth]
+[coil.a]
 domains = coil_1, coil_2, coil_13, coil_14, coil_25, coil_26, coil_37, coil_38
-current_density = -density*cos((-60 - angle)*pi/180)
+return = coil_7, coil_8, coil_19, coil_20, coil_31, coil_32, coil_43, coil_44
+turns = 8*turns
+fill = 0.45
+length = depth
+current = -current*cos((-60 - angle)*pi/180 - 8*pi*speed*t)
 
-[magnetic.phase_a_back]
-domains = coil_7, coil_8, coil_19, coil_20, coil_31, coil_32, coil_43, coil_44
-current_density = density*cos((-60 - angle)*pi/180)
-
-[magnetic.phase_b_forth]
+[coil.b]
 domains = coil_3, coil_4, coil_15, coil_16, coil_27, coil_28, coil_39, coil_40
-current_density = -density*cos(-angle*pi/180)
+return = coil_9, coil_10, coil_21, coil_22, coil_33, coil_34, coil_45, coil_46
+turns = 8*turns
+fill = 0.45
+length = depth
+current = -current*cos((-angle)*pi/180 - 8*pi*speed*t)
 
-[magnetic.phase_b_back]
-domains = coil_9, coil_10, coil_21, coil_22, coil_33, coil_34, coil_45, coil_46
-current_density = density*cos(-angle*pi/180)
-
-[magnetic.phase_c_forth]
+[coil.c]
 domains = coil_5, coil_6, coil_17, coil_18, coil_29, coil_30, coil_41, coil_42
-current_density = -density*cos((60 - angle)*pi/180)
+return = coil_11, coil_12, coil_23, coil_24, coil_35, coil_36, coil_47, coil_48
+turns = 8*turns
+fill = 0.45
+length = depth
+current = -current*cos((60 - angle)*pi/180 - 8*pi*speed*t)
 
-[magnetic.phase_c_back]
-domains = coil_11, coil_12, coil_23, coil_24, coil_35, coil_36, coil_47, coil_48
-current_density = density*cos((60 - angle)*pi/180)
+[rotation]
+boundaries = slide
+angle = 360*speed*t
+
+[study]
+end = 15/360/speed
+step = 1/360/speed
+# The magnets and the currents have their field from the beginning.
+start = stationary
 
 [results]
-torque_per_meter = torque(rotor, magnet_1, barrier_1, barrier_2, magnet_2, barrier_3, barrier_4, magnet_3, barrier_5, barrier_6, magnet_4, barrier_7, barrier_8, magnet_5, barrier_9, barrier_10, magnet_6, barrier_11, barrier_12, magnet_7, barrier_13, barrier_14, magnet_8, barrier_15, barrier_16, magnet_9, barrier_17, barrier_18, magnet_10, barrier_19, barrier_20, magnet_11, barrier_21, barrier_22, magnet_12, barrier_23, barrier_24, magnet_13, barrier_25, barrier_26, magnet_14, barrier_27, barrier_28, magnet_15, barrier_29, barrier_30, magnet_16, barrier_31, barrier_32): z
+torque_per_length = torque(rotor, magnet_1, barrier_1, barrier_2, magnet_2, barrier_3, barrier_4, magnet_3, barrier_5, barrier_6, magnet_4, barrier_7, barrier_8, magnet_5, barrier_9, barrier_10, magnet_6, barrier_11, barrier_12, magnet_7, barrier_13, barrier_14, magnet_8, barrier_15, barrier_16, magnet_9, barrier_17, barrier_18, magnet_10, barrier_19, barrier_20, magnet_11, barrier_21, barrier_22, magnet_12, barrier_23, barrier_24, magnet_13, barrier_25, barrier_26, magnet_14, barrier_27, barrier_28, magnet_15, barrier_29, barrier_30, magnet_16, barrier_31, barrier_32): z
+torque = depth*torque_per_length
+voltage_a = average: voltage_a
+voltage_b = average: voltage_b
+voltage_c = average: voltage_c
 largest in teeth = max(stator): B
 
 [plot.motor]
@@ -247,6 +270,10 @@ color = B
 range = 0, 2.2
 size = 1400, 1200
 
-# For the torque over the angle, add
-# [sweep]
-# angle = 0, 15, 30, 45, 60, 75, 90
+[graph.torque]
+title = Torque in N m
+results = torque
+
+[graph.voltage]
+title = Voltages of the phases in V
+results = voltage_a, voltage_b, voltage_c

@@ -26,6 +26,7 @@ mod solve;
 mod stages;
 mod tangential;
 mod transient;
+mod turning;
 mod volume;
 
 pub use adapt::Adaptation;
@@ -46,4 +47,5 @@ pub use solve::{LinearSolver, SolveOptions, SolveReport};
 pub use transient::{
     Decision, Evolution, TransientOptions, TransientReport, approaching, delayed, time, time_step,
 };
+pub use turning::{Track, Turn};
 pub use weakform_mesh::{BoundaryId, DomainId};

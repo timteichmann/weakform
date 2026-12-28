@@ -112,6 +112,15 @@ fraction | Error fraction | n | 0.5
 physics | Physics | physics | all
 [periodic.*] Periodic Boundary Pair | mesh | form
 boundaries | Source, destination | boundaries
+[rotation] Rotation | mesh | form | plane
+boundaries | Sliding circle | boundaries
+angle | Rotation angle | n ° | !0
+center | Center | c m: x y | 0, 0
+outer | Outer part rotates | sw
+[sector.*] Rotational Periodicity | mesh | form | plane
+boundaries | Source, destination | boundaries
+antiperiodic | Antiperiodic | sw | | Opposite sign in the next sector
+center | Center | c m: x y | 0, 0
 [moving_mesh] Moving Mesh | mesh | form
 domains | Domains | domains
 [moving_mesh@b]
@@ -489,10 +498,11 @@ average | Domain average | n
 
 [study] Analysis | study | form
 > Stationary | | iterations linear_solver
-> Time Dependent | end | step tolerance first_step largest_step iterations linear_solver
+> Time Dependent | end | start step tolerance first_step largest_step iterations linear_solver
 > Eigenfrequency | modes | near_frequency
 > Frequency Domain | frequency | iterations linear_solver
 end | End time | n s | !1
+start | Start values | one: initial stationary | initial
 step | Time step | n s | adaptive
 tolerance | Relative tolerance | n | 1e-3
 first_step | Initial time step | n s | end/10000

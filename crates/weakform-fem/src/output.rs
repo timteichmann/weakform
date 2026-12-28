@@ -5,7 +5,7 @@ use weakform_mesh::{DomainId, Mesh};
 use weakform_symbolic::Expr;
 
 use crate::basis::Element;
-use crate::{Error, Field, Problem, Region, State};
+use crate::{Error, Field, Problem, Region, State, Turn};
 
 /// An additional quantity to write, with one expression per component.
 pub struct Output {
@@ -70,8 +70,12 @@ pub fn write_vtu(
         r#"<Piece NumberOfPoints="{node_count}" NumberOfCells="{cell_count}">"#
     )?;
     writeln!(writer, "<Points>")?;
+    let turns = (0..domain_count).map(|domain| problem.turn_of(DomainId(domain), state));
+    let turns: Vec<Option<Turn>> = turns.collect();
     write_array(writer, "Points", 3, node_count, |point, component| {
-        element.node_position(mesh, points[point].1)[component]
+        let (domain, node) = points[point];
+        let position = element.node_position(mesh, node);
+        turns[domain].map_or(position, |turn| turn.point(position))[component]
     })?;
     writeln!(writer, "</Points>\n<Cells>")?;
     write_integers(writer, "Int64", "connectivity", connectivity.into_iter())?;
@@ -96,6 +100,14 @@ pub fn write_vtu(
         if values.len() == 2 {
             // Programs that read the file expect vectors to have three components.
             values.push(vec![0.0; values[0].len()]);
+            for (node, (domain, _)) in points.iter().enumerate() {
+                if let Some(turn) = turns[*domain] {
+                    let turned = turn.vector([0, 1, 2].map(|i| values[i][node]));
+                    for (values, value) in values.iter_mut().zip(turned) {
+                        values[node] = value;
+                    }
+                }
+            }
         }
         write_array(writer, name, values.len(), node_count, |node, component| {
             values[component][node]

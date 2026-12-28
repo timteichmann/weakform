@@ -31,6 +31,7 @@ mod radiation;
 mod refinement;
 mod remeshing;
 mod results;
+mod rotation;
 mod setup;
 mod shapes;
 mod shell;
@@ -84,6 +85,8 @@ pub struct Simulation {
     initial: Vec<Initial>,
     solver: SolveOptions,
     kind: Kind,
+    /// Whether a study in time begins with the stationary state for its start.
+    starts_at_rest: bool,
     checks: Vec<Check>,
     flow_choice: Option<FlowChoice>,
     contacts: Vec<ContactCheck>,
@@ -297,6 +300,17 @@ impl Simulation {
         }
         let study = document.section("study");
         let (solver, mut kind) = read_study(study, &setup.given)?;
+        let starts_at_rest = match study.and_then(|study| study.get("start")) {
+            Some(entry) if !matches!(kind, Kind::Transient(_)) => {
+                return Err(entry.error("\"end\" required"));
+            }
+            Some(entry) => match entry.value.as_str() {
+                "initial" => false,
+                "stationary" => true,
+                _ => return Err(entry.error("Valid values: \"initial\", \"stationary\"")),
+            },
+            None => false,
+        };
         let study = match kind {
             Kind::Stationary => StudyKind::Stationary,
             Kind::Transient(_) => StudyKind::Transient,
@@ -349,6 +363,7 @@ impl Simulation {
             initial,
             solver,
             kind,
+            starts_at_rest,
             checks: std::mem::take(&mut setup.checks),
             flow_choice: FlowChoice::read(&document, std::mem::take(&mut setup.substances)),
             contacts: std::mem::take(&mut setup.contacts),
@@ -915,26 +930,7 @@ impl Simulation {
                 state
             }
         };
-        let mut newton_iterations = 0;
-        let mut fluctuation: Option<f64> = None;
-        let stages = self.problem.stages();
-        let all = stages.is_empty().then_some(&self.problem);
-        for stage in stages.iter().chain(all) {
-            let report = self.solve_stage(stage, &mut state, is_new, progress);
-            let report = report.map_err(|error| self.failed_at(error, &state))?;
-            newton_iterations += report.newton_iterations;
-            let own = report
-                .fluctuation
-                .map(|own| own.max(fluctuation.unwrap_or(0.0)));
-            fluctuation = own.or(fluctuation);
-        }
-        let report = Report {
-            steps: 0,
-            meshes: 0,
-            newton_iterations,
-            goal: None,
-            fluctuation,
-        };
+        let report = self.solve_stages(&mut state, is_new, progress)?;
         let Kind::Modes(options) = &self.kind else {
             return Ok((vec![Solution::new(state)], report));
         };
@@ -945,6 +941,35 @@ impl Simulation {
             ..Solution::new(mode.state)
         });
         Ok((solutions.collect(), report))
+    }
+
+    /// Finds the stationary state. `is_new` is whether the state consists of initial values.
+    fn solve_stages(
+        &self,
+        state: &mut State,
+        is_new: bool,
+        progress: &mut dyn FnMut(usize, f64),
+    ) -> Result<Report, ModelError> {
+        let mut newton_iterations = 0;
+        let mut fluctuation: Option<f64> = None;
+        let stages = self.problem.stages();
+        let all = stages.is_empty().then_some(&self.problem);
+        for stage in stages.iter().chain(all) {
+            let report = self.solve_stage(stage, state, is_new, progress);
+            let report = report.map_err(|error| self.failed_at(error, state))?;
+            newton_iterations += report.newton_iterations;
+            let own = report
+                .fluctuation
+                .map(|own| own.max(fluctuation.unwrap_or(0.0)));
+            fluctuation = own.or(fluctuation);
+        }
+        Ok(Report {
+            steps: 0,
+            meshes: 0,
+            newton_iterations,
+            goal: None,
+            fluctuation,
+        })
     }
 
     /// Solves equations that depend on each other. `is_new` is whether the state consists of
@@ -986,7 +1011,11 @@ impl Simulation {
         options: &TransientOptions,
         mut progress: impl FnMut(&State),
     ) -> Result<(Vec<Solution>, Report), ModelError> {
-        let state = self.initial_state()?;
+        let mut state = self.initial_state()?;
+        if self.starts_at_rest {
+            self.move_mesh(&mut state);
+            self.solve_stages(&mut state, true, &mut |_, _| ())?;
+        }
         let mut recorder = Recorder::new(self);
         recorder.record(self, &state)?;
         let mut problem_with_files = None;

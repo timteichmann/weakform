@@ -3,7 +3,7 @@
 //! Products of basis functions are computed once for the reference cell where possible.
 
 use std::collections::HashMap;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use weakform_kernels::{for_each_chunk, thread_count, vectorized};
 use weakform_linalg::{CsrMatrix, RowBlock};
@@ -340,7 +340,7 @@ impl Problem {
             std::mem::take(&mut *workers.lock().unwrap_or_else(PoisonError::into_inner))
         });
         // Where bodies meet, which is the same for the terms on both sides.
-        let mut meetings: HashMap<usize, Vec<Piece>> = HashMap::new();
+        let mut meetings: HashMap<usize, Arc<Vec<Piece>>> = HashMap::new();
         for kernel in kernels {
             if kernel.volumes.is_some() {
                 let matrix = matrix.as_deref_mut();

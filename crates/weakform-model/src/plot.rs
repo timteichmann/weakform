@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use weakform_fem::{Problem, Region, State};
+use weakform_fem::{Problem, Region, State, Turn};
 use weakform_mesh::{BoundaryId, DomainId, EDGE_VERTICES, Mesh, Point, facet_vertices};
 use weakform_render::{
     Arrow, Coloring, Curves, Image, InnerFace, Look, Map, Picture, Scene, Series, Side, Style,
@@ -393,6 +393,8 @@ struct Nodes<'a> {
     factor: f64,
     /// Components of the vector for arrows or streamlines.
     vector: Vec<Vec<f64>>,
+    /// How the domain has turned since the start, which vectors do not contain.
+    turn: Option<Turn>,
 }
 
 impl Nodes<'_> {
@@ -432,7 +434,7 @@ impl Nodes<'_> {
         }
         Sample {
             origin,
-            position,
+            position: self.turn.map_or(position, |turn| turn.point(position)),
             value,
             vector,
         }
@@ -633,6 +635,7 @@ impl Plot {
                     Some(vector) => evaluate_all(domain, vector)?,
                     None => Vec::new(),
                 },
+                turn: problem.turn_of(domain, state),
             };
             if let Some((displacement, _)) = &self.deformation {
                 nodes.displacement = evaluate_all(domain, displacement)?;
@@ -796,6 +799,7 @@ impl Plot {
                 color: evaluate(&face.color, &self.color)?,
                 displacement,
                 factor,
+                turn: None,
                 vector: Vec::new(),
             };
             let tag = |_, _| face.boundary.0 as u32;
@@ -1033,6 +1037,7 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
             displacement: Vec::new(),
             factor: 0.0,
             vector: Vec::new(),
+            turn: None,
         };
         match mesh.dimension() {
             1 => add_strip(mesh, domain, &mut surface),
@@ -1134,7 +1139,7 @@ fn border(mesh: &Mesh, cell: usize, side: usize) -> [usize; 3] {
 
 /// Moves the lines along boundaries with the domain next to them.
 fn move_borders(nodes: &Nodes<'_>, domain: DomainId, borders: &mut [(u32, [Point; 2])]) {
-    if nodes.displacement.is_empty() {
+    if nodes.displacement.is_empty() && nodes.turn.is_none() {
         return;
     }
     let mesh = nodes.mesh;
@@ -1305,13 +1310,22 @@ fn lines_along(
     let size = extent(mesh).into_iter().fold(0.0, f64::max);
     let count = LINE_COUNTS[usize::from(mesh.dimension() == 3)];
     let lines = streamlines(&parts, size / (count * density)).into_iter();
-    let shown = |place: Place| {
+    let shown = |place: &Place| {
         let sample = parts.sample(place.cell, &place.coordinates)?;
         Some((sample.position, sample.value))
     };
-    lines
-        .map(|line| line.into_iter().filter_map(shown).collect())
-        .collect()
+    let turns = |place: &Place| {
+        let nodes = parts.nodes[mesh.cell_domain(place.cell).0];
+        nodes.is_some_and(|nodes| nodes.turn.is_some())
+    };
+    // Lines end where one part turns and the other one does not.
+    let mut result = Vec::new();
+    for line in lines {
+        for part in line.chunk_by(|a, b| turns(a) == turns(b)) {
+            result.push(part.iter().filter_map(shown).collect());
+        }
+    }
+    result
 }
 
 /// The size of a mesh along each axis.
@@ -1391,7 +1405,10 @@ fn add_arrows(nodes: &Nodes<'_>, domain: DomainId, spacing: f64, arrows: &mut Ve
                 let sample = nodes.combine(&weights);
                 arrows.push(Arrow {
                     position: sample.position,
-                    vector: sample.vector,
+                    vector: match nodes.turn {
+                        Some(turn) => turn.vector(sample.vector),
+                        None => sample.vector,
+                    },
                 });
             }
         }
@@ -1590,6 +1607,7 @@ mod tests {
             displacement: Vec::new(),
             factor: 0.0,
             vector: Vec::new(),
+            turn: None,
         };
         nodes.color = (0..count).map(|node| nodes.position(node)[2]).collect();
         // A slanted plane that passes no vertex.

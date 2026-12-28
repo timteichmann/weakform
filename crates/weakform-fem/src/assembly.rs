@@ -1,7 +1,7 @@
 //! Evaluation and assembly of integrals over the mesh.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use weakform_geometry::vector::{cross, dot, sub};
@@ -374,6 +374,7 @@ impl Piece {
     pub fn seen_from_neighbor(&self) -> Piece {
         let touch = self.touch.as_ref().map(|touch| Touch {
             points: touch.points.clone(),
+            own: touch.own.clone(),
             is_opposite: !touch.is_opposite,
         });
         Piece {
@@ -400,6 +401,8 @@ pub(crate) struct TouchingPoint {
 #[derive(Clone)]
 pub(crate) struct Touch {
     pub points: Vec<TouchingPoint>,
+    /// The points on the facet, if they are not those of the usual rule.
+    pub own: Option<Arc<Vec<ReferencePoint>>>,
     /// Whether the piece is the cell of the other body. The facet always belongs to the
     /// surface with the points.
     pub is_opposite: bool,
@@ -875,6 +878,11 @@ impl Problem {
                 inner_regions.iter().any(is_inside).then_some(neighbor)
             })
         };
+        let is_connected = !crossings.is_empty() || !inner_regions.is_empty();
+        let mut across: Vec<Option<&BTreeSet<usize>>> = vec![None; self.mesh.cell_count()];
+        for (&cell, others) in meetings {
+            across[cell] = Some(others);
+        }
         let size = self.dof_count();
         let mut row_starts = Vec::with_capacity(size + 1);
         row_starts.push(0);
@@ -915,12 +923,13 @@ impl Problem {
                             self.cell_dofs(column_data, cell, &mut dofs);
                         }
                         if outer_couplings.contains(&(row_field, column_field)) {
-                            for facet in 0..=self.mesh.dimension() {
+                            let facets = 0..=self.mesh.dimension();
+                            for facet in facets.filter(|_| is_connected) {
                                 if let Some(neighbor) = connected(cell, facet) {
                                     self.cell_dofs(column_data, neighbor, &mut dofs);
                                 }
                             }
-                            for &other in meetings.get(&cell).into_iter().flatten() {
+                            for &other in across[cell].into_iter().flatten() {
                                 self.cell_dofs(column_data, other, &mut dofs);
                             }
                         }
@@ -977,7 +986,7 @@ impl Problem {
                 let (state, rules) = state.expect("the state tells where bodies meet");
                 let pieces = self.meeting_pieces(index, state, rules);
                 match side {
-                    0 => pieces,
+                    0 => pieces.to_vec(),
                     _ => pieces.iter().map(Piece::seen_from_neighbor).collect(),
                 }
             }
@@ -1245,9 +1254,10 @@ impl Problem {
         } else {
             (shape, neighbor)
         };
-        let points = match surface.bends {
-            None => &rules.straight,
-            Some(_) => &rules.curved,
+        let points = match (&touch.own, &surface.bends) {
+            (Some(own), _) => own.as_slice(),
+            (None, None) => &rules.straight[facet],
+            (None, Some(_)) => &rules.curved[facet],
         };
         for &TouchingPoint {
             index,
@@ -1255,7 +1265,7 @@ impl Problem {
             facet: second,
         } in &touch.points
         {
-            let point = &points[facet][index];
+            let point = &points[index];
             let mapped = self.map_point(surface, Some(facet), point);
             let tables = Tables::reference(self.mesh.dimension(), place);
             let (position, geometry) = beyond.at(place, &tables);
@@ -1280,7 +1290,12 @@ impl Problem {
             };
             if touch.is_opposite {
                 location.position = position;
-                location.normal = location.normal.map(|x| -x);
+                if touch.own.is_some() {
+                    // After a rotation, the normals are not opposite.
+                    std::mem::swap(&mut location.normal, &mut location.second_normal);
+                } else {
+                    location.normal = location.normal.map(|x| -x);
+                }
                 location.offset = location.offset.map(|x| -x);
                 visit(mapped.weight, &location, &second, Some(&first));
             } else {

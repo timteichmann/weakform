@@ -67,6 +67,11 @@ impl Element {
         matches!(self, Element::Linear | Element::Quadratic)
     }
 
+    /// Whether there is a single value for the whole mesh.
+    pub(crate) fn is_uniform(self) -> bool {
+        self == Element::Uniform
+    }
+
     /// Whether the element represents vectors, whose values belong to edges.
     pub(crate) fn is_edge(self) -> bool {
         matches!(self, Element::Edge | Element::QuadraticEdge)

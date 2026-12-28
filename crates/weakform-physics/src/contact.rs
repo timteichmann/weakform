@@ -53,7 +53,7 @@ impl Interface {
 }
 
 /// The same quantity as seen from the other side of an interface, where `domain` is.
-fn other_side(expr: &Expr, domain: DomainId) -> Expr {
+pub(crate) fn other_side(expr: &Expr, domain: DomainId) -> Expr {
     expr.substitute(&|symbol| match symbol {
         Symbol::Field(slot) => Some(Expr::symbol(Symbol::Neighbor(slot))),
         Symbol::Neighbor(slot) => Some(Expr::symbol(Symbol::Field(slot))),

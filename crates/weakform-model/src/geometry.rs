@@ -15,6 +15,7 @@ use crate::ModelError;
 use crate::document::{Document, Entry, Section};
 use crate::formula::Names;
 use crate::periodic::{periodic_curves, periodic_names, periodic_pairs};
+use crate::rotation::sector_curves;
 use crate::setup::unknown;
 use crate::shapes::{WRAP_HINT, build_shapes, import, import_surface};
 use crate::sizing::{Accuracy, Demands, find_layers, read_accuracy};
@@ -443,6 +444,12 @@ fn import_drawing(
         let [first, second] = pair.map(|name| edges(&sketch, name));
         if !first.is_empty() && !second.is_empty() {
             sketch.repeat(&first, &second);
+        }
+    }
+    for (pair, center) in sector_curves(document, names) {
+        let [first, second] = pair.map(|name| edges(&sketch, name));
+        if !first.is_empty() && !second.is_empty() {
+            sketch.repeat_turned(&first, &second, center);
         }
     }
     Ok(sketch)
@@ -1119,6 +1126,14 @@ fn build_sketch(
             && let Some(second) = drawing.chains.get(second)
         {
             drawing.sketch.repeat(&first.edges, &second.edges);
+        }
+    }
+    for ([first, second], center) in sector_curves(document, names) {
+        if let Some(first) = drawing.chains.get(first)
+            && let Some(second) = drawing.chains.get(second)
+        {
+            let (first, second) = (&first.edges, &second.edges);
+            drawing.sketch.repeat_turned(first, second, center);
         }
     }
     Ok(drawing.sketch)
