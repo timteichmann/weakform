@@ -1565,7 +1565,9 @@ strength, such as those in front of blunt bodies at Mach 20, and gases that expa
 a vacuum. In smooth flows, errors fall as fast as with `order = 1`. They are about three
 times as large on the same mesh, with six times fewer unknowns. Friction, `[species]`,
 `[moving_mesh]` and all other physics work in the same way. Volumes have flat sides, so
-curved walls need cells that are small enough. Streams that part so fast that nothing at all
+curved walls need cells that are small enough. Where a strong shock lies along the cells of a
+regular mesh from a file, whose diagonals all point the same way, the pressure in front of a blunt
+body can be 3 % too high, even with small cells. Streams that part so fast that nothing at all
 remains between them have no solution.
 
 With a section `[mesh.gas]`, the gas has a mesh of its own, so that it can have small cells at
