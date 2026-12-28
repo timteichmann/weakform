@@ -3363,7 +3363,11 @@ fn add_flow(
                 turbulence.add_transport(problem, region, active.field, &density, &kinematic);
             turbulence.add_storage(problem, region, &density, is_moving);
             if is_linear {
-                for part in parts {
+                for mut part in parts {
+                    let change = turbulence.change_with_distance(part.field, &density);
+                    if let Some(change) = change.filter(|_| is_moving) {
+                        part.excess = part.excess + change;
+                    }
                     add_streamline_stabilization(
                         problem,
                         region,

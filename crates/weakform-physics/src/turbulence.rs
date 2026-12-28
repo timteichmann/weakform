@@ -40,7 +40,8 @@ pub enum TurbulenceModel {
 /// [`add_streamline_stabilization`]: crate::add_streamline_stabilization
 pub struct Transported {
     pub field: Field,
-    /// Its balance without the diffusion.
+    /// Its balance without the diffusion, while walls keep their place, see
+    /// [`Turbulence::change_with_distance`].
     pub excess: Expr,
     pub diffusivity: Expr,
 }
@@ -251,12 +252,17 @@ impl Turbulence {
         for field in self.unknowns() {
             let slot = field.value_slot(0);
             problem.add_term(region, slot, density * field.rate(0));
-            if is_moving && Some(field) == self.frequency {
-                // The field contains the logarithm of the distance.
-                let rate = self.distance.rate(0) / distance_from(self.distance);
-                problem.add_term(region, slot, -(density * rate));
+            if is_moving && let Some(change) = self.change_with_distance(field, density) {
+                problem.add_term(region, slot, change);
             }
         }
+    }
+
+    /// What the movement of walls adds to the balance of an unknown.
+    pub fn change_with_distance(&self, field: Field, density: &Expr) -> Option<Expr> {
+        // The field contains the logarithm of the distance.
+        (Some(field) == self.frequency)
+            .then(|| -(density * self.distance.rate(0) / distance_from(self.distance)))
     }
 
     /// Lets turbulent fluid enter.
