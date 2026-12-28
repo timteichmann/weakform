@@ -5316,6 +5316,64 @@ fn the_method_for_a_gas_follows_from_its_state() {
 }
 
 #[test]
+fn openings_of_a_gas_follow_its_waves() {
+    let tube = |initial: &str, conditions: &str, end: &str, result: &str| {
+        let results = solve(&format!(
+            "
+            [geometry]
+            interval = 0, 1
+            [mesh]
+            divisions = 200
+            [gas]
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = {initial}
+            {conditions}
+            {end}
+            [results]
+            result = {result}
+            "
+        ));
+        results[0].1
+    };
+    // Gas from a vessel with a pressure and a temperature of 1 expands to Mach 0.5.
+    let (pressure, temperature) = (1.05_f64.powf(-3.5), 1.0 / 1.05);
+    let mass_flow = pressure / temperature * 0.5 * (1.4_f64 * temperature).sqrt();
+    let vessel = format!(
+        "[gas.x_min]
+            total_pressure = 1
+            total_temperature = 1
+            [gas.x_max]
+            pressure = {pressure}"
+    );
+    for method in ["", "method = volumes\n"] {
+        let conditions = format!("{method}{vessel}");
+        let found = tube("1, 0, 1", &conditions, "", "average: rho*vx");
+        assert!(
+            (found / mass_flow - 1.0).abs() < 0.001,
+            "{found} {mass_flow}"
+        );
+    }
+    // A shock that stands still at Mach 2 raises the pressure by a factor of 4.5. A weaker one
+    // cannot enter, a stronger one does so with its own speed.
+    let outlet = |pressure: f64| {
+        let conditions = format!(
+            "[gas.x_min]
+            state = 1.4, 2, 1
+            [gas.x_max]
+            pressure = {pressure}"
+        );
+        let end = "[study]\nend = 0.5";
+        tube("1.4, 2, 1", &conditions, end, "average: p")
+    };
+    let unchanged = outlet(4.4);
+    assert!((unchanged - 1.0).abs() < 1e-6, "{unchanged}");
+    let speed = ((2.4 * 8.0 + 0.4) / 2.8_f64).sqrt() - 2.0;
+    let (found, expected) = (outlet(8.0), 1.0 + 7.0 * speed * 0.5);
+    assert!((found / expected - 1.0).abs() < 0.01, "{found} {expected}");
+}
+
+#[test]
 fn a_ramp_turns_supersonic_flow_by_a_shock() {
     let results = solve(
         "

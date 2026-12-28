@@ -41,9 +41,10 @@ mod waves;
 pub use anisotropic::{Orthotropic, Piezoelectric, diagonal, turned};
 pub use buckling::{add_buckling, linear_rate};
 pub use compressible::{
-    Gas, GasRegions, MeshMotion, Pores, Seepage, add_compressible_boundary, add_compressible_flow,
-    add_compressible_storage, add_gas_force, add_gas_seepage, add_gas_weight, add_no_slip_wall,
-    add_shock_capturing, add_slip_friction, add_viscous_flow,
+    Gas, GasOpening, GasRegions, MeshMotion, Pores, Seepage, add_compressible_boundary,
+    add_compressible_flow, add_compressible_storage, add_gas_force, add_gas_opening,
+    add_gas_seepage, add_gas_weight, add_no_slip_wall, add_shock_capturing, add_slip_friction,
+    add_viscous_flow,
 };
 pub use contact::{
     Contact, Interface, add_contact_heating, add_exchange, add_layer_exchange, add_support,

@@ -300,10 +300,14 @@ pub(crate) fn add_gas(
     let mut names = setup.names.clone();
     setup.define_normal(&mut names);
     for (section, target) in conditions(setup, "gas")? {
-        let entries = ["state", "slip", "wall"].map(|key| section.get(key));
+        let entries =
+            ["state", "pressure", "total_pressure", "slip", "wall"].map(|key| section.get(key));
         let mut given = entries.into_iter().flatten();
         let Some(entry) = given.next() else {
-            return Err(no_condition(section, "state, slip and wall"));
+            return Err(no_condition(
+                section,
+                "state, pressure, total_pressure, slip and wall",
+            ));
         };
         if let Some(second) = given.next() {
             return Err(second.error("Only one condition allowed"));
@@ -358,6 +362,18 @@ pub(crate) fn add_gas(
                             density: outside[0].clone(),
                         });
                         // The gas flows through, so there is nothing to push at.
+                        continue;
+                    }
+                    "pressure" | "total_pressure" => {
+                        let opening = read_opening((section, entry), &names, dimension)?;
+                        let (leaving, density) =
+                            add_gas_opening(problem, region, field, gas, motion, &opening);
+                        openings.push(Opening {
+                            boundary: edge.boundary,
+                            domain: edge.domain,
+                            mass: leaving[0].clone(),
+                            density,
+                        });
                         continue;
                     }
                     "slip" => {
@@ -439,6 +455,31 @@ pub(crate) fn add_gas(
         regions: place,
         openings,
         walls,
+    })
+}
+
+/// Reads an opening of which only the pressure is known, or that of a reservoir.
+fn read_opening(
+    (section, entry): (&Section, &Entry),
+    names: &Names,
+    dimension: usize,
+) -> Result<GasOpening, ModelError> {
+    let pressure = entry.formula(names)?;
+    if entry.key == "pressure" {
+        return Ok(GasOpening::Pressure(pressure));
+    }
+    let direction = match section.get("direction") {
+        Some(entry) => {
+            let direction = entry.formulas(names, dimension)?;
+            let length = magnitude(&direction);
+            Some(direction.iter().map(|value| value / &length).collect())
+        }
+        None => None,
+    };
+    Ok(GasOpening::Reservoir {
+        pressure,
+        temperature: section.require("total_temperature")?.formula(names)?,
+        direction,
     })
 }
 

@@ -90,7 +90,9 @@ fn reason_for_volumes(
         found.add(setup, (entry, &names), &inside, ratio);
     }
     for (section, target) in conditions(setup, "gas")? {
-        let (Some(entry), Target::Boundaries(ids)) = (section.get("state"), &target) else {
+        let entries = ["state", "pressure", "total_pressure"].map(|key| section.get(key));
+        let given = entries.into_iter().flatten().next();
+        let (Some(entry), Target::Boundaries(ids)) = (given, &target) else {
             continue;
         };
         let facets = mesh.boundary_facets().iter();
@@ -131,7 +133,8 @@ impl Default for Extremes {
 }
 
 impl Extremes {
-    /// Considers a state given by density, velocity and pressure at some vertices.
+    /// Considers a state given by density, velocity and pressure at some vertices, or only the
+    /// pressure.
     fn add(
         &mut self,
         setup: &Setup<'_>,
@@ -139,15 +142,22 @@ impl Extremes {
         vertices: &HashSet<usize>,
         ratio: f64,
     ) {
-        let count = setup.problem.dimension() + 2;
+        let count = match entry.key.as_str() {
+            "pressure" | "total_pressure" => 1,
+            _ => setup.problem.dimension() + 2,
+        };
         // Errors in the formulas are reported where they are used.
         let Ok(values) = entry.formulas(names, count) else {
             return;
         };
-        let squares = values[1..count - 1].iter().map(|v| v.pow(2.0));
-        let square = weakform_symbolic::sum(squares);
-        let (density, pressure) = (&values[0], &values[count - 1]);
-        let mach: Expr = density * square / (ratio * pressure);
+        let pressure = &values[count - 1];
+        let mach: Expr = match count {
+            1 => 0.0.into(),
+            _ => {
+                let squares = values[1..count - 1].iter().map(|v| v.pow(2.0));
+                &values[0] * weakform_symbolic::sum(squares) / (ratio * pressure)
+            }
+        };
         let mut graph = Graph::default();
         let outputs = [graph.insert(&mach), graph.insert(pressure)];
         let program = graph.compile(&outputs);

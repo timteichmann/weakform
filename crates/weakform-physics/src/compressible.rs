@@ -469,6 +469,88 @@ impl Gas {
         self.facet_flux(&inside, &self.state(outside, motion))
     }
 
+    /// The state at an opening behind the wave that a given pressure sends into the gas.
+    fn behind_wave(
+        &self,
+        inside: &FlowState,
+        given: &Expr,
+        motion: Option<&MeshMotion>,
+    ) -> FlowState {
+        /// Prevents divisions by zero and powers of negative numbers.
+        const TINY: f64 = 1e-30;
+        let ratio = self.heat_capacity_ratio;
+        let zero = Expr::constant(0.0);
+        let (density, pressure) = (&inside.conserved[0], &inside.pressure);
+        let sound = (ratio * pressure / density).sqrt();
+        let speed = through(&inside.relative);
+        // All pressures are relative to that inside.
+        let entering = 0.5 * density * speed.min(&zero).pow(2.0);
+        let given = given / (1.0 + entering / given) / pressure;
+
+        // A fan of waves stays outside from where the gas leaves with the speed of sound.
+        let sonic = (2.0 + (ratio - 1.0) * &speed / &sound) / (ratio + 1.0);
+        let exponent = 2.0 * ratio / (ratio - 1.0);
+        let sonic = sonic
+            .max(&Expr::constant(1e-3))
+            .min(&Expr::constant(1.0))
+            .pow(exponent);
+        let low = given.min(&Expr::constant(1.0)).max(&sonic);
+        let fan = 2.0 / (ratio - 1.0) * &sound * (1.0 - low.pow(1.0 / exponent));
+
+        // A shock only moves inwards if it is stronger than one that stands still.
+        let mach = speed.max(&zero) / &sound;
+        let standing = 1.0 + 2.0 * ratio / (ratio + 1.0) * (mach.pow(2.0) - 1.0);
+        let beyond = &given - standing;
+        let enters = beyond.max(&zero) / (beyond.abs() + TINY);
+        let rise = enters * (&given - 1.0).max(&zero);
+        let share = (ratio - 1.0) / (ratio + 1.0);
+        let high = 1.0 + &rise;
+        let slowed = &sound * &rise * (2.0 / (ratio * (ratio + 1.0)) / (&high + share)).sqrt();
+
+        let compression = (&high + share) / (share * &high + 1.0);
+        let density = density * low.pow(1.0 / ratio) * compression;
+        let change = fan - slowed;
+        let velocity = inside.velocity.iter().enumerate();
+        let velocity: Vec<Expr> = velocity
+            .map(|(axis, u)| u + &change * Expr::normal(axis))
+            .collect();
+        self.state(
+            self.conserved(&density, &velocity, &(pressure * low * high)),
+            motion,
+        )
+    }
+
+    /// The state at an opening through which gas enters that was at rest with a certain
+    /// pressure and temperature.
+    fn from_reservoir(
+        &self,
+        inside: &FlowState,
+        (pressure, temperature): (&Expr, &Expr),
+        direction: &[Expr],
+        motion: Option<&MeshMotion>,
+    ) -> FlowState {
+        let ratio = self.heat_capacity_ratio;
+        let half = (ratio - 1.0) / 2.0;
+        let zero = Expr::constant(0.0);
+        let resting = ratio * self.gas_constant * temperature;
+        let sound = (ratio * &inside.pressure / &inside.conserved[0]).sqrt();
+        // The wave that leaves keeps this sum. With the energy of the gas that enters, it
+        // gives a quadratic equation for the speed.
+        let leaving = half * through(&inside.velocity) + sound;
+        let inwards = -through(direction);
+        let square = half * inwards.pow(2.0) + 1.0;
+        let root = (&square * &resting - leaving.pow(2.0)).max(&(1e-12 * &resting)) / half;
+        let speed = (root.sqrt() - &leaving * &inwards) / &square;
+        let fastest = (2.0 / (ratio + 1.0) * &resting).sqrt();
+        let speed = speed.max(&zero).min(&fastest);
+        let cooling = 1.0 - half * speed.pow(2.0) / &resting;
+        let density =
+            pressure / (self.gas_constant * temperature) * cooling.pow(1.0 / (ratio - 1.0));
+        let velocity: Vec<Expr> = direction.iter().map(|d| &speed * d).collect();
+        let pressure = pressure * cooling.pow(ratio / (ratio - 1.0));
+        self.state(self.conserved(&density, &velocity, &pressure), motion)
+    }
+
     fn inside(&self, flow: Field, motion: Option<&MeshMotion>) -> FlowState {
         self.state(
             (0..flow.components())
@@ -735,6 +817,58 @@ pub fn add_compressible_boundary(
         // Others integrate the force on the wall over whole facets.
         None => gas.boundary_flux(flow, motion, None),
     }
+}
+
+/// What is known of a gas beyond an opening, if not its whole state.
+pub enum GasOpening {
+    /// The pressure into which the gas flows. Gas that enters has this total pressure and the
+    /// entropy of that inside. Gas that leaves faster than sound does not notice it, unless it
+    /// is high enough to push a shock inwards.
+    Pressure(Expr),
+    /// Gas that comes from a large vessel at rest, not faster than sound.
+    Reservoir {
+        pressure: Expr,
+        temperature: Expr,
+        /// Unit vector along which it enters, or straight inwards.
+        direction: Option<Vec<Expr>>,
+    },
+}
+
+/// Adds an opening at which the waves that leave the gas complete what is given.
+///
+/// Returns what leaves the gas, like [`add_compressible_boundary`], and the density there.
+pub fn add_gas_opening(
+    problem: &mut Problem,
+    region: Region,
+    flow: Field,
+    gas: &Gas,
+    motion: Option<&MeshMotion>,
+    opening: &GasOpening,
+) -> (Vec<Expr>, Expr) {
+    check(problem, flow);
+    let faces = motion.map(|motion| motion.of_faces(region));
+    let inside = gas.inside(flow, faces.as_ref());
+    let state = match opening {
+        GasOpening::Pressure(pressure) => gas.behind_wave(&inside, pressure, faces.as_ref()),
+        GasOpening::Reservoir {
+            pressure,
+            temperature,
+            direction,
+        } => {
+            let direction = match direction {
+                Some(direction) => direction.clone(),
+                None => (0..problem.dimension())
+                    .map(|axis| -Expr::normal(axis))
+                    .collect(),
+            };
+            gas.from_reservoir(&inside, (pressure, temperature), &direction, faces.as_ref())
+        }
+    };
+    let flux = gas.flux(&state);
+    let flux: Vec<Expr> = flux.iter().map(|flux| through(flux)).collect();
+    add_through_facets(problem, &[region], (flow, gas), 0, &flux);
+    add_ring_pressure(problem, region, (flow, gas));
+    (flux, state.conserved[0].clone())
 }
 
 /// Strength of the penalty for jumps, large enough for linear elements in any dimension. Own

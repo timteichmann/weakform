@@ -1536,6 +1536,9 @@ density, velocity and pressure. Names in formulas: `rho`, `vx`, ..., `p`, `T`,
 |---|---|---|
 | `state = rho, vx, ..., p` | boundary | Gas on the other side, for inflow and outflow |
 | `state = rho, vx, ..., p` with these names | boundary | Outlet of a supersonic flow |
+| `pressure = p` | boundary | Outlet into a space with this pressure |
+| `total_pressure = p`, `total_temperature = T` | boundary | Inlet from a vessel in which the gas is at rest |
+| `direction = 1, 0` | with `total_pressure` | Direction in which the gas enters, perpendicular to the boundary by default |
 | `slip` | boundary | Wall without friction, the default |
 | `wall = T` | boundary | Wall with friction at a temperature |
 | `wall = insulated` | boundary | Wall with friction that no heat passes |
@@ -1590,6 +1593,11 @@ mesh without any of the selected `physics`, and its errors are not part of the e
 A mesh of its own does not work together with `[moving_mesh]`, `[periodic]`, `[species]` in
 the gas, `surfaces` and meshes from files. If `viscosity` or `conductivity` of the gas depend on
 other physics, both need the same mesh.
+
+At a boundary with a `pressure`, gas that leaves faster than sound does not notice the pressure
+outside, unless it is high enough to push a shock into the domain. If gas enters there, the
+pressure is its total pressure. Gas with a `total_pressure` enters at most with the speed of
+sound, as fast as the pressure inside allows, and does not leave.
 
 A stationary flow is found more easily if `initial` resembles it: `z/length` may be used, for example, to
 describe how the pressure falls.

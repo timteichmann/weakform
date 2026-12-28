@@ -52,10 +52,11 @@ gas_constant = gas_constant
 initial = chamber_density*(1 - 0.9*z/length), 0, 1000*z/length, chamber_pressure*(1 - 0.95*z/length)
 
 [gas.inlet]
-state = chamber_density, 0, 100, chamber_pressure
+total_pressure = chamber_pressure
+total_temperature = chamber_temperature
 
 [gas.outlet]
-state = rho, vr, vz, p
+pressure = 1e5
 
 [solid]
 domains = wall
