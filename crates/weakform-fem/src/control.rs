@@ -286,7 +286,7 @@ impl Problem {
         let all: Vec<usize> = (0..vertices.len()).collect();
         // Volumes consist of quadrilaterals and faces of lines, both between the middle
         // of the cell and the corners or edges.
-        let share = if near.len() == 1 { 7.0 / 12.0 } else { 0.5 };
+        let share = if near.len() == 1 { 5.0 / 12.0 } else { 0.5 };
         std::f64::consts::TAU * (share * mean(near) + (1.0 - share) * mean(&all))
     }
 

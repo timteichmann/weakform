@@ -12292,3 +12292,40 @@ fn polyhedral_meshes_carry_all_physics() {
     check(&results, "heat", 6.0, 1e-9);
     check(&results, "middle", 2.5, 1e-9);
 }
+
+#[test]
+fn a_moving_mesh_around_an_axis_does_not_disturb_wind() {
+    let results = solve(
+        "
+        [geometry]
+        axisymmetric
+        rectangle = 0, 0, 1, 0.5
+        [mesh]
+        size = 0.2
+        [moving_mesh]
+        [moving_mesh.x_max]
+        displacement = 0.3*sin(5*t), 0
+        [moving_mesh.ends]
+        boundaries = y_min, y_max
+        displacement = free, 0
+        [gas]
+        method = volumes
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1, 0, 1, 1
+        [gas.open]
+        boundaries = x_max, y_min, y_max
+        state = 1, 0, 1, 1
+        [study]
+        end = 0.2
+        step = 0.02
+        [results]
+        thinnest = min: rho
+        densest = max: rho
+        sideways = max: abs(vr)
+        ",
+    );
+    check(&results, "thinnest", 1.0, 1e-7);
+    check(&results, "densest", 1.0, 1e-7);
+    assert!(find(&results, "sideways") < 1e-7);
+}

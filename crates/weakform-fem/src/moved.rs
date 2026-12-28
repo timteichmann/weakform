@@ -149,7 +149,7 @@ impl MovedCell {
         let (mut circumference, mut widening) = (1.0, 0.0);
         if self.is_axisymmetric {
             // As for the initial volumes.
-            let near = 7.0 / 12.0;
+            let near = 5.0 / 12.0;
             let whole = self.whole();
             let around = |values: &[Point; 4]| {
                 TAU * (near * values[corner][0] + (1.0 - near) * mean(&whole, values)[0])
