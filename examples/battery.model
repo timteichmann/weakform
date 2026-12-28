@@ -1,6 +1,6 @@
-# Lithium-ion cell that is discharged within about an hour. Lithium leaves the particles of
-# the negative electrode, crosses the separator as ions and enters those of the positive one.
-# The material data are round values of the usual size, not those of a certain cell.
+# Lithium-ion cell that is discharged until its voltage falls below 3 V. Lithium leaves the
+# particles of the negative electrode, crosses the separator as ions and enters those of the
+# positive one. The material data are round values of the usual size, not those of a certain cell.
 
 [parameters]
 current = 25                    # per area of the cell in A/m²
@@ -79,7 +79,8 @@ maximum_concentration = 5e4
 initial_filling = 0.4
 
 [study]
-end = hour
+end = 2*hour
+stop = voltage < 3
 
 [results]
 voltage = average(x_max): V
@@ -87,6 +88,7 @@ negative_filling = average(negative): mean_filling_negative
 positive_filling = average(positive): mean_filling_positive
 most_salt = max: ce
 least_salt = min: ce
+capacity = average: current*t/hour      # in Ah/m²
 
 [graph.voltage]
 title = Voltage of the cell

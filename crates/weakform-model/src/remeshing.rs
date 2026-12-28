@@ -8,6 +8,7 @@ use weakform_kernels::map;
 use weakform_mesh::{Mesh, Refinement as Parts};
 
 use crate::refinement::{Errors, Refinement};
+use crate::stop::Watch;
 use crate::{ModelError, Progress, Recorder, Report, Simulation, Solution, failed};
 
 /// New meshes have this part of the accepted error, so they last for some time.
@@ -251,6 +252,7 @@ impl Simulation {
 
         let mut recorder = Recorder::new(self);
         recorder.record(self, &state)?;
+        let mut watch = Watch::new(self, &state)?;
         let mut evolution = self.problem.evolution(state, options);
         let mut repetitions = 0;
         let mut steps_on_mesh = 0;
@@ -259,7 +261,7 @@ impl Simulation {
         // Larger than the wanted error after a refinement that has not helped.
         let mut accepted = refinement.tolerance;
         let mut meshes = 1;
-        while !evolution.has_ended(options) {
+        while !evolution.has_ended(options) && !watch.has_stopped {
             let mut outcome: Result<Option<Plan>, ModelError> = Ok(None);
             let mut decide = |state: &State| -> Result<Decision, ModelError> {
                 let errors = self.errors(refinement, state, &mut largest)?;
@@ -282,6 +284,10 @@ impl Simulation {
                         return Ok(Decision::Reject);
                     }
                 }
+                let decision = watch.decide(self, state)?;
+                if matches!(decision, Decision::Shorten(_)) {
+                    return Ok(decision);
+                }
                 repetitions = 0;
                 steps_on_mesh += 1;
                 progress(Progress::Time {
@@ -290,6 +296,9 @@ impl Simulation {
                     mesh: Some(self.problem.mesh()),
                 });
                 recorder.record(self, state)?;
+                if decision == Decision::Pause {
+                    return Ok(decision);
+                }
                 let is_time = steps_on_mesh == FIRST_STEPS_TO_COARSER
                     || steps_on_mesh % STEPS_TO_COARSER == 0;
                 if is_time && count > base.cell_count() {

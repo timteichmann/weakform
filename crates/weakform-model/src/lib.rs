@@ -42,6 +42,7 @@ mod shapes;
 mod shell;
 mod sizing;
 mod species;
+mod stop;
 mod streamlines;
 mod suggestions;
 mod waves;
@@ -77,6 +78,7 @@ pub use results::OscillatingResult;
 use results::{Quantity, read_results};
 pub use setup::parameter_values;
 use setup::{Check, ContactCheck, Setup, axis_names, check_name, read_parameters};
+use stop::{Stop, Watch, read_stop};
 use suggestions::FlowChoice;
 pub use suggestions::Suggestion;
 use weakform_mesh::Mesh;
@@ -95,6 +97,8 @@ pub struct Simulation {
     /// Whether a study in time begins with the stationary state for its start.
     starts_at_rest: bool,
     checks: Vec<Check>,
+    /// When a study in time ends early.
+    stop: Option<Stop>,
     flow_choice: Option<FlowChoice>,
     contacts: Vec<ContactCheck>,
     turbulence: Option<TurbulenceStart>,
@@ -394,6 +398,7 @@ impl Simulation {
             kind,
             starts_at_rest,
             checks: std::mem::take(&mut setup.checks),
+            stop: read_stop(document.section("study"), &setup.given, &results)?,
             flow_choice: FlowChoice::read(&document, std::mem::take(&mut setup.substances)),
             contacts: std::mem::take(&mut setup.contacts),
             turbulence: setup.turbulence.take(),
@@ -1066,17 +1071,25 @@ impl Simulation {
         let mut recorder = Recorder::new(self);
         recorder.record(self, &state)?;
         let mut problem_with_files = None;
+        let mut watch = Watch::new(self, &state)?;
         let mut evolution = self.problem.evolution(state, options);
         if let Some(steps) = &self.time_steps {
             evolution.follow(steps.lock().clone());
         }
         self.problem
             .continue_transient(&mut evolution, options, |state| {
+                let decision = watch.decide(self, state).unwrap_or_else(|error| {
+                    problem_with_files.get_or_insert(error);
+                    Decision::Pause
+                });
+                if matches!(decision, Decision::Shorten(_)) {
+                    return decision;
+                }
                 progress(state);
                 if problem_with_files.is_none() {
                     problem_with_files = recorder.record(self, state).err();
                 }
-                Decision::Continue
+                decision
             })
             .map_err(|error| self.failed_at(error, evolution.state()))?;
         if let Some(steps) = &self.time_steps {

@@ -1505,6 +1505,7 @@ Without `[study]`, or without `end`, the stationary state is computed.
 |---|---|
 | `end` | Time up to which the model is solved |
 | `step` | Constant time step, divided only where the solver finds no solution |
+| `stop = voltage < 3` | Ends earlier, once a result falls below a limit, or exceeds it with `>`. The last step is shortened to end there, except with a constant `step` |
 | `start` | `initial` values (default), or `stationary` for the state in which nothing changes yet at the time 0 |
 | `tolerance` | Error per step relative to the largest value of each unknown, 1e-3 |
 | `first_step`, `largest_step` | Limits of the time step, `end`/10000 and `end`/10 |

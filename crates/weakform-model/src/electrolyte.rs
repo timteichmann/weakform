@@ -17,7 +17,7 @@ use crate::physics::{
     Active, Fluids, Initial, StudyKind, add_transport, boundaries, conditions, create_field,
     no_condition, prescribe, read_element, touching_domains,
 };
-use crate::setup::{Setup, Target, is_name};
+use crate::setup::{Check, Setup, Target, is_name};
 
 /// Points along the radius of a particle.
 const POINTS: usize = 7;
@@ -565,6 +565,19 @@ fn add_electrode(
         total.push((site.region, site.domain, area.clone(), current));
     }
     if let Some(particles) = &electrode.particles {
+        for (_, domain, ..) in &total {
+            let name = &setup.problem.mesh().domain_names()[domain.0];
+            let surface = particles.filling.value(POINTS - 1);
+            setup.checks.push(Check {
+                message: format!(
+                    "Particles in \"{name}\" empty or full; \"stop\" in [study] can end it before"
+                ),
+                domain: *domain,
+                value: (surface - 0.5).abs(),
+                limit: 0.5,
+                is_for_volumes: false,
+            });
+        }
         for (region, _, _, current) in &total {
             let entry = section.require("particle_diffusivity")?;
             let diffusivity = |filling: &Expr| {

@@ -48,13 +48,15 @@ pub struct TransientReport {
 }
 
 /// What happens after a time step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Decision {
     Continue,
     /// Returns with the solution so far.
     Pause,
     /// Returns with the solution before the step.
     Reject,
+    /// Replaces the step by one of this length.
+    Shorten(f64),
 }
 
 /// A solution in time that may be continued, even on another mesh.
@@ -358,6 +360,12 @@ impl Problem {
                 // The step was accurate in time, so the same one is tried again.
                 *step = current;
                 return Ok(());
+            }
+            if let Decision::Shorten(length) = decision {
+                report.rejected_steps += 1;
+                is_repeated = true;
+                *step = length;
+                continue;
             }
             for (largest, size) in largest.iter_mut().zip(self.field_sizes(&next.values)) {
                 *largest = size.max(*largest);

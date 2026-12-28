@@ -10573,6 +10573,8 @@ fn oxygen_limits_corrosion() {
 #[test]
 fn lithium_moves_through_a_cell() {
     let text = include_str!("../../../examples/battery.model");
+    let first_hour = text.replace("end = 2*hour", "end = hour");
+    let text = &first_hour;
     // All that the voltage loses becomes heat.
     let text = format!(
         "{text}
@@ -10601,10 +10603,51 @@ fn lithium_moves_through_a_cell() {
     assert!(heat > 1e3);
     check(&results, "stored", heat, 1e-4);
 
-    let results = solve(include_str!("../../../examples/battery.model"));
+    let results = solve(&first_hour);
     check(&results, "voltage", 3.38953, 1e-3);
     check(&results, "negative_filling", 0.152233, 1e-4);
     check(&results, "positive_filling", 0.897485, 1e-4);
     check(&results, "most_salt", 1142.5, 1e-3);
     check(&results, "least_salt", 860.0, 1e-3);
+}
+
+/// A wall with a thin resistance cools down like a single number.
+#[test]
+fn studies_end_at_a_limit() {
+    let model = |study: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            interval = 0, 1
+            [mesh]
+            divisions = 1
+            [material.a]
+            conductivity = 1e6
+            density = 1
+            heat_capacity = 100
+            [heat]
+            initial = 100
+            [heat.x_max]
+            convection = 10, 0
+            [study]
+            end = 100
+            {study}
+            [results]
+            mean = average: T
+            time = average: t
+            left = mean/100"
+        ))
+    };
+    let time = 10.0 * 4_f64.ln();
+    for limit in ["stop = mean < 25", "stop = left < 1/4"] {
+        let results = model(&format!("{limit}\ntolerance = 1e-6"));
+        check(&results, "mean", 25.0, 2e-4);
+        check(&results, "time", time, 1e-3);
+    }
+    // Steps of constant length end behind the limit, and others are never reached.
+    let results = model("step = 0.1\nstop = mean < 25");
+    let end = find(&results, "time");
+    assert!(end > time && end < time + 0.2, "{end}");
+    let results = model("stop = mean > 200");
+    check(&results, "time", 100.0, 1e-9);
 }

@@ -362,6 +362,9 @@ impl Draft {
                             self.lines[item.line] = with_value(&self.lines[item.line], &value);
                         }
                     }
+                    Scope::Outcome if section == "study" && item.key == "stop" => {
+                        self.replace_value(item.line, &item.value, old, new);
+                    }
                     Scope::Formula => {
                         let is_name =
                             matches!(section.as_str(), "sweep" | "optimization.variables");
