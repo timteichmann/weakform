@@ -79,11 +79,13 @@ pub struct Evolution {
 }
 
 /// A step of given length whose equations could only be solved in several shorter ones.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Parts {
     end: f64,
     /// The length of the next part.
     length: f64,
+    /// The solutions before the step.
+    before: Vec<State>,
 }
 
 impl Evolution {
@@ -290,18 +292,28 @@ impl Problem {
                     continue;
                 }
                 Err(error) if error.is_failed_search() => {
-                    let end = parts.map_or(now + current, |parts| parts.end);
+                    let end = parts.as_ref().map_or(now + current, |parts| parts.end);
                     let length = current / 2.0;
                     if length < SHORTEST_PART * *step {
                         return Err(error);
                     }
                     report.rejected_steps += 1;
-                    *parts = Some(Parts { end, length });
+                    match parts {
+                        Some(parts) => parts.length = length,
+                        None => {
+                            let before = previous.clone();
+                            *parts = Some(Parts {
+                                end,
+                                length,
+                                before,
+                            });
+                        }
+                    }
                     continue;
                 }
                 Err(error) => return Err(error),
             }
-            if let Some(Parts { end, length }) = parts {
+            if let Some(Parts { end, length, .. }) = parts {
                 let rest = *end - next.time;
                 if rest > 0.5 * SHORTEST_PART * *step {
                     // Two or more parts of this length remain, or one that ends with the step.
@@ -311,7 +323,9 @@ impl Problem {
                     continue;
                 }
                 next.time = *end;
-                *parts = None;
+                // The last part can be tiny. The next step would magnify its errors, so it
+                // follows after the whole step.
+                *previous = parts.take().map_or_else(Vec::new, |parts| parts.before);
             }
             if let Some(tolerance) = options.tolerance
                 && previous.len() > 1

@@ -309,6 +309,32 @@ fn steps_without_a_solution_are_divided() {
 }
 
 #[test]
+fn the_step_after_a_divided_one_refers_to_the_whole_step() {
+    // As above, but the growth ends after the first step.
+    let mut problem = Problem::new(interval_mesh(0.0, 1.0, 2));
+    let t = problem.add_field("temperature", 1, Element::Quadratic);
+    let rest = 0.3 + 1e-6 - time();
+    let is_growing = rest.max(&0.0.into()) / rest.abs();
+    add_heat_storage(&mut problem, Region::Volume, t, &1.0.into());
+    let supply = is_growing * t.value(0).pow(2.0);
+    add_heat_source(&mut problem, Region::Volume, t, &supply);
+    let mut state = problem.zero_state();
+    problem.interpolate(&mut state, t, 0, &1.0.into()).unwrap();
+    let mut values = vec![1.0];
+    let options = TransientOptions::fixed(0.6, 0.3);
+    let report = problem
+        .solve_transient(&mut state, &options, |state| {
+            let value = problem.integrate(state, Region::Volume, &t.value(0), 2);
+            values.push(value.unwrap());
+        })
+        .unwrap();
+    assert!(report.rejected_steps > 0);
+    // The rate is 3 u - 4 u1 + u0 = 0 for steps of the same length.
+    let expected = (4.0 * values[1] - values[0]) / 3.0;
+    assert!((values[2] / expected - 1.0).abs() < 1e-6, "{values:?}");
+}
+
+#[test]
 fn bar_vibrates_with_its_natural_frequency() {
     // A bar fixed at one end oscillates in its first mode, period 4 L / c.
     let (e, density) = (4.0_f64, 1.0);
