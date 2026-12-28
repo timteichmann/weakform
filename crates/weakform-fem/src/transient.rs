@@ -451,6 +451,8 @@ impl Problem {
         /// Accuracy of a step compared to the changes in the one before, within limits.
         const RELATIVE_ACCURACY: f64 = 0.03;
         const ACCURACIES: [f64; 2] = [1e-3, 0.03];
+        /// Accuracy of the steps to come compared to that of one which nothing had to change.
+        const MORE_ACCURATE: f64 = 0.1;
         /// Growth of the changes after which earlier steps say nothing about the next ones.
         const SUDDEN_GROWTH: f64 = 2.0;
         /// Iterations for a linear system, after which a shorter step is faster.
@@ -536,6 +538,10 @@ impl Problem {
                 }
                 Err(error) => return Err(error),
             };
+            if outcome.newton_iterations == 0 {
+                // Otherwise, nothing would ever change again.
+                coarse.tolerance = (MORE_ACCURATE * coarse.tolerance).max(options.tolerance);
+            }
             report.newton_iterations += outcome.newton_iterations;
             report.linear_iterations += outcome.linear_iterations;
             let changes = next.values.iter().zip(&state.values).map(|(a, b)| a - b);
