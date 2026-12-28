@@ -897,7 +897,7 @@ impl Model {
         self.solved_text.clone_from(&self.solving_text);
         if !solved.quantities.contains(&self.quantity) {
             self.quantity = solved.quantities.first().cloned().unwrap_or_default();
-            self.display.is_deformed = solved.can_deform;
+            self.display.is_deformed = solved.can_deform && solved.moves_everywhere;
         }
         self.display.is_deformed &= solved.can_deform;
         self.number += 1;

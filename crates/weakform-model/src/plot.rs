@@ -16,6 +16,9 @@ use crate::formula::{Names, split_list};
 use crate::gas_mesh::{GasMesh, is_repeated};
 use crate::results::regions;
 use crate::setup::Setup;
+use crate::shape::{
+    displacement_everywhere, is_known_in, moving_domains, suitable_factor, without_collapse,
+};
 use crate::streamlines::{Flow, Place, streamlines};
 
 /// Arrows along the longer side of an image.
@@ -24,8 +27,6 @@ const ARROW_COUNT: f64 = 30.0;
 const LINE_COUNTS: [f64; 2] = [36.0, 14.0];
 /// What the density of arrows and lines can be.
 pub const DENSITIES: std::ops::RangeInclusive<f64> = 0.1..=5.0;
-/// The largest displacement compared to the size of the model, if chosen automatically.
-const VISIBLE_DEFORMATION: f64 = 0.08;
 
 /// How bodies are seen unless a `view` is given.
 const DEFAULT_VIEW: View = View::Angles {
@@ -81,6 +82,8 @@ pub(crate) struct Plot {
     density: f64,
     /// The displacement and the factor that exaggerates it, if it is given.
     deformation: Option<(Vec<Expr>, Option<f64>)>,
+    /// Whether the size of displacements means something, unlike for modes.
+    has_amplitude: bool,
     domains: Vec<DomainId>,
     /// If there are any, nothing else is shown.
     faces: Vec<Face>,
@@ -239,7 +242,14 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
     let vectors = [&arrows, &streamlines].into_iter().flatten().flatten();
     let shown = sum(vectors.cloned()) + &color_value;
     let meshes = &setup.gas_mesh;
-    let domains = setup.active_domains(section)?.into_iter();
+    let mut domains = setup.active_domains(section)?;
+    if section.get("domains").is_none() {
+        let is_known = |domain: &DomainId| is_known_in(&setup.problem, *domain, &shown);
+        if domains.iter().any(is_known) {
+            domains.retain(is_known);
+        }
+    }
+    let domains = domains.into_iter();
     let domains = domains.map(|domain| meshes.best(&setup.problem, domain, &shown));
     Ok(Plot {
         file,
@@ -252,6 +262,7 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         streamlines,
         density,
         deformation,
+        has_amplitude: true,
         domains: domains.collect(),
         faces,
         look,
@@ -640,6 +651,10 @@ impl Plot {
         let mut parts = Vec::new();
         let mut curves = Vec::new();
         let spacing = extent(mesh).into_iter().fold(0.0, f64::max) / (ARROW_COUNT * self.density);
+        let around = match &self.deformation {
+            Some((displacement, _)) => self.surroundings(problem, state, displacement)?,
+            None => None,
+        };
         for &domain in &self.domains {
             let mut nodes = Nodes {
                 mesh,
@@ -653,7 +668,11 @@ impl Plot {
                 turn: problem.turn_of(domain, state),
             };
             if let Some((displacement, _)) = &self.deformation {
-                nodes.displacement = evaluate_all(domain, displacement)?;
+                // Both sides of a gap may have values at the same vertices.
+                nodes.displacement = match &around {
+                    Some((moving, around)) if !moving.contains(&domain) => around.clone(),
+                    _ => evaluate_all(domain, displacement)?,
+                };
             }
             match mesh.dimension() {
                 1 => curves.extend(curve(&nodes, domain)),
@@ -694,9 +713,39 @@ impl Plot {
             false => lines_along(mesh, &parts, self.density),
         };
         let mut scene = self.scene(surface, (arrows, 0.9 * spacing), lines, mesh);
+        scene.exaggeration = self.exaggeration(factor);
         scene.borders = borders;
         GasMesh::find(mesh).hide_numbers(&mut scene);
         Ok(Picture::Scene(scene))
+    }
+
+    /// The domains that move, and the displacement at all nodes, if some of the visible
+    /// domains have none of their own.
+    #[expect(clippy::type_complexity)]
+    fn surroundings(
+        &self,
+        problem: &Problem,
+        state: &State,
+        displacement: &[Expr],
+    ) -> Result<Option<(Vec<DomainId>, Vec<Vec<f64>>)>, weakform_fem::Error> {
+        let moving = moving_domains(problem, displacement);
+        let is_moving = |domain: &DomainId| moving.contains(domain);
+        if moving.is_empty() || self.domains.iter().all(is_moving) {
+            return Ok(None);
+        }
+        let around = displacement_everywhere(problem, state, displacement, &moving)?;
+        Ok(Some((moving, around)))
+    }
+
+    /// The factor of the displacements if they are not shown as they are.
+    fn exaggeration(&self, factor: f64) -> Option<f64> {
+        let is_changed = self.has_amplitude && factor != 1.0 && factor != 0.0;
+        (self.deformation.is_some() && is_changed).then_some(factor)
+    }
+
+    /// Allows shapes to have any size, as those of modes.
+    pub fn without_amplitude(&mut self) {
+        self.has_amplitude = false;
     }
 
     /// How much displacements are exaggerated.
@@ -708,11 +757,23 @@ impl Plot {
         };
         let evaluate = |region: Region, value: &Expr| problem.nodal_average(state, region, value);
         if self.faces.is_empty() {
-            let values = self.domains.iter().flat_map(|&domain| {
-                let components = displacement.iter();
-                components.map(move |value| evaluate(Region::Domain(domain), value))
-            });
-            return visible_factor(problem.mesh(), values);
+            // All quantities have the same one, also where nothing moves.
+            let mut domains = moving_domains(problem, displacement);
+            if domains.is_empty() {
+                domains.clone_from(&self.domains);
+            }
+            let own: Vec<Vec<Vec<f64>>> = domains
+                .iter()
+                .map(|&domain| problem.nodal_averages(state, Region::Domain(domain), displacement))
+                .collect::<Result<_, _>>()?;
+            let mesh = problem.mesh();
+            let mut factor = self.factor_for(mesh, own.iter().flatten().cloned().map(Ok))?;
+            if self.has_amplitude {
+                for (domain, own) in domains.iter().zip(&own) {
+                    factor = without_collapse(mesh, *domain, own, factor);
+                }
+            }
+            return Ok(factor);
         }
         let values = self.faces.iter().flat_map(|face| {
             let regions = face.displacement.iter();
@@ -721,7 +782,20 @@ impl Plot {
                 components.map(move |value| evaluate(region, value))
             })
         });
-        visible_factor(problem.mesh(), values)
+        self.factor_for(problem.mesh(), values)
+    }
+
+    /// The factor that suits the largest of all components.
+    fn factor_for(
+        &self,
+        mesh: &Mesh,
+        components: impl Iterator<Item = Result<Vec<f64>, weakform_fem::Error>>,
+    ) -> Result<f64, weakform_fem::Error> {
+        let mut largest = 0.0_f64;
+        for values in components {
+            largest = values?.into_iter().fold(largest, |a, b| a.max(b.abs()));
+        }
+        Ok(suitable_factor(mesh, largest, self.has_amplitude))
     }
 
     /// Exaggerates displacements as it suits a state, also for others.
@@ -823,7 +897,8 @@ impl Plot {
             let tag = |_, _| face.boundary.0 as u32;
             self.add_facets(&nodes, facets, &meeting, &tag, &mut surface);
         }
-        let scene = self.scene(surface, (Vec::new(), 0.0), Vec::new(), mesh);
+        let mut scene = self.scene(surface, (Vec::new(), 0.0), Vec::new(), mesh);
+        scene.exaggeration = self.exaggeration(factor);
         Ok(Picture::Scene(scene))
     }
 
@@ -988,23 +1063,6 @@ impl Plot {
     }
 }
 
-/// A factor that makes displacements clearly visible.
-fn visible_factor(
-    mesh: &Mesh,
-    components: impl Iterator<Item = Result<Vec<f64>, weakform_fem::Error>>,
-) -> Result<f64, weakform_fem::Error> {
-    let mut largest = 0.0_f64;
-    for values in components {
-        largest = values?.into_iter().fold(largest, |a, b| a.max(b.abs()));
-    }
-    let size = extent(mesh).into_iter().fold(0.0, f64::max);
-    Ok(if largest > 0.0 {
-        VISIBLE_DEFORMATION * size / largest
-    } else {
-        0.0
-    })
-}
-
 /// Draws the surface of a mesh with the names of its faces.
 ///
 /// The angles in degrees are those around the third axis and above the horizon.
@@ -1050,6 +1108,7 @@ fn scene_of(
         streamlines: None,
         density: 1.0,
         deformation: None,
+        has_amplitude: true,
         domains: domains.filter(|&domain| is_visible(domain)).collect(),
         faces: Vec::new(),
         look: Look {
@@ -1561,6 +1620,10 @@ impl Quantities {
             if is_of_shell {
                 break;
             }
+            // Shared vertices also have values on the other side.
+            if !is_known_in(problem, domain, color) {
+                continue;
+            }
             let values = problem.nodal_average(state, Region::Domain(domain), color)?;
             if values
                 .into_iter()
@@ -1600,6 +1663,7 @@ impl Quantities {
             streamlines: vector(streamlines).filter(|_| mesh.dimension() > 1 && !mesh.is_surface()),
             density: density.unwrap_or(1.0),
             deformation: displacement.map(|displacement| (displacement, deformation)),
+            has_amplitude: true,
             domains,
             faces,
             look: Look::default(),
@@ -1612,6 +1676,13 @@ impl Quantities {
             size: [1200, 800],
             axes: self.axes.clone(),
         }))
+    }
+
+    /// Whether nothing stays in its place while solids move.
+    pub fn moves_everywhere(&self, problem: &Problem) -> bool {
+        let displacement = self.displacement.as_deref().unwrap_or_default();
+        let moving = moving_domains(problem, displacement);
+        moving.is_empty() || moving.len() == problem.mesh().domain_names().len()
     }
 
     /// Whether there is a displacement that can be shown.

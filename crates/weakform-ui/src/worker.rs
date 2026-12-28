@@ -101,6 +101,8 @@ pub struct Solved {
     /// The boundaries of the quantities that are only known there.
     pub places: HashMap<String, Vec<String>>,
     pub can_deform: bool,
+    /// Whether nothing stays in its place while solids move.
+    pub moves_everywhere: bool,
     pub seconds: f64,
 }
 
@@ -634,6 +636,7 @@ impl Kept {
             quantities: simulation.quantities(),
             places: simulation.quantity_places(),
             can_deform: simulation.can_deform(),
+            moves_everywhere: simulation.moves_everywhere(),
             seconds: self.seconds,
             outcomes,
             name_columns: Columns::default(),

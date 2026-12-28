@@ -43,6 +43,7 @@ mod remote;
 mod results;
 mod rotation;
 mod setup;
+mod shape;
 mod shapes;
 mod shell;
 mod sizing;
@@ -380,7 +381,10 @@ impl Simulation {
             }
         }
         let results = read_results(&setup)?;
-        let plots = read_plots(&setup)?;
+        let mut plots = read_plots(&setup)?;
+        if matches!(kind, Kind::Modes(_) | Kind::Buckling(_)) {
+            plots.iter_mut().for_each(Plot::without_amplitude);
+        }
         let is_transient = matches!(kind, Kind::Transient(_));
         let names: Vec<&str> = results.iter().map(|result| result.name.as_str()).collect();
         let graphs = read_graphs(&setup, &names, is_transient)?;
@@ -1200,6 +1204,12 @@ impl Simulation {
         self.quantities.can_deform(&self.problem)
     }
 
+    /// Whether everything moves with the solids, so that the deformed shape is of interest
+    /// for all quantities.
+    pub fn moves_everywhere(&self) -> bool {
+        self.quantities.moves_everywhere(&self.problem)
+    }
+
     /// The boundaries of the quantities that are only known there.
     pub fn quantity_places(&self) -> HashMap<String, Vec<String>> {
         let names = self.problem.mesh().boundary_names();
@@ -1229,6 +1239,9 @@ impl Simulation {
             .plot(display, &self.problem, typical)
             .map_err(failed)?
             .ok_or_else(|| ModelError::general(format!("Unknown quantity \"{}\"", display.name)))?;
+        if matches!(self.kind, Kind::Modes(_) | Kind::Buckling(_)) {
+            plot.without_amplitude();
+        }
         plot.fix_factor(&self.problem, typical).map_err(failed)?;
         plot.picture(&self.problem, state).map_err(failed)
     }

@@ -255,6 +255,8 @@ pub struct Scene {
     pub look: Look,
     /// Whether the shape is not the real one because displacements are exaggerated.
     pub is_deformed: bool,
+    /// The factor of displacements that are not shown as they are, which the title tells.
+    pub exaggeration: Option<f64>,
     /// Places on the surface that are marked, with their texts.
     pub pins: Vec<([f64; 3], String)>,
     /// Width and height in pixels.
@@ -362,6 +364,7 @@ impl Default for Scene {
             labels: Vec::new(),
             look: Look::default(),
             is_deformed: false,
+            exaggeration: None,
             pins: Vec::new(),
             size: [1200, 900],
             scale: 1.0,
@@ -740,7 +743,11 @@ impl Scene {
         }
         let title = [MARGIN, MARGIN + TITLE * self.style.text / 2.0];
         let (kind, height) = ((ink, Face::Strong), TITLE * self.style.text);
-        canvas.write(&self.title, title, height, Align::Left, kind);
+        let text = match self.exaggeration {
+            Some(factor) => format!("{}, deformation × {factor}", self.title),
+            None => self.title.clone(),
+        };
+        canvas.write(&text, title, height, Align::Left, kind);
         canvas.finish()
     }
 

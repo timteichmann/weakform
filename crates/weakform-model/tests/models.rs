@@ -10907,6 +10907,60 @@ fn arrows_and_lines_follow_vectors() {
 }
 
 #[test]
+fn what_is_next_to_a_solid_follows_it_in_pictures() {
+    // The solid moves by 1e-4 to the left and is as stiff as wanted.
+    let text = "[geometry]
+        rectangle = 0, 0, 2, 1
+        [domains]
+        left = 0, 0, 1, 1
+        right = 1, 0, 2, 1
+        [mesh]
+        divisions = 20, 4
+        [material.any]
+        conductivity = 1
+        youngs_modulus = 1
+        poisson_ratio = 0
+        [heat]
+        domains = left
+        [heat.x_min]
+        temperature = 1
+        [solid]
+        domains = right
+        [solid.x_max]
+        displacement = -1e-4, 0";
+    let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
+    let (solutions, _) = simulation.run(None, |_| {}).unwrap();
+    assert!(simulation.can_deform() && !simulation.moves_everywhere());
+    let places = |name: &str| {
+        let display = Display {
+            name,
+            is_deformed: true,
+            ..Display::default()
+        };
+        match simulation.picture_of(display, &solutions[0].state).unwrap() {
+            Picture::Scene(scene) => {
+                // 5 % of the length are wanted, so 1000 is the exact limit.
+                let factor = scene.exaggeration.unwrap();
+                assert!((500.0..=1000.0).contains(&factor), "{factor}");
+                let corners = scene.triangles.iter().flat_map(|t| t.corners);
+                let limits = corners.fold([f64::INFINITY, 0.0], |[low, high], corner| {
+                    [low.min(corner[0]), high.max(corner[0])]
+                });
+                (factor * 1e-4, limits)
+            }
+            Picture::Curves(_) => panic!("no scene"),
+        }
+    };
+    // The temperature is only shown where it exists, up to the solid that has moved.
+    let (shift, [low, high]) = places("T");
+    assert!((high - (1.0 - shift)).abs() < 1e-6, "{high}");
+    assert!(low.abs() < 0.1 * shift, "{low}");
+    let (shift, [low, high]) = places("ux");
+    assert!((low - (1.0 - shift)).abs() < 1e-6, "{low}");
+    assert!((high - (2.0 - shift)).abs() < 1e-6, "{high}");
+}
+
+#[test]
 fn a_mode_moves_in_both_directions() {
     let text = "[geometry]
         rectangle = 0, 0, 1, 0.1

@@ -1798,7 +1798,7 @@ axial symmetry, integrals and reactions are those of the full circumference.
 | `streamlines = vx, vy` | Lines that follow a vector, at about equal distances |
 | `density = 2` | Twice as many arrows and streamlines along each axis |
 | `wireframe` | Only the edges of the shape, so that lines inside of bodies are visible |
-| `deformation = 50` | Exaggerates the displacement by a factor, or by `auto` |
+| `deformation = 50` | Exaggerates the displacement by a factor, or by `auto`: a round factor that makes it visible, 1 if it is large. The title shows the factor. Domains without a displacement follow the solids next to them, only in the picture |
 | `mesh` | Shows the cells |
 | `view = -35, 25` | Angles in degrees around the axis `z` and above the horizon |
 | `cut = x, 0.1` | Removes what is in front of the plane `x = 0.1`, or what is behind it with `x, 0.1, flipped` |

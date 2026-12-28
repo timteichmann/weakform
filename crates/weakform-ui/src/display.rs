@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use weakform_model::{Cut, DENSITIES};
-use weakform_render::{Coloring, Look, Map, Picture, Scale, View};
+use weakform_render::{Coloring, Look, Map, Picture, Scale, Scene, View};
 
 use crate::app::{Model, Tab};
 use crate::catalog::Place;
@@ -611,8 +611,15 @@ impl Model {
         }
         let row = rows.take_top(LINE);
         let field = self.labelled(ui, row, "Scale factor");
+        let automatic = match self.visible_picture() {
+            Some(Picture::Scene(Scene {
+                exaggeration: Some(factor),
+                ..
+            })) => format!("Automatic: {factor}"),
+            _ => "Automatic".to_owned(),
+        };
         let entry = Entry {
-            placeholder: "Automatic",
+            placeholder: &automatic,
             ..Entry::default()
         };
         let value = self.display.deformation;
