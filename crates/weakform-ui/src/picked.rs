@@ -507,7 +507,7 @@ impl Model {
 
     /// Goes on with a section that was changed: in the panel of the picked places, or alone.
     pub(crate) fn follow(&mut self, section: String) {
-        match self.picked().is_empty() || self.page() == Page::Study {
+        match self.picked().is_empty() || !self.page().has_places() {
             true => self.select(section),
             false => {
                 self.unfolded.insert(section, true);

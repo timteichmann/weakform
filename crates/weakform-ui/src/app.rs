@@ -85,9 +85,12 @@ pub enum Page {
     Study,
     /// What is made of the solution.
     Results,
+    /// Names that all others can use. It is not one of the steps.
+    Definitions,
 }
 
 impl Page {
+    /// Those that follow each other.
     pub(crate) const ALL: [Page; 5] = [
         Page::Geometry,
         Page::Physics,
@@ -96,6 +99,11 @@ impl Page {
         Page::Results,
     ];
     pub(crate) const NAMES: [&str; 5] = ["Geometry", "Physics", "Mesh", "Study", "Results"];
+
+    /// Whether places can be picked there. Others are about all of the model.
+    pub(crate) fn has_places(self) -> bool {
+        !matches!(self, Page::Study | Page::Definitions)
+    }
 
     /// Whether it describes the model, and not what is done with it.
     pub(crate) fn is_setup(self) -> bool {
@@ -209,7 +217,7 @@ pub(crate) struct Model {
     pub popup: Option<Popup>,
     page: Page,
     /// The sections that were selected on the pages when they were left.
-    left_sections: [Option<String>; 5],
+    left_sections: [Option<String>; 6],
     /// Sections of which those below are not listed.
     pub folded: HashSet<String>,
     /// The line of the text that has to become visible.
@@ -1355,6 +1363,7 @@ impl Model {
     fn left_panel(&mut self, ui: &mut Ui, area: Rect) {
         Self::panel(ui, area);
         let mut area = area.inset(1.0);
+        self.definitions_row(ui, area.take_top(38.0));
         let head = area.take_top(46.0).inset(8.0);
         let names = Page::ALL.map(|page| {
             let count = self.referring_count(page);
@@ -1406,7 +1415,7 @@ impl Model {
         self.selected_section = left.filter(is_there);
         self.left_sections[page.index()] = None;
         // What was picked has settings and results. A study is about all of the model.
-        if page != Page::Study && !self.picked.is_empty() {
+        if page.has_places() && !self.picked.is_empty() {
             self.selected_section = None;
         }
         match page {
@@ -1457,6 +1466,9 @@ impl Model {
         let Some(page) = part.map(|part| self.page_of(part)) else {
             return;
         };
+        if page == Page::Definitions {
+            return;
+        }
         let names = Page::NAMES.map(|name| (name, 0));
         let widths = choice_widths(&names, head.width() - 6.0);
         let right = head.left + 3.0 + widths[..=page.index()].iter().sum::<f64>();
@@ -1566,7 +1578,7 @@ impl Model {
                     .any(|item| ["msh", "foam"].contains(&item.key.as_str()))
             })
         };
-        let is_known = name == "study" || name == "mesh" && !has_own_mesh();
+        let is_known = matches!(name, "study" | "parameters") || name == "mesh" && !has_own_mesh();
         is_known.then(|| Part::implied(name))
     }
 
@@ -1575,6 +1587,7 @@ impl Model {
         let selected = self.selected_section.as_deref();
         selected.or(match self.page {
             Page::Study => Some("study"),
+            Page::Definitions => Some("parameters"),
             Page::Mesh if self.picked.is_empty() => Some("mesh"),
             _ => None,
         })
@@ -1628,7 +1641,7 @@ impl Model {
         let chosen = self.selected_section.as_ref();
         let coupling = chosen.and_then(|name| self.coupling(name)).cloned();
         match selected {
-            _ if !picked.is_empty() && self.page != Page::Study => {
+            _ if !picked.is_empty() && self.page.has_places() => {
                 self.picked_panel(ui, area, &parts, &picked)
             }
             _ if let Some(coupling) = coupling => self.coupling_panel(ui, area, &coupling),
@@ -2321,7 +2334,7 @@ fn view_of(picture: &Picture) -> Option<View> {
 
 /// Whether a section always has its row, also if the file does not mention it.
 pub(crate) fn is_permanent(section: &str) -> bool {
-    matches!(section, "geometry" | "mesh" | "study")
+    matches!(section, "geometry" | "mesh" | "study" | "parameters")
 }
 
 fn centered(ui: &mut Ui, area: Rect, text: &str) {
@@ -2627,15 +2640,19 @@ mod tests {
             draft.set("plot.field", "color", Some("T"));
         });
         user.app.frame([], SIZE, 1.0);
-        // Every page only has what belongs to it, and the names that can be used.
-        assert!(has_text(&user, "Base Shape") && has_text(&user, "Parameters"));
+        // Every page only has what belongs to it.
+        assert!(has_text(&user, "Base Shape") && !has_text(&user, "Parameters"));
         assert!(!has_text(&user, "Mesh Settings") && !has_text(&user, "Couplings"));
         user.show("Mesh");
-        assert!(has_text(&user, "Mesh Settings") && has_text(&user, "Parameters"));
+        assert!(has_text(&user, "Mesh Settings") && !has_text(&user, "Parameters"));
         assert!(!has_text(&user, "Base Shape") && !has_text(&user, "Heat Transfer"));
+        // Names for all pages are above them.
+        user.show("Definitions");
+        assert!(has_text(&user, "Parameters") && has_text(&user, "hot"));
+        assert!(!has_text(&user, "Mesh Settings"));
         user.show("Physics");
         user.show("Heat Transfer");
-        for title in ["Materials", "Couplings", "Heat Transfer", "Parameters"] {
+        for title in ["Materials", "Couplings", "Heat Transfer"] {
             assert!(has_text(&user, title), "{title}");
         }
         for title in ["Parametric Sweep", "Derived Values", "Field Plot"] {
@@ -3429,7 +3446,7 @@ mod tests {
         assert_eq!(point(&mut user, "steel"), "core");
         assert_eq!(point(&mut user, "air_z_min"), "air_z_min");
         // What is about nothing changes nothing.
-        assert_eq!(point(&mut user, "Definitions"), "air_y_min");
+        assert_eq!(point(&mut user, "Couplings"), "air_y_min");
         // The highlight never goes back to the old selection during a click.
         point(&mut user, "steel");
         user.send([Event::Pressed(Button::Left)]);
@@ -3544,6 +3561,15 @@ mod tests {
         );
         assert!(user.app.model.couplings().is_empty());
 
+        // Only then, a refinement can be about one of the meshes.
+        user.app
+            .model
+            .edit(|draft| draft.set("refinement", "tolerance", Some("0.1")));
+        user.app.model.select("refinement".to_owned());
+        user.app.frame([], SIZE, 1.0);
+        assert!(!has_text(&user, "Meshes"));
+        user.show("Physics");
+
         // The gas gets a mesh of its own, and loses it again.
         user.show("Compressible Flow");
         user.click("Shared");
@@ -3556,6 +3582,16 @@ mod tests {
         user.app.model.select("mesh.gas".to_owned());
         assert_eq!(user.app.model.page(), Page::Mesh);
         assert!(!user.app.model.visible_mesh().unwrap().is_shared);
+        let adaptive = |user: &User| [false, true].map(|gas| user.app.model.is_adaptive(gas));
+        assert_eq!(adaptive(&user), [true, true]);
+        user.app.model.select("refinement".to_owned());
+        user.app.frame([], SIZE, 1.0);
+        user.click("Meshes");
+        let all = user.app.texts().iter().rfind(|(text, _)| text == "Meshes");
+        let y = all.unwrap().1[1];
+        user.click_at([SIZE[0] as f64 - 100.0, y]);
+        user.click("Gas");
+        assert_eq!(adaptive(&user), [false, true]);
         user.show("Physics");
         user.click("Separate");
         user.click("Shared");

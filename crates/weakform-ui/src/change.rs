@@ -207,6 +207,10 @@ impl Draft {
         if self.lines.is_empty() {
             self.lines.push(String::new());
         }
+        // There is no choice between meshes without that of a gas.
+        if name == "mesh.gas" && self.part("refinement").is_some() {
+            self.set("refinement", "meshes", None);
+        }
         if part.path[0] == "shape" {
             self.change_list("geometry", "shapes", &part.path[1], None);
         }

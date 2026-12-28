@@ -18,21 +18,20 @@ use crate::references::{OWN_NAME, has_places};
 const STEP: f64 = 16.0;
 
 impl Page {
-    /// The groups of sections on a page. All pages end with the names that they can use.
+    /// The groups of sections on a page.
     fn groups(self) -> &'static [(&'static str, &'static str)] {
-        const NAMES: (&str, &str) = (DEFINITIONS, "Definitions");
         match self {
-            Page::Geometry => &[(GEOMETRY, "Geometry"), NAMES],
+            Page::Geometry => &[(GEOMETRY, "Geometry")],
             Page::Physics => &[
                 (MATERIALS, "Materials"),
                 (PHYSICS, "Physics"),
                 (COUPLINGS, "Couplings"),
                 (MOTION, "Motion and Periodicity"),
-                NAMES,
             ],
-            Page::Mesh => &[(MESH, "Mesh"), NAMES],
-            Page::Study => &[(STUDY, "Variation"), NAMES],
-            Page::Results => &[(RESULTS, "Evaluations"), NAMES],
+            Page::Mesh => &[(MESH, "Mesh")],
+            Page::Study => &[(STUDY, "Variation")],
+            Page::Results => &[(RESULTS, "Evaluations")],
+            Page::Definitions => &[(DEFINITIONS, "Definitions")],
         }
     }
 }
@@ -60,7 +59,7 @@ impl Model {
     /// The page on which a section can be changed.
     pub fn page_of(&self, part: &Part) -> Page {
         match self.group_of(part) {
-            DEFINITIONS => self.page(),
+            DEFINITIONS => Page::Definitions,
             GEOMETRY => Page::Geometry,
             MESH => Page::Mesh,
             STUDY => Page::Study,
@@ -73,7 +72,7 @@ impl Model {
     /// which sections can be added.
     pub(crate) fn section_list(&mut self, ui: &mut Ui, area: Rect) {
         let mut parts = self.parts();
-        for name in ["mesh", "study"] {
+        for name in ["mesh", "study", "parameters"] {
             if parts.iter().all(|part| part.name() != name) {
                 parts.splice(0..0, self.implied(name));
             }
@@ -112,6 +111,34 @@ impl Model {
         ui.paint.set_clip(clip);
     }
 
+    /// The entry above all pages with the names that they can use.
+    pub(crate) fn definitions_row(&mut self, ui: &mut Ui, area: Rect) {
+        let row = Rect {
+            left: area.left + 6.0,
+            right: area.right - 10.0,
+            top: area.top + 7.0,
+            bottom: area.bottom - 1.0,
+        };
+        let is_selected = self.page() == Page::Definitions;
+        let (icon, kind) = section_icon("parameters");
+        if Self::root_row(ui, row, icon, kind, "Definitions", is_selected) {
+            self.show_page(Page::Definitions);
+        }
+        let mistake = self
+            .trouble()
+            .filter(|problem| !self.is_incomplete(problem));
+        let line = mistake.and_then(|problem| problem.line);
+        let parts = self.parts();
+        let is_wrong = |part: &&Part| {
+            line.is_some_and(|line| (part.line..part.end).contains(&line))
+                && self.group_of(part) == DEFINITIONS
+        };
+        if parts.iter().any(|part| is_wrong(&part)) {
+            let dot = Rect::new(row.right - 14.0, row.middle()[1] - 3.0, 6.0, 6.0);
+            ui.paint.fill_round(dot, 3.0, ui.theme.error);
+        }
+    }
+
     /// The row of a page that is always there.
     fn first_row(&mut self, ui: &mut Ui, rows: &mut Rect, parts: &[Part]) {
         let is_selected = self.selected_section.is_none() && self.picked.is_empty();
@@ -124,7 +151,7 @@ impl Model {
                 }
                 return;
             }
-            Page::Physics | Page::Mesh => return,
+            Page::Physics | Page::Mesh | Page::Definitions => return,
         };
         if Self::root_row(ui, rows.take_top(ROW), icon, kind, title, is_selected) {
             self.selected_section = None;
@@ -235,7 +262,7 @@ impl Model {
             }
             self.show_mesh_of(&name);
             self.selected_section = Some(name);
-            if self.page() != Page::Study {
+            if self.page().has_places() {
                 self.picked.clear();
             }
         }
@@ -313,18 +340,21 @@ impl Model {
         }
         if part.path[0] == "mesh" {
             let has_size = |item: &Item| matches!(item.key.as_str(), "size" | "divisions");
-            let has_gas = self.parts().iter().any(|part| part.name() == "mesh.gas");
+            let has_gas = self.has_gas_mesh();
             let user = match part.name().as_str() {
                 "mesh" if has_gas => "Shared",
-                "mesh.gas" => "Compressible Flow",
-                "mesh" => "",
+                "mesh" | "mesh.gas" => "",
                 _ => return self.places_text(part),
             };
             let size = match part.items.iter().any(has_size) {
                 true => "",
                 false => "Automatic",
             };
-            return joined(&[user, size]);
+            let adaptive = match self.is_adaptive(part.name() == "mesh.gas") {
+                true => "Adaptive",
+                false => "",
+            };
+            return joined(&[user, size, adaptive]);
         }
         let kind = if !topic.kinds.is_empty() {
             let keys: Vec<&str> = part.items.iter().map(|item| item.key.as_str()).collect();

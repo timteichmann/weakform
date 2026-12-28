@@ -117,8 +117,8 @@ thickness | Total thickness | n m
 count | Number of layers | n | 8
 growth | Growth rate | n | 1.3
 [refinement] Adaptive Refinement | mesh | form
-> Target Quantity | goal | accuracy steps cells
-> Gradient Error | | tolerance steps cells physics fraction
+> Target Quantity | goal | accuracy meshes steps cells
+> Gradient Error | | tolerance meshes steps cells physics fraction
 goal | Quantity | goal | !$goal | Derived value, field or expression
 accuracy | Accuracy | text | !1 % | Relative error
 steps | Max. refinements | n | automatic
@@ -126,6 +126,7 @@ tolerance | Relative tolerance | n | !0.01
 cells | Max. elements | n | 200000
 fraction | Error fraction | n | 0.5
 physics | Physics | physics | all
+meshes | Meshes | one: all shared gas | all | Others keep their elements
 [periodic.*] Periodic Boundary Pair | motion | form
 boundaries | Source, destination | boundaries
 [rotation] Rotation | motion | form | plane

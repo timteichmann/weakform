@@ -302,7 +302,7 @@ impl Model {
         // Values are asked for where they are visible.
         if self.tab.is_result() {
             self.show_page(Page::Results);
-        } else if self.page() == Page::Study {
+        } else if !self.page().has_places() {
             self.show_page(Page::Physics);
         }
         self.selected_section = None;

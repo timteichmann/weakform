@@ -15,6 +15,9 @@ use crate::references::References;
 /// Names that stand for couplings among those of sections, which cannot contain this.
 const BETWEEN: &str = "][";
 
+/// The section for the mesh of a gas.
+const OWN: &str = "mesh.gas";
+
 pub(crate) fn key(coupling: &Coupling) -> String {
     coupling.sections.join(BETWEEN)
 }
@@ -251,10 +254,38 @@ impl Model {
         }
     }
 
+    /// Whether the model gives the gas a mesh of its own.
+    pub(crate) fn has_gas_mesh(&self) -> bool {
+        self.parts().iter().any(|part| part.name().starts_with(OWN))
+    }
+
+    /// Whether the refinement changes the mesh of the gas, or the one that others share.
+    pub(crate) fn is_adaptive(&self, is_of_gas: bool) -> bool {
+        let parts = self.parts();
+        let Some(part) = parts.iter().find(|part| part.name() == "refinement") else {
+            return false;
+        };
+        if !self.has_gas_mesh() {
+            return !is_of_gas;
+        }
+        let value = |key: &str| {
+            let item = part.items.iter().find(|item| item.key == key);
+            item.map(|item| item.value.as_str())
+        };
+        match value("meshes") {
+            Some("shared") => !is_of_gas,
+            Some("gas") => is_of_gas,
+            // A mesh without errors that count stays as it is.
+            _ => value("physics").is_none_or(|names| {
+                let mut names = names.split(',');
+                names.any(|name| (name.trim() == "gas") == is_of_gas)
+            }),
+        }
+    }
+
     /// The mesh that the gas uses, on its form.
     pub(crate) fn gas_mesh_rows(&mut self, ui: &mut Ui, rows: &mut Rect) {
-        const OWN: &str = "mesh.gas";
-        let has_own = self.parts().iter().any(|part| part.name().starts_with(OWN));
+        let has_own = self.has_gas_mesh();
         let place = rows.take_top(LINE);
         let field = self.labelled(ui, place, "Mesh");
         let text = if has_own { "Separate" } else { "Shared" };

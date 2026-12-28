@@ -515,7 +515,13 @@ impl Model {
                 shown.push(setting);
             }
         }
-        shown.retain(|setting| keys.contains(&setting.key) || self.suits(setting.space));
+        // Without a mesh for a gas, there is no choice.
+        let has_meshes = self.has_gas_mesh();
+        let is_choice = |setting: &Setting| section != "refinement" || setting.key != "meshes";
+        shown.retain(|setting| {
+            keys.contains(&setting.key)
+                || self.suits(setting.space) && (has_meshes || is_choice(setting))
+        });
         let is_listed = topic.form == Form::List;
         for setting in shown {
             let item = part.items.iter().find(|item| item.key == setting.key);
@@ -2002,7 +2008,7 @@ impl Model {
             match name.as_str() {
                 // Tables on the form of the optimization
                 _ if topic.path[0] == "optimization" && topic.path.len() > 1 => false,
-                "geometry" | "sketch" | "mesh" | "study" => false,
+                "geometry" | "sketch" | "mesh" | "study" | "parameters" => false,
                 "domains" => has_key(&["interval", "rectangle", "box"]),
                 "drawing" | "drawing.domains" | "drawing.boundaries" => has_key(&["dxf"]),
                 "mesh.curves" => has_sketch || has_key(&["dxf"]),

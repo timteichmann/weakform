@@ -208,9 +208,9 @@ const BEAM: Tutorial = Tutorial {
         },
         Step {
             title: "Parameter",
-            task: "Definitions: +, Parameters. Name: load, value: 1e6.",
+            task: "Definitions: + Parameter. Name: load, value: 1e6.",
             remark: "Parameters can be used in every field, also in formulas.",
-            path: &["Add: definitions", "Parameters"],
+            path: &["<Definitions", "Parameter"],
             is_done: |model| {
                 value(model, "parameters", "load").is_some_and(|text| !text.is_empty())
             },
