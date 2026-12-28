@@ -159,7 +159,7 @@ loss_tangent | Loss tangent | n
 magnetization | Magnetization | v A/m
 remanence | Remanence | n T
 remanence_direction | Remanence direction | v
-hysteresis_loss | Hysteresis loss | c -: Factor Exponent
+hysteresis_loss | Hysteresis loss | c: Factor Exponent
 lamination_thickness | Lamination thickness | n m
 excess_loss | Excess loss factor | n
 seebeck_coefficient | Seebeck coefficient | n V/K

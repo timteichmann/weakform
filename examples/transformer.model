@@ -74,4 +74,5 @@ file = transformer.vtu
 [plot.transformer]
 title = Magnetic flux density in T
 color = B
-arrows = Bx, By
+# A quarter of a period after the largest voltage.
+arrows = Bx_im, By_im
