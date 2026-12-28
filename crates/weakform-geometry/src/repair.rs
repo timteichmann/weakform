@@ -141,16 +141,10 @@ impl Solid {
         let Err(message) = self.validate() else {
             // Edges of this length would only force tiny cells.
             let tiny = TINY * size;
-            if self.edges.iter().any(|edge| edge.curve.length() < tiny) {
-                let mut repair = Repair::new(&self, tiny);
-                repair.run(false);
-                let (solid, repairs) = repair.finish();
-                // Low steps and thin layers have such edges as well. Without them, surfaces
-                // would have to meet that do not.
-                let is_same = solid.largest_gap() <= self.largest_gap() + 0.1 * tiny;
-                if is_same && solid.validate().is_ok() {
-                    return Ok((solid, repairs));
-                }
+            if self.edges.iter().any(|edge| edge.curve.length() < tiny)
+                && let Some(repaired) = self.without_short_edges(tiny)
+            {
+                return Ok(repaired);
             }
             // Where a solid touches itself, several vertices can have the same place.
             let mut repair = Repair::new(&self, TOLERANCES[0] * size);
@@ -195,17 +189,52 @@ impl Solid {
 }
 
 impl Solid {
-    /// The largest distance of a vertex from the surface of one of its faces.
-    fn largest_gap(&self) -> f64 {
-        let gaps = self.faces.iter().flat_map(|face| {
+    /// Removes edges shorter than a tolerance from a valid solid, where this is possible.
+    ///
+    /// Low steps and thin layers have such edges as well. Without them, surfaces would have to
+    /// meet that do not, so these edges stay.
+    fn without_short_edges(&self, tolerance: f64) -> Option<(Solid, Repairs)> {
+        let mut before = vec![0.0_f64; self.vertices.len()];
+        for (vertex, gap) in self.gaps() {
+            before[vertex] = before[vertex].max(gap);
+        }
+        let mut kept: HashSet<usize> = HashSet::new();
+        loop {
+            let mut repair = Repair::new(self, tolerance);
+            repair.kept.clone_from(&kept);
+            repair.run(false);
+            let united = std::mem::take(&mut repair.united);
+            let (solid, repairs) = repair.finish();
+            let mut largest = before.clone();
+            for (&vertex, &target) in &united {
+                largest[target] = largest[target].max(before[vertex]);
+            }
+            let is_wider = |&(vertex, gap): &(usize, f64)| gap > largest[vertex] + 0.1 * tolerance;
+            let gaps = solid.gaps().filter(is_wider);
+            let wrong: HashSet<usize> = gaps.map(|(vertex, _)| vertex).collect();
+            if wrong.is_empty() {
+                let is_changed = repairs.united_vertices + repairs.removed_edges > 0;
+                return (is_changed && solid.validate().is_ok()).then_some((solid, repairs));
+            }
+            let count = kept.len();
+            let parts = united.iter().filter(|(_, target)| wrong.contains(target));
+            kept.extend(parts.flat_map(|(&vertex, &target)| [vertex, target]));
+            if kept.len() == count {
+                return None;
+            }
+        }
+    }
+
+    /// The distances of vertices from the surfaces of their faces.
+    fn gaps(&self) -> impl Iterator<Item = (usize, f64)> {
+        self.faces.iter().flat_map(|face| {
             let edges = face.loops.iter().flatten();
             let vertices = edges.flat_map(|edge| self.edges[edge.edge].vertices);
             vertices.map(|vertex| {
                 let point = self.vertices[vertex];
-                distance(face.surface.project(point), point)
+                (vertex, distance(face.surface.project(point), point))
             })
-        });
-        gaps.fold(0.0, f64::max)
+        })
     }
 }
 
@@ -218,6 +247,10 @@ struct Repair {
     bodies: Vec<usize>,
     /// Whether ends of edges almost meet, so that the tolerance is too small.
     is_doubtful: bool,
+    /// Vertices that are not united with others.
+    kept: HashSet<usize>,
+    /// The vertices that others were replaced by.
+    united: BTreeMap<usize, usize>,
 }
 
 impl Repair {
@@ -238,6 +271,8 @@ impl Repair {
             is_removed: vec![false; solid.faces.len()],
             bodies,
             is_doubtful: false,
+            kept: HashSet::new(),
+            united: BTreeMap::new(),
         }
     }
 
@@ -311,6 +346,7 @@ impl Repair {
             .collect();
         vertices.sort_unstable();
         vertices.dedup();
+        vertices.retain(|vertex| !self.kept.contains(vertex));
         let points = &self.solid.vertices;
         vertices.sort_by(|&a, &b| points[a][0].total_cmp(&points[b][0]));
         let mut targets: BTreeMap<usize, usize> = BTreeMap::new();
@@ -339,6 +375,7 @@ impl Repair {
                 [*start, *end] = edge.vertices.map(|vertex| self.solid.vertices[vertex]);
             }
         }
+        self.united.extend(targets);
     }
 
     /// Replaces an edge by others in all loops, given in its direction.

@@ -166,13 +166,10 @@ fn openings_are_closed_and_named() {
     assert!(measure(&closed).0 > volume);
 }
 
-#[test]
-fn narrow_faces_vanish() {
-    // A strip between two faces, with ends that are as short as it is narrow.
-    let mut solid = part();
-    let volume = measure(&solid).0;
-    let width = 1e-5;
-    let owner = face(&solid, "plate_x_min");
+/// Puts a strip between a face and the one next to it, with ends that are as short as it is
+/// narrow.
+fn add_strip(solid: &mut Solid, name: &str, width: f64) {
+    let owner = face(solid, name);
     let own = solid.faces[owner].loops[0][0];
     let Edge { vertices, .. } = solid.edges[own.edge];
     let first = solid.vertices.len();
@@ -208,10 +205,18 @@ fn narrow_faces_vanish() {
         mesh_size: None,
     });
     let count = solid.faces.len();
-    for body in &mut solid.bodies {
+    let mut bodies = solid.bodies.iter_mut();
+    if let Some(body) = bodies.find(|body| body.faces.contains(&owner)) {
         body.faces.push(count - 1);
     }
     assert!(distance(ends[0], solid.vertices[vertices[0]]) < width);
+}
+
+#[test]
+fn narrow_faces_vanish() {
+    let mut solid = part();
+    let volume = measure(&solid).0;
+    add_strip(&mut solid, "plate_x_min", 1e-5);
     let (solid, repairs) = solid.repaired().unwrap();
     println!("{:?}", repairs.notes());
     assert_eq!(repairs.removed_faces, ["strip"]);
@@ -220,7 +225,7 @@ fn narrow_faces_vanish() {
 
 /// A low step and a thin layer have edges that are as short as those of narrow faces.
 #[test]
-fn thin_layers_remain() {
+fn only_thin_layers_remain() {
     let plate = block("plate", [0.0; 3], [1.0, 1.0, 0.2]).unwrap();
     let layer = block("layer", [0.3, 0.3, 0.2], [0.6, 0.6, 0.2 + 8e-6]).unwrap();
     for solid in [
@@ -229,6 +234,23 @@ fn thin_layers_remain() {
     ] {
         let count = solid.faces.len();
         let (solid, repairs) = solid.repaired().unwrap();
+        assert_eq!(solid.faces.len(), count, "{:?}", repairs.notes());
+        // Narrow faces elsewhere vanish nevertheless.
+        let mut solid = solid;
+        add_strip(&mut solid, "plate_x_min", 8e-6);
+        // The ends belong to the face next to it as well.
+        let owner = face(&solid, "plate_x_min");
+        let ends = [2, 1].map(|i| solid.edges.len() - i);
+        let own = solid.faces[owner].loops[0][0];
+        let mut row = [(ends[0], false), (own.edge, false), (ends[1], true)];
+        if own.reversed {
+            row = [2, 1, 0].map(|i| (row[i].0, !row[i].1));
+        }
+        let row = row.map(|(edge, reversed)| EdgeUse { edge, reversed });
+        solid.faces[owner].loops[0].splice(0..1, row);
+        solid.validate().unwrap();
+        let (solid, repairs) = solid.repaired().unwrap();
+        assert_eq!(repairs.removed_faces, ["strip"]);
         assert_eq!(solid.faces.len(), count, "{:?}", repairs.notes());
     }
 }
