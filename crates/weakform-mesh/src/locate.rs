@@ -88,6 +88,25 @@ impl CellTree {
     }
 }
 
+impl CellTree {
+    /// All cells whose boxes have something in common with another box, in ascending order.
+    fn touching(&self, [low, high]: [Point; 2]) -> Vec<usize> {
+        let (mut found, mut stack) = (Vec::new(), vec![0]);
+        while let Some(index) = stack.pop() {
+            let node = &self.nodes[index];
+            if (0..3).any(|i| node.low[i] > high[i] || node.high[i] < low[i]) {
+                continue;
+            }
+            match node.halves {
+                Some(halves) => stack.extend(halves),
+                None => found.extend(&self.cells[node.first..node.first + node.count]),
+            }
+        }
+        found.sort_unstable();
+        found
+    }
+}
+
 impl Node {
     /// The distance of a point outside.
     fn gap(&self, point: Point) -> f64 {
@@ -129,6 +148,12 @@ impl<'a> Locator<'a> {
 
     pub fn mesh(&self) -> &'a Mesh {
         self.mesh
+    }
+
+    /// Cells that may have something in common with a cell of another mesh or of this one,
+    /// in ascending order.
+    pub fn near(&self, mesh: &Mesh, cell: usize) -> Vec<usize> {
+        self.tree.touching(extent(mesh, cell))
     }
 
     fn corners(&self, cell: usize) -> impl Iterator<Item = Point> + '_ {

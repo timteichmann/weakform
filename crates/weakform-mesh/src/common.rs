@@ -1,7 +1,6 @@
 //! What cells have in common with those of another mesh, or of others that lie at the same place.
 
-use weakform_geometry::hash::HashSet;
-use weakform_geometry::vector::{Point, add, cross, dot, scale};
+use weakform_geometry::vector::{Point, cross, dot};
 
 use crate::Locator;
 
@@ -24,17 +23,12 @@ pub fn common_parts(
 ) -> Vec<(usize, Vec<Simplex>)> {
     let (mesh, other) = (locator.mesh(), targets.mesh());
     let dimension = mesh.dimension();
-    let points = mesh.cell_points(cell);
-    let center = points[..=dimension].iter().copied().fold([0.0; 3], add);
-    let center = scale(center, 1.0 / (dimension + 1) as f64);
-    let Some((start, _)) = targets.find(center, 0, &is_allowed) else {
-        return Vec::new();
-    };
-    let (mut parts, mut open, mut seen) = (Vec::new(), vec![start], HashSet::default());
-    let mut open_parts = Vec::new();
-    seen.insert(start);
-    // The common parts are connected, because the cell is convex.
-    while let Some(target) = open.pop() {
+    let (mut parts, mut open_parts) = (Vec::new(), Vec::new());
+    for target in targets
+        .near(mesh, cell)
+        .into_iter()
+        .filter(|&c| is_allowed(c))
+    {
         let mut simplex = Simplex::default();
         for (place, point) in simplex.iter_mut().zip(other.cell_points(target)) {
             *place = locator.coordinates(cell, point);
@@ -55,9 +49,6 @@ pub fn common_parts(
             continue;
         }
         parts.push((target, inside));
-        let neighbors = (0..=dimension).filter_map(|facet| other.neighbor(target, facet));
-        let neighbors = neighbors.filter(|&neighbor| is_allowed(neighbor));
-        open.extend(neighbors.filter(|&neighbor| seen.insert(neighbor)));
     }
     parts
 }
@@ -108,5 +99,27 @@ pub fn cut(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rectangle_mesh;
+
+    #[test]
+    fn cells_beyond_the_edge_of_the_other_mesh_have_common_parts() {
+        // The second mesh covers a narrow strip of the cells of the first one.
+        let mesh = rectangle_mesh([0.0; 2], [1.0; 2], [2, 2]);
+        let strip = rectangle_mesh([-0.5, 0.0], [0.1, 1.0], [3, 4]);
+        let [locator, targets] = [&mesh, &strip].map(Locator::new);
+        let mut area = 0.0;
+        for cell in 0..mesh.cell_count() {
+            for (_, parts) in common_parts(&locator, cell, &targets, |_| true) {
+                let part: f64 = parts.iter().map(|part| share(part, 2)).sum();
+                area += part * mesh.cell_measure(cell);
+            }
+        }
+        assert!((area - 0.1).abs() < 1e-12, "{area}");
     }
 }
