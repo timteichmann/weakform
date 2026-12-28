@@ -141,6 +141,8 @@ shear_modulus | Shear modulus | n Pa | | Anisotropic: xy, xz, yz
 bulk_modulus | Bulk modulus | n Pa
 expansion | Expansion coefficient | n 1/K | | Anisotropic: one value per axis
 yield_stress | Yield stress | n Pa | | Hardening: function of ep
+fatigue_strength | Fatigue strength (Basquin) | c: Coefficient Exponent
+ultimate_strength | Ultimate strength | n Pa
 creep_rate | Creep strain rate | n 1/s | | Function of von_mises, ep, T
 relaxation_fractions | Relaxation moduli (relative) | text
 relaxation_times | Relaxation times | text s
@@ -240,6 +242,24 @@ friction | Friction coefficient | n | 0
 gap | Initial gap | given n m | 0
 [solid@d]
 force | Body force | v N/m³
+[remote.*] Remote Load | physics | form
+boundaries | Boundaries | boundaries | Same as name
+point | Point of action | given v m | 0
+force | Force | n N | | One value per axis
+moment | Moment | n N·m | | 3D: one value per axis
+rigid | Rigid boundaries | sw
+displacement | Prescribed displacement | given n m | | Rigid only; unconstrained component: free
+rotation | Prescribed rotation | given n rad | | Rigid only; unconstrained component: free
+[bolt.*] Bolt | physics | form
+domains | Shank domains | domains | Same as name
+axis | Axis direction | given v | !$bolt
+preload | Preload force | n N
+tightening | Tightening (shortening) | given n m
+until | Locked after | given n s | | Constant length afterwards
+[fatigue] Fatigue | physics | form
+stress_ratio | Stress ratio min/max | given n | -1
+mean_stress | Mean stress correction | one: goodman smith_watson_topper ignored | goodman
+cycles | Design life | given n
 [plate] Plate | physics | form | 2
 domains | Domains | domains | all
 thickness | Thickness | n m | !0.01
@@ -403,7 +423,7 @@ phase | Phase | given n ° | 0
 current_density | Current density | n A/m² | | 3D: one value per axis
 phase | Phase | given n ° | 0
 [coil.*] Coil | physics | form
-domains | Domains | domains
+domains | Domains | domains | Same as name
 return @plane | Return domains | domains | | Opposite current direction
 current | Current | n A
 voltage | Voltage | n V

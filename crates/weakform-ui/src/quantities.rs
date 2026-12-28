@@ -1,7 +1,7 @@
 //! Names and units of the quantities that formulas can use.
 
 /// Quantities with one name.
-const SINGLE: [(&str, &str, &str); 42] = [
+const SINGLE: [(&str, &str, &str); 44] = [
     ("T", "Temperature", "K"),
     ("T_gas", "Gas temperature", "K"),
     ("melted", "Melt fraction", "1"),
@@ -13,6 +13,8 @@ const SINGLE: [(&str, &str, &str); 42] = [
     ("von_mises_outside", "Von Mises stress, outer side", "Pa"),
     ("bending_stress", "Bending stress", "Pa"),
     ("ep", "Equivalent plastic strain", "1"),
+    ("fatigue_life", "Fatigue life (cycles)", "1"),
+    ("fatigue_safety", "Fatigue safety factor", "1"),
     ("V", "Electric potential", "V"),
     ("E", "Electric field strength", "V/m"),
     ("J", "Current density magnitude", "A/m²"),

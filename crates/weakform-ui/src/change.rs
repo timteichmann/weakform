@@ -297,6 +297,19 @@ impl Draft {
                     }
                 }
             }
+            "bolt" | "remote" if depth == 1 => {
+                let quantities: Vec<String> = match section.starts_with("bolt") {
+                    true => ["tightening", "bolt_force"].map(str::to_owned).to_vec(),
+                    false => ["shift", "tilt", "force", "moment"]
+                        .iter()
+                        .flat_map(|name| ["x", "y", "z"].map(|axis| format!("{name}_{axis}")))
+                        .collect(),
+                };
+                for quantity in quantities {
+                    let [old, new] = [&old, &name].map(|name| format!("{quantity}_{name}"));
+                    self.replace_names(Scope::Formula, &old, &new);
+                }
+            }
             "table" => self.replace_names(Scope::Formula, &old, &name),
             _ => {}
         }

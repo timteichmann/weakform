@@ -393,6 +393,7 @@ domains. With an empty list it is not used.
 | `poisson_ratio` | Contraction across the direction of a stretch, relative to it |
 | `expansion` | Thermal expansion, in 1/K, also one value for each axis |
 | `yield_stress` | Stress at which plastic strain begins, in Pa |
+| `ultimate_strength`, `fatigue_strength` | For `[fatigue]`, see [solids](#solids) |
 | `viscosity` | Dynamic viscosity, in Pa s |
 | `sound_speed` | Speed of sound, in m/s |
 | `electrical_conductivity` | In S/m, for `[electric]` also one value for each axis |
@@ -643,6 +644,70 @@ narrow bands, and a solution may not be found any more.
 
 The laws for rubber can be combined with all three as well. `relaxation_fractions` are
 then parts of all its coefficients.
+
+**Loads at a distance** from a solid, such as those of a shaft that is not part of the model, have
+sections of their own:
+
+```
+[remote.shaft]
+boundaries = bore
+point = 0, 0, 0.3
+force = 0, -500, 0
+```
+
+| Entry | Meaning |
+|---|---|
+| `boundaries` | Boundaries of the solid that take up the load |
+| `point` | Where the force acts, by default the origin |
+| `force` | Total force, one value per axis; per length in a plane, and only along the axis with axial symmetry |
+| `moment` | Total moment, one value per axis, or a single one in a plane |
+| `rigid` | The boundaries move as a rigid body, as if a stiff part was attached |
+| `displacement = 0, 0, free` | With `rigid`: prescribed movement of the point |
+| `rotation = 0, 0, free` | With `rigid`: prescribed angles in radians, or a single one in a plane |
+
+Without `rigid`, the boundaries share the load as a force per area that changes linearly, and
+become no stiffer. With it, `shift_x_NAME`, ... are the movement of the point, `tilt_x_NAME`, ...
+its angles (`tilt_z_NAME` in a plane), and `force_x_NAME`, ..., `moment_x_NAME`, ... what holds it
+where something is prescribed. They can be used like `[global.NAME]`, also in `force`:
+`force = -1e6*shift_x_shaft, 0, 0` is a spring at the point. `rigid` needs small deformation.
+
+**Bolts** are tightened with a section for the straight part of the shank, which should be a domain
+of its own:
+
+```
+[bolt.shank]
+axis = 0, 0, 1
+preload = 20e3
+until = 1
+```
+
+| Entry | Meaning |
+|---|---|
+| `domains` | The shank, by default the domain with the name of the bolt |
+| `axis` | Direction along it, not needed with axial symmetry |
+| `preload` | The force that pulls in it, per length in a plane |
+| `until` | In a study in time: from then on, the bolt keeps the length it was tightened to, and its force follows from the other loads |
+| `tightening` | Instead of `preload`: how much shorter the shank is made |
+
+Without `until`, `preload` is the force under all loads of the model. `tightening_NAME` is how much
+the shank was shortened, and `average(NAME): bolt_force_NAME` its force. A second model can use the
+first one as its `tightening`. Bolts need small deformation and a material without a direction,
+plasticity or creep.
+
+**Fatigue:** `[fatigue]` estimates how many cycles a load can be repeated until a crack begins. The
+solution is that for the largest load, and all stresses change in proportion to it:
+
+| Entry | Meaning |
+|---|---|
+| `stress_ratio` | The other end of each cycle compared to the solution: -1 (default) for alternating loads, 0 for loads that come and go |
+| `mean_stress` | `goodman` (default), which needs an `ultimate_strength` unless the ratio is -1, `smith_watson_topper` or `ignored` |
+| `cycles` | Number of cycles for which `fatigue_safety` is computed |
+
+Materials need a `fatigue_strength = A, b`: an amplitude of the stress of `A*(2*N)^b` leads to
+failure after `N` cycles. `fatigue_life` is this number for the amplitude of the equivalent stress
+at each place, and `fatigue_safety` the factor by which the load could be larger for the given
+`cycles`. Surfaces, size and welds need their own reductions of `A`, and loads that do not
+change in proportion need another method.
 
 ### Plates and beams
 

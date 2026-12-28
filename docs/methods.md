@@ -20,6 +20,9 @@ Files without a directory are in that of the row above.
 | Stationary solutions by steps in time | `transient.rs` `solve_gradually`, `stabilized.rs` `delay` | local steps, growth of the steps | `drag_and_lift_of_cylinder_match_benchmark` |
 | Steps in time of second order with error control | `transient.rs` | growth by at most 2 | `time_steps_converge_with_second_order`, `adaptive_steps_control_the_error` |
 | Eigenvalues | `eigen.rs` | size of the blocks, start vectors | `eigenvalues.rs` |
+| Rigid boundaries and loads at a distance | `weakform-model/src/remote.rs` | strength of the springs, twice of what is needed | `loads_act_at_a_distance`, `moments_twist_a_bar` |
+| Bolts | `weakform-model/src/bolt.rs` | shortening as a strain without stress along the whole shank, with the force as the load on it | `bolts_pull_with_their_preload` |
+| Fatigue (Basquin, Goodman, Smith, Watson and Topper) | `weakform-model/src/fatigue.rs` | equivalent stress with the sign of the pressure, limits | `stresses_shorten_the_life` |
 | Loads at which structures buckle (inner product with the stiffness) | `weakform-physics/src/buckling.rs`, `eigen.rs` | when and how far the search moves to the first factor | `columns_buckle`, `plates_buckle`, `shells_buckle` |
 | Oscillations as complex systems (preconditioner) | `harmonic.rs` | the equations are evaluated for five real values in place of the imaginary unit | `samples_determine_cubic_polynomials`, `damped_bar_follows_its_resonance` |
 | Influence of errors on a result | `adjoint.rs` | - | `the_influence_predicts_changes` |

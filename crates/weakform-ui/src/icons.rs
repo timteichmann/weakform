@@ -223,7 +223,7 @@ pub fn section_icon(root: &str) -> (Icon, usize) {
         "mesh" | "refinement" | "moving_mesh" | "rotation" | "sector" => (Icon::Mesh, 0),
         "material" | "film" | "layer" => (Icon::Layers, 1),
         "heat" | "radiation" => (Icon::Flame, 2),
-        "solid" | "plate" | "beam" | "shell" => (Icon::Beam, 2),
+        "solid" | "plate" | "beam" | "shell" | "remote" | "bolt" | "fatigue" => (Icon::Beam, 2),
         "flow" | "gas" | "phases" => (Icon::Waves, 2),
         "electric" | "waves" => (Icon::Bolt, 2),
         "magnetic" | "coil" => (Icon::Magnet, 2),

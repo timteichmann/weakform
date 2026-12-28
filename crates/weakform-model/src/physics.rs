@@ -12,11 +12,13 @@ use weakform_physics::*;
 use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
+use crate::bolt::{Bolt, create_bolts};
 use crate::coil::{Coil, create_coils};
 use crate::contact::{Stiff, add_barrier, find_sliding, read_contact};
 use crate::core_loss::{Change, core_loss, is_laminated};
 use crate::document::{Entry, Section};
 use crate::equation::{add_equations, create_equations};
+use crate::fatigue::add_fatigue;
 use crate::film::{Fields, add_films};
 use crate::formula::{constant, split_list};
 use crate::gas::{GasFlow, GasNeighbors, add_gas, create_gas};
@@ -32,6 +34,7 @@ use crate::plot::extent;
 use crate::porous::{add_porous, balanced_density, biot_coefficient, create_porous, without_pores};
 use crate::pulses::{add_pulses, create_pulses};
 use crate::radiation::add_surface_radiation;
+use crate::remote::{Remote, create_remotes};
 use crate::rotation::create_joints;
 use crate::setup::{Check, MainField, Setup, Target, components, magnitude};
 use crate::shell::{ActiveShell, add_shell, check_surface, create_shell, define_surface_normal};
@@ -321,6 +324,17 @@ pub(crate) fn add_physics(
             return Err(ModelError::general(message));
         }
     }
+    let bolts = create_bolts(setup, solid.as_ref(), study)?;
+    let remotes = create_remotes(setup, solid.as_ref())?;
+    if solid
+        .as_ref()
+        .is_some_and(|solid| setup.vibrating.contains(&solid.field))
+    {
+        // Bolts keep their length while a body vibrates or buckles.
+        setup
+            .vibrating
+            .extend(remotes.iter().flat_map(Remote::fields));
+    }
     let has_others = magnetic.is_some() || waves.is_some() || pulses.is_some() || gas.is_some();
     if setup.unknowns.is_empty() && !has_others {
         return Err(ModelError::general("No physics defined"));
@@ -372,7 +386,7 @@ pub(crate) fn add_physics(
                 solid,
                 others,
                 electric,
-                stretch,
+                (stretch, &bolts),
                 study,
                 &mut initial,
             )?)
@@ -554,7 +568,14 @@ pub(crate) fn add_physics(
     convert_names(setup, &finished, finished_outputs);
     if let (Some(solid), Some(body)) = (&solid, &body) {
         load_solid(setup, solid, body, study)?;
+        for bolt in &bolts {
+            bolt.add(setup, body, matches!(study, StudyKind::Transient))?;
+        }
+        for remote in &remotes {
+            remote.add(setup, solid, body)?;
+        }
     }
+    add_fatigue(setup, solid.as_ref())?;
     let fields = Fields {
         heat: heat.as_ref(),
         electric: electric
@@ -1416,7 +1437,7 @@ fn add_solid(
     solid: &Active<'_>,
     (heat, porous): (Option<&Active<'_>>, Option<&Active<'_>>),
     electric: Option<&Electric<'_>>,
-    added_strain: Option<Tensor>,
+    (added_strain, bolts): (Option<Tensor>, &[Bolt<'_>]),
     study: StudyKind,
     initial: &mut Vec<Initial>,
 ) -> Result<Body, ModelError> {
@@ -1474,11 +1495,15 @@ fn add_solid(
             Some(motion.ok_or_else(|| entry.error(message))?)
         }
     };
-    if added_strain.is_some() {
+    {
         for &domain in &solid.domains {
+            let is_tightened = bolts.iter().any(|bolt| bolt.domains.contains(&domain));
+            if added_strain.is_none() && !is_tightened {
+                continue;
+            }
             let is_inelastic = inelastic.as_ref().is_some_and(|i| i.contains(domain));
             if is_inelastic || is_directional(setup, domain)? {
-                let message = "Large deflection of plates and beams not compatible with plasticity, creep, relaxation or anisotropic materials";
+                let message = "Large deflection of plates and beams, and bolts not compatible with plasticity, creep, relaxation or anisotropic materials";
                 return Err(ModelError::new(solid.section.line, message));
             }
         }
@@ -1582,9 +1607,11 @@ fn add_solid(
             let free_stretch = 1.0 + free_strain;
             deformation.neo_hookean_stress(&youngs_modulus, &poisson_ratio, &free_stretch)
         } else {
+            let bolt = bolts.iter().find(|bolt| bolt.domains.contains(&domain));
+            let own = bolt.map(Bolt::strain);
             let material = Elasticity::new(youngs_modulus, poisson_ratio)
                 .with_free_strain(free_strain)
-                .with_added_strain(added_strain.clone())
+                .with_added_strain(own.or_else(|| added_strain.clone()))
                 .with_out_of_plane(out_of_plane);
             material.stress(&setup.problem, displacement)
         };

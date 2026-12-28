@@ -1886,6 +1886,11 @@ impl Model {
                     _ => self.main_quantity(),
                 }
             }
+            "$bolt" => {
+                let mut axis = vec!["0"; axes.len()];
+                axis[axes.len() - 1] = "1";
+                axis.join(", ")
+            }
             "$gas" => format!("1.2, {}101325", "0, ".repeat(axes.len())),
             "$gradient" => {
                 let parts = axes.iter().map(|axis| format!("-{name}_{axis}"));

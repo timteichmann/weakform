@@ -3,11 +3,13 @@
 //! A [`Simulation`] is created from the text of a model file. The format is
 //! described in `docs/model-files.md`.
 
+mod bolt;
 mod coil;
 mod contact;
 mod core_loss;
 mod document;
 mod equation;
+mod fatigue;
 mod film;
 mod formula;
 mod functions;
@@ -31,6 +33,7 @@ mod pulses;
 mod radiation;
 mod refinement;
 mod remeshing;
+mod remote;
 mod results;
 mod rotation;
 mod setup;

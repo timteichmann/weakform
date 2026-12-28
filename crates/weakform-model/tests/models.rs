@@ -1430,6 +1430,180 @@ fn shells_buckle() {
     assert!(cylinder[1] < 1.01 * cylinder[0]);
 }
 
+/// A bolt in the middle of a bar that is held at both ends stretches all of it.
+#[test]
+fn bolts_pull_with_their_preload() {
+    let bar = |entries: &str, study: &str| {
+        solve(&format!(
+            "[parameters]
+            stiffness = 2e11*0.1
+            [geometry]
+            rectangle = 0, 0, 2, 0.1
+            [domains]
+            shank = 0.5, 0, 1, 0.1
+            [mesh]
+            divisions = 8, 1
+            [material.m]
+            youngs_modulus = 2e11
+            poisson_ratio = 0
+            [solid]
+            [solid.x_min]
+            fixed
+            [bolt.shank]
+            axis = 1, 0
+            {entries}
+            {study}
+            [results]
+            force = average(shank): bolt_force_shank/1e6
+            stretch = average: tightening_shank*stiffness/2/1e6
+            outside = at(1.7, 0.05): sxx*0.1/1e6"
+        ))
+    };
+    let results = bar("preload = 1e6", "[solid.x_max]\nfixed");
+    for name in ["force", "stretch", "outside"] {
+        check(&results, name, 1.0, 1e-9);
+    }
+    let results = bar("tightening = 2e6/stiffness", "[solid.x_max]\nfixed");
+    check(&results, "force", 1.0, 1e-9);
+    // Later, the end moves, and the bolt keeps its length.
+    let results = bar(
+        "preload = 1e6
+        until = 1",
+        "[solid.x_max]
+        displacement = max(0, t - 1)*2e6/stiffness, 0
+        [study]
+        end = 1.5
+        step = 0.25",
+    );
+    check(&results, "stretch", 1.0, 1e-9);
+    check(&results, "force", 1.5, 1e-9);
+}
+
+/// A beam that is bent by a moment, or by a force beside its end.
+#[test]
+fn loads_act_at_a_distance() {
+    let beam = |remote: &str, results: &str| {
+        solve(&format!(
+            "[parameters]
+            bending = 2e11*0.1^3/12
+            [geometry]
+            rectangle = 0, 0, 1, 0.1
+            [mesh]
+            divisions = 10, 2
+            [material.m]
+            youngs_modulus = 2e11
+            poisson_ratio = 0
+            [solid]
+            [solid.x_min]
+            fixed
+            [remote.end]
+            boundaries = x_max
+            {remote}
+            [results]
+            {results}"
+        ))
+    };
+    let tip = "tip = at(1, 0.05): uy*2*bending/1e4";
+    for load in ["moment = 1e4", "point = 1, 0.35\nforce = -1e4/0.3, 0"] {
+        // The force also compresses the beam.
+        check(&beam(load, tip), "tip", 1.0, 1e-6);
+        let results = beam(
+            &format!("{load}\nrigid"),
+            &format!("{tip}\ntilt = average: tilt_z_end*bending/1e4"),
+        );
+        check(&results, "tip", 1.0, 1e-6);
+        check(&results, "tilt", 1.0, 1e-6);
+    }
+    let results = beam(
+        "rigid\nrotation = 1e-3",
+        "moment = average: moment_z_end/bending/1e-3",
+    );
+    check(&results, "moment", 1.0, 1e-6);
+}
+
+/// A round bar that is twisted, in space.
+#[test]
+fn moments_twist_a_bar() {
+    let bar = |remote: &str, results: &str| {
+        solve(&format!(
+            "[parameters]
+            stiffness = 1e11*pi/2*0.1^4/0.5
+            [geometry]
+            shapes = bar
+            [shape.bar]
+            cylinder = 0, 0, 0, 0, 0, 0.5, 0.1
+            [mesh]
+            size = 0.04
+            [material.m]
+            youngs_modulus = 2e11
+            poisson_ratio = 0
+            [solid]
+            [solid.bar_bottom]
+            fixed
+            [remote.end]
+            boundaries = bar_top
+            point = 0, 0, 0.5
+            moment = 0, 0, 1e3
+            {remote}
+            [results]
+            {results}"
+        ))
+    };
+    let side = "side = at(0.08, 0, 0.5): uy/0.08*stiffness/1e3";
+    check(&bar("", side), "side", 1.0, 1e-3);
+    let results = bar(
+        "rigid",
+        &format!("{side}\ntilt = average: tilt_z_end*stiffness/1e3"),
+    );
+    check(&results, "side", 1.0, 1e-3);
+    check(&results, "tilt", 1.0, 1e-3);
+}
+
+/// The life of a bar that is pulled, and the factor for the load that it endures.
+#[test]
+fn stresses_shorten_the_life() {
+    let bar = |fatigue: &str| {
+        solve(&format!(
+            "[geometry]
+            rectangle = 0, 0, 1, 1
+            [mesh]
+            divisions = 1, 1
+            [material.m]
+            youngs_modulus = 2e11
+            poisson_ratio = 0.3
+            fatigue_strength = 1e9, -0.1
+            ultimate_strength = 6e8
+            [solid]
+            out_of_plane = stress
+            [solid.x_min]
+            displacement = 0, free
+            [solid.y_min]
+            displacement = free, 0
+            [solid.x_max]
+            pressure = -3e8
+            [fatigue]
+            cycles = 1e5
+            {fatigue}
+            [results]
+            life = min: fatigue_life
+            safety = min: fatigue_safety"
+        ))
+    };
+    let life = |amplitude: f64| 0.5 * (amplitude / 1e9).powf(-10.0);
+    let allowed = 1e9 * 2e5_f64.powf(-0.1);
+    let results = bar("");
+    check(&results, "life", life(3e8), 1e-9);
+    check(&results, "safety", allowed / 3e8, 1e-9);
+    // Between nothing and the full load, half of it is the mean value.
+    let results = bar("stress_ratio = 0");
+    check(&results, "life", life(1.5e8 / 0.75), 1e-9);
+    check(&results, "safety", 1.0 / (1.5e8 / allowed + 0.25), 1e-9);
+    let equal = 3e8 * 0.5_f64.sqrt();
+    let results = bar("stress_ratio = 0\nmean_stress = smith_watson_topper");
+    check(&results, "life", life(equal), 1e-9);
+    check(&results, "safety", allowed / equal, 1e-9);
+}
+
 /// Magnets can be described in two ways.
 #[test]
 fn magnets_have_a_remanence() {

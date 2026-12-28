@@ -16,7 +16,7 @@ use crate::geometry::build_mesh;
 use crate::physics::TurbulenceStart;
 
 /// Properties that materials may have.
-pub(crate) const PROPERTIES: [&str; 42] = [
+pub(crate) const PROPERTIES: [&str; 44] = [
     "conductivity",
     "density",
     "heat_capacity",
@@ -35,6 +35,8 @@ pub(crate) const PROPERTIES: [&str; 42] = [
     "piezoelectric",
     "polarization",
     "yield_stress",
+    "fatigue_strength",
+    "ultimate_strength",
     "creep_rate",
     "relaxation_fractions",
     "relaxation_times",
@@ -426,7 +428,7 @@ impl<'a> Setup<'a> {
     }
 
     /// One value in some domains and another one everywhere else.
-    fn either(&self, domains: &[DomainId], value: &Expr, other: &Expr) -> Expr {
+    pub fn either(&self, domains: &[DomainId], value: &Expr, other: &Expr) -> Expr {
         let share = sum(domains.iter().map(|id| Expr::symbol(Symbol::Domain(id.0))));
         &share * value + (1.0 - &share) * other
     }
