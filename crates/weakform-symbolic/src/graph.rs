@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::expr::{Node, Unary};
+use crate::expr::{Choice, Node, Unary};
 use crate::{Expr, Symbol, Table};
 
 /// Refers to a node of a [`Graph`].
@@ -19,6 +19,7 @@ enum Operation {
     Power(NodeId, u64),
     Add(NodeId, NodeId),
     Mul(NodeId, NodeId),
+    Choice(Choice, NodeId, NodeId),
 }
 
 impl Operation {
@@ -28,7 +29,9 @@ impl Operation {
             Operation::Unary(_, x) | Operation::Table(_, _, x) | Operation::Power(x, _) => {
                 [Some(x), None]
             }
-            Operation::Add(a, b) | Operation::Mul(a, b) => [Some(a), Some(b)],
+            Operation::Add(a, b) | Operation::Mul(a, b) | Operation::Choice(_, a, b) => {
+                [Some(a), Some(b)]
+            }
         }
     }
 }
@@ -102,6 +105,11 @@ impl Graph {
                 let a = self.insert_node(a, replacement, visited);
                 let b = self.insert_node(b, replacement, visited);
                 self.mul(a, b)
+            }
+            Node::Choice(choice, a, b) => {
+                let a = self.insert_node(a, replacement, visited);
+                let b = self.insert_node(b, replacement, visited);
+                self.choose(*choice, a, b)
             }
         };
         visited.insert(address, id);
@@ -177,6 +185,14 @@ impl Graph {
         }
     }
 
+    fn choose(&mut self, choice: Choice, a: NodeId, b: NodeId) -> NodeId {
+        match (self.constant_value(a), self.constant_value(b)) {
+            (Some(x), Some(y)) => self.constant(choice.apply(x, y)),
+            _ if a == b => a,
+            _ => self.intern(Operation::Choice(choice, a.min(b), a.max(b))),
+        }
+    }
+
     fn mark_needed(&self, roots: &[NodeId]) -> Vec<bool> {
         let mut needed = vec![false; self.operations.len()];
         for root in roots {
@@ -249,6 +265,30 @@ impl Graph {
                     let right = self.mul(a, derivatives[b.0]);
                     self.add(left, right)
                 }
+                Operation::Choice(choice, a, b) => {
+                    let inner = [derivatives[a.0], derivatives[b.0]];
+                    if inner.iter().all(|&inner| self.is_zero(inner)) {
+                        continue;
+                    }
+                    // Half of each where both are the same.
+                    let minus_one = self.constant(-1.0);
+                    let minus_b = self.mul(minus_one, b);
+                    let excess = self.add(a, minus_b);
+                    let sign = self.unary(Unary::Sign, excess);
+                    let half = self.constant(0.5);
+                    let shares = [0.5, -0.5].map(|factor| {
+                        let factor = match choice {
+                            Choice::Larger => factor,
+                            Choice::Smaller => -factor,
+                        };
+                        let factor = self.constant(factor);
+                        let part = self.mul(factor, sign);
+                        self.add(half, part)
+                    });
+                    let first = self.mul(shares[0], inner[0]);
+                    let second = self.mul(shares[1], inner[1]);
+                    self.add(first, second)
+                }
             };
         }
         derivatives[root.0]
@@ -275,6 +315,9 @@ impl Graph {
                 },
                 Operation::Add(a, b) => degree(a).zip(degree(b)).map(|(a, b)| a.max(b)),
                 Operation::Mul(a, b) => degree(a).zip(degree(b)).map(|(a, b)| a.saturating_add(b)),
+                Operation::Choice(_, a, b) => degree(a)
+                    .zip(degree(b))
+                    .and_then(|(a, b)| (a + b == 0).then_some(0)),
             };
             degrees.push(own);
         }
@@ -301,6 +344,7 @@ impl Graph {
                 Operation::Power(x, bits) => Node::Power(get(x), f64::from_bits(bits)),
                 Operation::Add(a, b) => Node::Add(get(a), get(b)),
                 Operation::Mul(a, b) => Node::Mul(get(a), get(b)),
+                Operation::Choice(choice, a, b) => Node::Choice(choice, get(a), get(b)),
             };
             exprs[index] = Some(Expr::new(node));
         }
@@ -347,6 +391,9 @@ impl Graph {
                 }
                 Operation::Add(a, b) => Instruction::Add(registers[a.0], registers[b.0]),
                 Operation::Mul(a, b) => Instruction::Mul(registers[a.0], registers[b.0]),
+                Operation::Choice(choice, a, b) => {
+                    Instruction::Choice(choice, registers[a.0], registers[b.0])
+                }
             };
             let [a, b] = operation.operands();
             let second = b.filter(|_| a != b);
@@ -393,6 +440,7 @@ enum Instruction {
     Power(usize, f64),
     Add(usize, usize),
     Mul(usize, usize),
+    Choice(Choice, usize, usize),
 }
 
 /// A compiled list of expressions. Each instruction writes a register, whose earlier value
@@ -430,6 +478,7 @@ impl Program {
                 Instruction::Power(x, exponent) => power(registers[x], exponent),
                 Instruction::Add(a, b) => registers[a] + registers[b],
                 Instruction::Mul(a, b) => registers[a] * registers[b],
+                Instruction::Choice(choice, a, b) => choice.apply(registers[a], registers[b]),
             };
             registers[target] = value;
         }
@@ -478,6 +527,12 @@ impl Program {
                         let (a, b) = (&registers[a], &registers[b]);
                         for i in 0..LANES {
                             result[i] = a[i] * b[i];
+                        }
+                    }
+                    Instruction::Choice(choice, a, b) => {
+                        let (a, b) = (&registers[a], &registers[b]);
+                        for i in 0..LANES {
+                            result[i] = choice.apply(a[i], b[i]);
                         }
                     }
                 }
@@ -614,6 +669,21 @@ mod tests {
             let slope = (moved[1] - moved[0]) / (2.0 * step);
             assert!((slope - evaluate(derivative, a)).abs() < 1e-7);
         }
+    }
+
+    #[test]
+    fn the_smaller_value_does_not_depend_on_the_larger_one() {
+        let x = Expr::coordinate(0);
+        for limit in [1e20, f64::INFINITY] {
+            let limit = Expr::constant(limit);
+            assert_eq!(evaluate(&x.min(&limit), [300.0, 0.0, 0.0]), 300.0);
+            assert_eq!(evaluate(&x.max(&-limit), [300.0, 0.0, 0.0]), 300.0);
+        }
+        assert_eq!(evaluate(&x.min(&1.0.into()), [1e-20, 0.0, 0.0]), 1e-20);
+        // Half of both slopes where both are the same.
+        let slope = x.max(&(3.0 * &x)).derivative(Symbol::Coordinate(0));
+        let slopes = [-1.0, 0.0, 1.0].map(|x| evaluate(&slope, [x, 0.0, 0.0]));
+        assert_eq!(slopes, [1.0, 2.0, 3.0]);
     }
 
     #[test]

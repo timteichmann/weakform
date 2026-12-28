@@ -17,6 +17,26 @@ pub(crate) enum Node {
     Power(Expr, f64),
     Add(Expr, Expr),
     Mul(Expr, Expr),
+    Choice(Choice, Expr, Expr),
+}
+
+/// Which of two values counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Choice {
+    Larger,
+    Smaller,
+}
+
+impl Choice {
+    /// Values that are no numbers are kept.
+    #[inline(always)]
+    pub(crate) fn apply(self, a: f64, b: f64) -> f64 {
+        let is_first = match self {
+            Choice::Larger => a > b,
+            Choice::Smaller => a < b,
+        };
+        if is_first || a.is_nan() { a } else { b }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -100,15 +120,12 @@ impl Expr {
 
     /// The larger of two expressions.
     pub fn max(&self, other: &Expr) -> Self {
-        // This is exactly `other` if that is larger, however much the values differ.
-        let excess = self - other;
-        other + 0.5 * (&excess + excess.abs())
+        Expr::new(Node::Choice(Choice::Larger, self.clone(), other.clone()))
     }
 
     /// The smaller of two expressions.
     pub fn min(&self, other: &Expr) -> Self {
-        let excess = self - other;
-        other + 0.5 * (&excess - excess.abs())
+        Expr::new(Node::Choice(Choice::Smaller, self.clone(), other.clone()))
     }
 
     pub fn sqrt(&self) -> Self {
