@@ -67,6 +67,8 @@ Files without a directory are in that of the row above.
 | Files with results | `weakform-fem/src/output.rs` | - | - |
 | Thermoelectric currents | `weakform-model/src/physics.rs` | - | `currents_carry_heat_in_thermoelectric_materials` |
 | Ions | `species.rs` | - | `ions_gather_where_their_energy_is_low` |
+| Reactions at electrodes, concentrated electrolytes | `electrochemistry.rs`, `weakform-model/src/electrolyte.rs` | limits of the exponential function, first potentials | `porous_electrodes_share_a_reaction`, `currents_need_a_difference_in_concentration`, `oxygen_limits_corrosion` |
+| Diffusion in particles of electrodes | `electrochemistry.rs` `Spheres` | seven points along the radius | `particles_run_empty`, `lithium_moves_through_a_cell` (against own finite volumes) |
 | Sizes of cells at walls | `weakform-model/src/sizing.rs` | numbers of cells for each accuracy | `waves_limit_the_size` |
 
 ### Geometry and meshes

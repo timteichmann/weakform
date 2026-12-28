@@ -13,7 +13,7 @@ use crate::list::{ROW, Row};
 use crate::outline::Part;
 use crate::paint::Rect;
 use crate::popup::{Popup, library};
-use crate::references::{Picked, Target};
+use crate::references::{OWN_NAME, Picked, Target, has_places};
 
 const MATERIALS: &str = "materials";
 
@@ -349,6 +349,19 @@ impl Model {
             let mut names = split_list(&item.value);
             names.retain(|name| !name.is_empty());
             return names;
+        }
+        // Some sections stand for the place with their name.
+        let setting = self.topic_of(part).and_then(|topic| topic.setting(key));
+        if setting.is_some_and(|setting| setting.default == OWN_NAME) {
+            let own = part.path.last();
+            let own = own.filter(|name| {
+                !has_places(part)
+                    && self.visible_mesh().is_some_and(|mesh| match place {
+                        Place::Domain => mesh.domains.contains(name),
+                        Place::Boundary => mesh.boundaries.contains(name),
+                    })
+            });
+            return own.cloned().into_iter().collect();
         }
         match self.place_of(part) {
             Some(own) if own == place => part.path.last().cloned().into_iter().collect(),

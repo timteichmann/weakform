@@ -297,6 +297,23 @@ impl Draft {
                     }
                 }
             }
+            "electrode" | "reaction" if depth == 1 => {
+                for quantity in [
+                    "reaction",
+                    "overpotential",
+                    "filling",
+                    "mean_filling",
+                    "potential",
+                ] {
+                    let [old, new] = [&old, &name].map(|name| format!("{quantity}_{name}"));
+                    self.replace_names(Scope::Formula, &old, &new);
+                }
+                for other in self.parts() {
+                    for item in other.items.iter().filter(|item| item.key == "electrode") {
+                        self.replace_value(item.line, &item.value, &old, &name);
+                    }
+                }
+            }
             "bolt" | "remote" if depth == 1 => {
                 let quantities: Vec<String> = match section.starts_with("bolt") {
                     true => ["tightening", "bolt_force"].map(str::to_owned).to_vec(),

@@ -10351,3 +10351,260 @@ fn corners_do_not_depend_on_the_order() {
     check(&corner(left, below), "corner", 60.0, 1e-12);
     check(&corner(below, left), "corner", 60.0, 1e-12);
 }
+
+/// Constants of nature as in the program.
+const FARADAY: f64 = 96_485.332_12;
+const THERMAL_VOLTAGE: f64 = 8.314_462_618 * 298.15 / FARADAY;
+
+/// The distribution of a reaction by Newman and Tobias.
+#[test]
+fn porous_electrodes_share_a_reaction() {
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1e-4
+        [mesh]
+        divisions = 20
+        [domains]
+        porous = 0, 1e-4
+        [material.a]
+        electrical_conductivity = 0.5
+        ionic_conductivity = 0.2
+        [electric]
+        kind = currents
+        [electric.x_max]
+        potential = 0
+        [electrolyte]
+        [electrolyte.x_min]
+        current_density = -30
+        [electrode.porous]
+        area = 1e6
+        exchange_current = 2
+        equilibrium = 0.1
+        kinetics = linear
+        [results]
+        front = average(x_min): reaction_porous
+        back = average(x_max): reaction_porous
+        total = integral: 1e6*reaction_porous
+        ",
+    );
+    let (metal, liquid) = (0.5, 0.2);
+    let resistance: f64 = 1.0 / metal + 1.0 / liquid;
+    let ratio = (1e6 * 2.0 / THERMAL_VOLTAGE * resistance).sqrt() * 1e-4;
+    let share = liquid / (metal + liquid);
+    let slope = |y: f64| {
+        let first = (1.0 - share) * (ratio * y).sinh();
+        let second = (share + (1.0 - share) * ratio.cosh()) / ratio.sinh();
+        30.0 / 1e6 * ratio / 1e-4 * (second * (ratio * y).cosh() - first)
+    };
+    check(&results, "front", slope(0.0), 1e-4);
+    check(&results, "back", slope(1.0), 1e-4);
+    check(&results, "total", 30.0, 1e-9);
+}
+
+/// Metal dissolves on one side and is deposited on the other one. The concentration falls
+/// in between, and its difference is a voltage of its own.
+#[test]
+fn currents_need_a_difference_in_concentration() {
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1e-2
+        [mesh]
+        divisions = 10
+        [material.a]
+        ionic_conductivity = 5
+        diffusivity = 1e-9
+        transference_number = 0.4
+        thermodynamic_factor = 1.5
+        [electrolyte]
+        initial = 1000
+        [electrode.anode]
+        boundaries = x_min
+        current = 8
+        exchange_current = 3
+        equilibrium = 0.2
+        [electrode.cathode]
+        boundaries = x_max
+        potential = 0
+        exchange_current = sqrt(ce/1000)
+        equilibrium = 0.2
+        transfer = 0.3, 0.7
+        [results]
+        high = average(x_min): ce
+        low = average(x_max): ce
+        potential = average: potential_anode
+        out = average(x_max): reaction_cathode
+        ",
+    );
+    let half = 8.0 * 0.6 / (FARADAY * 1e-9) * 0.5e-2;
+    let (high, low) = (1000.0 + half, 1000.0 - half);
+    let overpotential = |exchange: f64, current: f64, [a, c]: [f64; 2]| {
+        let (mut below, mut above) = (-1.0, 1.0);
+        for _ in 0..100 {
+            let x = 0.5 * (below + above);
+            let forward = (a * x / THERMAL_VOLTAGE).exp();
+            if exchange * (forward - (-c * x / THERMAL_VOLTAGE).exp()) < current {
+                below = x;
+            } else {
+                above = x;
+            }
+        }
+        below
+    };
+    let anode = overpotential(3.0, 8.0, [0.5, 0.5]);
+    let cathode = overpotential((low / 1000.0).sqrt(), -8.0, [0.3, 0.7]);
+    let resistance = 8.0 * 1e-2 / 5.0;
+    let cell = 2.0 * THERMAL_VOLTAGE * 0.6 * 1.5 * (high / low).ln();
+    check(&results, "high", high, 1e-6);
+    check(&results, "low", low, 1e-6);
+    check(&results, "out", -8.0, 1e-6);
+    let expected = anode - cathode + resistance + cell;
+    check(&results, "potential", expected, 1e-4);
+}
+
+/// A constant flux leaves spheres.
+#[test]
+fn particles_run_empty() {
+    let model = |end: f64| {
+        solve(&format!(
+            "
+            [geometry]
+            interval = 0, 1e-4
+            [mesh]
+            divisions = 2
+            [domains]
+            porous = 0, 1e-4
+            [material.a]
+            ionic_conductivity = 1e6
+            [electrolyte]
+            [electrolyte.x_min]
+            potential = 0
+            [electrode.porous]
+            active_fraction = 0.5
+            current = 60
+            exchange_current = 1
+            equilibrium = 1 - 0.5*filling
+            particle_radius = 5e-6
+            particle_diffusivity = 2e-14
+            maximum_concentration = 3e4
+            initial_filling = 0.8
+            [study]
+            end = {end}
+            tolerance = 1e-5
+            [results]
+            surface = average: filling_porous
+            mean = average: mean_filling_porous"
+        ))
+    };
+    let (radius, diffusivity) = (5e-6, 2e-14);
+    // The area of the spheres is 30 times that of the electrode.
+    let flux = 60.0 / 30.0 / (FARADAY * 3e4);
+    for end in [10.0, 600.0] {
+        let time = diffusivity * end / (radius * radius);
+        // Solutions of `tan(x) = x`.
+        let series = (1..200).map(|n| {
+            let (mut low, mut high) = (f64::from(n) * PI, (f64::from(n) + 0.5) * PI - 1e-12);
+            for _ in 0..60 {
+                let x = 0.5 * (low + high);
+                if x.tan() < x { low = x } else { high = x }
+            }
+            (-low * low * time).exp() / (low * low)
+        });
+        let depth = 3.0 * time + 0.2 - 2.0 * series.sum::<f64>();
+        let results = model(end);
+        let surface = 0.8 - flux * radius / diffusivity * depth;
+        check(&results, "surface", surface, 1e-4);
+        check(&results, "mean", 0.8 - 3.0 * flux * end / radius, 1e-6);
+    }
+}
+
+/// Iron dissolves as fast as oxygen arrives.
+#[test]
+fn oxygen_limits_corrosion() {
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 2e-2
+        [domains]
+        steel = 0, 1e-2
+        water = 1e-2, 2e-2
+        [mesh]
+        divisions = 4
+        [material.steel]
+        domains = steel
+        electrical_conductivity = 1e3
+        [material.water]
+        domains = water
+        ionic_conductivity = 5
+        [electric]
+        kind = currents
+        domains = steel
+        [electrolyte]
+        domains = water
+        [electrolyte.x_max]
+        potential = 0
+        [electrode.wall]
+        boundaries = steel/water
+        [reaction.iron]
+        electrode = wall
+        exchange_current = 1e-2
+        equilibrium = -0.6
+        transfer = 1, 1
+        [reaction.oxygen]
+        electrode = wall
+        exchange_current = 1e-4
+        equilibrium = 0.6
+        limiting_current = 0.5
+        [results]
+        potential = average(x_min): V
+        iron = average(steel/water): reaction_iron
+        oxygen = average(steel/water): reaction_oxygen
+        ",
+    );
+    check(&results, "iron", 0.5, 1e-4);
+    check(&results, "oxygen", -0.5, 1e-4);
+    let potential = -0.6 + THERMAL_VOLTAGE * 25_f64.asinh();
+    check(&results, "potential", potential, 1e-4);
+}
+
+/// The lithium-ion cell of the examples, compared with an independent solution by finite
+/// volumes along the cell and along the radius of the particles.
+#[test]
+fn lithium_moves_through_a_cell() {
+    let text = include_str!("../../../examples/battery.model");
+    // All that the voltage loses becomes heat.
+    let text = format!(
+        "{text}
+        [heat]
+        initial = 298.15
+        [global.heat]
+        [global.heat.x_max]
+        integral = -current*V
+        [global.heat.negative]
+        integral = -1.8e5*reaction_negative*graphite(filling_negative)
+        [global.heat.positive]
+        integral = -3e5*reaction_positive*oxide(filling_positive)"
+    );
+    let text = text
+        .replace(
+            "[results]",
+            "[results]\nheat = average: heat\nstored = integral: 2e6*(T - 298.15)",
+        )
+        .replace("temperature = 298.15", "")
+        .replace(
+            "porosity",
+            "conductivity = 1\ndensity = 2000\nheat_capacity = 1000\nporosity",
+        );
+    let results = solve(&text);
+    let heat = find(&results, "heat");
+    assert!(heat > 1e3);
+    check(&results, "stored", heat, 1e-4);
+
+    let results = solve(include_str!("../../../examples/battery.model"));
+    check(&results, "voltage", 3.38953, 1e-3);
+    check(&results, "negative_filling", 0.152233, 1e-4);
+    check(&results, "positive_filling", 0.897485, 1e-4);
+    check(&results, "most_salt", 1142.5, 1e-3);
+    check(&results, "least_salt", 860.0, 1e-3);
+}

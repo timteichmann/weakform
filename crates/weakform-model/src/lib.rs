@@ -8,6 +8,7 @@ mod coil;
 mod contact;
 mod core_loss;
 mod document;
+mod electrolyte;
 mod equation;
 mod fatigue;
 mod film;
@@ -87,6 +88,8 @@ use weakform_symbolic::Expr;
 pub struct Simulation {
     problem: Problem,
     initial: Vec<Initial>,
+    /// Initial values in single domains.
+    starts: Vec<(Field, DomainId, Expr)>,
     solver: SolveOptions,
     kind: Kind,
     /// Whether a study in time begins with the stationary state for its start.
@@ -386,6 +389,7 @@ impl Simulation {
         };
         let mut simulation = Simulation {
             initial,
+            starts: std::mem::take(&mut setup.starts),
             solver,
             kind,
             starts_at_rest,
@@ -849,6 +853,11 @@ impl Simulation {
         for (field, component, value) in &self.initial {
             self.problem
                 .interpolate(&mut state, *field, *component, value)
+                .map_err(failed)?;
+        }
+        for (field, domain, value) in &self.starts {
+            self.problem
+                .interpolate_in(*domain, &mut state, *field, 0, value)
                 .map_err(failed)?;
         }
         if let Some(turbulence) = &self.turbulence {

@@ -26,6 +26,7 @@ Early development. Implemented so far:
   - Induction heating
   - Electrostatics, electric currents and Joule heating, with electrodes in circuits
   - Thermocouples and Peltier coolers
+  - Electrodes and electrolytes: lithium-ion cells, plating and corrosion
   - Magnetic fields and eddy currents
   - Forces and torques of electric and magnetic fields, also on deformable solids
   - Microwaves, antennas and light, with absorbing layers and heating, and

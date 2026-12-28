@@ -1,0 +1,68 @@
+# Copper is plated onto a part with a groove in a bath with a given total current. Less of it
+# reaches the bottom of the groove, where the coating becomes thinner.
+
+[parameters]
+current = 20                    # per depth of the bath in A/m, 167 A/m² on average
+molar_volume = 7.1e-6           # of copper in m³/mol
+faraday = 96485
+
+[geometry]
+
+[sketch]
+a = point 0, 0
+b = point 0.03, 0
+c = point 0.03, -0.02
+d = point 0.05, -0.02
+e = point 0.05, 0
+f = point 0.08, 0
+g = point 0.08, 0.05
+h = point 0, 0.05
+left = line a, b
+wall_1 = line b, c
+bottom = line c, d
+wall_2 = line d, e
+right = line e, f
+side_1 = line f, g
+anode = line g, h
+side_2 = line h, a
+bath = domain left, wall_1, bottom, wall_2, right, side_1, anode, side_2
+
+[mesh]
+size = 2e-3
+
+[mesh.curves]
+left = 5e-4
+wall_1 = 5e-4
+bottom = 5e-4
+wall_2 = 5e-4
+right = 5e-4
+
+[material.bath]
+ionic_conductivity = 5
+
+[electrolyte]
+
+[electrode.anode]
+potential = 0
+exchange_current = 50
+equilibrium = 0.34
+transfer = 1.5, 0.5
+
+[electrode.part]
+boundaries = left, wall_1, bottom, wall_2, right
+current = -current
+exchange_current = 50
+equilibrium = 0.34
+transfer = 1.5, 0.5
+
+[results]
+voltage = average: -potential_part
+# Growth of the coating in µm per hour. Copper ions carry two charges.
+thickest = max(left, wall_1, bottom, wall_2, right): -reaction_part*molar_volume/(2*faraday)*3600e6
+thinnest = min(left, wall_1, bottom, wall_2, right): -reaction_part*molar_volume/(2*faraday)*3600e6
+average_growth = average(left, wall_1, bottom, wall_2, right): -reaction_part*molar_volume/(2*faraday)*3600e6
+
+[plot.bath]
+title = Potential of the bath in V
+color = Ve
+arrows = Jex, Jey

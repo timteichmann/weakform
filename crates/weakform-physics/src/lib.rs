@@ -11,6 +11,7 @@ mod compressible;
 mod contact;
 mod elasticity;
 mod electric;
+mod electrochemistry;
 mod field_stress;
 mod film;
 mod flow;
@@ -46,6 +47,7 @@ pub use compressible::{
 };
 pub use contact::{
     Contact, Interface, add_contact_heating, add_exchange, add_layer_exchange, add_support,
+    other_side,
 };
 pub use elasticity::{
     Elasticity, LinearLaw, OutOfPlane, add_damping, add_elasticity, add_force, add_inertia,
@@ -55,6 +57,7 @@ pub use electric::{
     VACUUM_PERMITTIVITY, add_charge, add_electric_currents, add_electrostatics, electric_field,
     joule_heating,
 };
+pub use electrochemistry::{Electrolyte, Kinetics, Salt, Spheres};
 pub use field_stress::{add_field_forces, add_outer_field_forces, field_stress};
 pub use film::{Film, add_film_conduction, tangential};
 pub use flow::{

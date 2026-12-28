@@ -1,7 +1,7 @@
 //! Names and units of the quantities that formulas can use.
 
 /// Quantities with one name.
-const SINGLE: [(&str, &str, &str); 44] = [
+const SINGLE: [(&str, &str, &str); 47] = [
     ("T", "Temperature", "K"),
     ("T_gas", "Gas temperature", "K"),
     ("melted", "Melt fraction", "1"),
@@ -17,6 +17,9 @@ const SINGLE: [(&str, &str, &str); 44] = [
     ("fatigue_safety", "Fatigue safety factor", "1"),
     ("V", "Electric potential", "V"),
     ("E", "Electric field strength", "V/m"),
+    ("Ve", "Electrolyte potential", "V"),
+    ("ce", "Salt concentration", "mol/m³"),
+    ("filling", "Particle filling", "1"),
     ("J", "Current density magnitude", "A/m²"),
     ("joule_heating", "Joule heating", "W/m³"),
     ("induction_heating", "Induction heating", "W/m³"),
@@ -49,13 +52,14 @@ const SINGLE: [(&str, &str, &str); 44] = [
 ];
 
 /// Those with a letter for each axis, or two for tensors.
-const COMPONENTS: [(&str, usize, &str, &str); 18] = [
+const COMPONENTS: [(&str, usize, &str, &str); 19] = [
     ("u", 1, "Displacement", "m"),
     ("v", 1, "Velocity", "m/s"),
     ("r", 1, "Rotation", "rad"),
     ("q", 1, "Heat flux", "W/m²"),
     ("s", 2, "Stress", "Pa"),
     ("J", 1, "Current density", "A/m²"),
+    ("Je", 1, "Electrolyte current density", "A/m²"),
     ("D", 1, "Electric displacement", "C/m²"),
     ("E", 1, "Electric field", "V/m"),
     ("H", 1, "Magnetic field", "A/m"),
@@ -120,6 +124,17 @@ pub fn describe(name: &str, species: &[String]) -> Option<(String, String)> {
     if let Some((species, axis)) = name.strip_prefix("j_").and_then(|n| n.rsplit_once('_')) {
         let label = format!("Diffusive flux of {species}, {axis} component");
         return Some((label, "mol/(m²·s)".to_owned()));
+    }
+    for (start, label, unit) in [
+        ("reaction_", "Reaction current density", "A/m²"),
+        ("overpotential_", "Overpotential", "V"),
+        ("mean_filling_", "Mean particle filling", "1"),
+        ("filling_", "Surface filling", "1"),
+        ("potential_", "Electrode potential", "V"),
+    ] {
+        if let Some(name) = name.strip_prefix(start) {
+            return Some((format!("{label}, {name}"), unit.to_owned()));
+        }
     }
     if let Some((_, label, unit)) = SINGLE.iter().find(|(other, ..)| *other == name) {
         return Some(((*label).to_owned(), (*unit).to_owned()));

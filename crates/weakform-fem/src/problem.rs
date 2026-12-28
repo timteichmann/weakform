@@ -1280,6 +1280,30 @@ impl Problem {
         Ok(())
     }
 
+    /// Like [`Problem::interpolate`], but only in one domain, including its boundaries.
+    pub fn interpolate_in(
+        &self,
+        domain: DomainId,
+        state: &mut State,
+        field: Field,
+        component: usize,
+        value: &Expr,
+    ) -> Result<(), Error> {
+        assert!(component < field.components);
+        let data = self.data(field);
+        assert!(!data.element.is_edge());
+        let function = PointFunction::new(value)?;
+        for cell in (0..self.mesh.cell_count()).filter(|&c| self.mesh.cell_domain(c) == domain) {
+            for local in 0..data.element.local_count(self.mesh.dimension()) {
+                let node = self.node(data, cell, local);
+                let position = self.node_position(data, node);
+                state.values[data.offset + node * data.stride + component] =
+                    function.evaluate(position, state.time);
+            }
+        }
+        Ok(())
+    }
+
     /// Sets one component of a field to the values of a function at its nodes.
     ///
     /// The function receives the index and the position of the node. For linear

@@ -17,6 +17,7 @@ use crate::coil::{Coil, create_coils};
 use crate::contact::{Stiff, add_barrier, find_sliding, read_contact};
 use crate::core_loss::{Change, core_loss, is_laminated};
 use crate::document::{Entry, Section};
+use crate::electrolyte::{Surroundings, add_electrolyte, create_electrolyte};
 use crate::equation::{add_equations, create_equations};
 use crate::fatigue::add_fatigue;
 use crate::film::{Fields, add_films};
@@ -290,6 +291,7 @@ pub(crate) fn add_physics(
     };
     let carrier = gas.as_ref().filter(|_| is_mixture);
     let species = create_species(setup, carrier.map(|gas| gas.active.field))?;
+    let electrolyte = create_electrolyte(setup, study)?;
     let equations = create_equations(setup)?;
     let globals = create_globals(setup)?;
     if let Some(magnetic) = &mut magnetic {
@@ -510,6 +512,16 @@ pub(crate) fn add_physics(
     // How heat and substances are carried along depends on the method of the flow.
     if let Some(flow) = &flow {
         add_flow(setup, flow, structure, &mut initial)?;
+    }
+    if let Some(electrolyte) = &electrolyte {
+        let electric = electric.as_ref();
+        let electric = electric.filter(|electric| electric.is_conducting);
+        let others = Surroundings {
+            electric: electric.map(|electric| &electric.potential),
+            heat: heat.as_ref(),
+            fluids: &fluids,
+        };
+        add_electrolyte(setup, electrolyte, &others, has_rates, &mut initial)?;
     }
     if let Some(heat) = &heat {
         add_heat(

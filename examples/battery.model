@@ -1,0 +1,101 @@
+# Lithium-ion cell that is discharged within about an hour. Lithium leaves the particles of
+# the negative electrode, crosses the separator as ions and enters those of the positive one.
+# The material data are round values of the usual size, not those of a certain cell.
+
+[parameters]
+current = 25                    # per area of the cell in A/m²
+hour = 3600
+
+[functions]
+# Voltages against lithium for the filling x of the particles.
+graphite(x) = 0.1 + 0.6*exp(-25*x) - 0.03*tanh((x - 0.5)/0.06)
+oxide(x) = 4.3 - 0.7*x - 0.05*exp(20*(x - 1))
+conduction(c) = 0.1 + 1.6e-3*c - 0.75e-6*c^2
+
+[geometry]
+interval = 0, 175e-6
+
+[domains]
+negative = 0, 80e-6
+separator = 80e-6, 100e-6
+positive = 100e-6, 175e-6
+
+[mesh]
+divisions = 35
+
+[material.graphite]
+domains = negative
+electrical_conductivity = 100
+porosity = 0.3
+ionic_conductivity = conduction(ce)
+diffusivity = 3e-10
+transference_number = 0.4
+
+[material.membrane]
+domains = separator
+porosity = 0.5
+ionic_conductivity = conduction(ce)
+diffusivity = 3e-10
+transference_number = 0.4
+
+[material.oxide]
+domains = positive
+electrical_conductivity = 10
+porosity = 0.3
+ionic_conductivity = conduction(ce)
+diffusivity = 3e-10
+transference_number = 0.4
+
+[electric]
+kind = currents
+domains = negative, positive
+
+[electric.x_min]
+potential = 0
+
+[electric.x_max]
+current = -current
+
+[electrolyte]
+initial = 1000
+temperature = 298.15
+
+[electrode.negative]
+active_fraction = 0.6
+exchange_current = 2*sqrt(ce/1000*filling*(1 - filling))
+equilibrium = graphite(filling)
+particle_radius = 10e-6
+particle_diffusivity = 4e-14
+maximum_concentration = 3e4
+initial_filling = 0.8
+
+[electrode.positive]
+active_fraction = 0.5
+exchange_current = 4*sqrt(ce/1000*filling*(1 - filling))
+equilibrium = oxide(filling)
+particle_radius = 5e-6
+particle_diffusivity = 1e-14
+maximum_concentration = 5e4
+initial_filling = 0.4
+
+[study]
+end = hour
+
+[results]
+voltage = average(x_max): V
+negative_filling = average(negative): mean_filling_negative
+positive_filling = average(positive): mean_filling_positive
+most_salt = max: ce
+least_salt = min: ce
+
+[graph.voltage]
+title = Voltage of the cell
+results = voltage
+
+[graph.filling]
+title = Filling of the particles
+results = negative_filling, positive_filling
+
+[plot.salt]
+title = Salt in the electrolyte in mol/m³
+color = ce

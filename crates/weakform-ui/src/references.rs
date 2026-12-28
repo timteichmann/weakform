@@ -34,6 +34,15 @@ pub struct References {
     pub boundaries: Vec<u32>,
 }
 
+/// The default of a list of places that is the one with the name of the section.
+pub(crate) const OWN_NAME: &str = "Same as name";
+
+/// Whether a section lists its places.
+pub(crate) fn has_places(part: &Part) -> bool {
+    let mut keys = part.items.iter().map(|item| item.key.as_str());
+    keys.any(|key| matches!(key, "domains" | "boundaries"))
+}
+
 impl References {
     fn add(&mut self, mesh: &MeshView, place: Place, is_meant: impl Fn(&str) -> bool) {
         let known = match place {
@@ -150,6 +159,7 @@ impl Model {
                 found.add_name(mesh, place, &name);
             }
         }
+        let has_list = has_places(part);
         for setting in &topic.settings {
             if setting.input == Input::Goal
                 && let Some(item) = part.items.iter().find(|item| item.key == setting.key)
@@ -171,6 +181,9 @@ impl Model {
                 // An empty list means none.
                 let is_absent = part.items.iter().all(|item| item.key != setting.key);
                 has_all_domains |= is_absent && place == Place::Domain && setting.default == "all";
+                if setting.default == OWN_NAME && !has_list {
+                    found.add_name(mesh, place, part.path.last().map_or("", String::as_str));
+                }
                 continue;
             };
             has_place |= setting.key == key_of(place);

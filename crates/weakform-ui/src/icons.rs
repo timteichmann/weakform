@@ -228,7 +228,7 @@ pub fn section_icon(root: &str) -> (Icon, usize) {
         "electric" | "waves" => (Icon::Bolt, 2),
         "magnetic" | "coil" => (Icon::Magnet, 2),
         "sound" => (Icon::Sound, 2),
-        "porous" | "species" => (Icon::Drops, 2),
+        "porous" | "species" | "electrolyte" | "electrode" | "reaction" => (Icon::Drops, 2),
         "equation" | "global" => (Icon::Function, 2),
         "study" | "sweep" | "optimization" => (Icon::Clock, 3),
         "results" | "graph" | "fields" | "output" => (Icon::Chart, 3),

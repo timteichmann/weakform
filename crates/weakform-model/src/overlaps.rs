@@ -36,7 +36,7 @@ const fn rule(
     }
 }
 
-const RULES: [Rule; 18] = [
+const RULES: [Rule; 20] = [
     rule(
         "heat",
         &["temperature"],
@@ -94,6 +94,8 @@ const RULES: [Rule; 18] = [
     rule("flow", &["wall", "rotation", "swirl"], &[], &[]),
     rule("phases", &["phase"], &["contact_angle"], &[]),
     rule("species", &["concentration"], &["inflow"], &[]),
+    rule("electrolyte", &["potential"], &["current_density"], &[]),
+    rule("electrolyte", &["concentration"], &["inflow"], &[]),
     rule("porous", &["pressure"], &["inflow"], &[]),
     rule("equation", &["value"], &["inflow"], &[]),
 ];

@@ -16,7 +16,7 @@ use crate::geometry::build_mesh;
 use crate::physics::TurbulenceStart;
 
 /// Properties that materials may have.
-pub(crate) const PROPERTIES: [&str; 44] = [
+pub(crate) const PROPERTIES: [&str; 48] = [
     "conductivity",
     "density",
     "heat_capacity",
@@ -43,6 +43,9 @@ pub(crate) const PROPERTIES: [&str; 44] = [
     "expansion",
     "relative_permittivity",
     "electrical_conductivity",
+    "ionic_conductivity",
+    "transference_number",
+    "thermodynamic_factor",
     "seebeck_coefficient",
     "relative_permeability",
     "loss_tangent",
@@ -56,6 +59,7 @@ pub(crate) const PROPERTIES: [&str; 44] = [
     "excess_loss",
     "permeability",
     "porosity",
+    "tortuosity",
     "storage",
     "biot_coefficient",
     "fluid_density",
@@ -64,7 +68,13 @@ pub(crate) const PROPERTIES: [&str; 44] = [
 ];
 
 /// Properties that must be larger than zero.
-const POSITIVE: [&str; 3] = ["youngs_modulus", "bulk_modulus", "sound_speed"];
+const POSITIVE: [&str; 5] = [
+    "youngs_modulus",
+    "bulk_modulus",
+    "sound_speed",
+    "ionic_conductivity",
+    "tortuosity",
+];
 
 /// Properties that may be zero, but not less.
 const NOT_NEGATIVE: [&str; 15] = [
@@ -168,6 +178,8 @@ pub(crate) struct Setup<'a> {
     pub checks: Vec<Check>,
     /// Substances that a flow carries through a domain.
     pub substances: Vec<(Field, DomainId)>,
+    /// Initial values in single domains, which replace those for all.
+    pub starts: Vec<(Field, DomainId, Expr)>,
     pub contacts: Vec<ContactCheck>,
     /// The pressure on boundaries of a solid.
     pub contact_pressure: Option<Expr>,
@@ -362,6 +374,7 @@ impl<'a> Setup<'a> {
             axis,
             checks: Vec::new(),
             substances: Vec::new(),
+            starts: Vec::new(),
             contacts: Vec::new(),
             contact_pressure: None,
             shell: Vec::new(),

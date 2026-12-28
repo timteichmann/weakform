@@ -80,6 +80,7 @@ pub(crate) fn readable(word: &str) -> String {
         ("volumes", "Finite volumes"),
         ("currents", "Electric currents"),
         ("static", "Electrostatics"),
+        ("butler_volmer", "Butler-Volmer"),
         ("out_of_plane", "Out-of-plane"),
         ("in_plane", "In-plane"),
         ("0", "Constant (0)"),
@@ -1837,7 +1838,7 @@ impl Model {
 
     /// The quantity that matters most for the physics of the model.
     pub(crate) fn main_quantity(&self) -> String {
-        const MAIN: [(&str, &str); 15] = [
+        const MAIN: [(&str, &str); 16] = [
             ("solid", "von_mises"),
             ("shell", "von_mises"),
             ("shell", "shell_von_mises"),
@@ -1849,6 +1850,7 @@ impl Model {
             ("magnetic", "B"),
             ("waves", "E"),
             ("sound", "p"),
+            ("electrolyte", "Ve"),
             ("electric", "V"),
             ("heat", "T"),
             ("porous", "pp"),

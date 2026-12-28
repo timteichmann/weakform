@@ -397,6 +397,7 @@ domains. With an empty list it is not used.
 | `viscosity` | Dynamic viscosity, in Pa s |
 | `sound_speed` | Speed of sound, in m/s |
 | `electrical_conductivity` | In S/m, for `[electric]` also one value for each axis |
+| `ionic_conductivity`, ... | For `[electrolyte]`, see [electrolytes](#electrolytes-and-electrodes) |
 | `relative_permittivity` | Relative to vacuum, 1 by default, for `[electric]` also one value for each axis |
 | `relative_permeability` | Relative to vacuum, 1 by default |
 | `loss_tangent` | Dielectric losses at a single frequency |
@@ -881,6 +882,108 @@ oscillations and natural frequencies. They need two properties:
 `youngs_modulus` and the other elastic properties are those without a field, and
 `relative_permittivity` is that without stress. A boundary without a condition
 carries no charge, as if it was not connected.
+
+### Electrolytes and electrodes
+
+`[electrolyte]` describes currents of ions in batteries, plating baths and corroding parts,
+and `[electrode.NAME]` where they react. Unknown: potential `Ve` of the electrolyte, and with
+`initial` also the concentration `ce` of its salt in mol/m³. Derived: current density `Jex`, ...
+
+```
+[electrolyte]
+initial = 1000
+
+[electrode.negative]            # a porous domain with this name
+active_fraction = 0.6
+exchange_current = 2*sqrt(ce/1000*filling*(1 - filling))
+equilibrium = 0.1 + 0.6*exp(-25*filling)
+particle_radius = 10e-6
+particle_diffusivity = 4e-14
+maximum_concentration = 3e4
+initial_filling = 0.8
+```
+
+Materials need an `ionic_conductivity` in S/m, and with `initial` a `diffusivity` and a
+`transference_number`: the share of the current that cations carry where the concentration is
+uniform. A `thermodynamic_factor` (1 by default) is `1 + d(ln f)/d(ln c)` with the activity
+coefficient `f`. All of them are those of the free electrolyte. With a `porosity`, only the pores
+conduct, along longer ways: values are multiplied by `porosity/tortuosity`, and by
+`porosity^1.5` without a `tortuosity`. The `electrical_conductivity` of a porous electrode is that
+of the whole domain.
+
+| Entry of `[electrolyte]` | Where | Meaning |
+|---|---|---|
+| `initial` | `[electrolyte]` | Concentration at the start. A stationary state keeps this amount of salt, unless a `concentration` is given |
+| `temperature` | `[electrolyte]` | 298.15 K by default, or `T` where `[heat]` is active |
+| `charge_number` | `[electrolyte]` | Elementary charges of each cation and anion, 1 by default |
+| `potential`, `concentration` | boundary | Prescribed values |
+| `current_density` | anywhere | Current of cations that enters per area or volume |
+| `inflow` | anywhere | Amount of salt that enters |
+
+An electrode is a boundary, or a porous domain that conducts in its pores. Without `boundaries`
+or `domains`, it is the one with its name. The current per area of the electrode, positive from
+the metal into the electrolyte, follows from the overpotential `n = V - Ve - equilibrium` by
+Butler and Volmer:
+
+    exchange_current * (exp(a*F*n/(R*T)) - exp(-c*F*n/(R*T)))
+
+| Entry of `[electrode.NAME]` | Meaning |
+|---|---|
+| `exchange_current` | In A/m², may depend on all unknowns |
+| `equilibrium` | Potential of the metal in V, relative to the electrolyte, at which nothing reacts |
+| `transfer = 0.5, 0.5` | The factors `a` and `c`, which include the number of electrons |
+| `kinetics = linear` | In proportion to the overpotential, instead of `butler_volmer` |
+| `limiting_current` | The largest possible current per area, for example due to the supply of oxygen |
+| `entropy` | Change of the equilibrium per temperature in V/K, for `[heat]` |
+| `cation_fraction` | The share of the current that cations of the salt carry through the surface, 1 by default |
+| `potential` | That of the metal, if `[electric]` does not describe it |
+| `current` | Instead of it, the total current into the electrolyte. `potential_NAME` follows |
+| `area` | Of the surface per volume of a porous domain, in 1/m |
+
+Without `potential` and `current`, `[electric]` with `kind = currents` describes the metal: in the
+same porous domain, or on the other side of the boundary. At least one potential must be
+prescribed somewhere.
+
+Particles in a porous electrode take up what reacts, such as lithium. Diffusion along their
+radius is solved at every place of the electrode, which needs a study in time:
+
+| Entry of `[electrode.NAME]` | Meaning |
+|---|---|
+| `particle_radius` | In m |
+| `active_fraction` | Share of the volume that the particles fill, instead of `area` |
+| `particle_diffusivity` | In m²/s, may depend on `filling` |
+| `maximum_concentration` | In mol/m³ |
+| `initial_filling` | Between 0 and 1 |
+
+In the formulas of an electrode, `filling` is the concentration at the surface of the particles
+relative to the largest one. Elsewhere it is `filling_NAME`, and `mean_filling_NAME` is the mean in
+the particles. `reaction_NAME` is the current per area and `overpotential_NAME` the voltage that
+drives it. At a boundary to a metal, both exist on the side of the electrolyte.
+
+Further reactions at the same electrode have sections of their own with the entries from
+`exchange_current` to `cation_fraction`. If `[electrode.NAME]` has no `exchange_current`, these are
+all. Steel that rusts:
+
+```
+[electrode.wall]
+boundaries = steel/water
+
+[reaction.iron]
+electrode = wall
+exchange_current = 1e-2
+equilibrium = -0.6
+transfer = 1, 1
+
+[reaction.oxygen]
+electrode = wall
+exchange_current = 1e-4
+equilibrium = 0.6
+limiting_current = 0.5
+```
+
+Then `reaction_iron` and `overpotential_iron` belong to one of them, and `reaction_wall` is the sum.
+Reactions can supply or consume `[species]`: `inflow = reaction_oxygen/(4*96485)`. With `[heat]`,
+currents, overpotentials and the `entropy` heat the cell. An example is `examples/battery.model`.
 
 ### Magnetic fields
 

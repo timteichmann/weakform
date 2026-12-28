@@ -164,11 +164,15 @@ remanence_direction | Remanence direction | v
 hysteresis_loss | Hysteresis loss | c: Factor Exponent
 lamination_thickness | Lamination thickness | n m
 excess_loss | Excess loss factor | n
+ionic_conductivity | Ionic conductivity | n S/m
+transference_number | Transference number (cations) | n
+thermodynamic_factor | Thermodynamic factor | n | 1
 seebeck_coefficient | Seebeck coefficient | n V/K
 piezoelectric | Piezoelectric coefficients | c m/V: d31 d33 d15
 polarization | Polarization direction | v
 permeability | Permeability | n m²
 porosity | Porosity | n
+tortuosity | Tortuosity | n | | Default: porosity^(-1/2)
 storage | Storage coefficient | n 1/Pa
 biot_coefficient | Biot coefficient | n | 1
 fluid_density | Fluid density | n kg/m³
@@ -410,6 +414,47 @@ charge_density | Surface charge density | n C/m²
 [electric@d]
 current_density | Current source | n A/m³
 charge_density | Space charge density | n C/m³
+[electrolyte] Electrolyte | physics | form
+domains | Domains | domains | all
+initial | Initial salt concentration | given n mol/m³ | | Empty: uniform concentration
+temperature | Temperature | n K | 298.15 | Without heat transfer
+charge_number | Charge number of ions | given n | 1
+order | Element order | one: 1 2 | 2
+[electrolyte@b]
+potential | Electrolyte potential | given n V
+concentration | Salt concentration | given n mol/m³
+current_density | Normal current density | n A/m² | | Carried by cations
+inflow | Salt flux | n mol/(m²·s)
+[electrolyte@d]
+current_density | Current source | n A/m³ | | Carried by cations
+inflow | Salt source | n mol/(m³·s)
+[electrode.*] Electrode | physics | form
+boundaries | Boundaries | boundaries | Same as name
+domains | Porous domains | domains | Same as name
+exchange_current | Exchange current density | n A/m² | !1
+equilibrium | Equilibrium potential | n V | !0
+transfer | Transfer coefficients | c: Anodic Cathodic | 0.5, 0.5
+kinetics | Kinetics | one: butler_volmer linear | butler_volmer
+limiting_current | Limiting current density | n A/m²
+entropy | Entropy coefficient dU/dT | n V/K | 0
+cation_fraction | Current share of cations | n | 1
+potential | Metal potential | given n V | | Default: from electric fields
+current | Total current | n A | | Positive: into electrolyte
+area | Specific surface area | n 1/m | | Porous domains
+particle_radius | Particle radius | given n m
+active_fraction | Active volume fraction | given n
+particle_diffusivity | Particle diffusion coefficient | n m²/s
+maximum_concentration | Maximum particle concentration | given n mol/m³
+initial_filling | Initial filling | given n
+[reaction.*] Electrode Reaction | physics | form
+electrode | Electrode | text
+exchange_current | Exchange current density | n A/m² | !1
+equilibrium | Equilibrium potential | n V | !0
+transfer | Transfer coefficients | c: Anodic Cathodic | 0.5, 0.5
+kinetics | Kinetics | one: butler_volmer linear | butler_volmer
+limiting_current | Limiting current density | n A/m²
+entropy | Entropy coefficient dU/dT | n V/K | 0
+cation_fraction | Current share of cations | n | 1
 [magnetic] Magnetic Fields | physics | form
 domains | Domains | domains | all
 frequency | Frequency | given n Hz | | Time-harmonic field

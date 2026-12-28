@@ -413,8 +413,17 @@ impl Model {
         let parts = self.parts();
         let is_physics = |part: &&Part| {
             crate::catalog::is_physics(&part.path)
-                && !["global", "radiation", "coil", "remote", "bolt", "fatigue"]
-                    .contains(&part.path[0].as_str())
+                && ![
+                    "global",
+                    "radiation",
+                    "coil",
+                    "remote",
+                    "bolt",
+                    "fatigue",
+                    "electrode",
+                    "reaction",
+                ]
+                .contains(&part.path[0].as_str())
         };
         let parts = parts.iter().filter(is_physics);
         let rows = parts.map(|part| {
