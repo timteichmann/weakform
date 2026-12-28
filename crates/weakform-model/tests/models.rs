@@ -4761,13 +4761,16 @@ fn electric_fields_pull_at_electrodes() {
 #[test]
 fn gases_carry_substances() {
     // Where the two gases of a shock tube meet, the substances move with them.
-    let results = solve(
-        "
+    // Errors in time let volumes with slopes exceed the range a little.
+    for (method, limit) in [("order = 0", 1e-9), ("method = volumes", 1e-5)] {
+        let results = solve(&format!(
+            "
         [geometry]
         interval = 0, 1
         [mesh]
         divisions = 200
         [gas]
+        {method}
         heat_capacity_ratio = 1.4
         gas_constant = 1
         initial = 0.125 + 0.875*step(0.5 - x, 1e-9), 0, 0.1 + 0.9*step(0.5 - x, 1e-9)
@@ -4782,13 +4785,14 @@ fn gases_carry_substances() {
         after = at(0.77): a/rho
         largest = max: a/rho
         sum = max: abs((a + b)/rho - 1)
-        ",
-    );
-    check(&results, "total", 0.5, 1e-9);
-    check(&results, "before", 1.0, 1e-3);
-    assert!(results[2].1 < 0.02, "{}", results[2].1);
-    assert!(results[3].1 < 1.0 + 1e-9, "{}", results[3].1);
-    assert!(results[4].1 < 1e-9, "{}", results[4].1);
+        "
+        ));
+        check(&results, "total", 0.5, 1e-9);
+        check(&results, "before", 1.0, 1e-3);
+        assert!(results[2].1 < 0.02, "{}", results[2].1);
+        assert!(results[3].1 < 1.0 + limit, "{}", results[3].1);
+        assert!(results[4].1 < limit, "{}", results[4].1);
+    }
 
     // One substance turns into another one on the way through a tube.
     let reactor = |divisions: usize, source: &str| {
@@ -5143,6 +5147,38 @@ fn a_gas_around_a_ball_stays_at_rest() {
 }
 
 #[test]
+fn the_method_for_a_gas_follows_from_its_state() {
+    let note = |initial: &str, outlet: &str, entry: &str| {
+        let text = format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 1
+            [mesh]
+            divisions = 4, 4
+            [gas]
+            {entry}
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = {initial}
+            [gas.x_max]
+            state = rho, vx, vy, {outlet}
+            "
+        );
+        let simulation = Simulation::new(&text, Path::new(""), &[]).unwrap();
+        simulation.method_notes().join(", ")
+    };
+    // The speed of sound is 1.
+    assert!(note("1.4, 0.3, 0, 1", "1", "").contains("linear elements"));
+    assert!(note("1.4, 1.2*x, 0, 1", "1", "").contains("control volumes"));
+    // The critical ratio is 1.893.
+    assert!(note("1.4, 0, 0, 1", "0.55", "").contains("linear elements"));
+    assert!(note("1.4, 0, 0, 1", "0.5", "").contains("control volumes"));
+    // Whatever the model asks for is not changed.
+    assert_eq!(note("1.4, 3, 0, 1", "p", "order = 1"), "");
+    assert_eq!(note("1.4, 3, 0, 1", "p", "method = elements"), "");
+}
+
+#[test]
 fn a_ramp_turns_supersonic_flow_by_a_shock() {
     let results = solve(
         "
@@ -5198,6 +5234,7 @@ fn detonations_have_the_speed_of_chapman_and_jouguet() {
             [mesh]
             divisions = 300
             [gas]
+            order = 0
             heat_capacity_ratio = 1.4
             gas_constant = 1
             initial = 1, 0, 1 + 20*step(0.6 - x, 0.05)
@@ -6795,6 +6832,7 @@ fn the_mesh_follows_shocks() {
         [functions]
         left(x) = (1 - tanh((x - 0.5)/1e-6))/2
         [gas]
+        order = 0
         heat_capacity_ratio = 1.4
         gas_constant = 1
         initial = 0.125 + 0.875*left(x), 0, 0.1 + 0.9*left(x)

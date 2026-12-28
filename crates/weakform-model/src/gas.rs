@@ -8,6 +8,7 @@ use weakform_symbolic::{Expr, Symbol, sum};
 use crate::ModelError;
 use crate::document::{Entry, Section};
 use crate::formula::{Names, constant};
+use crate::gas_method::choose_element;
 use crate::physics::{Active, Initial, boundaries, conditions, create_field, no_condition};
 use crate::porous::{is_compressible, skeleton_velocity};
 use crate::setup::{Setup, magnitude};
@@ -99,25 +100,7 @@ pub(crate) fn create_gas<'a>(
             .require("heat_capacity_ratio")?
             .error("Value > 1 required"));
     }
-    let has_volumes = match section.get("method") {
-        None => false,
-        Some(entry) => match entry.value.as_str() {
-            "elements" => false,
-            "volumes" => true,
-            _ => return Err(entry.error("Valid values: \"elements\", \"volumes\"")),
-        },
-    };
-    let element = match section.get("order") {
-        None if has_volumes => Element::Linear,
-        None => Element::Constant,
-        Some(entry) => match (entry.value.as_str(), has_volumes) {
-            ("1", true) => Element::Linear,
-            (_, true) => return Err(entry.error("\"method = volumes\" requires order 1")),
-            ("0", _) => Element::Constant,
-            ("1", _) => Element::DiscontinuousLinear,
-            _ => return Err(entry.error("Valid values: 0, 1")),
-        },
-    };
+    let element = choose_element(setup, section, &domains, gas.heat_capacity_ratio)?;
     let active = create_field(setup, section, "conserved", count, element)?;
     let field = active.field;
     let domains = &active.domains;

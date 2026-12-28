@@ -1527,21 +1527,27 @@ density, velocity and pressure. Names in formulas: `rho`, `vx`, ..., `p`, `T`,
 | `gravity = 0, -9.81` | `[gas]` | Weight |
 | `source` | `[gas]` | Heat generated per volume and time, for example by a flame |
 
-`order = 0` (default) captures shocks without oscillations. `order = 1` is more
-accurate and required for friction, which a material with `viscosity` and `conductivity`
-adds, unless `method = volumes` is used. At shocks, it flattens the slopes in the cells to keep the solution from
-overshooting, which takes more time.
+The gas is described by elements that need not be continuous, `method = elements`, or by
+control volumes, `method = volumes`. If neither this nor `order` is given, the one that suits
+the model better is used: volumes if `initial` or a `state` shows a Mach number above 0.8 or a
+pressure ratio at which the gas may become faster than sound, and in three dimensions. The
+choice appears below the size of the mesh.
+
+`order = 1` (default for elements) is the more accurate one in smooth flow. Friction, which
+a material with `viscosity` and `conductivity` adds, needs it or volumes. `order = 0`
+captures shocks without oscillations, but smears everything. At shocks, `order = 1` flattens
+the slopes in the cells to keep the solution from overshooting, which takes more time.
 
 `method = volumes` describes the gas by balances of small volumes around the points of the
-mesh, with slopes of density, velocity and pressure between them. It captures shocks of
-any strength, such as those in front of blunt bodies at Mach 20, and gases that expand almost
-to a vacuum. In smooth flows it is as accurate as `order = 1`, with fewer unknowns. Friction,
-`[species]`, `[moving_mesh]` and all other physics work in the same way. Volumes have flat
-sides, so curved walls need cells that are small enough. Streams that part so fast that nothing
-at all remains between them have no solution.
+mesh, with slopes of density, velocity and pressure between them. It captures shocks of any
+strength, such as those in front of blunt bodies at Mach 20, and gases that expand almost to
+a vacuum. In smooth flows, errors fall as fast as with `order = 1`. They are about three
+times as large on the same mesh, with six times fewer unknowns. Friction, `[species]`,
+`[moving_mesh]` and all other physics work in the same way. Volumes have flat sides, so
+curved walls need cells that are small enough. Streams that part so fast that nothing at all
+remains between them have no solution.
 
-A stationary flow is
-found more easily if `initial` resembles it: `z/length` may be used, for example, to
+A stationary flow is found more easily if `initial` resembles it: `z/length` may be used, for example, to
 describe how the pressure falls.
 
 The gas can fill some of the domains, given by `domains`, and touch others. It pushes

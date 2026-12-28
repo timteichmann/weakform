@@ -35,6 +35,8 @@ pub struct MeshView {
     pub cells: usize,
     /// Reasons for element sizes that were chosen automatically.
     pub notes: Vec<String>,
+    /// Kinds of equations that were chosen automatically.
+    pub methods: Vec<String>,
     pub suggestions: Vec<Suggestion>,
     /// The estimated relative error of a solution on it.
     pub error: Option<f64>,
@@ -319,6 +321,7 @@ impl MeshView {
             domains: mesh.domain_names().to_vec(),
             cells: mesh.cell_count(),
             notes: Vec::new(),
+            methods: Vec::new(),
             suggestions: Vec::new(),
             error: None,
             dimension: mesh.axes(),
@@ -408,6 +411,7 @@ fn check(source: Source, meshes: &Meshes) -> Message {
     let mut axes: &[&str] = &["x", "y", "z"];
     let mut quantities = Vec::new();
     let mut notes = Vec::new();
+    let mut methods = Vec::new();
     let mut suggestions = Vec::new();
     let (mesh, problem, unknowns) = match simulation {
         Ok(simulation) => {
@@ -415,6 +419,7 @@ fn check(source: Source, meshes: &Meshes) -> Message {
             axes = simulation.axes();
             quantities = simulation.quantities();
             notes = simulation.mesh_notes().to_vec();
+            methods = simulation.method_notes().to_vec();
             suggestions = simulation.suggestions(None).unwrap_or_default();
             (Some(problem.mesh().clone()), None, problem.dof_count())
         }
@@ -430,6 +435,7 @@ fn check(source: Source, meshes: &Meshes) -> Message {
     let view = mesh.map(|mesh| {
         Box::new(MeshView {
             notes,
+            methods,
             suggestions,
             quantities,
             ..MeshView::new(&mesh, axes)

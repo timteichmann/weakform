@@ -1885,6 +1885,7 @@ impl Model {
             ("Domains", names(&mesh.domains)),
             ("Boundaries", names(&mesh.boundaries)),
             ("Element sizes", names(&mesh.notes)),
+            ("Methods", names(&mesh.methods)),
         ] {
             if names.is_empty() {
                 continue;

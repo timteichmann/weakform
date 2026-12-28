@@ -162,6 +162,8 @@ pub(crate) struct Setup<'a> {
     pub problem: Problem,
     /// Reasons for the sizes of the mesh.
     pub mesh_notes: Vec<String>,
+    /// The kinds of equations that were chosen automatically, with reasons.
+    pub method_notes: Vec<String>,
     /// Names that only depend on position and time.
     pub given: Names,
     /// All names that are defined so far, including fields.
@@ -371,6 +373,7 @@ impl<'a> Setup<'a> {
             document,
             problem,
             mesh_notes,
+            method_notes: Vec::new(),
             names: given.clone(),
             given,
             boundary_names: Names::new(),

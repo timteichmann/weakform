@@ -16,6 +16,7 @@ mod film;
 mod formula;
 mod functions;
 mod gas;
+mod gas_method;
 mod geometry;
 mod global;
 mod graph;
@@ -122,6 +123,7 @@ pub struct Simulation {
     table_file: Option<String>,
     refinement: Option<Refinement>,
     mesh_notes: Vec<String>,
+    method_notes: Vec<String>,
     /// How well the goal of the refinement is known after a solution.
     goal: Option<GoalReport>,
     /// See [`Report::fluctuation`].
@@ -419,6 +421,7 @@ impl Simulation {
             problem: setup.problem,
             refinement,
             mesh_notes: setup.mesh_notes,
+            method_notes: setup.method_notes,
             goal: None,
             fluctuation: None,
             source,
@@ -502,6 +505,11 @@ impl Simulation {
     /// Reasons for the sizes of cells that were chosen automatically.
     pub fn mesh_notes(&self) -> &[String] {
         &self.mesh_notes
+    }
+
+    /// The kinds of equations that were chosen automatically, with reasons.
+    pub fn method_notes(&self) -> &[String] {
+        &self.method_notes
     }
 
     /// Evaluates the results of an oscillating solution.

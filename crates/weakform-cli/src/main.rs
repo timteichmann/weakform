@@ -440,6 +440,9 @@ impl RunCommand {
             problem.dof_count()
         );
         print_notes(simulation.mesh_notes());
+        for note in simulation.method_notes() {
+            println!("{note}");
+        }
         let mut last_message = Instant::now();
         let (solutions, report) = simulation
             .run(previous, |progress| match progress {
