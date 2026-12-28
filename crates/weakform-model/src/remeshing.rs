@@ -318,7 +318,7 @@ impl Simulation {
             let Some(plan) = outcome? else {
                 continue;
             };
-            let next = self.with_parts(&plan.parts)?;
+            let mut next = self.with_parts(&plan.parts)?;
             if evolution.report.steps == 0 {
                 // The initial values are known better than their values on the old mesh.
                 let state = next.initial_state()?;
@@ -329,6 +329,9 @@ impl Simulation {
                 next.problem
                     .settle(&mut evolution, options)
                     .map_err(failed)?;
+            }
+            for (new, old) in next.results.iter_mut().zip(&self.results) {
+                new.remember(old);
             }
             *self = next;
             parts = plan.parts;

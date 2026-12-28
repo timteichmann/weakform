@@ -16,7 +16,7 @@ use crate::geometry::build_mesh;
 use crate::physics::TurbulenceStart;
 
 /// Properties that materials may have.
-pub(crate) const PROPERTIES: [&str; 37] = [
+pub(crate) const PROPERTIES: [&str; 42] = [
     "conductivity",
     "density",
     "heat_capacity",
@@ -47,6 +47,11 @@ pub(crate) const PROPERTIES: [&str; 37] = [
     "viscosity",
     "sound_speed",
     "magnetization",
+    "remanence",
+    "remanence_direction",
+    "hysteresis_loss",
+    "lamination_thickness",
+    "excess_loss",
     "permeability",
     "porosity",
     "storage",
@@ -60,7 +65,10 @@ pub(crate) const PROPERTIES: [&str; 37] = [
 const POSITIVE: [&str; 3] = ["youngs_modulus", "bulk_modulus", "sound_speed"];
 
 /// Properties that may be zero, but not less.
-const NOT_NEGATIVE: [&str; 12] = [
+const NOT_NEGATIVE: [&str; 15] = [
+    "hysteresis_loss",
+    "lamination_thickness",
+    "excess_loss",
     "conductivity",
     "density",
     "heat_capacity",

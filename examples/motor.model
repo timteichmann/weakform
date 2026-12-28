@@ -9,8 +9,7 @@ current = 250            # amplitude in A
 angle = 30
 speed = 50               # turns per second
 depth = 0.1
-# Magnetization of the magnets, for a remanence of 1.2 T.
-strength = 955e3
+remanence = 1.2          # of the magnets in T
 
 [geometry]
 dxf = motor.dxf
@@ -127,6 +126,10 @@ slide = 5e-4
 [material.steel]
 domains = stator, rotor
 relative_permeability = 1 + 5000/(1 + (B/1.4)^12)
+# Sheets that lose about 2.5 W/kg at 1.5 T and 50 Hz.
+lamination_thickness = 0.35e-3
+electrical_conductivity = 2e6
+hysteresis_loss = 150, 2
 
 [material.copper]
 domains = coil_1, coil_2, coil_3, coil_4, coil_5, coil_6, coil_7, coil_8, coil_9, coil_10, coil_11, coil_12, coil_13, coil_14, coil_15, coil_16, coil_17, coil_18, coil_19, coil_20, coil_21, coil_22, coil_23, coil_24, coil_25, coil_26, coil_27, coil_28, coil_29, coil_30, coil_31, coil_32, coil_33, coil_34, coil_35, coil_36, coil_37, coil_38, coil_39, coil_40, coil_41, coil_42, coil_43, coil_44, coil_45, coil_46, coil_47, coil_48
@@ -139,82 +142,98 @@ relative_permeability = 1
 [material.magnet_1]
 domains = magnet_1
 relative_permeability = 1.05
-magnetization = strength*0.713250, strength*0.700909
+remanence = remanence
+remanence_direction = 0.71325, 0.700909
 
 [material.magnet_2]
 domains = magnet_2
 relative_permeability = 1.05
-magnetization = strength*0.999962, strength*0.008727
+remanence = remanence
+remanence_direction = 0.999962, 0.008727
 
 [material.magnet_3]
 domains = magnet_3
 relative_permeability = 1.05
-magnetization = -strength*0.008727, -strength*0.999962
+remanence = remanence
+remanence_direction = -0.008727, -0.999962
 
 [material.magnet_4]
 domains = magnet_4
 relative_permeability = 1.05
-magnetization = -strength*0.700909, -strength*0.713250
+remanence = remanence
+remanence_direction = -0.700909, -0.71325
 
 [material.magnet_5]
 domains = magnet_5
 relative_permeability = 1.05
-magnetization = strength*-0.700909, strength*0.713250
+remanence = remanence
+remanence_direction = -0.700909, 0.71325
 
 [material.magnet_6]
 domains = magnet_6
 relative_permeability = 1.05
-magnetization = strength*-0.008727, strength*0.999962
+remanence = remanence
+remanence_direction = -0.008727, 0.999962
 
 [material.magnet_7]
 domains = magnet_7
 relative_permeability = 1.05
-magnetization = -strength*-0.999962, -strength*0.008727
+remanence = remanence
+remanence_direction = 0.999962, -0.008727
 
 [material.magnet_8]
 domains = magnet_8
 relative_permeability = 1.05
-magnetization = -strength*-0.713250, -strength*0.700909
+remanence = remanence
+remanence_direction = 0.71325, -0.700909
 
 [material.magnet_9]
 domains = magnet_9
 relative_permeability = 1.05
-magnetization = strength*-0.713250, strength*-0.700909
+remanence = remanence
+remanence_direction = -0.71325, -0.700909
 
 [material.magnet_10]
 domains = magnet_10
 relative_permeability = 1.05
-magnetization = strength*-0.999962, strength*-0.008727
+remanence = remanence
+remanence_direction = -0.999962, -0.008727
 
 [material.magnet_11]
 domains = magnet_11
 relative_permeability = 1.05
-magnetization = -strength*-0.008727, -strength*-0.999962
+remanence = remanence
+remanence_direction = 0.008727, 0.999962
 
 [material.magnet_12]
 domains = magnet_12
 relative_permeability = 1.05
-magnetization = -strength*-0.700909, -strength*-0.713250
+remanence = remanence
+remanence_direction = 0.700909, 0.71325
 
 [material.magnet_13]
 domains = magnet_13
 relative_permeability = 1.05
-magnetization = strength*0.700909, strength*-0.713250
+remanence = remanence
+remanence_direction = 0.700909, -0.71325
 
 [material.magnet_14]
 domains = magnet_14
 relative_permeability = 1.05
-magnetization = strength*0.008727, strength*-0.999962
+remanence = remanence
+remanence_direction = 0.008727, -0.999962
 
 [material.magnet_15]
 domains = magnet_15
 relative_permeability = 1.05
-magnetization = -strength*0.999962, -strength*-0.008727
+remanence = remanence
+remanence_direction = -0.999962, 0.008727
 
 [material.magnet_16]
 domains = magnet_16
 relative_permeability = 1.05
-magnetization = -strength*0.713250, -strength*-0.700909
+remanence = remanence
+remanence_direction = -0.71325, 0.700909
 
 [magnetic]
 
@@ -263,6 +282,14 @@ voltage_a = average: voltage_a
 voltage_b = average: voltage_b
 voltage_c = average: voltage_c
 largest in teeth = max(stator): B
+
+# All of these repeat after a sixth of the way between two like poles.
+iron_loss_per_length = integral(stator, rotor): core_loss
+iron_loss = mean(15/360/speed): depth*iron_loss_per_length
+copper_loss_per_length = integral: coil_heating
+copper_loss = mean(15/360/speed): depth*copper_loss_per_length
+power = mean(15/360/speed): 2*pi*speed*torque
+efficiency = (power - iron_loss)/(power + copper_loss)
 
 [plot.motor]
 title = Magnetic flux density in T

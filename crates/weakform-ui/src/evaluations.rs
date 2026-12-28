@@ -19,9 +19,9 @@ pub(crate) const VALUES: &str = "results";
 /// The parts of a derived value: its operation, the names of places and the formula.
 pub(crate) fn evaluation(value: &str) -> (String, Vec<String>, String) {
     let (kind, places, formula) = result_parts(value);
-    // Those of a point are numbers.
+    // Those of a point are numbers, like the period of a mean.
     let mut names = match kind.as_str() {
-        "at" => Vec::new(),
+        "at" | "mean" => Vec::new(),
         _ => split_list(&places),
     };
     names.retain(|name| !name.is_empty());
@@ -153,6 +153,8 @@ impl Model {
             .any(|part| matches!(part.path[0].as_str(), "magnetic" | "electric"));
         let marker = self.marker();
         let is_possible = |kind: &str| match kind {
+            // Of other results, not of places.
+            "mean" => false,
             "at" => marker.is_some(),
             "reaction" => place == Place::Boundary,
             // Nothing turns around the axis of a model that is the same all around it.

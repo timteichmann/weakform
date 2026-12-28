@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::f64::consts::TAU;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use weakform_fem::{Coordinates, Field, Goal, Oscillation, Problem, Region, State};
 use weakform_mesh::{BoundaryId, DomainId, Point};
@@ -35,6 +35,48 @@ enum Source {
     Solution(Arc<Operation>),
     /// A formula of results that are known before, with a [`part_symbol`] for each of them.
     Formula(Expr, Vec<Quantity>),
+    /// The mean of such a formula over the last period of this length.
+    Mean(f64, Box<Source>, Values),
+}
+
+/// The times at which a quantity was evaluated, in order, with its values.
+#[derive(Clone, Default)]
+struct Values(Arc<Mutex<Vec<(f64, f64)>>>);
+
+impl Values {
+    /// Adds a value and returns the mean over a period that ends with it.
+    ///
+    /// Before the end of the first period, it is that of the time so far. `has_rates` is
+    /// whether the quantity needs time derivatives, which do not exist at the first time.
+    fn mean(&self, time: f64, value: f64, period: f64, has_rates: bool) -> f64 {
+        let mut values = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let place = values.partition_point(|&(other, _)| other < time);
+        match values.get_mut(place) {
+            Some(same) if same.0 == time => same.1 = value,
+            _ => values.insert(place, (time, value)),
+        }
+        let begin = values[0].0;
+        let start = (time - period).max(begin);
+        let mut integral = 0.0;
+        for pair in values[..=place].windows(2).rev() {
+            let ((before, mut first), (after, last)) = (pair[0], pair[1]);
+            if after <= start {
+                break;
+            }
+            if has_rates && before == begin {
+                first = last;
+            }
+            if before < start {
+                first += (last - first) * (start - before) / (after - before);
+            }
+            integral += 0.5 * (first + last) * (after - before.max(start));
+        }
+        if time > start {
+            integral / (time - start)
+        } else {
+            value
+        }
+    }
 }
 
 /// A named result.
@@ -53,12 +95,19 @@ pub(crate) fn read_results(setup: &Setup<'_>) -> Result<Vec<Quantity>, ModelErro
     };
     let mut results: Vec<Quantity> = Vec::new();
     for entry in section.all() {
-        let result = if entry.value.contains(':') {
+        let mean = entry.value.strip_prefix("mean");
+        let mean = mean.filter(|rest| rest.trim_start().starts_with('('));
+        let result = if let Some(rest) = mean {
+            Quantity {
+                name: entry.key.clone(),
+                source: read_mean(setup, entry, rest.trim_start(), &results)?,
+            }
+        } else if entry.value.contains(':') {
             Quantity::read(setup, entry)?
         } else {
             Quantity {
                 name: entry.key.clone(),
-                source: read_formula(setup, entry, &results)?,
+                source: read_formula(setup, entry, &entry.value, &results)?,
             }
         };
         results.push(result);
@@ -66,10 +115,35 @@ pub(crate) fn read_results(setup: &Setup<'_>) -> Result<Vec<Quantity>, ModelErro
     Ok(results)
 }
 
+/// Reads the mean over time `(period): formula` of the results that are known already.
+fn read_mean(
+    setup: &Setup<'_>,
+    entry: &Entry,
+    text: &str,
+    known: &[Quantity],
+) -> Result<Source, ModelError> {
+    if !setup.is_transient {
+        return Err(entry.error("Time-dependent study required"));
+    }
+    let parts = text.split_once(':');
+    let parts = parts.and_then(|(head, formula)| {
+        let period = head.trim().strip_prefix('(')?.strip_suffix(')')?;
+        Some((period, formula.trim()))
+    });
+    let (period, formula) =
+        parts.ok_or_else(|| entry.error("Period required, e.g. \"mean(0.02): torque\""))?;
+    let period = parse(period, &setup.given).map_err(|message| entry.error(message))?;
+    let period = constant(&period).filter(|period| *period > 0.0);
+    let period = period.ok_or_else(|| entry.error("Period > 0 required"))?;
+    let source = read_formula(setup, entry, formula, known)?;
+    Ok(Source::Mean(period, Box::new(source), Values::default()))
+}
+
 /// Reads a formula such as `2*drag/speed^2` of the results that are known already.
 fn read_formula(
     setup: &Setup<'_>,
     entry: &Entry,
+    text: &str,
     known: &[Quantity],
 ) -> Result<Source, ModelError> {
     let usable = known.iter().filter(|result| is_name(&result.name));
@@ -77,7 +151,7 @@ fn read_formula(
     for (index, result) in usable.clone().enumerate() {
         names.insert(result.name.clone(), Expr::symbol(part_symbol(index)));
     }
-    let formula = parse(&entry.value, &names).map_err(|message| {
+    let formula = parse(text, &names).map_err(|message| {
         let hint = "; expected operation, e.g. \"max: T\", or formula of derived values above";
         entry.error(format!("{message}{hint}"))
     })?;
@@ -226,7 +300,7 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             }
         }
         _ => {
-            let known = "max, min, integral, average, at, reaction, force and torque";
+            let known = "max, min, integral, average, at, reaction, force, torque and mean";
             Err(entry.error(format!("Unknown operation \"{kind}\"; available: {known}")))
         }
     }
@@ -437,6 +511,7 @@ impl Quantity {
                 let values: Vec<f64> = values.collect::<Result<_, ModelError>>()?;
                 return Ok(OscillatingResult::Formula(combine(formula, &values, 0.0)));
             }
+            Source::Mean(..) => return Err(ModelError::general("Time-dependent study required")),
         };
         let values = |count: u32| -> Result<Vec<(f64, f64)>, ModelError> {
             (0..count)
@@ -496,14 +571,84 @@ impl Quantity {
                 }
                 return Ok(Some(goals));
             }
+            Source::Mean(..) => return Ok(None),
         };
         let goal = operation.goal(problem, state).map_err(failed)?;
         Ok(goal.map(|goal| vec![goal]))
     }
 
     pub fn evaluate(&self, problem: &Problem, state: &State) -> Result<f64, ModelError> {
-        let failed = |message: String| ModelError::general(format!("{}: {message}", self.name));
-        match &self.source {
+        self.source.evaluate(&self.name, problem, state)
+    }
+
+    /// Whether the result depends on all times before.
+    pub fn has_memory(&self) -> bool {
+        self.source.has_memory()
+    }
+
+    /// Takes over the values of the same result on another mesh.
+    pub fn remember(&mut self, other: &Quantity) {
+        self.source.remember(&other.source);
+    }
+
+    /// Forgets the values at other times.
+    pub fn restart(&self) {
+        self.source.restart();
+    }
+}
+
+impl Source {
+    fn has_memory(&self) -> bool {
+        match self {
+            Source::Solution(_) => false,
+            Source::Formula(_, parts) => parts.iter().any(Quantity::has_memory),
+            Source::Mean(..) => true,
+        }
+    }
+
+    /// Whether the time derivative of anything matters.
+    fn has_rates(&self) -> bool {
+        match self {
+            Source::Solution(operation) => operation.has_rates(),
+            Source::Formula(_, parts) => parts.iter().any(|part| part.source.has_rates()),
+            Source::Mean(_, source, _) => source.has_rates(),
+        }
+    }
+
+    fn remember(&mut self, other: &Source) {
+        match (self, other) {
+            (Source::Formula(_, parts), Source::Formula(_, others)) => {
+                for (part, other) in parts.iter_mut().zip(others) {
+                    part.remember(other);
+                }
+            }
+            (Source::Mean(_, source, values), Source::Mean(_, other, others)) => {
+                *values = others.clone();
+                source.remember(other);
+            }
+            _ => {}
+        }
+    }
+
+    fn restart(&self) {
+        match self {
+            Source::Solution(_) => {}
+            Source::Formula(_, parts) => parts.iter().for_each(Quantity::restart),
+            Source::Mean(_, source, values) => {
+                let mut values = values.0.lock().unwrap_or_else(PoisonError::into_inner);
+                values.clear();
+                source.restart();
+            }
+        }
+    }
+
+    fn evaluate(&self, name: &str, problem: &Problem, state: &State) -> Result<f64, ModelError> {
+        let failed = |message: String| ModelError::general(format!("{name}: {message}"));
+        match self {
+            Source::Mean(period, source, values) => {
+                let value = source.evaluate(name, problem, state)?;
+                Ok(values.mean(state.time, value, *period, source.has_rates()))
+            }
             Source::Solution(operation) => operation
                 .compute(problem, state)
                 .map_err(|error| failed(error.to_string()))?
@@ -540,6 +685,29 @@ fn integrate(
 }
 
 impl Operation {
+    fn has_rates(&self) -> bool {
+        let is_rate = |expr: &Expr| {
+            let found = Cell::new(false);
+            expr.substitute(&|symbol| {
+                if let Symbol::Field(slot) = symbol {
+                    found.set(found.get() || slot.part.is_rate());
+                }
+                None
+            });
+            found.get()
+        };
+        match self {
+            Operation::Largest(_, expr) | Operation::Smallest(_, expr) | Operation::At(_, expr) => {
+                is_rate(expr)
+            }
+            Operation::Integral(parts) | Operation::Average(parts, _) => {
+                parts.iter().any(|(_, expr)| is_rate(expr))
+            }
+            Operation::Around(_, flux) => flux.iter().any(is_rate),
+            Operation::Reaction(..) => false,
+        }
+    }
+
     /// What the result depends on, with a factor.
     fn goal(
         &self,

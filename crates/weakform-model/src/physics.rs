@@ -14,6 +14,7 @@ use weakform_symbolic::{Expr, Symbol, sum};
 use crate::ModelError;
 use crate::coil::{Coil, create_coils};
 use crate::contact::{Stiff, add_barrier, find_sliding, read_contact};
+use crate::core_loss::{Change, core_loss, is_laminated, rate_of};
 use crate::document::{Entry, Section};
 use crate::equation::{add_equations, create_equations};
 use crate::film::{Fields, add_films};
@@ -2552,7 +2553,8 @@ fn add_magnetic(
             continue;
         }
         let conductivity = setup.optional_property(domain, "electrical_conductivity")?;
-        let Some(conductivity) = conductivity.filter(|_| has_induction) else {
+        let is_solid = has_induction && !is_laminated(setup, domain)?;
+        let Some(conductivity) = conductivity.filter(|_| is_solid) else {
             insulators.push(domain);
             continue;
         };
@@ -2577,10 +2579,70 @@ fn add_magnetic(
         setup.output("coil_heating", vec![power]);
         heating.extend(losses);
     }
+    heating.extend(add_core_losses(setup, magnetic)?);
     for (part, suffix) in magnetic.parts.iter().zip(["", "_im"]) {
         add_magnetic_part(setup, magnetic, part, suffix, &insulators, initial)?;
     }
     Ok(heating)
+}
+
+/// Defines the losses in magnetic cores and returns them.
+fn add_core_losses(
+    setup: &mut Setup<'_>,
+    magnetic: &Magnetic<'_>,
+) -> Result<Vec<(DomainId, Expr)>, ModelError> {
+    let parts = magnetic.parts.iter();
+    let flux: Vec<Expr> = parts
+        .flat_map(|part| flux_density(&setup.problem, part.potential.field))
+        .collect();
+    let change = match magnetic.angular_frequency {
+        Some(frequency) => Change::Oscillation(flux, frequency),
+        None if setup.is_transient => {
+            let rates = flux.iter().map(rate_of).collect();
+            Change::Rate(flux, rates)
+        }
+        None => return Ok(Vec::new()),
+    };
+    let mut losses = Vec::new();
+    for &domain in &magnetic.parts[0].potential.domains {
+        if let Some(loss) = core_loss(setup, domain, &change)? {
+            losses.push((domain, loss));
+        }
+    }
+    if !losses.is_empty() {
+        let power = setup.piecewise(&losses);
+        setup.define("core_loss", power.clone())?;
+        setup.output("core_loss", vec![power]);
+    }
+    Ok(losses)
+}
+
+/// The flux density that a magnet has without a field, from its `remanence` or its
+/// `magnetization`.
+fn remanence(
+    setup: &Setup<'_>,
+    domain: DomainId,
+    count: usize,
+) -> Result<Option<Vec<Expr>>, ModelError> {
+    let magnetization = setup.vector_property(domain, "magnetization", count)?;
+    let direction = setup.vector_property(domain, "remanence_direction", count)?;
+    let Some(entry) = setup.property_entry(domain, "remanence")? else {
+        if let Some(entry) = setup.property_entry(domain, "remanence_direction")? {
+            return Err(entry.error("\"remanence\" required"));
+        }
+        let flux = |m: Expr| VACUUM_PERMEABILITY * m;
+        return Ok(magnetization.map(|values| values.into_iter().map(flux).collect()));
+    };
+    if magnetization.is_some() {
+        return Err(entry.error("Not compatible with \"magnetization\""));
+    }
+    let direction =
+        direction.ok_or_else(|| setup.missing_property(domain, "remanence_direction"))?;
+    if direction.iter().all(|value| constant(value) == Some(0.0)) {
+        return Err(entry.error("\"remanence_direction\": vector ≠ 0 required"));
+    }
+    let strength = setup.property(domain, "remanence")? / magnitude(&direction);
+    Ok(Some(direction.iter().map(|d| d * &strength).collect()))
 }
 
 /// Adds the induced currents in a domain and returns the heat they generate.
@@ -2631,15 +2693,13 @@ fn add_magnetic_part(
         relatives.push((domain, relative.clone()));
         let permeability = VACUUM_PERMEABILITY * relative;
         let mut strength: Vec<Expr> = flux_density.iter().map(|b| b / &permeability).collect();
-        if let Some(magnetization) = setup.vector_property(domain, "magnetization", dimension)? {
+        if let Some(remanence) = remanence(setup, domain, dimension)? {
             if magnetic.angular_frequency.is_some() {
-                let message = "Magnetization not compatible with \"frequency\"";
+                let message = "Magnets not compatible with \"frequency\"";
                 return Err(ModelError::new(active.section.line, message));
             }
-            // The magnetization is that without a field, so it adds to the flux
-            // density as the permeability of vacuum does.
-            for (h, m) in strength.iter_mut().zip(magnetization) {
-                *h = &*h - VACUUM_PERMEABILITY * m / &permeability;
+            for (h, b) in strength.iter_mut().zip(remanence) {
+                *h = &*h - b / &permeability;
             }
         }
         add_magnetic_field(&mut setup.problem, region, active.field, &strength);

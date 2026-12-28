@@ -1153,6 +1153,144 @@ fn coils_follow_their_circuits() {
     check(&oscillating, "heat", 0.25, 1e-5);
 }
 
+/// The mean loss over time is that of the formulas for oscillations.
+#[test]
+fn cores_lose_energy() {
+    let model = |sections: &str| {
+        solve(&solenoid(&format!(
+            "
+            [material.sheets]
+            domains = core
+            relative_permeability = 10
+            electrical_conductivity = 2e6
+            hysteresis_loss = 150, 1.8
+            lamination_thickness = 5e-4
+            excess_loss = 1.5
+            [coil.a]
+            domains = coil
+            turns = n
+            {sections}"
+        )))
+    };
+    let results = "[results]\nloss = average(core): core_loss";
+    let oscillating = model(&format!(
+        "current = 200\n[magnetic]\nfrequency = 60\n{results}\nstrength = average(core): Bz"
+    ));
+    let strength = 4e-7 * PI * 10.0 * 100.0 * 200.0 / 0.05;
+    check(&oscillating, "strength", strength, 1e-3);
+    let hysteresis = 150.0 * 60.0 * strength.powf(1.8);
+    let sheets = PI.powi(2) / 6.0 * 2e6 * (5e-4 * 60.0 * strength).powi(2);
+    let excess = 1.5 * (60.0 * strength).powf(1.5);
+    let loss = hysteresis + sheets + excess;
+    check(&oscillating, "loss", loss, 1e-3);
+    let in_time = model(&format!(
+        "current = 200*cos(120*pi*t)
+        [magnetic]
+        [study]
+        end = 1/30
+        step = 1/60/200
+        {results}
+        mean_loss = mean(1/60): loss"
+    ));
+    check(&in_time, "mean_loss", loss, 1e-3);
+}
+
+/// In a field that only turns, the loss is the same at all times, also at the beginning.
+#[test]
+fn turning_fields_heat_cores() {
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        rim = circle 0, 0, 0.02
+        outside = circle 0, 0, 0.04
+        core = domain rim
+        air = domain outside; rim
+        [mesh]
+        size = 0.005
+        [material.sheets]
+        domains = core
+        electrical_conductivity = 2e6
+        hysteresis_loss = 150
+        lamination_thickness = 5e-4
+        excess_loss = 1.5
+        [magnetic]
+        [magnetic.outside]
+        insulated
+        [magnetic.rim]
+        current_density = 1e6/0.02*(x*cos(100*pi*t) + y*sin(100*pi*t))
+        [study]
+        end = 0.01
+        step = 1e-4
+        start = stationary
+        [results]
+        strength = average(core): B
+        rate = average(core): core_loss
+        loss = mean(0.01): rate",
+    );
+    let strength = find(&results, "strength");
+    let hysteresis = 2.0 * 150.0 * 50.0 * strength.powi(2);
+    let change = 100.0 * PI * strength;
+    let sheets = 2e6 * 5e-4_f64.powi(2) / 12.0 * change.powi(2);
+    let excess = 1.5 * change.powf(1.5) / 8.763365;
+    check(&results, "loss", hysteresis + sheets + excess, 1e-3);
+}
+
+/// Means over time, also before the end of the first period.
+#[test]
+fn results_have_means_over_time() {
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 1
+        [equation.u]
+        storage = 1
+        source = 2*t
+        [study]
+        end = 3
+        step = 0.025
+        [results]
+        u = average: u
+        recent = mean(1): 2*u
+        all = mean(10): u",
+    );
+    // The time squared, for which the steps are exact after the first ones.
+    check(&results, "recent", 2.0 * 19.0 / 3.0, 5e-3);
+    check(&results, "all", 3.0, 5e-3);
+}
+
+/// Magnets can be described in two ways.
+#[test]
+fn magnets_have_a_remanence() {
+    let model = |magnet: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 0.1, 0.1
+            [domains]
+            magnet = 0.04, 0.03, 0.06, 0.07
+            [mesh]
+            divisions = 20, 20
+            [material.magnet]
+            domains = magnet
+            relative_permeability = 1.05
+            {magnet}
+            [magnetic]
+            [magnetic.outside]
+            boundaries = x_min, x_max, y_min, y_max
+            insulated
+            [results]
+            strength = at(0.05, 0.05): By"
+        ))
+    };
+    let expected = model("magnetization = 0.6/(4e-7*pi), 0.8/(4e-7*pi)");
+    let results = model("remanence = 1\nremanence_direction = 3, 4");
+    assert!(find(&expected, "strength") > 0.1);
+    check(&results, "strength", find(&expected, "strength"), 1e-12);
+}
+
 /// The voltages of coils around the same flux are as their numbers of turns.
 #[test]
 fn coils_are_connected() {

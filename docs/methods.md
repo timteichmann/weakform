@@ -56,6 +56,7 @@ Files without a directory are in that of the row above.
 | Melting | `heat.rs` | - | `ice_melts_from_a_warm_wall` |
 | Heat radiation | `view.rs` | choice of the rays, union of neighbors in large models | `squares_of_a_cube_see_known_parts`, `long_cylinders_see_each_other` |
 | Magnetic fields | `magnetic.rs`, `field_stress.rs` | strength of the condition for what nothing else determines, one unknown value of the gauge on each floating conductor | `magnetic_field_of_solenoid`, `oscillating_field_decays_with_skin_depth` |
+| Losses in magnetic cores (hysteresis in time, with a rate to the power of one) | `weakform-model/src/core_loss.rs` | sum over the axes for fields that turn | `cores_lose_energy`, `turning_fields_heat_cores` |
 | Coils and solid conductors in circuits | `weakform-model/src/coil.rs`, `border.rs` | accuracy of the reactions to single unknowns | `coils_follow_their_circuits`, `currents_crowd_in_solid_conductors`, `coils_in_three_dimensions` |
 | Turning parts and poles of machines | `weakform-fem/src/turning.rs`, `weakform-physics/src/turning.rs` | strength of the correction of the flux | `a_turning_magnet_feels_the_field`, `one_pole_stands_for_the_machine`, `a_field_brakes_a_turning_conductor`, `turning_magnets_induce_a_voltage` |
 | Electromagnetic and acoustic waves | `waves.rs` | strength of the layers | `oblique_waves_are_not_reflected`, `layers_absorb_pulses_of_all_directions` |

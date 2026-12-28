@@ -400,6 +400,7 @@ domains. With an empty list it is not used.
 | `relative_permeability` | Relative to vacuum, 1 by default |
 | `loss_tangent` | Dielectric losses at a single frequency |
 | `magnetization` | That of a permanent magnet, a vector in A/m |
+| `remanence`, `remanence_direction` | The flux density of a permanent magnet without a field in T, instead of `magnetization`, and a vector of any length along it |
 
 Further properties are listed with the physics below.
 
@@ -840,6 +841,21 @@ steady or changes slowly, as in induction heating. Currents are then amplitudes.
 `Bx_im`, `Hx_im`, ... the imaginary parts, `B` is the amplitude and
 `induction_heating` the mean over time. Materials may depend on `T` and `B`; one
 that depends on `B` is taken to be linear with the permeability for the amplitude.
+
+Cores consist of thin sheets with insulation between them or of ferrite. Their losses, the heat
+`core_loss` per volume, follow from properties of the material. They act on `[heat]`, but not
+back on the field. They need a study in time or a `frequency` in `[magnetic]`:
+
+| Property | Loss per volume for a frequency `f` and an amplitude `B` |
+|---|---|
+| `hysteresis_loss = k, n` | `k*f*B^n`, with `n = 2` if it is left out |
+| `lamination_thickness = d` | `pi^2/6*electrical_conductivity*(d*f*B)^2`, for currents around the cross-section of each sheet. No other currents are induced then |
+| `excess_loss = k` | `k*(f*B)^1.5` |
+
+Data sheets give losses per mass; fits to them have to be multiplied by the density. In a study
+in time, the losses follow from the rate of the flux density at each moment. For oscillations of
+any frequency, their mean is that of the table; of a field that only turns, hysteresis with
+`n = 2` takes twice as much. Small oscillations around a large mean value are the least accurate.
 
 **Coils** and bars that carry a known current or are connected to a voltage have sections
 of their own:
@@ -1422,6 +1438,7 @@ Entries of `[results]` are printed at the end.
 | `reaction(left): T` | What a prescribed value supplies: heat, force, current |
 | `force(magnet): x` | Force of magnetic and static electric fields on domains |
 | `torque(rotor): z` | Torque of these fields around an axis through the origin |
+| `mean(0.02): power` | Mean over the last 0.02 s of a formula of the results above it, in a study in time |
 
 An entry without an operation is a formula of parameters and of the results above it:
 

@@ -56,7 +56,7 @@ impl Hint {
 }
 
 /// Operations of results with their titles.
-pub(crate) const OPERATIONS: [(&str, &str); 8] = [
+pub(crate) const OPERATIONS: [(&str, &str); 9] = [
     ("max", "Maximum"),
     ("min", "Minimum"),
     ("integral", "Integral"),
@@ -65,6 +65,7 @@ pub(crate) const OPERATIONS: [(&str, &str); 8] = [
     ("reaction", "Reaction"),
     ("force", "Field Force"),
     ("torque", "Field Torque"),
+    ("mean", "Mean over Time"),
 ];
 
 /// A word of the file format as a label.
@@ -1501,8 +1502,13 @@ impl Model {
                 // Positions are no places, and forces have an axis.
                 let is_point = |kind: &str| kind == "at";
                 let is_force = |kind: &str| matches!(kind, "force" | "torque");
+                // Without places, but with results.
+                let is_mean = |kind: &str| kind == "mean";
                 let origin = vec!["0"; axes.len()].join(", ");
                 let places = match (is_point(kind), is_point(&old)) {
+                    _ if kind == old => places.clone(),
+                    _ if is_mean(kind) => "1".to_owned(),
+                    (false, false) if is_mean(&old) => String::new(),
                     (true, false) => origin,
                     (false, true) => String::new(),
                     _ if kind.is_empty() => String::new(),
@@ -1510,7 +1516,10 @@ impl Model {
                 };
                 let formula = match (is_force(kind), is_force(&old)) {
                     _ if kind == old => formula.clone(),
-                    _ if kind.is_empty() => {
+                    _ if is_mean(kind) && old.is_empty() || kind.is_empty() && is_mean(&old) => {
+                        formula.clone()
+                    }
+                    _ if kind.is_empty() || is_mean(kind) => {
                         let others = model.results_above(&key);
                         others
                             .first()
@@ -1519,7 +1528,7 @@ impl Model {
                     (true, _) => model.force_axis(kind),
                     _ if kind == "reaction" => model.supplied_quantity(&formula),
                     (false, true) => model.main_quantity(),
-                    _ if old.is_empty() => model.main_quantity(),
+                    _ if old.is_empty() || is_mean(&old) => model.main_quantity(),
                     _ => formula.clone(),
                 };
                 let text = result_text(kind, &places, &formula);
@@ -1537,6 +1546,18 @@ impl Model {
             };
             if let Some(places) = self.components(ui, rows, place, (axes, &[]), entry, filling) {
                 self.assign(SECTION, &key, result_text(&kind, &places, &formula), true);
+            }
+        } else if kind == "mean" {
+            let row = rows.take_top(LINE);
+            let field = self.labelled(ui, row, "Period [s]");
+            let entry = Entry {
+                is_wrong: is_wrong || places.is_empty(),
+                ..plain(&places)
+            };
+            let place = (SECTION, key.as_str(), 1);
+            if let Some(period) = self.value_field(ui, field, place, entry, Some(Wanted::Constant))
+            {
+                self.assign(SECTION, &key, result_text(&kind, &period, &formula), true);
             }
         } else if !kind.is_empty() {
             let row = rows.take_top(LINE);
@@ -1568,7 +1589,7 @@ impl Model {
         let field = self.labelled(ui, row, label);
         let wanted = match kind.as_str() {
             "force" | "torque" => Wanted::Axis,
-            "" => Wanted::ResultsAbove(&key),
+            "" | "mean" => Wanted::ResultsAbove(&key),
             _ => {
                 // Surfaces have a normal.
                 let boundaries = self.names(Wanted::Places(Place::Boundary));

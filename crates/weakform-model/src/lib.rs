@@ -5,6 +5,7 @@
 
 mod coil;
 mod contact;
+mod core_loss;
 mod document;
 mod equation;
 mod film;
@@ -1224,10 +1225,13 @@ struct Recorder {
 impl Recorder {
     fn new(simulation: &Simulation) -> Self {
         let mut graphs = simulation.graphs.iter();
+        let results = &simulation.results;
+        results.iter().for_each(Quantity::restart);
         Recorder {
             files: Vec::new(),
             history: History::default(),
             has_history: simulation.table_file.is_some()
+                || results.iter().any(Quantity::has_memory)
                 || simulation.writes_images && graphs.any(Graph::is_history),
         }
     }

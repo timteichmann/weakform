@@ -157,6 +157,11 @@ relative_permittivity | Relative permittivity | n | 1
 relative_permeability | Relative permeability | n | 1
 loss_tangent | Loss tangent | n
 magnetization | Magnetization | v A/m
+remanence | Remanence | n T
+remanence_direction | Remanence direction | v
+hysteresis_loss | Hysteresis loss | c -: Factor Exponent
+lamination_thickness | Lamination thickness | n m
+excess_loss | Excess loss factor | n
 seebeck_coefficient | Seebeck coefficient | n V/K
 piezoelectric | Piezoelectric coefficients | c m/V: d31 d33 d15
 polarization | Polarization direction | v
