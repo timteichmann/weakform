@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use weakform_geometry::vector::{cross, dot, sub};
 use weakform_linalg::Analysis;
 use weakform_mesh::{
-    BoundaryFacet, BoundaryId, DomainId, Mesh, Point, facet_vertices, match_points, unite,
+    BoundaryFacet, BoundaryId, CellTree, DomainId, Mesh, Point, facet_vertices, match_points, unite,
 };
 use weakform_symbolic::{Expr, FieldId, Graph, Part, Program, Slot, Symbol};
 
@@ -350,6 +350,8 @@ impl State {
 /// A coupled system of partial differential equations on a mesh.
 pub struct Problem {
     pub(crate) mesh: Mesh,
+    /// Finds cells by position, once that is needed.
+    pub(crate) cell_tree: Arc<OnceLock<CellTree>>,
     /// Domains whose cells also count as those of another one at the same place.
     copies: Vec<[DomainId; 2]>,
     pub(crate) coordinates: Coordinates,
@@ -405,6 +407,7 @@ impl Problem {
     fn with_coordinates(mesh: Mesh, coordinates: Coordinates) -> Self {
         Problem {
             mesh,
+            cell_tree: Arc::default(),
             copies: Vec::new(),
             coordinates,
             fields: Vec::new(),
@@ -592,6 +595,7 @@ impl Problem {
         });
         let mut problem = Problem {
             mesh: self.mesh.clone(),
+            cell_tree: self.cell_tree.clone(),
             copies: self.copies.clone(),
             coordinates: self.coordinates,
             fields: fields.cloned().collect(),
@@ -1419,6 +1423,7 @@ impl Problem {
     pub(crate) fn with_equations(&self, terms: Vec<Term>, constraints: Vec<Constraint>) -> Problem {
         Problem {
             mesh: self.mesh.clone(),
+            cell_tree: self.cell_tree.clone(),
             copies: self.copies.clone(),
             coordinates: self.coordinates,
             fields: self.fields.clone(),

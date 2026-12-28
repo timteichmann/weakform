@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use weakform_geometry::vector::{cross, dot, sub};
 use weakform_kernels::map;
 use weakform_linalg::CsrMatrix;
-use weakform_mesh::{BoundaryId, Mesh, Point, facet_vertices};
+use weakform_mesh::{BoundaryId, CellTree, Mesh, Point, facet_vertices};
 use weakform_symbolic::{Expr, Graph, NodeId, Part, Program, Slot, Symbol};
 
 use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES, Table, Tables, reference_nodes};
@@ -323,10 +323,11 @@ impl Shape {
 
     /// The reference coordinates of a position.
     ///
-    /// Far outside of curved cells the result is that of the straight cell.
+    /// Very far outside of curved cells the result is that of the straight cell. Sides of thin
+    /// cells at round walls may be bent by many times their height.
     fn unmap(&self, position: Point) -> Point {
         let start = self.straight.unmap(position);
-        let far = |point: Point| point.iter().any(|x| !(-1.0..=2.0).contains(x));
+        let far = |point: Point| point.iter().any(|x| !(-100.0..=100.0).contains(x));
         if self.bends.is_none() || far(start) {
             return start;
         }
@@ -1181,6 +1182,14 @@ impl Problem {
         reference
     }
 
+    /// The quadrature points for integrals of polynomials of a degree.
+    fn rules_for_integrals(&self, region: Region, degree: usize) -> Rules {
+        // The circumference is linear.
+        let around = usize::from(self.coordinates == Coordinates::Axisymmetric);
+        let curved = 2 * degree + self.mesh.dimension();
+        self.rules(region, degree + around, curved + around)
+    }
+
     /// The quadrature points for the terms of a region.
     pub(crate) fn assembly_rules(&self, region: Region) -> Rules {
         let degree = self.quadrature_degree();
@@ -1601,7 +1610,7 @@ impl Problem {
         degree: usize,
     ) -> Result<Vec<(usize, f64)>, Error> {
         let program = self.compile_single(integrand, region)?;
-        let rules = self.rules(region, degree, 2 * degree + self.mesh.dimension());
+        let rules = self.rules_for_integrals(region, degree);
         let pieces = self.pieces(region, uses_neighbors(&program), Some((state, &rules)));
         let points = self.points((&program, 1), &rules, state, region.is_on_boundary());
         let parts = map(pieces.len().div_ceil(PART), |index| {
@@ -1641,7 +1650,7 @@ impl Problem {
         let program = graph.compile(&outputs);
         self.check_symbols(&program, region)?;
         let layout = self.layout();
-        let rules = self.rules(region, degree, 2 * degree + self.mesh.dimension());
+        let rules = self.rules_for_integrals(region, degree);
         let mut is_touched = vec![false; self.mesh.vertices().len()];
         for facet in self.mesh.boundary_facets() {
             if surface.contains(&facet.boundary) {
@@ -1709,7 +1718,7 @@ impl Problem {
         let program = graph.compile(&outputs);
         self.check_symbols(&program, region)?;
         let layout = self.layout();
-        let points = self.rules(region, degree, 2 * degree + self.mesh.dimension());
+        let points = self.rules_for_integrals(region, degree);
         let is_inside = |cell: usize| domains.contains(&self.mesh.cell_domain(cell));
         let mut is_touched = vec![false; self.mesh.vertices().len()];
         for cell in (0..self.mesh.cell_count()).filter(|&cell| is_inside(cell)) {
@@ -1982,15 +1991,21 @@ impl Problem {
             return Some(guess);
         }
         let (mut best, mut cell) = (f64::NEG_INFINITY, 0);
-        let is_allowed = |&cell: &usize| {
+        let is_allowed = |cell: usize| {
             domains.is_none_or(|domains| domains.contains(&self.mesh.cell_domain(cell)))
         };
-        for candidate in (0..self.mesh.cell_count()).filter(is_allowed) {
+        let tree = self.cell_tree.get_or_init(|| CellTree::new(&self.mesh));
+        // Barycentric coordinates change by one within the size of a cell.
+        let margin = tolerance * (dimension + 1) as f64;
+        tree.visit(position, margin, &mut |candidate| {
+            if !is_allowed(candidate) {
+                return;
+            }
             let value = depth(candidate);
-            if value > best {
+            if value > best || value == best && candidate < cell {
                 (best, cell) = (value, candidate);
             }
-        }
+        });
         if best < -tolerance || position[self.mesh.axes()..].iter().any(|&x| x != 0.0) {
             return None;
         }

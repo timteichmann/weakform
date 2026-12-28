@@ -34,7 +34,7 @@ pub use distance::NearestFacet;
 pub use divide::{Divided, Indivisible, Polyhedral, divide_polygons};
 pub use generate::{box_mesh, interval_mesh, rectangle_mesh};
 pub use layers::BoundaryLayers;
-pub use locate::Locator;
+pub use locate::{CellTree, Locator};
 pub use metric::{Metric, edge_length, metric_of_cell};
 pub use optimize::quality;
 pub use refine::Refinement;

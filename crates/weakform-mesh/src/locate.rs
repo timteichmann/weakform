@@ -9,6 +9,7 @@ const INSIDE: f64 = 1e-9;
 /// Cells that are passed before the tree is used.
 const LONGEST_WALK: usize = 60;
 
+#[derive(Clone, Debug)]
 struct Node {
     low: Point,
     high: Point,
@@ -17,42 +18,22 @@ struct Node {
     halves: Option<[usize; 2]>,
 }
 
-/// Finds cells by position, taking them as if their sides were straight.
-pub struct Locator<'a> {
-    mesh: &'a Mesh,
+/// The cells of a mesh, sorted by their place in boxes within boxes.
+#[derive(Clone, Debug)]
+pub struct CellTree {
     cells: Vec<usize>,
     nodes: Vec<Node>,
 }
 
-impl<'a> Locator<'a> {
-    pub fn new(mesh: &'a Mesh) -> Self {
-        let mut locator = Locator {
-            mesh,
+impl CellTree {
+    pub fn new(mesh: &Mesh) -> Self {
+        let mut tree = CellTree {
             cells: (0..mesh.cell_count()).collect(),
             nodes: Vec::new(),
         };
-        let boxes: Vec<[Point; 2]> = (0..mesh.cell_count()).map(|c| locator.extent(c)).collect();
-        locator.divide(&boxes, 0, mesh.cell_count());
-        locator
-    }
-
-    pub fn mesh(&self) -> &'a Mesh {
-        self.mesh
-    }
-
-    fn corners(&self, cell: usize) -> impl Iterator<Item = Point> + '_ {
-        let vertices = self.mesh.cell_vertices(cell).iter();
-        vertices.map(|&v| self.mesh.vertices()[v])
-    }
-
-    fn extent(&self, cell: usize) -> [Point; 2] {
-        let start = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-        self.corners(cell).fold(start, |[low, high], p| {
-            [
-                std::array::from_fn(|i| low[i].min(p[i])),
-                std::array::from_fn(|i| high[i].max(p[i])),
-            ]
-        })
+        let boxes: Vec<[Point; 2]> = (0..mesh.cell_count()).map(|c| extent(mesh, c)).collect();
+        tree.divide(&boxes, 0, mesh.cell_count());
+        tree
     }
 
     fn divide(&mut self, boxes: &[[Point; 2]], first: usize, count: usize) -> usize {
@@ -84,6 +65,75 @@ impl<'a> Locator<'a> {
             self.nodes[index].halves = Some(halves);
         }
         index
+    }
+
+    /// Visits all cells that may contain a point, and some around it. Those also count that
+    /// are not farther away than a part of their size, the `margin`.
+    pub fn visit(&self, point: Point, margin: f64, visit: &mut impl FnMut(usize)) {
+        let mut stack = vec![0];
+        while let Some(index) = stack.pop() {
+            let node = &self.nodes[index];
+            let size = norm(sub(node.high, node.low));
+            if node.gap(point) > margin * size {
+                continue;
+            }
+            match node.halves {
+                Some(halves) => stack.extend(halves),
+                None => {
+                    let cells = &self.cells[node.first..node.first + node.count];
+                    cells.iter().for_each(|&cell| visit(cell));
+                }
+            }
+        }
+    }
+}
+
+impl Node {
+    /// The distance of a point outside.
+    fn gap(&self, point: Point) -> f64 {
+        let Node { low, high, .. } = self;
+        norm(std::array::from_fn(|i| {
+            (low[i] - point[i]).max(point[i] - high[i]).max(0.0)
+        }))
+    }
+}
+
+/// The box around a cell, which also contains its curved sides.
+fn extent(mesh: &Mesh, cell: usize) -> [Point; 2] {
+    let corners = mesh.cell_vertices(cell).iter().map(|&v| mesh.vertices()[v]);
+    let start = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    let [low, high] = corners.fold(start, |[low, high], p| {
+        [
+            std::array::from_fn(|i| low[i].min(p[i])),
+            std::array::from_fn(|i| high[i].max(p[i])),
+        ]
+    });
+    let bends = mesh.cell_bends(cell).unwrap_or_default();
+    // The factors of all bends add up to 3/2 at most.
+    let room: Point =
+        std::array::from_fn(|i| 1.5 * bends.iter().map(|bend| bend[i].abs()).fold(0.0, f64::max));
+    [sub(low, room), add(high, room)]
+}
+
+/// Finds cells by position, taking them as if their sides were straight.
+pub struct Locator<'a> {
+    mesh: &'a Mesh,
+    tree: CellTree,
+}
+
+impl<'a> Locator<'a> {
+    pub fn new(mesh: &'a Mesh) -> Self {
+        let tree = CellTree::new(mesh);
+        Locator { mesh, tree }
+    }
+
+    pub fn mesh(&self) -> &'a Mesh {
+        self.mesh
+    }
+
+    fn corners(&self, cell: usize) -> impl Iterator<Item = Point> + '_ {
+        let vertices = self.mesh.cell_vertices(cell).iter();
+        vertices.map(|&v| self.mesh.vertices()[v])
     }
 
     /// Barycentric coordinates in a cell, of which negative ones belong to points outside.
@@ -151,45 +201,83 @@ impl<'a> Locator<'a> {
         start: usize,
         is_allowed: impl Fn(usize) -> bool,
     ) -> Option<(usize, Point)> {
-        const STEPS: usize = 20;
         let (cell, straight) = self.find(point, start, &is_allowed)?;
-        let exact = |cell: usize, mut place: [f64; 4]| {
-            if self.mesh.cell_bends(cell).is_none() {
-                return place;
-            }
-            for _ in 0..STEPS {
-                let own = self.mesh.position(cell, [place[1], place[2], place[3]]);
-                // The straight cell tells the way well enough.
-                let [origin, ..] = self.mesh.cell_points(cell);
-                let step = self.coordinates(cell, add(origin, sub(point, own)));
-                for (place, step) in place[1..].iter_mut().zip(&step[1..]) {
-                    *place += step;
-                }
-                place[0] = 1.0 - place[1..].iter().sum::<f64>();
-                if step[1..].iter().all(|step| step.abs() < 1e-12) {
-                    break;
-                }
-            }
-            place
+        let lowest = |place: &[f64; 4]| {
+            let own = place[..=self.mesh.dimension()].iter().zip(0..);
+            own.fold(
+                (f64::INFINITY, 0),
+                |a, (&l, i)| if l < a.0 { (l, i) } else { a },
+            )
         };
-        let lowest = |place: &[f64; 4]| place.iter().copied().fold(f64::INFINITY, f64::min);
-        let mut best = (cell, exact(cell, straight));
-        if lowest(&best.1) < -INSIDE {
-            // Curved sides move points to cells nearby.
-            for facet in 0..=self.mesh.dimension() {
-                let other = self.mesh.neighbor(cell, facet);
-                if let Some(other) = other.filter(|&other| is_allowed(other)) {
-                    let place = exact(other, self.coordinates(other, point));
-                    if lowest(&place) > lowest(&best.1) {
-                        best = (other, place);
-                    }
-                }
+        // The closest point in a cell, with its distance.
+        let clamp = |cell: usize, place: [f64; 4]| {
+            let inside = place.map(|l| l.max(0.0));
+            let sum: f64 = inside.iter().sum();
+            let place = [1, 2, 3].map(|i| inside[i] / sum);
+            (norm(sub(self.mesh.position(cell, place), point)), place)
+        };
+        let first = self.exact(cell, straight, point);
+        if lowest(&first).0 >= -INSIDE {
+            return Some((cell, clamp(cell, first).1));
+        }
+        // Curved sides move points to other cells. Next to a wall with thin cells, these can be
+        // several layers away.
+        let mut best = (cell, clamp(cell, first));
+        let (mut current, mut facet) = (cell, lowest(&first).1);
+        for _ in 0..LONGEST_WALK {
+            let Some(next) = self.mesh.neighbor(current, facet) else {
+                break;
+            };
+            if !is_allowed(next) {
+                break;
+            }
+            let place = self.exact(next, self.coordinates(next, point), point);
+            let (depth, other) = lowest(&place);
+            let near = clamp(next, place);
+            if depth >= -INSIDE {
+                return Some((next, near.1));
+            }
+            if near.0 < best.1.0 {
+                best = (next, near);
+            }
+            (current, facet) = (next, other);
+        }
+        let mut found = None;
+        self.tree.visit(point, INSIDE, &mut |cell| {
+            if found.is_some() || !is_allowed(cell) {
+                return;
+            }
+            let place = self.exact(cell, self.coordinates(cell, point), point);
+            let near = clamp(cell, place);
+            if lowest(&place).0 >= -INSIDE {
+                found = Some((cell, near.1));
+            } else if near.0 < best.1.0 {
+                best = (cell, near);
+            }
+        });
+        Some(found.unwrap_or((best.0, best.1.1)))
+    }
+
+    /// The barycentric coordinates in a cell that may have curved sides.
+    fn exact(&self, cell: usize, mut place: [f64; 4], point: Point) -> [f64; 4] {
+        const STEPS: usize = 20;
+        if self.mesh.cell_bends(cell).is_none() {
+            return place;
+        }
+        for _ in 0..STEPS {
+            let own = self.mesh.position(cell, [place[1], place[2], place[3]]);
+            // The straight cell tells the way well enough.
+            let [origin, ..] = self.mesh.cell_points(cell);
+            let step = self.coordinates(cell, add(origin, sub(point, own)));
+            for (place, step) in place[1..].iter_mut().zip(&step[1..]) {
+                *place += step;
+            }
+            place[0] = 1.0 - place[1..].iter().sum::<f64>();
+            if step[1..].iter().all(|step| step.abs() < 1e-12) {
+                break;
             }
         }
-        let (cell, place) = best;
-        let inside = place.map(|l| l.max(0.0));
-        let sum: f64 = inside.iter().sum();
-        Some((cell, [1, 2, 3].map(|i| inside[i] / sum)))
+        place
     }
 
     fn search(
@@ -197,25 +285,21 @@ impl<'a> Locator<'a> {
         point: Point,
         is_allowed: impl Fn(usize) -> bool,
     ) -> Option<(usize, [f64; 4])> {
-        let gap = |node: usize| {
-            let Node { low, high, .. } = &self.nodes[node];
-            norm(std::array::from_fn(|i| {
-                (low[i] - point[i]).max(point[i] - high[i]).max(0.0)
-            }))
-        };
+        let nodes = &self.tree.nodes;
+        let gap = |node: usize| nodes[node].gap(point);
         let mut best = (f64::INFINITY, None);
         let mut stack = vec![0];
         while let Some(index) = stack.pop() {
             if gap(index) >= best.0 {
                 continue;
             }
-            let node = &self.nodes[index];
+            let node = &nodes[index];
             if let Some([a, b]) = node.halves {
                 let is_first = gap(a) < gap(b);
                 stack.extend(if is_first { [b, a] } else { [a, b] });
                 continue;
             }
-            let cells = &self.cells[node.first..node.first + node.count];
+            let cells = &self.tree.cells[node.first..node.first + node.count];
             for &cell in cells.iter().filter(|&&cell| is_allowed(cell)) {
                 let coordinates = self.coordinates(cell, point);
                 if coordinates.iter().all(|&l| l >= -INSIDE) {
@@ -256,5 +340,28 @@ mod tests {
         let (cell, _) = locator.find([0.1; 3], 0, |cell| cell > 300).unwrap();
         assert!(cell > 300);
         assert!(locator.find([0.1; 3], 0, |_| false).is_none());
+    }
+
+    #[test]
+    fn points_are_found_in_thin_layers_at_round_walls() {
+        // The arc between two vertices bulges by ten times the height of the first layer.
+        let mut sketch = weakform_geometry::Sketch::default();
+        let outer = sketch.circle("outer", [0.0; 2], 2.0);
+        let inner = sketch.circle("inner", [0.0; 2], 1.0);
+        sketch.domain("ring", &[&[outer], &[inner]]);
+        let mesh = crate::mesh_sketch(&sketch, &crate::MeshOptions::with_size(0.3)).unwrap();
+        let layers = crate::BoundaryLayers {
+            boundaries: vec![mesh.boundary("inner").unwrap()],
+            domains: Vec::new(),
+            heights: (0..8).map(|i| 1e-3 * 1.3_f64.powi(i)).collect(),
+        };
+        let mesh = mesh.with_layers(&layers).unwrap();
+        let locator = Locator::new(&mesh);
+        for cell in 0..mesh.cell_count() {
+            let point = mesh.position(cell, [0.2, 0.5, 0.0]);
+            let (found, place) = locator.place(point, 0, |_| true).unwrap();
+            let distance = norm(sub(mesh.position(found, place), point));
+            assert!(distance < 1e-9, "{distance}");
+        }
     }
 }

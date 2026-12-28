@@ -12699,3 +12699,31 @@ fn an_enclosed_gas_keeps_its_mass() {
         check(&results, "pressure", pressure, 5e-3);
     }
 }
+
+#[test]
+fn values_at_points_in_thin_layers_are_exact() {
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        outer = circle 0, 0, 2
+        inner = circle 0, 0, 1
+        ring = domain outer; inner
+        [mesh]
+        size = 0.3
+        [mesh.layers]
+        boundaries = inner
+        first = 1e-4
+        [material.m]
+        conductivity = 1
+        [heat]
+        order = 2
+        [heat.both]
+        boundaries = inner, outer
+        temperature = x
+        [results]
+        near = at(0.7075, 0.7075): T
+        ",
+    );
+    check(&results, "near", 0.7075, 1e-5);
+}

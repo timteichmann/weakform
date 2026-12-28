@@ -50,13 +50,22 @@ impl Problem {
         let mut parts = Vec::with_capacity(count);
         bisect(&mut nodes, &positions, count, &mut parts);
 
+        // The copies of each node of a field.
+        let copies = self.fields.iter().map(|field| {
+            let mut copies: HashMap<usize, Vec<usize>> = HashMap::new();
+            for (index, &original) in field.copies.iter().enumerate() {
+                copies.entry(original).or_default().push(index);
+            }
+            copies
+        });
+        let copies: Vec<_> = copies.collect();
         let vertices = self.mesh.vertices();
         let mut aggregates = Vec::new();
         for part in parts {
             let center: Point = std::array::from_fn(|axis| {
                 part.iter().map(|&n| positions[n][axis]).sum::<f64>() / part.len() as f64
             });
-            for field in &self.fields {
+            for (field, copies) in self.fields.iter().zip(&copies) {
                 let mut aggregate = Aggregate {
                     dofs: Vec::new(),
                     modes: vec![Vec::new(); mode_count(field)],
@@ -88,10 +97,8 @@ impl Problem {
                 };
                 let nodes = part.iter().filter(|&&n| n < own);
                 let copies = |place: usize| {
-                    let copies = field.copies.iter().enumerate();
-                    copies
-                        .filter(move |(_, original)| **original == place)
-                        .map(move |(i, _)| own + i)
+                    let copies: &[usize] = copies.get(&place).map_or(&[], Vec::as_slice);
+                    copies.iter().map(move |i| own + i)
                 };
                 let nodes = nodes.flat_map(|&n| {
                     let first = number_of(n).map(|number| (n, number));
