@@ -21,8 +21,8 @@ use crate::{ModelError, failed};
 const DEGREE: usize = 5;
 
 enum Operation {
-    Largest(Vec<Region>, Expr),
-    Smallest(Vec<Region>, Expr),
+    Largest(Vec<(Region, Expr)>),
+    Smallest(Vec<(Region, Expr)>),
     Integral(Vec<(Region, Expr)>),
     /// The integrals of a quantity and of one.
     Average(Vec<(Region, Expr)>, Vec<(Region, Expr)>),
@@ -307,9 +307,16 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
     }
     let expr = parse(formula, &names).map_err(|message| entry.error(message))?;
     let regions = regions(setup, entry, &expr, &boundaries, &domains)?;
+    let values = || {
+        let convert = |&region: &Region| {
+            let shapes = &setup.shapes;
+            (region, shapes.with_normals(&setup.problem, region, &expr))
+        };
+        regions.iter().map(convert).collect()
+    };
     match kind {
-        "max" => Ok(Operation::Largest(regions, expr)),
-        "min" => Ok(Operation::Smallest(regions, expr)),
+        "max" => Ok(Operation::Largest(values())),
+        "min" => Ok(Operation::Smallest(values())),
         "integral" | "average" => {
             // Integrals extend over the current shape.
             let integrand = |expr: &Expr| -> Vec<(Region, Expr)> {
@@ -845,12 +852,11 @@ impl Operation {
             found.get()
         };
         match self {
-            Operation::Largest(_, expr)
-            | Operation::Smallest(_, expr)
-            | Operation::At(_, expr, _) => is_rate(expr),
-            Operation::Integral(parts) | Operation::Average(parts, _) => {
-                parts.iter().any(|(_, expr)| is_rate(expr))
-            }
+            Operation::At(_, expr, _) => is_rate(expr),
+            Operation::Largest(parts)
+            | Operation::Smallest(parts)
+            | Operation::Integral(parts)
+            | Operation::Average(parts, _) => parts.iter().any(|(_, expr)| is_rate(expr)),
             Operation::Around(_, flux) => flux.iter().any(is_rate),
             Operation::Reaction(..) | Operation::Port(..) | Operation::FarField(..) => false,
         }
@@ -862,27 +868,21 @@ impl Operation {
         problem: &Problem,
         state: &State,
     ) -> Result<Option<(f64, Goal)>, weakform_fem::Error> {
-        let with = |regions: &[Region], expr: &Expr| {
-            let parts = regions.iter().map(|&region| (region, expr.clone()));
-            parts.collect()
-        };
-        let goal = match self {
-            Operation::Largest(regions, expr) => Some(Goal::Extreme(with(regions, expr), false)),
-            Operation::Smallest(regions, expr) => Some(Goal::Extreme(with(regions, expr), true)),
-            Operation::Integral(parts) => Some(Goal::Integrals(parts.clone())),
-            Operation::Average(parts, sizes) => {
-                let factor = 1.0 / integrate(problem, state, sizes)?;
-                return Ok(Some((factor, Goal::Integrals(parts.clone()))));
-            }
-            Operation::At(position, expr, _) => Some(Goal::At(*position, expr.clone())),
-            Operation::Reaction(boundaries, field, component, supplies) => Some(Goal::Reaction(
-                boundaries.clone(),
-                *field,
-                *component,
-                supplies.clone(),
-            )),
-            Operation::Around(..) | Operation::Port(..) | Operation::FarField(..) => None,
-        };
+        let goal =
+            match self {
+                Operation::Largest(values) => Some(Goal::Extreme(values.clone(), false)),
+                Operation::Smallest(values) => Some(Goal::Extreme(values.clone(), true)),
+                Operation::Integral(parts) => Some(Goal::Integrals(parts.clone())),
+                Operation::Average(parts, sizes) => {
+                    let factor = 1.0 / integrate(problem, state, sizes)?;
+                    return Ok(Some((factor, Goal::Integrals(parts.clone()))));
+                }
+                Operation::At(position, expr, _) => Some(Goal::At(*position, expr.clone())),
+                Operation::Reaction(boundaries, field, component, supplies) => Some(
+                    Goal::Reaction(boundaries.clone(), *field, *component, supplies.clone()),
+                ),
+                Operation::Around(..) | Operation::Port(..) | Operation::FarField(..) => None,
+            };
         Ok(goal.map(|goal| (1.0, goal)))
     }
 
@@ -891,19 +891,19 @@ impl Operation {
         problem: &Problem,
         state: &State,
     ) -> Result<Option<f64>, weakform_fem::Error> {
-        let extreme = |regions: &[Region], expr: &Expr, pick: fn(f64, f64) -> f64| {
+        let extreme = |values: &[(Region, Expr)], pick: fn(f64, f64) -> f64| {
             let mut result = f64::NAN;
-            for &region in regions {
+            for (region, expr) in values {
                 // Points outside of the region are NaN, which is never picked.
-                let values = problem.nodal_average(state, region, expr)?;
+                let values = problem.nodal_average(state, *region, expr)?;
                 result = values.into_iter().fold(result, pick);
             }
             Ok(result)
         };
         let integrate = |parts| integrate(problem, state, parts);
         match self {
-            Operation::Largest(regions, expr) => extreme(regions, expr, f64::max).map(Some),
-            Operation::Smallest(regions, expr) => extreme(regions, expr, f64::min).map(Some),
+            Operation::Largest(values) => extreme(values, f64::max).map(Some),
+            Operation::Smallest(values) => extreme(values, f64::min).map(Some),
             Operation::Integral(parts) => integrate(parts).map(Some),
             Operation::Average(parts, sizes) => Ok(Some(integrate(parts)? / integrate(sizes)?)),
             Operation::At(position, expr, places) => {

@@ -12534,3 +12534,64 @@ fn waves_leave_lossy_materials_without_reflection() {
         assert!((amplitude / expected - 1.0).abs() < 1e-4, "{amplitude}");
     }
 }
+
+#[test]
+fn walls_that_move_feel_the_current_friction() {
+    // The gap between both plates becomes twice as wide.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 2, 2
+        [material.f]
+        density = 1e-9
+        viscosity = 1
+        [flow]
+        deforms
+        [flow.y_min]
+        wall
+        mesh_displacement = 0, 0
+        [flow.y_max]
+        velocity = 1, 0
+        mesh_displacement = 0, 1
+        [flow.sides]
+        boundaries = x_min, x_max
+        velocity = free, 0
+        mesh_displacement = 0, free
+        [results]
+        mean = average(y_min): friction_x
+        largest = max(y_min): friction_x
+        ",
+    );
+    check(&results, "mean", 0.5, 1e-6);
+    check(&results, "largest", 0.5, 1e-6);
+}
+
+#[test]
+fn the_pressure_on_a_solid_turns_with_it() {
+    // A quarter turn and a compression by 5 %.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 2, 2
+        [material.s]
+        youngs_modulus = 1e9
+        poisson_ratio = 0
+        [solid]
+        large_deformation
+        out_of_plane = stress
+        [solid.i]
+        boundaries = x_min, x_max, y_min, y_max
+        displacement = -0.95*y - x, x - y
+        [results]
+        mean = average(y_min): contact_pressure
+        largest = max(y_min): contact_pressure
+        ",
+    );
+    let pressure = 0.5e9 * (1.0 / 0.95 - 0.95);
+    check(&results, "mean", pressure, 1e-6);
+    check(&results, "largest", pressure, 1e-6);
+}

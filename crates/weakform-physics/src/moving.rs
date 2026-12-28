@@ -335,24 +335,25 @@ impl MovingDomains {
         if domains.iter().all(|&domain| self.find(domain).is_none()) {
             return expr.clone();
         }
-        let dimension = problem.dimension();
-        sum(domains.iter().map(|&domain| {
-            let share = match domains.len() {
-                1 => Expr::constant(1.0),
-                _ => Expr::symbol(Symbol::Domain(domain.0)),
-            };
-            let Some(moving) = self.find(domain) else {
-                return share * expr;
-            };
-            let turned = expr.substitute(&|symbol| match symbol {
-                Symbol::Normal(axis) if axis < dimension => {
-                    let vector = moving.surface_vector(dimension, region, axis);
-                    Some(vector / moving.area_growth(dimension, region))
-                }
-                _ => None,
-            });
-            share * turned * moving.growth(problem, region)
-        }))
+        self.shared(problem, region, |moving| match moving {
+            Some(moving) => {
+                moving.with_normals(problem, region, expr) * moving.growth(problem, region)
+            }
+            None => expr.clone(),
+        })
+    }
+
+    /// An expression on a region that refers to the current shape, apart from normals,
+    /// with the current normals as well.
+    pub fn with_normals(&self, problem: &Problem, region: Region, expr: &Expr) -> Expr {
+        let domains = domains_of(problem, region);
+        if domains.iter().all(|&domain| self.find(domain).is_none()) {
+            return expr.clone();
+        }
+        self.shared(problem, region, |moving| match moving {
+            Some(moving) => moving.with_normals(problem, region, expr),
+            None => expr.clone(),
+        })
     }
 
     /// How much larger volumes or areas in a region of a domain are than initially.
@@ -691,6 +692,17 @@ impl MovingDomain {
         let vector =
             (0..dimension).map(|axis| self.surface_vector(dimension, region, axis).pow(2.0));
         sum(vector).sqrt()
+    }
+
+    fn with_normals(&self, problem: &Problem, region: Region, expr: &Expr) -> Expr {
+        let dimension = problem.dimension();
+        expr.substitute(&|symbol| match symbol {
+            Symbol::Normal(axis) if axis < dimension => {
+                let vector = self.surface_vector(dimension, region, axis);
+                Some(vector / self.area_growth(dimension, region))
+            }
+            _ => None,
+        })
     }
 
     fn growth(&self, problem: &Problem, region: Region) -> Expr {

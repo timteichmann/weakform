@@ -201,12 +201,13 @@ pub(crate) fn convert_names(
         return;
     }
     let mut names = std::mem::take(&mut setup.names);
-    for (name, value) in &mut names {
+    let mut boundary_names = std::mem::take(&mut setup.boundary_names);
+    for (name, value) in names.iter_mut().chain(&mut boundary_names) {
         if !finished_names.contains(name) && !setup.given.contains_key(name) {
             *value = setup.shapes.current_everywhere(&setup.problem, value);
         }
     }
-    setup.names = names;
+    (setup.names, setup.boundary_names) = (names, boundary_names);
     for (index, output) in setup.outputs.iter_mut().enumerate() {
         if !finished_outputs.contains(&index) {
             for value in &mut output.components {

@@ -610,8 +610,8 @@ impl Simulation {
         /// Four cells next to each other have this many vertices and midpoints.
         const LEAST: usize = 9;
         let mut pressures = Vec::new();
-        for &region in &contact.regions {
-            let values = self.problem.nodal_average(state, region, &contact.pressure);
+        for (region, pressure) in &contact.pressure {
+            let values = self.problem.nodal_average(state, *region, pressure);
             let values = values.map_err(|error| ModelError::general(error.to_string()))?;
             pressures.extend(values.into_iter().filter(|value| value.is_finite()));
         }

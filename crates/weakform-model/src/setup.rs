@@ -126,8 +126,7 @@ pub(crate) fn check_property(entry: &Entry, value: &Expr) -> Result<(), ModelErr
 pub(crate) struct ContactCheck {
     /// The name of the section.
     pub name: String,
-    pub regions: Vec<Region>,
-    pub pressure: Expr,
+    pub pressure: Vec<(Region, Expr)>,
 }
 
 /// A value that must not become too large anywhere in a region.
@@ -174,7 +173,7 @@ pub(crate) struct Setup<'a> {
     /// Global unknowns, which are also part of `names`.
     pub global_names: Names,
     /// Names that are only defined on boundaries.
-    boundary_names: Names,
+    pub boundary_names: Names,
     /// Scalar unknowns by their name in formulas.
     pub unknowns: Vec<(String, Field, usize)>,
     pub main_fields: Vec<MainField>,

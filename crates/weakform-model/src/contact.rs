@@ -263,12 +263,16 @@ pub(crate) fn read_contact(
             // Both sides of an interface have the same pressure.
             let facet = mesh.boundary_facets().iter().find(|f| f.boundary == id);
             let side = facet.and_then(|facet| mesh.facet_sides(facet).next());
-            regions.extend(side.map(|(cell, _)| Region::Side(id, mesh.cell_domain(cell))));
+            regions.extend(side.map(|(cell, _)| {
+                let region = Region::Side(id, mesh.cell_domain(cell));
+                let shapes = &setup.shapes;
+                let pressure = shapes.with_normals(&setup.problem, region, &pressure);
+                (region, pressure)
+            }));
         }
         setup.contacts.push(ContactCheck {
             name: section.name(),
-            regions,
-            pressure,
+            pressure: regions,
         });
     }
     for interface in interfaces {

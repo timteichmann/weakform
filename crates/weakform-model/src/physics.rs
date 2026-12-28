@@ -463,7 +463,8 @@ pub(crate) fn add_physics(
     setup.own("solid");
     // The equations of the solid are written for its changing shape. All others are
     // converted.
-    let mut finished: HashSet<String> = setup.names.keys().cloned().collect();
+    let finished = setup.names.keys().chain(setup.boundary_names.keys());
+    let mut finished: HashSet<String> = finished.cloned().collect();
     finished.retain(|name| !known_names.contains(name));
     let finished_outputs = first_output..setup.outputs.len();
     if let (Some(solid), Some(body)) = (&solid, &body)
