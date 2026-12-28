@@ -25,6 +25,8 @@ pub(crate) struct ActiveShell<'a> {
     motions: Option<[Motion; 2]>,
     /// Whether the displacement is that of a solid, which the shell covers.
     is_skin: bool,
+    /// Whether the loads are looked for at which it buckles.
+    buckles: bool,
 }
 
 /// A part of a shell: a domain of a surface or a boundary of a volume.
@@ -157,6 +159,7 @@ pub(crate) fn create_shell<'a>(
         stretch: field("stretch", 3, Element::Constant)?,
         motions: None,
         is_skin: false,
+        buckles: false,
     };
     // These only help the others and need not be accurate.
     setup.main_fields.truncate(setup.main_fields.len() - 2);
@@ -243,6 +246,7 @@ fn create_on_boundaries<'a>(
         stretch,
         motions: None,
         is_skin: solid.is_some(),
+        buckles: false,
     })
 }
 
@@ -268,6 +272,7 @@ impl ActiveShell<'_> {
         solid: Option<&Body>,
         study: StudyKind,
     ) -> Result<(), ModelError> {
+        self.buckles = matches!(study, StudyKind::Buckling);
         let section = self.displacement.section;
         let boundaries = &self.displacement.boundaries;
         if solid.is_some_and(|solid| solid.deformation.is_some()) {
@@ -355,6 +360,9 @@ pub(crate) fn add_shell(
             free_curvature,
         };
         let result = shell.add(&mut setup.problem, region, &stiffness);
+        if active.buckles {
+            shell.add_buckling(&mut setup.problem, region, &result.forces);
+        }
         if let Some(motions) = active.motions {
             let density = property(setup, "density")?;
             let mass = &density * &thickness;

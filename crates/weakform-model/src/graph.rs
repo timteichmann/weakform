@@ -170,8 +170,8 @@ fn read_names(entry: &Entry, results: &[&str]) -> Result<Vec<String>, ModelError
     let names = split_list(&entry.value).into_iter();
     names
         .map(|name| {
-            // How many frequencies there are is not known yet.
-            if results.contains(&name) || name.starts_with("frequency_") {
+            // How many modes there are is not known yet.
+            if results.contains(&name) || crate::is_mode_value(name) {
                 Ok(name.to_owned())
             } else {
                 let known: Vec<String> = results.iter().map(|&name| name.to_owned()).collect();

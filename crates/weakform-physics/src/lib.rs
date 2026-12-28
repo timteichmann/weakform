@@ -6,6 +6,7 @@
 //! unless they state otherwise.
 
 mod anisotropic;
+mod buckling;
 mod compressible;
 mod contact;
 mod elasticity;
@@ -37,6 +38,7 @@ mod volumes;
 mod waves;
 
 pub use anisotropic::{Orthotropic, Piezoelectric, diagonal, turned};
+pub use buckling::{add_buckling, linear_rate};
 pub use compressible::{
     Gas, GasRegions, MeshMotion, Pores, Seepage, add_compressible_boundary, add_compressible_flow,
     add_compressible_storage, add_gas_seepage, add_gas_weight, add_no_slip_wall,

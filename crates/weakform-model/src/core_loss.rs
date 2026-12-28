@@ -6,7 +6,7 @@
 use std::f64::consts::TAU;
 
 use weakform_mesh::DomainId;
-use weakform_symbolic::{Expr, Symbol, sum};
+use weakform_symbolic::{Expr, sum};
 
 use crate::ModelError;
 use crate::document::Entry;
@@ -95,18 +95,4 @@ fn power(base: &Expr, exponent: &Expr) -> Expr {
         Some(exponent) => base.pow(exponent),
         None => (exponent * base.ln()).exp(),
     }
-}
-
-/// The time derivative of a combination of the derivatives of fields.
-pub(crate) fn rate_of(value: &Expr) -> Expr {
-    value.substitute(&|symbol| match symbol {
-        Symbol::Field(slot) => {
-            let part = slot.part.to_rate()?;
-            Some(Expr::symbol(Symbol::Field(weakform_symbolic::Slot {
-                part,
-                ..slot
-            })))
-        }
-        _ => None,
-    })
 }

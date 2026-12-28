@@ -338,16 +338,22 @@ impl Model {
         rows
     }
 
-    /// Names of natural frequencies.
+    /// Names of natural frequencies or load factors.
     fn frequency_rows(&self) -> Vec<Row> {
         const MOST_MODES: usize = 100;
-        let Some(count) = self.draft().value("study", "modes") else {
-            return Vec::new();
+        let draft = self.draft();
+        let (count, name, title) = match (
+            draft.value("study", "modes"),
+            draft.value("study", "buckling"),
+        ) {
+            (Some(count), _) => (count, "frequency", "Natural frequency"),
+            (_, Some(count)) => (count, "load_factor", "Load factor"),
+            _ => return Vec::new(),
         };
         let count = count.parse().unwrap_or(1).min(MOST_MODES);
         let rows = (1..=count).map(|mode| {
-            let remark = format!("Natural frequency {mode} [Hz]");
-            Row::new(&format!("frequency_{mode}"), &remark)
+            let unit = if name == "frequency" { " [Hz]" } else { "" };
+            Row::new(&format!("{name}_{mode}"), &format!("{title} {mode}{unit}"))
         });
         rows.collect()
     }

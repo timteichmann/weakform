@@ -358,7 +358,9 @@ impl Model {
         };
         let is_number = |model: &Model, name: &str| {
             let is_known = |row: &Row| row.value == name;
-            model.names(Wanted::Outcome).iter().any(is_known) || name.starts_with("frequency_")
+            model.names(Wanted::Outcome).iter().any(is_known)
+                || name.starts_with("frequency_")
+                || name.starts_with("load_factor_")
         };
         let wanted = Some(Wanted::Goal);
         if let Some(new) = self.value_field(ui, field, (SECTION, key, 0), entry, wanted) {
@@ -1875,9 +1877,11 @@ impl Model {
         match value {
             "$main" => self.main_quantity(),
             "$goal" => {
-                let frequency = self.draft().value("study", "modes");
-                match (self.names(Wanted::Outcome).first(), frequency) {
-                    (_, Some(_)) => "frequency_1".to_owned(),
+                let has = |key| self.draft().value("study", key).is_some();
+                let mode = [("modes", "frequency_1"), ("buckling", "load_factor_1")];
+                let mode = mode.into_iter().find(|(key, _)| has(key));
+                match (self.names(Wanted::Outcome).first(), mode) {
+                    (_, Some((_, name))) => name.to_owned(),
                     (Some(result), _) => result.value.clone(),
                     _ => self.main_quantity(),
                 }

@@ -150,4 +150,15 @@ impl Plate {
             problem.add_term(region, self.deflection.derivative_slot(0, i), force);
         }
     }
+
+    /// Adds the effect of tension on the loads at which the plate buckles, see
+    /// [`add_buckling`](crate::add_buckling).
+    pub fn add_buckling(&self, problem: &mut Problem, region: Region, tension: &[Vec<Expr>]) {
+        let axes = 0..problem.dimension();
+        for i in axes.clone() {
+            let slopes = axes.clone().map(|j| self.deflection.derivative_rate(0, j));
+            let force = sum(slopes.enumerate().map(|(j, slope)| &tension[i][j] * slope));
+            problem.add_term(region, self.deflection.derivative_slot(0, i), -force);
+        }
+    }
 }

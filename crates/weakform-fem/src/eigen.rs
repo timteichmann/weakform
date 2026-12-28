@@ -17,6 +17,10 @@ pub struct EigenOptions {
     pub tolerance: f64,
     /// Fields that may change, or none for all. The others keep their state.
     pub fields: Vec<Field>,
+    /// Whether the terms with time derivatives may have any sign, while the others are those
+    /// of a stable body. The smallest positive eigenvalues are found then, for example those
+    /// for buckling.
+    pub is_indefinite: bool,
 }
 
 impl EigenOptions {
@@ -27,6 +31,7 @@ impl EigenOptions {
             near: 0.0,
             tolerance: 1e-8,
             fields: Vec::new(),
+            is_indefinite: false,
         }
     }
 }
@@ -46,6 +51,32 @@ const EXTRA: usize = 120;
 /// How far the shift is from the requested value, relative to the smallest ratio of
 /// the diagonals. It avoids an equation that has no solution.
 const OFFSET: f64 = 1e-8;
+
+/// Number of vectors after which the search for buckling loads continues closer to the first
+/// one, in addition to two for each.
+const FIRST: usize = 40;
+
+fn largest_basis(options: &EigenOptions) -> usize {
+    4 * options.count + EXTRA
+}
+
+fn too_slow(options: &EigenOptions) -> Error {
+    let count = largest_basis(options);
+    Error::Eigenvalues(format!("no convergence with {count} vectors"))
+}
+
+/// The matrices `K` and `M`, and which unknowns are prescribed.
+struct Pair {
+    stiffness: CsrMatrix,
+    mass: CsrMatrix,
+    fixed: Vec<bool>,
+}
+
+enum Search {
+    Done(Vec<Mode>),
+    /// Too many vectors were needed. This is slightly below the first eigenvalue.
+    Slow(f64),
+}
 
 /// Applies the inverse of `K - shift M`, followed by `M`.
 struct Inverse {
@@ -74,7 +105,8 @@ impl Inverse {
     }
 }
 
-/// Orthonormal vectors in the inner product of `M`, with their products with it.
+/// Orthonormal vectors in the inner product of `M`, or of `K` if `M` is indefinite, with their
+/// products with that matrix.
 #[derive(Default)]
 struct Basis {
     vectors: Vec<Vec<f64>>,
@@ -83,9 +115,9 @@ struct Basis {
 
 impl Basis {
     /// Adds the part of a vector that is new, unless there is none.
-    fn add(&mut self, mut vector: Vec<f64>, mass: &CsrMatrix) -> bool {
+    fn add(&mut self, mut vector: Vec<f64>, metric: &CsrMatrix) -> bool {
         let mut product = vec![0.0; vector.len()];
-        mass.multiply(&vector, &mut product);
+        metric.multiply(&vector, &mut product);
         let start = dot(&vector, &product).max(0.0).sqrt();
         // Repeating the projection removes what rounding left behind.
         for _ in 0..3 {
@@ -96,7 +128,7 @@ impl Basis {
                 }
             }
         }
-        mass.multiply(&vector, &mut product);
+        metric.multiply(&vector, &mut product);
         let length = dot(&vector, &product).max(0.0).sqrt();
         if length <= 1e-10 * start || start == 0.0 {
             return false;
@@ -144,11 +176,61 @@ impl Problem {
             .map(|i| stiffness.get(i, i).abs() / mass.get(i, i))
             .filter(|&ratio| ratio > 0.0)
             .fold(f64::INFINITY, f64::min);
-        if free == 0 || ratio.is_infinite() {
+        let is_indefinite = options.is_indefinite;
+        if free == 0 || !is_indefinite && ratio.is_infinite() {
             return Err(Error::Eigenvalues("no time derivative terms".to_owned()));
         }
+        if is_indefinite {
+            let pair = Pair {
+                stiffness,
+                mass,
+                fixed,
+            };
+            return match self.search(&pair, 0.0, state, options)? {
+                Search::Done(modes) => Ok(modes),
+                // Close to the first eigenvalue, several that hardly differ are easier to tell
+                // apart.
+                Search::Slow(estimate) => match self.search(&pair, estimate, state, options)? {
+                    Search::Done(modes) => Ok(modes),
+                    Search::Slow(_) => Err(too_slow(options)),
+                },
+            };
+        }
         let shift = options.near - OFFSET * ratio;
-        let mut matrix = stiffness;
+        let pair = Pair {
+            stiffness,
+            mass,
+            fixed,
+        };
+        match self.search(&pair, shift, state, options)? {
+            Search::Done(modes) => Ok(modes),
+            Search::Slow(_) => Err(too_slow(options)),
+        }
+    }
+
+    /// Looks for eigenvalues close to a shift.
+    fn search(
+        &self,
+        pair: &Pair,
+        shift: f64,
+        state: &State,
+        options: &EigenOptions,
+    ) -> Result<Search, Error> {
+        let Pair {
+            stiffness,
+            mass,
+            fixed,
+        } = pair;
+        let is_indefinite = options.is_indefinite;
+        let size = self.dof_count();
+        let metric = if is_indefinite {
+            let mut metric = stiffness.clone();
+            eliminate(&mut metric, fixed);
+            metric
+        } else {
+            mass.clone()
+        };
+        let mut matrix = stiffness.clone();
         for row in 0..size {
             let (_, masses) = mass.row(row);
             let (_, values) = matrix.row_mut(row);
@@ -156,7 +238,7 @@ impl Problem {
                 *value -= shift * mass;
             }
         }
-        eliminate(&mut matrix, &fixed);
+        eliminate(&mut matrix, fixed);
         let scale = self.scaling(&matrix);
         matrix.scale_symmetrically(&scale);
         let inverse = Inverse {
@@ -180,16 +262,29 @@ impl Problem {
                 .collect();
             let mut product = vec![0.0; size];
             mass.multiply(&start, &mut product);
-            basis.add(inverse.solve(&product)?, &mass);
+            basis.add(inverse.solve(&product)?, &metric);
         }
-        let limit = 4 * options.count + EXTRA;
+        let limit = if is_indefinite && shift == 0.0 {
+            2 * options.count + FIRST
+        } else {
+            largest_basis(options)
+        };
         // Images of the basis vectors, and the operator in the basis.
         let mut images: Vec<Vec<f64>> = Vec::new();
         let mut projected: Vec<Vec<f64>> = Vec::new();
+        // With the metric `K`, the products with `M` have to be computed.
+        let times_mass = |basis: &Basis, index: usize| {
+            if !is_indefinite {
+                return basis.products[index].clone();
+            }
+            let mut product = vec![0.0; size];
+            mass.multiply(&basis.vectors[index], &mut product);
+            product
+        };
         loop {
             let added = images.len()..basis.vectors.len();
             for index in added.clone() {
-                images.push(inverse.solve(&basis.products[index])?);
+                images.push(inverse.solve(&times_mass(&basis, index))?);
             }
             for row in &mut projected {
                 row.resize(images.len(), 0.0);
@@ -210,7 +305,7 @@ impl Problem {
                 }
             }
             for index in added {
-                basis.add(images[index].clone(), &mass);
+                basis.add(images[index].clone(), &metric);
             }
             let is_complete = basis.vectors.len() == images.len();
             if !is_complete && images.len() < 2 * options.count + BLOCK {
@@ -220,9 +315,14 @@ impl Problem {
             // The largest eigenvalues of the inverse are the closest to the shift.
             let (values, vectors) = symmetric_eigen(&projected);
             let mut order: Vec<usize> = (0..values.len()).collect();
+            let eigenvalue = |i: usize| shift + values[i].recip();
             order.sort_by(|&i, &j| values[j].abs().total_cmp(&values[i].abs()));
-            order.truncate(options.count);
             let largest = order.first().map_or(0.0, |&i| values[i].abs());
+            if is_indefinite {
+                order.retain(|&i| values[i].abs() > 1e-9 * largest && eigenvalue(i) > 0.0);
+                order.sort_by(|&i, &j| eigenvalue(i).total_cmp(&eigenvalue(j)));
+            }
+            order.truncate(options.count);
             // Values that vanish belong to unknowns without mass.
             order.retain(|&i| values[i].abs() > 1e-12 * largest);
             // The error of a vector is the part of its image outside of the basis
@@ -235,11 +335,15 @@ impl Problem {
                 });
                 outside.map(|x| x * x).sum::<f64>().sqrt() / values[i].abs()
             };
-            if is_complete || order.iter().map(error).all(|e| e <= options.tolerance) {
+            // Others may only show up later if those of the opposite sign are closer.
+            let is_missing = is_indefinite && order.len() < options.count;
+            let is_accurate =
+                !is_missing && order.iter().map(error).all(|e| e <= options.tolerance);
+            if is_complete || is_accurate {
                 let mut modes: Vec<Mode> = order
                     .iter()
                     .map(|&i| Mode {
-                        eigenvalue: shift + values[i].recip(),
+                        eigenvalue: eigenvalue(i),
                         state: State {
                             values: normalized(basis.combine(&vectors[i])),
                             rates: vec![0.0; size],
@@ -250,13 +354,15 @@ impl Problem {
                     })
                     .collect();
                 modes.sort_by(|a, b| a.eigenvalue.total_cmp(&b.eigenvalue));
-                return Ok(modes);
+                return Ok(Search::Done(modes));
             }
             if images.len() > limit {
-                return Err(Error::Eigenvalues(format!(
-                    "no convergence with {} vectors",
-                    images.len()
-                )));
+                // Estimates are never below the first eigenvalue. If one is below the shift
+                // after all, it is found as well.
+                let first = order.first();
+                let first =
+                    first.map(|i| eigenvalue(*i) * (1.0 - (2.0 * error(i)).clamp(0.02, 0.5)));
+                return first.map(Search::Slow).ok_or_else(|| too_slow(options));
             }
         }
     }

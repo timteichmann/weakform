@@ -240,6 +240,18 @@ impl Shell {
         slots
     }
 
+    /// Adds the effect of forces in the surface on the loads at which the shell buckles, see
+    /// [`add_buckling`](crate::add_buckling).
+    pub fn add_buckling(&self, problem: &mut Problem, region: Region, forces: &crate::Tensor) {
+        for i in 0..3 {
+            for (j, row) in forces.iter().enumerate() {
+                let slopes = row.iter().enumerate();
+                let force = sum(slopes.map(|(k, n)| n * self.displacement.derivative_rate(i, k)));
+                problem.add_term(region, self.displacement.derivative_slot(i, j), -force);
+            }
+        }
+    }
+
     /// Adds inertia for the mass and the moment of inertia, both per area.
     pub fn add_inertia(
         &self,

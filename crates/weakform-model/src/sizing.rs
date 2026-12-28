@@ -53,7 +53,11 @@ pub(crate) fn read_accuracy(document: &Document) -> Result<Option<Accuracy>, Mod
     let accuracy = |level| Accuracy {
         level,
         needs_factors: document.section("waves").is_some()
-            || study.is_some_and(|study| study.get("modes").is_some()),
+            || study.is_some_and(|study| {
+                ["modes", "buckling"]
+                    .iter()
+                    .any(|key| study.get(key).is_some())
+            }),
     };
     let Some(section) = document.section("mesh") else {
         return Ok(Some(accuracy(Level::Normal)));

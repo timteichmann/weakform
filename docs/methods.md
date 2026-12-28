@@ -20,6 +20,7 @@ Files without a directory are in that of the row above.
 | Stationary solutions by steps in time | `transient.rs` `solve_gradually`, `stabilized.rs` `delay` | local steps, growth of the steps | `drag_and_lift_of_cylinder_match_benchmark` |
 | Steps in time of second order with error control | `transient.rs` | growth by at most 2 | `time_steps_converge_with_second_order`, `adaptive_steps_control_the_error` |
 | Eigenvalues | `eigen.rs` | size of the blocks, start vectors | `eigenvalues.rs` |
+| Loads at which structures buckle (inner product with the stiffness) | `weakform-physics/src/buckling.rs`, `eigen.rs` | when and how far the search moves to the first factor | `columns_buckle`, `plates_buckle`, `shells_buckle` |
 | Oscillations as complex systems (preconditioner) | `harmonic.rs` | the equations are evaluated for five real values in place of the imaginary unit | `samples_determine_cubic_polynomials`, `damped_bar_follows_its_resonance` |
 | Influence of errors on a result | `adjoint.rs` | - | `the_influence_predicts_changes` |
 | Error indicators and choice of cells | `refine.rs`, `weakform-model/src/refinement.rs` | when to stop | `adaptive_refinement_restores_the_order` |
@@ -127,6 +128,7 @@ Files without a directory are in that of the row above.
 | Flux density between a coil and a plate with a hole | `scripts/validate.py` with `validation/plate_with_hole.model` | Compumag2026 | TEAM problem 7, values measured at 50 and 200 Hz as given with the description of the problem. The measured current densities at the surfaces are not compared: with the published labels, the two surfaces seem to be exchanged and the phases shifted by 90° |
 | Flux density in steel plates around a coil | `scripts/validate.py` with `validation/steel_plates.model` | Compumag2026 | TEAM problem 13 with 1000 ampere-turns, values given with the description of the problem, means of the measurements with gaps of 0.47 and 0.52 mm. The model has 0.5 mm |
 | Induction motor at four speeds: torque, voltage and losses | `scripts/validate.py` with `validation/induction_motor.model` | Compumag2026 | TEAM problem 30 with three phases, exact values given with the description of the problem. A separate solution by harmonics gives the same with air around the stator. Published voltages are root mean squares of one turn |
+| Loads at which plates and cylinders buckle | `plates_buckle`, `shells_buckle` | usual formulas | factors 4 and 9.34 for supported square plates under compression and shear; the formula for a cylinder leaves out the disturbance at its ends |
 | Contact of a ball and a plane | `a_ball_is_flattened_on_a_plate` | formulas of Hertz | formulas for the radius of the contact and the largest pressure |
 | Waves scattered by a ball of glass | `a_ball_scatters_waves` | series of Mie | series for a permittivity of 4 and a circumference of 1.5 wavelengths, summed with a separate script, which gives the same for scattering and extinction |
 | Drag of an array of cylinders, 51.53 | `slow_flow_through_an_array_of_cylinders` | value usually quoted, by Sangani and Acrivos | square array. The drag is a multiple of viscosity and mean velocity |

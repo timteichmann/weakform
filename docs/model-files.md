@@ -1344,6 +1344,7 @@ Without `[study]`, or without `end`, the stationary state is computed.
 | `linear_solver` | `automatic`, `direct` or `iterative`, which needs less memory for large volumes |
 | `modes` | Number of natural frequencies to compute instead |
 | `near_frequency` | Finds those closest to this frequency instead of the lowest |
+| `buckling` | Number of factors for the loads at which a structure buckles |
 | `frequency` | Everything oscillates with this frequency |
 
 Errors of the steps add up, so accurate results in time need a small tolerance.
@@ -1351,6 +1352,15 @@ Errors of the steps add up, so accurate results in time need a small tolerance.
 Natural frequencies are those around the stationary state, which matters for
 large deformations: compression lowers them, and a negative frequency means that
 the state is unstable, for example because a column buckles.
+
+With `buckling = 3`, `[solid]`, `[plate]`, `[beam]` or `[shell]` is solved for the loads as given,
+and then for the three lowest factors by which all of them together, also temperatures and
+prescribed displacements, can grow until the structure buckles. A factor below 1 means that it
+buckles before the full load. Compression inside a plate comes from `[solid]` with
+`out_of_plane = stress` or from a negative `tension`. Deformation before that must be small, and
+loads keep their direction. Real parts are not perfectly straight, and thin curved shells may
+fail at a fraction of the computed load. `load_factor_1`, ... can be used like results in
+`[graph.NAME]`, as `goal` in `[refinement]` and in `[optimization]`.
 
 With a `frequency`, the equations must be linear. All loads and prescribed values
 are amplitudes, complex ones if needed: `force = 10 + 5*i`, where the oscillation
@@ -1491,7 +1501,7 @@ axial symmetry, integrals and reactions are those of the full circumference.
 
 | Entry | Meaning |
 |---|---|
-| `results = a, b` | Names in `[results]`, over time or over the values of a `[sweep]`. For studies of `modes`, also `frequency_1`, ... |
+| `results = a, b` | Names in `[results]`, over time or over the values of a `[sweep]`. For studies of `modes`, also `frequency_1`, ..., and of `buckling`, `load_factor_1`, ... |
 | `values = T, sqrt(T)` | Instead of `results`: formulas along a line |
 | `line = 0, 0, 1, 0` | With `values`: the coordinates of its start and its end |
 | `logarithmic` | Equal distances stand for equal ratios of the values |

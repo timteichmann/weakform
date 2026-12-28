@@ -14,7 +14,7 @@ use weakform_symbolic::{Expr, Symbol, sum};
 use crate::ModelError;
 use crate::coil::{Coil, create_coils};
 use crate::contact::{Stiff, add_barrier, find_sliding, read_contact};
-use crate::core_loss::{Change, core_loss, is_laminated, rate_of};
+use crate::core_loss::{Change, core_loss, is_laminated};
 use crate::document::{Entry, Section};
 use crate::equation::{add_equations, create_equations};
 use crate::film::{Fields, add_films};
@@ -133,6 +133,8 @@ pub(crate) enum StudyKind {
     Transient,
     /// Natural frequencies.
     Modes,
+    /// Loads at which a structure buckles.
+    Buckling,
     /// Oscillations with an angular frequency.
     Harmonic(f64),
 }
@@ -293,7 +295,12 @@ pub(crate) fn add_physics(
     } else {
         create_joints(setup, &[], &[])?;
     }
-    if matches!(study, StudyKind::Modes) {
+    if matches!(study, StudyKind::Buckling) && solid.is_none() && plate.is_none() && shell.is_none()
+    {
+        let message = "Buckling study requires [solid], [plate], [beam] or [shell]";
+        return Err(ModelError::general(message));
+    }
+    if matches!(study, StudyKind::Modes | StudyKind::Buckling) {
         let vibrating = [&solid, &sound]
             .into_iter()
             .flatten()
@@ -636,8 +643,8 @@ fn check_flow(
         let message = format!("[flow] and [solid] both active in \"{domain}\"");
         return Err(ModelError::new(section.line, message));
     }
-    if matches!(study, StudyKind::Modes) {
-        let message = "Eigenfrequency study not supported with [flow]";
+    if matches!(study, StudyKind::Modes | StudyKind::Buckling) {
+        let message = "Eigenfrequency and buckling studies not supported with [flow]";
         return Err(ModelError::new(section.line, message));
     }
     Ok(())
@@ -1432,6 +1439,11 @@ fn add_solid(
         None => None,
         Some(entry) => {
             entry.switch()?;
+            if matches!(study, StudyKind::Buckling) {
+                let message =
+                    "Not compatible with a buckling study, which assumes small deformation";
+                return Err(entry.error(message));
+            }
             Some(if out_of_plane == OutOfPlane::Stress {
                 let deformation = Deformation::of_sheet(&mut setup.problem, displacement);
                 if let Some(thickening) = deformation.thickening {
@@ -1488,6 +1500,9 @@ fn add_solid(
                 add_pore_pressure(setup, solid, porous, domain, deformation, &mut stress)?;
             }
             balance(setup, region, displacement, deformation.as_ref(), &stress);
+            if matches!(study, StudyKind::Buckling) {
+                add_buckling(&mut setup.problem, region, displacement, &stress);
+            }
             charges.extend(directional.charge.map(|charge| (domain, charge)));
             materials.push((domain, stress.clone(), directional.stiffness));
             if let Some(deformation) = &deformation {
@@ -1578,6 +1593,9 @@ fn add_solid(
             add_pore_pressure(setup, solid, porous, domain, deformation, &mut stress)?;
         }
         balance(setup, region, displacement, deformation.as_ref(), &stress);
+        if matches!(study, StudyKind::Buckling) {
+            add_buckling(&mut setup.problem, region, displacement, &stress);
+        }
         materials.push((domain, stress.clone(), stiffness));
         if let Some(deformation) = &deformation {
             stress = deformation.true_stress(&stress);
@@ -1760,7 +1778,7 @@ fn damp(
     let loss = match study {
         // Natural frequencies are those without damping, and nothing moves in a
         // stationary state.
-        StudyKind::Modes | StudyKind::Stationary => return Ok(()),
+        StudyKind::Modes | StudyKind::Stationary | StudyKind::Buckling => return Ok(()),
         StudyKind::Harmonic(frequency) => loss.map(|loss| loss / frequency),
         StudyKind::Transient if loss.is_some() => {
             let message = "\"loss_factor\" only valid in frequency domain; time domain: \"mass_damping\", \"stiffness_damping\"";
@@ -1807,7 +1825,7 @@ fn read_springs(
             continue;
         };
         boundaries(entry, target)?;
-        let is_useless = matches!(study, StudyKind::Modes | StudyKind::Stationary);
+        let is_useless = !study.has_rates();
         if key == "damper" && is_useless {
             let message = "Study with \"end\" or \"frequency\" required";
             return Err(entry.error(message));
@@ -2068,7 +2086,7 @@ pub(crate) fn create_motion(
     study: StudyKind,
 ) -> Option<Motion> {
     match study {
-        StudyKind::Stationary => None,
+        StudyKind::Stationary | StudyKind::Buckling => None,
         StudyKind::Modes => Some(Motion::Modes),
         StudyKind::Harmonic(frequency) => Some(Motion::Harmonic(frequency)),
         StudyKind::Transient => {
@@ -2168,7 +2186,7 @@ fn add_sound_waves(
             let Target::Boundaries(ids) = &target else {
                 continue;
             };
-            if matches!(study, StudyKind::Modes) {
+            if matches!(study, StudyKind::Modes | StudyKind::Buckling) {
                 return Err(entry.error("Not supported in eigenfrequency studies"));
             }
             for &id in ids {
@@ -2598,7 +2616,7 @@ fn add_core_losses(
     let change = match magnetic.angular_frequency {
         Some(frequency) => Change::Oscillation(flux, frequency),
         None if setup.is_transient => {
-            let rates = flux.iter().map(rate_of).collect();
+            let rates = flux.iter().map(linear_rate).collect();
             Change::Rate(flux, rates)
         }
         None => return Ok(Vec::new()),

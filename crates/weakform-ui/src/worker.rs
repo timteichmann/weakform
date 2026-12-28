@@ -539,11 +539,15 @@ impl Kept {
                 (
                     &solution.state,
                     oscillation,
-                    solution.frequency,
+                    match (solution.frequency, solution.load_factor) {
+                        (Some(value), _) => Some(format!("{} Hz", number(value))),
+                        (_, Some(value)) => Some(format!("Load factor {}", number(value))),
+                        _ => None,
+                    },
                     is_oscillating,
                 )
             });
-            for (position, (state, oscillation, frequency, is_oscillating)) in
+            for (position, (state, oscillation, kind, is_oscillating)) in
                 steps.chain(ends).enumerate()
             {
                 let mut results: Vec<(String, String)> = match oscillation {
@@ -564,9 +568,9 @@ impl Kept {
                 if let (Some(value), Some(name)) = (value, &self.parameter) {
                     names.push(format!("{name} = {}", number(*value)));
                 }
-                if let Some(frequency) = frequency {
+                if let Some(kind) = kind {
                     mode += 1;
-                    names.push(format!("Mode {mode}: {} Hz", number(frequency)));
+                    names.push(format!("Mode {mode}: {kind}"));
                 } else if count > 0 {
                     names.push(format!("t = {} s", number(state.time)));
                 }
@@ -797,7 +801,7 @@ fn solve(
         show(simulation.problem().mesh(), None);
         previous = solutions
             .last()
-            .filter(|solution| solution.frequency.is_none())
+            .filter(|solution| !solution.is_mode())
             .map(|solution| solution.state.clone());
         // The last state of a film is the solution as well. Of a sweep, only the end of each
         // solution is shown.

@@ -351,7 +351,7 @@ impl RunCommand {
             previous = solutions
                 .into_iter()
                 .next_back()
-                .filter(|solution| solution.frequency.is_none())
+                .filter(|solution| !solution.is_mode())
                 .map(|solution| solution.state);
             last = Some(simulation);
         }
@@ -491,6 +491,9 @@ impl RunCommand {
         for (index, solution) in solutions.iter().enumerate() {
             if let Some(frequency) = solution.frequency {
                 println!("mode {}: {frequency:.6e} Hz", index + 1);
+            }
+            if let Some(factor) = solution.load_factor {
+                println!("mode {}: load factor {factor:.6e}", index + 1);
             }
             let warnings = simulation.warnings(&solution.state);
             for warning in warnings.map_err(|e| in_file(&e))? {

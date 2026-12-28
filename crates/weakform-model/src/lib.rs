@@ -179,6 +179,8 @@ enum Kind {
     /// Natural frequencies around the stationary state, by the squares of
     /// angular frequencies, for the given displacement.
     Modes(EigenOptions),
+    /// Factors for the loads at which a structure buckles.
+    Buckling(EigenOptions),
     /// Oscillations with an angular frequency.
     Harmonic(f64),
 }
@@ -188,6 +190,8 @@ pub struct Solution {
     /// The natural frequency in Hz if the solution is a mode of vibration. It is
     /// negative if the stationary state is unstable.
     pub frequency: Option<f64>,
+    /// The factor for all loads at which the structure buckles in this shape.
+    pub load_factor: Option<f64>,
     /// For oscillations, the state at a phase of zero.
     pub state: State,
     /// Oscillations with a given frequency.
@@ -198,6 +202,7 @@ impl Solution {
     fn new(state: State) -> Self {
         Solution {
             frequency: None,
+            load_factor: None,
             state,
             oscillation: None,
         }
@@ -205,16 +210,31 @@ impl Solution {
 
     /// The state at a phase of an oscillation, including the vibration of a mode.
     pub fn at_phase(&self, phase: f64) -> State {
-        match (&self.oscillation, self.frequency) {
-            (Some(oscillation), _) => oscillation.at_phase(phase),
-            (None, Some(_)) => self.state.scaled(phase.cos()),
-            (None, None) => self.state.clone(),
+        match &self.oscillation {
+            Some(oscillation) => oscillation.at_phase(phase),
+            None if self.is_mode() => self.state.scaled(phase.cos()),
+            None => self.state.clone(),
         }
     }
 
     /// Whether it consists of oscillations.
     pub fn is_oscillating(&self) -> bool {
-        self.oscillation.is_some() || self.frequency.is_some()
+        self.oscillation.is_some() || self.is_mode()
+    }
+
+    /// Whether it is a shape of any size, and not a state of the model.
+    pub fn is_mode(&self) -> bool {
+        self.frequency.is_some() || self.load_factor.is_some()
+    }
+
+    /// The name and the value of what belongs to the shape of the mode with a number, such
+    /// as `frequency_1`.
+    pub fn mode_value(&self, number: usize) -> Option<(String, f64)> {
+        let frequency = self
+            .frequency
+            .map(|value| (format!("frequency_{number}"), value));
+        let factor = self.load_factor;
+        frequency.or(factor.map(|value| (format!("load_factor_{number}"), value)))
     }
 
     /// States that represent the solution completely.
@@ -316,11 +336,12 @@ impl Simulation {
             Kind::Stationary => StudyKind::Stationary,
             Kind::Transient(_) => StudyKind::Transient,
             Kind::Modes(_) => StudyKind::Modes,
+            Kind::Buckling(_) => StudyKind::Buckling,
             Kind::Harmonic(frequency) => StudyKind::Harmonic(frequency),
         };
         let initial = add_physics(&mut setup, study)?;
         check_overlaps(&setup)?;
-        if let Kind::Modes(options) = &mut kind {
+        if let Kind::Modes(options) | Kind::Buckling(options) = &mut kind {
             // Everything else, such as temperatures, stays as it is.
             options.fields = std::mem::take(&mut setup.vibrating);
         }
@@ -354,7 +375,7 @@ impl Simulation {
                     let message = "[refinement] not supported for 3D magnetic fields in time-dependent studies";
                     return Err(ModelError::new(section.line, message));
                 }
-                let has_modes = matches!(kind, Kind::Modes(_));
+                let has_modes = matches!(kind, Kind::Modes(_) | Kind::Buckling(_));
                 let goal = read_goal(&setup, section, &names, has_modes)?;
                 let refinement = read_refinement(&mut setup, section, goal, is_transient)?;
                 Some(refinement)
@@ -911,6 +932,7 @@ impl Simulation {
             let solution = Solution {
                 state: oscillation.at_phase(0.0),
                 frequency: None,
+                load_factor: None,
                 oscillation: Some(oscillation),
             };
             return Ok((vec![solution], Report::default()));
@@ -932,6 +954,18 @@ impl Simulation {
             }
         };
         let report = self.solve_stages(&mut state, is_new, progress)?;
+        if let Kind::Buckling(options) = &self.kind {
+            let modes = self.problem.solve_eigen(&state, options).map_err(failed)?;
+            if modes.is_empty() {
+                let message = "No load factor > 0; the loads cause no compression";
+                return Err(ModelError::general(message));
+            }
+            let solutions = modes.into_iter().map(|mode| Solution {
+                load_factor: Some(mode.eigenvalue),
+                ..Solution::new(mode.state)
+            });
+            return Ok((solutions.collect(), report));
+        }
         let Kind::Modes(options) = &self.kind else {
             return Ok((vec![Solution::new(state)], report));
         };
@@ -1055,9 +1089,10 @@ impl Simulation {
     /// Writes the files for solutions that do not depend on time.
     fn write_solutions(&self, solutions: &[Solution]) -> Result<(), ModelError> {
         for (index, solution) in solutions.iter().enumerate() {
-            let suffix = match solution.frequency {
-                Some(_) => format!("_{}", index + 1),
-                None => String::new(),
+            let suffix = if solution.is_mode() {
+                format!("_{}", index + 1)
+            } else {
+                String::new()
             };
             if let Some(path) = &self.output_file {
                 let stem = path.strip_suffix(".vtu").unwrap_or(path);
@@ -1319,6 +1354,13 @@ fn read_study(
         let frequency = entry.positive(names)? * std::f64::consts::TAU;
         return Ok((solver, Kind::Harmonic(frequency)));
     }
+    if let Some(entry) = section.get("buckling") {
+        let options = EigenOptions {
+            is_indefinite: true,
+            ..EigenOptions::smallest(entry.count(names)?)
+        };
+        return Ok((solver, Kind::Buckling(options)));
+    }
     if let Some(entry) = section.get("modes") {
         let mut options = EigenOptions::smallest(entry.count(names)?);
         if let Some(entry) = section.get("near_frequency") {
@@ -1386,9 +1428,14 @@ pub fn read_quantities(
     Simulation::create(source, Some(mesh.clone())).map(|simulation| simulation.quantities())
 }
 
+/// Whether a name belongs to a mode, see [`Solution::mode_value`].
+fn is_mode_value(name: &str) -> bool {
+    name.starts_with("frequency_") || name.starts_with("load_factor_")
+}
+
 /// The results as plain numbers, which an optimization needs.
 ///
-/// Natural frequencies are called `frequency_1` and so on, and the other results are
+/// Natural frequencies are called `frequency_1` and so on, load factors `load_factor_1`, and the other results are
 /// those of the first mode. What oscillates counts with its mean value or, if that
 /// vanishes, its amplitude.
 pub fn plain_results(
@@ -1405,13 +1452,11 @@ pub fn plain_results(
             .map(|(name, result)| (name, result.plain()))
             .collect());
     }
-    let is_mode = last.frequency.is_some();
+    let is_mode = last.is_mode();
     let shown = if is_mode { &solutions[0] } else { last };
     let mut results = simulation.results(&shown.state)?;
     for (index, solution) in solutions.iter().enumerate() {
-        if let Some(frequency) = solution.frequency {
-            results.push((format!("frequency_{}", index + 1), frequency));
-        }
+        results.extend(solution.mode_value(index + 1));
     }
     Ok(results)
 }

@@ -163,7 +163,11 @@ pub(crate) fn add_plate(
             plate.add_inertia(&mut setup.problem, region, motions, &mass, &turning);
         }
         if let Some(tension) = tension(setup, section, domain, solid, &shape.area)? {
-            plate.add_tension(&mut setup.problem, region, &tension);
+            if matches!(study, StudyKind::Buckling) {
+                plate.add_buckling(&mut setup.problem, region, &tension);
+            } else {
+                plate.add_tension(&mut setup.problem, region, &tension);
+            }
         }
         if let Some(height) = &shape.height {
             let value = |i: usize, j: usize| result.moments[i][j].clone();

@@ -1261,6 +1261,175 @@ fn results_have_means_over_time() {
     check(&results, "all", 3.0, 5e-3);
 }
 
+/// The factors for the loads at which a structure buckles.
+fn load_factors(text: &str) -> Vec<f64> {
+    let mut simulation =
+        Simulation::new(text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
+    let (solutions, _) = simulation
+        .run(None, |_| ())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let factors = solutions.iter().map(|solution| solution.load_factor);
+    let factors: Vec<f64> = factors.map(Option::unwrap).collect();
+    println!("{factors:?}");
+    factors
+}
+
+const STEEL: &str = "[material.m]\nyoungs_modulus = 2.1e11\npoisson_ratio = 0.3\n";
+
+/// Euler's formula for a column that is held at one end.
+#[test]
+fn columns_buckle() {
+    let solid = load_factors(&format!(
+        "[geometry]
+        rectangle = 0, 0, 0.05, 2
+        [mesh]
+        divisions = 2, 40
+        {STEEL}
+        [solid]
+        out_of_plane = stress
+        [solid.y_min]
+        fixed
+        [solid.y_max]
+        pressure = 1/0.05
+        [study]
+        buckling = 2"
+    ));
+    let beam = |tension: f64| {
+        format!(
+            "[geometry]
+            interval = 0, 2
+            [mesh]
+            divisions = 20
+            {STEEL}
+            [beam]
+            width = 1
+            height = 0.05
+            tension = {tension}
+            [beam.x_min]
+            clamped
+            [study]
+            buckling = 2"
+        )
+    };
+    let force = PI.powi(2) * 2.1e11 * 0.05_f64.powi(3) / 12.0 / 16.0;
+    for factors in [solid, load_factors(&beam(-1.0))] {
+        assert!((factors[0] / force - 1.0).abs() < 2e-3);
+        // Shear makes shorter waves a little softer.
+        assert!((factors[1] / (9.0 * force) - 1.0).abs() < 5e-3);
+    }
+    // Nothing buckles if it is pulled.
+    let mut simulation = Simulation::new(&beam(1.0), Path::new(""), &[]).unwrap();
+    let error = simulation.run(None, |_| ()).err().unwrap().to_string();
+    assert!(error.contains("no compression"), "{error}");
+}
+
+/// Supported plates under compression and under shear.
+#[test]
+fn plates_buckle() {
+    let plate = |loads: &str| {
+        load_factors(&format!(
+            "[geometry]
+            rectangle = 0, 0, 1, 1
+            [mesh]
+            divisions = 12, 12
+            {STEEL}
+            [plate]
+            thickness = 0.01
+            [plate.edges]
+            boundaries = x_min, x_max, y_min, y_max
+            supported
+            [solid]
+            out_of_plane = stress
+            {loads}
+            [study]
+            buckling = 1"
+        ))[0]
+    };
+    let unit = PI.powi(2) * 2.1e11 * 1e-6 / 12.0 / 0.91;
+    let compressed = plate(
+        "[solid.x_min]
+        displacement = 0, free
+        [solid.y_min]
+        displacement = free, 0
+        [solid.x_max]
+        force = -100, 0",
+    );
+    assert!((compressed / unit / 4.0 - 1.0).abs() < 5e-3);
+    let sheared = plate(
+        "[solid.x_max]
+        force = 0, 100
+        [solid.x_min]
+        force = 0, -100
+        [solid.y_max]
+        force = 100, 0
+        [solid.y_min]
+        force = -100, 0
+        spring = 1",
+    );
+    assert!((sheared / unit / 9.34 - 1.0).abs() < 1e-2);
+}
+
+/// A flat shell, and a cylinder with many factors that hardly differ.
+#[test]
+fn shells_buckle() {
+    let flat = load_factors(&format!(
+        "[geometry]
+        box = 0, 0, 0, 1, 1, 0.5
+        surfaces = z_min
+        [mesh]
+        size = 0.1
+        {STEEL}
+        [shell]
+        thickness = 0.01
+        [shell.start]
+        boundaries = z_min/x_min
+        displacement = 0, free, 0
+        rotation = 0, free, free
+        [shell.end]
+        boundaries = z_min/x_max
+        displacement = free, free, 0
+        rotation = 0, free, free
+        force = -1, 0, 0
+        [shell.side]
+        boundaries = z_min/y_min
+        displacement = free, 0, 0
+        rotation = free, 0, free
+        [shell.other]
+        boundaries = z_min/y_max
+        displacement = free, free, 0
+        rotation = free, 0, free
+        [study]
+        buckling = 1"
+    ));
+    let expected = 4.0 * PI.powi(2) * 2.1e11 * 1e-6 / 12.0 / 0.91;
+    assert!((flat[0] / expected - 1.0).abs() < 1e-2);
+    let cylinder = load_factors(&format!(
+        "[geometry]
+        shapes = c
+        surfaces = c_side
+        [shape.c]
+        cylinder = 0, 0, 0, 0, 0, 1, 1
+        [mesh]
+        size = 0.12
+        {STEEL}
+        [shell]
+        thickness = 0.02
+        [shell.lower]
+        boundaries = c_side/c_bottom
+        displacement = 0, 0, free
+        force = 0, 0, 1
+        [shell.upper]
+        boundaries = c_side/c_top
+        displacement = 0, 0, 0
+        [study]
+        buckling = 2"
+    ));
+    // The held ends disturb the compression a little.
+    let expected = 2.1e11 * 0.02_f64.powi(2) / (3.0_f64 * 0.91).sqrt();
+    assert!((0.9..1.0).contains(&(cylinder[0] / expected)));
+    assert!(cylinder[1] < 1.01 * cylinder[0]);
+}
+
 /// Magnets can be described in two ways.
 #[test]
 fn magnets_have_a_remanence() {

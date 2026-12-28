@@ -192,7 +192,7 @@ pub(crate) fn read_goal(
             _ => USUAL_ACCURACY,
         },
     };
-    let is_mode = has_modes && text.starts_with("frequency_");
+    let is_mode = has_modes && crate::is_mode_value(text);
     if is_mode || results.contains(&text) {
         return Ok(Some((Target::Result(text.to_owned()), accuracy)));
     }
@@ -203,7 +203,7 @@ pub(crate) fn read_goal(
     }
     let expr = part.formula(&setup.names)?;
     if has_modes {
-        let message = "Whole field not supported for modes; \"frequency_1\" or an operation such as \"max: ...\" required";
+        let message = "Whole field not supported for modes; \"frequency_1\", \"load_factor_1\" or an operation such as \"max: ...\" required";
         return Err(entry.error(message));
     }
     let problem = &setup.problem;

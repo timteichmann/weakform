@@ -505,6 +505,7 @@ average | Domain average | n
 > Stationary | | iterations linear_solver
 > Time Dependent | end | start step tolerance first_step largest_step iterations linear_solver
 > Eigenfrequency | modes | near_frequency
+> Buckling | buckling | iterations linear_solver
 > Frequency Domain | frequency | iterations linear_solver
 end | End time | n s | !1
 start | Start values | one: initial stationary | initial
@@ -514,6 +515,7 @@ first_step | Initial time step | n s | end/10000
 largest_step | Max. time step | n s | end/10
 frequency | Frequency | n Hz | !50
 modes | Number of eigenmodes | n | !6
+buckling | Number of load factors | n | !3
 near_frequency | Search frequency | n Hz | lowest
 iterations | Max. Newton iterations | n | 25
 linear_solver | Linear solver | one: automatic direct iterative | automatic
