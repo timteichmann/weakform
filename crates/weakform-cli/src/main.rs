@@ -16,7 +16,8 @@ use weakform_mesh::{
 };
 use weakform_model::{
     History, MATERIAL_LIBRARY, Meshes, Optimization, OscillatingResult, Progress, Simulation,
-    Solution, TimeSteps, draw_mesh, plain_results, read_mesh, read_optimization, read_sweep,
+    Solution, TimeSteps, draw_mesh, known_names, plain_results, read_mesh, read_optimization,
+    read_sweep,
 };
 use weakform_msh::read_msh;
 use weakform_render::write_png;
@@ -222,21 +223,26 @@ impl MeshCommand {
             }
         );
         print_notes(&notes);
+        // A mesh of its own for the gas is at the same place as others.
+        let known = known_names(mesh.domain_names());
         let domains = mesh.domain_names();
-        if domains.len() > 1 {
+        if known.len() > 1 {
             let mut volumes = vec![0.0; domains.len()];
             for cell in 0..mesh.cell_count() {
                 volumes[mesh.cell_domain(cell).0] += mesh.cell_measure(cell);
             }
             println!("{:<36}{}", "Domain", capitalized(measures[dimension]));
-            for (name, volume) in domains.iter().zip(volumes) {
+            let all = domains.iter().zip(volumes);
+            for (name, volume) in all.filter(|(name, _)| known.contains(name)) {
                 println!("{name:<36}{volume:.4e}");
             }
         }
         let kinds = if faces.is_empty() { "" } else { "Shape" };
         let measure = capitalized(measures[dimension - 1]);
         println!("{:<24}{kinds:<12}{measure}", "Boundary");
-        for (index, name) in mesh.boundary_names().iter().enumerate() {
+        let known = known_names(mesh.boundary_names());
+        let names = mesh.boundary_names().iter().enumerate();
+        for (index, name) in names.filter(|(_, name)| known.contains(name)) {
             let area = mesh.boundary_measure(BoundaryId(index));
             let mut parts = faces.iter().filter(|face| face.name == *name);
             let kind = match (parts.next(), parts.count()) {

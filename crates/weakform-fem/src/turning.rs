@@ -241,7 +241,7 @@ impl Problem {
             Way::Turning(turning) => {
                 self.turning_pieces(turning, &self.meetings[index].sides, state)
             }
-            Way::Displacement(_) => unreachable!("only for curves that turn"),
+            Way::Displacement(_) | Way::Overlap(_) => unreachable!("only for curves that turn"),
         }
     }
 
@@ -352,6 +352,7 @@ impl Problem {
                             touch: Some(Touch {
                                 points: places,
                                 own: Some(Arc::new(points)),
+                                seam: None,
                                 is_opposite: false,
                             }),
                         });

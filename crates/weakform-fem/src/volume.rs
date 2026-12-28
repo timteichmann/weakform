@@ -330,7 +330,7 @@ impl Worker {
                 gather(state, &buffers.dofs, source.unknowns)
             }));
             let shape = Shape::new(mesh, piece.cell);
-            let domain = mesh.cell_domain(piece.cell).0;
+            let domain = mesh.cell_domain(piece.cell);
             let size = shape.size();
             let metric = shape.metric();
             let tabulated = cells.tabulated(shape.is_curved());
@@ -366,7 +366,9 @@ impl Worker {
                             CellInput::CellAxis(index, axis) => axes[index][axis],
                             CellInput::CornerSlope(axis, other) => slopes[axis][other],
                             CellInput::CellMetric(row, column) => metric[row][column],
-                            CellInput::Domain(index) => f64::from(u8::from(domain == index)),
+                            CellInput::Domain(index) => {
+                                f64::from(u8::from(problem.is_in(domain, index)))
+                            }
                             CellInput::Constant(value) => value,
                             CellInput::Normal(axis) => geometry.inverse[2][axis],
                             CellInput::Source(index, part) => {

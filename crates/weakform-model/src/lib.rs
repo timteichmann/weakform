@@ -16,6 +16,7 @@ mod film;
 mod formula;
 mod functions;
 mod gas;
+mod gas_mesh;
 mod gas_method;
 mod geometry;
 mod global;
@@ -65,6 +66,8 @@ use weakform_fem::{
 use document::{Document, Section};
 pub use document::{ModelError, split_comment, unquoted};
 use formula::Names;
+use gas_mesh::GasMesh;
+pub use gas_mesh::known_names;
 pub use geometry::{ImportedDrawing, Outline, read_drawing, read_outlines};
 pub use graph::History;
 use graph::{Graph, read_graphs};
@@ -1264,10 +1267,23 @@ impl Simulation {
     }
 
     fn write_fields(&self, path: &str, state: &State) -> Result<(), ModelError> {
-        write_file(path, |writer| {
-            write_vtu(writer, &self.problem, state, &self.outputs)
-        })
+        let write = |path: &str, domains: Option<&[DomainId]>| {
+            write_file(path, |writer| {
+                write_vtu(writer, (&self.problem, domains), state, &self.outputs)
+            })
+        };
+        let mesh = self.problem.mesh();
+        let Some([others, gas]) = GasMesh::find(mesh).separated(mesh) else {
+            return write(path, None);
+        };
+        write(&gas_file(path), Some(&gas))?;
+        write(path, Some(&others))
     }
+}
+
+/// The file for the gas next to that for everything else, if it has a mesh of its own.
+fn gas_file(path: &str) -> String {
+    format!("{}_gas.vtu", path.strip_suffix(".vtu").unwrap_or(path))
 }
 
 fn write_file(
@@ -1349,6 +1365,7 @@ impl Recorder {
         if self.files.last().is_none_or(|(time, _)| *time < state.time) {
             self.write(simulation, file, state)?;
         }
+        let has_gas = GasMesh::find(simulation.problem.mesh()).exists();
         // A collection lists all files with their times.
         let collection = format!("{}.pvd", file.strip_suffix(".vtu").unwrap_or(file));
         write_file(&collection, |writer| {
@@ -1359,7 +1376,13 @@ impl Recorder {
                 // The collection is in the same directory as the files.
                 let name = Path::new(name).file_name().unwrap_or_default();
                 let name = name.to_string_lossy();
-                writeln!(writer, r#"<DataSet timestep="{time:e}" file="{name}"/>"#)?;
+                let gas = has_gas.then(|| gas_file(&name));
+                for (part, name) in std::iter::once(name.into_owned()).chain(gas).enumerate() {
+                    writeln!(
+                        writer,
+                        r#"<DataSet timestep="{time:e}" part="{part}" file="{name}"/>"#
+                    )?;
+                }
             }
             writeln!(writer, "</Collection>\n</VTKFile>")
         })

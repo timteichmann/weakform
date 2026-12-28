@@ -13,6 +13,7 @@ use weakform_symbolic::{Expr, Symbol, sum};
 use crate::ModelError;
 use crate::document::{Entry, Section};
 use crate::formula::{Names, split_list};
+use crate::gas_mesh::{GasMesh, is_repeated};
 use crate::results::regions;
 use crate::setup::Setup;
 use crate::streamlines::{Flow, Place, streamlines};
@@ -195,9 +196,17 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
             Some((components, _)) => find(&sum(components.iter().cloned()))?,
             None => Vec::new(),
         };
+        let color = find(&color_value)?;
+        let own = setup.gas_mesh.own_boundary(boundary);
+        let is_own = |region: &Region| matches!(region, Region::Side(side, _) if *side == own);
+        let boundary = if color.iter().all(is_own) {
+            own
+        } else {
+            boundary
+        };
         faces.push(Face {
             boundary,
-            color: find(&color_value)?,
+            color,
             displacement,
         });
     }
@@ -226,6 +235,12 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
     for (name, axis) in axes.iter_mut().zip(setup.axes()) {
         (*axis).clone_into(name);
     }
+    // The finest cells in which everything is known
+    let vectors = [&arrows, &streamlines].into_iter().flatten().flatten();
+    let shown = sum(vectors.cloned()) + &color_value;
+    let meshes = &setup.gas_mesh;
+    let domains = setup.active_domains(section)?.into_iter();
+    let domains = domains.map(|domain| meshes.best(&setup.problem, domain, &shown));
     Ok(Plot {
         file,
         title: match section.get("title") {
@@ -237,7 +252,7 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         streamlines,
         density,
         deformation,
-        domains: setup.active_domains(section)?,
+        domains: domains.collect(),
         faces,
         look,
         cut,
@@ -680,6 +695,7 @@ impl Plot {
         };
         let mut scene = self.scene(surface, (arrows, 0.9 * spacing), lines, mesh);
         scene.borders = borders;
+        GasMesh::find(mesh).hide_numbers(&mut scene);
         Ok(Picture::Scene(scene))
     }
 
@@ -728,7 +744,7 @@ impl Plot {
         streamlines: Vec<Vec<([f64; 3], f64)>>,
         mesh: &Mesh,
     ) -> Scene {
-        Scene {
+        let mut scene = Scene {
             title: self.title.clone(),
             triangles: surface.triangles,
             arrows,
@@ -743,7 +759,9 @@ impl Plot {
             is_deformed: self.deformation.is_some(),
             size: self.size,
             ..Scene::default()
-        }
+        };
+        GasMesh::find(mesh).hide_numbers(&mut scene);
+        scene
     }
 
     /// Shows some boundaries of volumes.
@@ -1005,6 +1023,8 @@ const STRIP: f64 = 0.05;
 pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
     /// With more faces, their names would cover the picture.
     const MOST_LABELS: usize = 60;
+    let meshes = GasMesh::find(mesh);
+    let domains = (0..mesh.domain_names().len()).map(DomainId);
     let plot = Plot {
         file: String::new(),
         title: title.to_owned(),
@@ -1013,7 +1033,9 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
         streamlines: None,
         density: 1.0,
         deformation: None,
-        domains: (0..mesh.domain_names().len()).map(DomainId).collect(),
+        domains: domains
+            .filter(|&domain| !meshes.is_hidden(domain))
+            .collect(),
         faces: Vec::new(),
         look: Look {
             has_mesh: true,
@@ -1047,13 +1069,14 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
     }
     let mut labels = Vec::new();
     if mesh.boundary_names().len() <= MOST_LABELS {
-        for (index, name) in mesh.boundary_names().iter().enumerate() {
+        let names = mesh.boundary_names().iter().enumerate();
+        for (index, name) in names.filter(|(_, name)| !is_repeated(name)) {
             if let Some(position) = middle(mesh, BoundaryId(index)) {
                 labels.push((position, name.clone()));
             }
         }
     }
-    Scene {
+    let mut scene = Scene {
         title: plot.title,
         triangles: surface.triangles,
         axes: plot.axes,
@@ -1067,7 +1090,9 @@ pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
         look: plot.look,
         size: plot.size,
         ..Scene::default()
-    }
+    };
+    meshes.hide_numbers(&mut scene);
+    scene
 }
 
 fn add_strip(mesh: &Mesh, domain: DomainId, surface: &mut Surface) {
@@ -1532,6 +1557,8 @@ impl Quantities {
         if domains.is_empty() {
             domains = (0..mesh.domain_names().len()).map(DomainId).collect();
         }
+        let meshes = GasMesh::find(mesh);
+        domains.retain(|&domain| meshes.best(problem, meshes.original(domain), color) == domain);
         let displacement = if is_of_shell {
             &self.shell_displacement
         } else {

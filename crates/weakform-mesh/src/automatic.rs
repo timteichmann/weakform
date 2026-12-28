@@ -135,7 +135,8 @@ struct Known {
     first: Option<(String, First)>,
     /// The last mesh with additional sizes.
     fine: Option<(String, Arc<Mesh>)>,
-    last: Option<(String, Mesh, Vec<SizeNote>)>,
+    /// The last meshes, of which a model can have two.
+    last: Vec<(String, Mesh, Vec<SizeNote>)>,
 }
 
 /// A mesh for the shape alone.
@@ -182,11 +183,13 @@ impl Meshes {
         key: String,
         make: impl FnOnce() -> Result<(Mesh, Vec<SizeNote>), MeshError>,
     ) -> Result<(Mesh, Vec<SizeNote>), MeshError> {
-        if let Some((_, mesh, notes)) = self.known().last.as_ref().filter(|last| last.0 == key) {
+        if let Some((_, mesh, notes)) = self.known().last.iter().find(|last| last.0 == key) {
             return Ok((mesh.clone(), notes.clone()));
         }
         let (mesh, notes) = make()?;
-        self.known().last = Some((key, mesh.clone(), notes.clone()));
+        let mut known = self.known();
+        known.last.truncate(1);
+        known.last.insert(0, (key, mesh.clone(), notes.clone()));
         Ok((mesh, notes))
     }
 }

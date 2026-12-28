@@ -4,6 +4,7 @@ use weakform_geometry::hash::HashMap;
 use weakform_geometry::vector::{add, cross, dot, norm, scale, sub};
 
 mod automatic;
+pub mod common;
 mod contour;
 mod curved;
 mod delaunay2;
@@ -302,6 +303,107 @@ impl Mesh {
                 });
             }
         }
+        self
+    }
+
+    /// Adds domains of another mesh, which may lie at the same place as others.
+    ///
+    /// `rename` gives the new names of domains and boundaries, or nothing for domains to leave
+    /// out. Boundaries for which it gives nothing keep their name. Nothing connects both
+    /// meshes.
+    ///
+    /// # Panics
+    /// If the number of dimensions differs, or the mesh repeats itself.
+    pub fn with_overlay(mut self, other: &Mesh, rename: &dyn Fn(&str) -> Option<String>) -> Self {
+        assert_eq!((self.dimension, self.axes), (other.dimension, other.axes));
+        assert!(self.repetition_is_empty() && other.repetition_is_empty());
+        let domains = other.domain_names.iter().map(|name| {
+            let name = rename(name)?;
+            Some(self.domain(&name).unwrap_or_else(|| {
+                self.domain_names.push(name);
+                DomainId(self.domain_names.len() - 1)
+            }))
+        });
+        let domains: Vec<Option<DomainId>> = domains.collect();
+        if !(self.bends.is_empty() && other.bends.is_empty()) {
+            self.bends.resize(self.edges.len(), [0.0; 3]);
+        }
+        let mut numbers = vec![NONE; other.cells.len()];
+        let mut vertices = vec![NONE; other.vertices.len()];
+        let mut edges = vec![NONE; other.edges.len()];
+        let mut triangles = vec![NONE; other.triangles.len()];
+        for cell in 0..other.cells.len() {
+            let Some(domain) = domains[other.domains[cell].0] else {
+                continue;
+            };
+            numbers[cell] = self.cells.len();
+            let mut corners = other.cells[cell];
+            for corner in corners.iter_mut().filter(|corner| **corner != NONE) {
+                let number = &mut vertices[*corner];
+                if *number == NONE {
+                    *number = self.vertices.len();
+                    self.vertices.push(other.vertices[*corner]);
+                }
+                *corner = *number;
+            }
+            let mut own_edges = other.cell_edges[cell];
+            for edge in own_edges.iter_mut().filter(|edge| **edge != NONE) {
+                let number = &mut edges[*edge];
+                if *number == NONE {
+                    *number = self.edges.len();
+                    let mut ends = other.edges[*edge].map(|vertex| vertices[vertex]);
+                    ends.sort_unstable();
+                    self.edges.push(ends);
+                    if !self.bends.is_empty() {
+                        let bend = other.bends.get(*edge).copied();
+                        self.bends.push(bend.unwrap_or_default());
+                    }
+                }
+                *edge = *number;
+            }
+            let mut own_triangles = other.cell_triangles[cell];
+            for triangle in own_triangles.iter_mut().filter(|index| **index != NONE) {
+                let number = &mut triangles[*triangle];
+                if *number == NONE {
+                    *number = self.triangles.len();
+                    let mut corners = other.triangles[*triangle].map(|vertex| vertices[vertex]);
+                    if self.dimension == 3 {
+                        corners.sort_unstable();
+                    }
+                    self.triangles.push(corners);
+                }
+                *triangle = *number;
+            }
+            self.cells.push(corners);
+            self.cell_edges.push(own_edges);
+            self.cell_triangles.push(own_triangles);
+            self.domains.push(domain);
+        }
+        for cell in (0..other.cells.len()).filter(|&cell| numbers[cell] != NONE) {
+            let neighbors = other.neighbors[cell].map(|next| match next {
+                NONE => NONE,
+                next => numbers[next],
+            });
+            self.neighbors.push(neighbors);
+        }
+        for facet in &other.boundary_facets {
+            let mut sides = other.facet_sides(facet);
+            let Some((cell, side)) = sides.find(|&(cell, _)| numbers[cell] != NONE) else {
+                continue;
+            };
+            let name = &other.boundary_names[facet.boundary.0];
+            let name = rename(name).unwrap_or_else(|| name.clone());
+            let boundary = self.boundary(&name).unwrap_or_else(|| {
+                self.boundary_names.push(name);
+                BoundaryId(self.boundary_names.len() - 1)
+            });
+            self.boundary_facets.push(BoundaryFacet {
+                cell: numbers[cell],
+                facet: side,
+                boundary,
+            });
+        }
+        self.has_layers |= other.has_layers;
         self
     }
 
@@ -670,6 +772,43 @@ mod tests {
         let euler = (mesh.vertices().len() + faces) as i64
             - (mesh.edges().len() + mesh.cell_count()) as i64;
         assert_eq!(euler, 1);
+    }
+
+    #[test]
+    fn meshes_can_lie_at_the_same_place() {
+        let halves = |mesh: Mesh| {
+            let sum = |cell| mesh.cell_points(cell).iter().map(|p| p[0]).sum::<f64>();
+            let half = |cell| usize::from(sum(cell) > 2.0);
+            let domains: Vec<usize> = (0..mesh.cell_count()).map(half).collect();
+            mesh.with_domains(vec!["a".into(), "b".into()], &domains)
+                .with_interfaces()
+        };
+        let coarse = halves(box_mesh([1.0; 3], [2, 1, 1]));
+        let fine = halves(box_mesh([1.0; 3], [4, 3, 2]));
+        let old = coarse.cell_count();
+        let mesh = coarse.with_overlay(&fine, &|name| (name != "a").then(|| format!("{name}'")));
+        assert_eq!(mesh.cell_count(), old + fine.cell_count() / 2);
+        assert_eq!(mesh.domain_names(), ["a", "b", "b'"]);
+        let volume = (old..mesh.cell_count()).map(|cell| mesh.cell_measure(cell));
+        assert!((volume.sum::<f64>() - 0.5).abs() < 1e-12);
+        // Nothing connects both meshes, and the new part has a closed surface.
+        for cell in 0..mesh.cell_count() {
+            for facet in 0..4 {
+                let is_here = |f: &BoundaryFacet| (f.cell, f.facet) == (cell, facet);
+                match mesh.neighbor(cell, facet) {
+                    Some(other) => assert_eq!(cell < old, other < old),
+                    None => assert!(mesh.boundary_facets().iter().any(is_here)),
+                }
+            }
+        }
+        for name in ["a/b", "a/b'"] {
+            let interface = mesh.boundary(name).unwrap();
+            let facets = mesh.boundary_facets().iter();
+            let areas = facets
+                .filter(|f| f.boundary == interface)
+                .map(|f| mesh.facet_measure(f.cell, f.facet));
+            assert!((areas.sum::<f64>() - 1.0).abs() < 1e-12);
+        }
     }
 
     #[test]

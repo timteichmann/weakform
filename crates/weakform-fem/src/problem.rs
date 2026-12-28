@@ -66,6 +66,12 @@ pub enum Region {
     /// do not belong to the region. [`Symbol::Offset`] is the way to the other side
     /// before any displacement.
     Meeting(usize, usize),
+    /// What some domains have in common with others that lie at the same place, as seen from
+    /// one of both, see [`Problem::add_overlap`].
+    ///
+    /// Fields and test functions belong to the cells of the current side, and
+    /// [`Field::neighbor`] gives access to the other ones.
+    Overlap(usize, usize),
 }
 
 impl Region {
@@ -101,14 +107,14 @@ impl Region {
     pub(crate) fn is_facets(self) -> bool {
         !matches!(
             self,
-            Region::Volume | Region::Domain(_) | Region::Volumes(_)
+            Region::Volume | Region::Domain(_) | Region::Volumes(_) | Region::Overlap(..)
         )
     }
 
-    /// The number of the meeting that the region is a side of.
+    /// The number of the meeting or overlap that the region is a side of.
     pub(crate) fn meeting(&self) -> Option<usize> {
         match *self {
-            Region::Meeting(index, _) => Some(index),
+            Region::Meeting(index, _) | Region::Overlap(index, _) => Some(index),
             _ => None,
         }
     }
@@ -344,6 +350,8 @@ impl State {
 /// A coupled system of partial differential equations on a mesh.
 pub struct Problem {
     pub(crate) mesh: Mesh,
+    /// Domains whose cells also count as those of another one at the same place.
+    copies: Vec<[DomainId; 2]>,
     pub(crate) coordinates: Coordinates,
     pub(crate) fields: Vec<FieldData>,
     pub(crate) terms: Vec<Term>,
@@ -362,6 +370,19 @@ pub struct Problem {
 impl Problem {
     pub fn new(mesh: Mesh) -> Self {
         Problem::with_coordinates(mesh, Coordinates::Cartesian)
+    }
+
+    /// Lets the cells of a domain also belong to another one at the same place, so that
+    /// expressions for that one are valid in them.
+    ///
+    /// This concerns [`Symbol::Domain`], not regions.
+    pub fn add_copy(&mut self, domain: DomainId, original: DomainId) {
+        self.copies.push([domain, original]);
+    }
+
+    /// Whether what is in a domain also counts as in the one with an index.
+    pub(crate) fn is_in(&self, domain: DomainId, index: usize) -> bool {
+        domain.0 == index || self.copies.contains(&[domain, DomainId(index)])
     }
 
     /// Creates a problem that is symmetric around the axis `x = 0` of a planar mesh.
@@ -384,6 +405,7 @@ impl Problem {
     fn with_coordinates(mesh: Mesh, coordinates: Coordinates) -> Self {
         Problem {
             mesh,
+            copies: Vec::new(),
             coordinates,
             fields: Vec::new(),
             terms: Vec::new(),
@@ -570,6 +592,7 @@ impl Problem {
         });
         let mut problem = Problem {
             mesh: self.mesh.clone(),
+            copies: self.copies.clone(),
             coordinates: self.coordinates,
             fields: fields.cloned().collect(),
             terms: terms.collect(),
@@ -625,6 +648,11 @@ impl Problem {
     /// [`Problem::extend_to`] and [`Problem::restrict_to_boundaries`].
     pub fn is_active_on(&self, field: FieldId, boundary: BoundaryId) -> bool {
         self.fields[field.0].beyond.contains(&boundary)
+    }
+
+    /// Whether a field has the same value everywhere.
+    pub fn is_uniform(&self, field: FieldId) -> bool {
+        self.fields[field.0].element == Element::Uniform
     }
 
     /// Whether a field only exists on boundaries, see
@@ -1038,6 +1066,19 @@ impl Problem {
         Expr::symbol(Symbol::Exchange(field.value_slot(component)))
     }
 
+    /// The region, test function and coefficient of each term.
+    pub fn terms(&self) -> impl Iterator<Item = (Region, Slot, Expr)> + '_ {
+        let terms = self.terms.iter();
+        terms.map(|term| (term.region, term.test, term.coefficient.clone()))
+    }
+
+    /// Replaces the regions and coefficients of all terms.
+    pub fn change_terms(&mut self, mut change: impl FnMut(Region, Slot, &Expr) -> (Region, Expr)) {
+        for term in &mut self.terms {
+            (term.region, term.coefficient) = change(term.region, term.test, &term.coefficient);
+        }
+    }
+
     /// Adds the integral of `coefficient * test` over `region` to the residual.
     ///
     /// The solution makes the sum of all such integrals vanish for every test
@@ -1378,6 +1419,7 @@ impl Problem {
     pub(crate) fn with_equations(&self, terms: Vec<Term>, constraints: Vec<Constraint>) -> Problem {
         Problem {
             mesh: self.mesh.clone(),
+            copies: self.copies.clone(),
             coordinates: self.coordinates,
             fields: self.fields.clone(),
             terms,

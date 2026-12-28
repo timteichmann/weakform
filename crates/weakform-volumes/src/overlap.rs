@@ -1,19 +1,12 @@
 //! Exchange between volumes and the cells of another mesh.
 
-use weakform_geometry::hash::{HashMap, HashSet};
-use weakform_geometry::vector::{Point, add, cross, dot, scale};
+use weakform_geometry::hash::HashMap;
 use weakform_kernels::map;
+use weakform_mesh::common::{common_parts, cut, share};
 use weakform_mesh::{DomainId, Locator, Mesh};
 
 use crate::Polyhedra;
 use crate::polyhedra::cell_size;
-
-/// Parts smaller than this compared to a cell are left out.
-const NEGLIGIBLE: f64 = 1e-14;
-
-/// The corners of a simplex, of which only the first ones are used in fewer dimensions, in
-/// the barycentric coordinates of another one.
-type Simplex = [[f64; 4]; 4];
 
 /// The sizes of what volumes have in common with the cells of another mesh.
 ///
@@ -45,7 +38,7 @@ impl Overlap {
         let cells = (0..mesh.cell_count()).filter(|&c| domains.contains(&mesh.cell_domain(c)));
         let cells: Vec<usize> = cells.collect();
         let found = map(cells.len(), |index| {
-            common_parts(&locator, cells[index], &targets)
+            parts_of_corners(&locator, cells[index], &targets)
         });
         let mut sums: HashMap<(usize, usize), f64> = HashMap::default();
         for (&cell, parts) in cells.iter().zip(&found) {
@@ -106,119 +99,34 @@ impl Overlap {
 
 /// The parts of the regions around the corners of a cell that lie in the cells of another
 /// mesh: the corner, the other cell and the size.
-fn common_parts(
+fn parts_of_corners(
     locator: &Locator<'_>,
     cell: usize,
     targets: &Locator<'_>,
 ) -> Vec<(usize, usize, f64)> {
-    let (mesh, other) = (locator.mesh(), targets.mesh());
-    let dimension = mesh.dimension();
-    let size = cell_size(mesh, cell);
-    let points = mesh.cell_points(cell);
-    let center = points[..=dimension].iter().copied().fold([0.0; 3], add);
-    let center = scale(center, 1.0 / (dimension + 1) as f64);
-    let Some((start, _)) = targets.find(center, 0, |_| true) else {
-        return Vec::new();
-    };
-    let (mut parts, mut open, mut seen) = (Vec::new(), vec![start], HashSet::default());
-    let (mut inside, mut own, mut open_parts) = (Vec::new(), Vec::new(), Vec::new());
-    seen.insert(start);
-    // The common parts are connected, because the cell is convex.
-    while let Some(target) = open.pop() {
-        let mut simplex = Simplex::default();
-        for (place, point) in simplex.iter_mut().zip(other.cell_points(target)) {
-            *place = locator.coordinates(cell, point);
-        }
-        let simplex = &simplex[..=dimension];
-        // Most cells that do not touch lie on the other side of a single facet.
-        if (0..=dimension).any(|axis| simplex.iter().all(|place| place[axis] <= 0.0)) {
-            continue;
-        }
-        inside.clear();
-        inside.push(std::array::from_fn(|i| {
-            simplex.get(i).copied().unwrap_or_default()
-        }));
-        for axis in 0..=dimension {
-            cut(&mut inside, &mut open_parts, dimension, |place| place[axis]);
-        }
-        if inside
-            .iter()
-            .map(|part| share(part, dimension))
-            .sum::<f64>()
-            <= NEGLIGIBLE
-        {
-            continue;
-        }
+    let dimension = locator.mesh().dimension();
+    let size = cell_size(locator.mesh(), cell);
+    let (mut parts, mut own, mut open) = (Vec::new(), Vec::new(), Vec::new());
+    for (target, inside) in common_parts(locator, cell, targets, |_| true) {
         for corner in 0..=dimension {
             own.clone_from(&inside);
             for rival in (0..=dimension).filter(|&rival| rival != corner) {
                 let lead = |place: &[f64; 4]| place[corner] - place[rival];
-                cut(&mut own, &mut open_parts, dimension, lead);
+                cut(&mut own, &mut open, dimension, lead);
             }
             let share: f64 = own.iter().map(|part| share(part, dimension)).sum();
             if share > 0.0 {
                 parts.push((corner, target, share * size));
             }
         }
-        let neighbors = (0..=dimension).filter_map(|facet| other.neighbor(target, facet));
-        open.extend(neighbors.filter(|&neighbor| seen.insert(neighbor)));
     }
     parts
-}
-
-/// The size of a simplex compared to the one in whose coordinates it is given.
-fn share(simplex: &Simplex, dimension: usize) -> f64 {
-    let row = |i: usize| -> Point {
-        std::array::from_fn(|axis| match i <= dimension && axis < dimension {
-            true => simplex[i][axis + 1] - simplex[0][axis + 1],
-            // Unused axes do not contribute.
-            false => f64::from(axis + 1 == i),
-        })
-    };
-    dot(row(1), cross(row(2), row(3))).abs()
-}
-
-/// Leaves the parts of simplices in which a linear function is positive, divided into
-/// simplices. `open` only provides memory.
-fn cut(
-    simplices: &mut Vec<Simplex>,
-    open: &mut Vec<(Simplex, [f64; 4])>,
-    dimension: usize,
-    function: impl Fn(&[f64; 4]) -> f64,
-) {
-    let values = |simplex: &Simplex| simplex.each_ref().map(&function);
-    open.extend(
-        simplices
-            .drain(..)
-            .map(|simplex| (simplex, values(&simplex))),
-    );
-    while let Some((simplex, values)) = open.pop() {
-        let used = &values[..=dimension];
-        let above = used.iter().position(|&value| value > 0.0);
-        let below = used.iter().position(|&value| value < 0.0);
-        match (above, below) {
-            (Some(_), None) => simplices.push(simplex),
-            (None, _) => {}
-            (Some(above), Some(below)) => {
-                // A point on the edge between both divides the simplex in two.
-                let part = values[above] / (values[above] - values[below]);
-                let (from, to) = (simplex[above], simplex[below]);
-                let middle = std::array::from_fn(|i| from[i] + part * (to[i] - from[i]));
-                for replaced in [above, below] {
-                    let (mut simplex, mut values) = (simplex, values);
-                    simplex[replaced] = middle;
-                    values[replaced] = 0.0;
-                    open.push((simplex, values));
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use weakform_mesh::{box_mesh, interval_mesh, rectangle_mesh};
+    use weakform_mesh::{Point, box_mesh, interval_mesh, rectangle_mesh};
 
     #[test]
     fn nothing_is_lost_between_meshes() {

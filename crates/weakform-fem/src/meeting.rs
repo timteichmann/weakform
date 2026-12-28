@@ -13,7 +13,7 @@ use weakform_kernels::map;
 use weakform_mesh::{DomainId, Point, facet_vertices};
 use weakform_symbolic::Slot;
 
-use crate::assembly::{Piece, Rules, Side, Touch, TouchingPoint};
+use crate::assembly::{Kernel, Piece, Rules, Side, Touch, TouchingPoint};
 use crate::basis::{Tables, reference_nodes};
 use crate::turning::Turning;
 use crate::{Field, Problem, Region, State};
@@ -37,6 +37,8 @@ pub(crate) enum Way {
     Displacement(Field),
     /// A rotation around a point.
     Turning(Box<Turning>),
+    /// Cells at the same place, which never move.
+    Overlap(Arc<Vec<Piece>>),
 }
 
 /// How deep a surface may get into the other one, compared to the size of its facets.
@@ -456,6 +458,7 @@ impl Problem {
         let displacement = match &meeting.way {
             Way::Displacement(displacement) => *displacement,
             Way::Turning(turning) => return self.turning_pieces(turning, &meeting.sides, state),
+            Way::Overlap(pieces) => return pieces.clone(),
         };
         let others = &meeting.sides[1];
         let targets = map(others.len().div_ceil(PART), |part| {
@@ -520,6 +523,7 @@ impl Problem {
                         touch: Some(Touch {
                             points: hits.iter().map(|&(_, hit)| hit).collect(),
                             own: None,
+                            seam: None,
                             is_opposite: false,
                         }),
                         ..piece
@@ -529,6 +533,23 @@ impl Problem {
             pieces
         });
         Arc::new(pieces.concat())
+    }
+
+    /// The cells that lie at the same place as others, for the terms of some kernels.
+    pub(crate) fn overlapping_cells(&self, kernels: &[Kernel]) -> Meetings {
+        let mut result = Meetings::new();
+        let used: BTreeSet<usize> = kernels.iter().filter_map(|k| k.region.meeting()).collect();
+        for index in used {
+            let Way::Overlap(pieces) = &self.meetings[index].way else {
+                continue;
+            };
+            for piece in &**pieces {
+                let other = piece.neighbor.expect("pieces have both sides");
+                result.entry(piece.cell).or_default().insert(other);
+                result.entry(other).or_default().insert(piece.cell);
+            }
+        }
+        result
     }
 
     /// Adds the cells that meet in a state to those that are known.

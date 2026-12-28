@@ -446,6 +446,7 @@ fn domains_of(problem: &Problem, region: Region) -> Vec<DomainId> {
             }
             domains
         }
+        Region::Overlap(..) => Vec::new(),
         Region::Meeting(index, side) => vec![problem.meeting_domain(index, side)],
         Region::InnerFacets | Region::InnerFacetsOf(_) => Vec::new(),
     }

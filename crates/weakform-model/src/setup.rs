@@ -14,7 +14,7 @@ use crate::document::{Document, Entry, Section};
 use crate::far_field::FarField;
 use crate::formula::{Names, split_list};
 use crate::functions::define_functions;
-use crate::geometry::build_mesh;
+use crate::gas_mesh::{GasMesh, build_meshes, is_repeated};
 use crate::physics::TurbulenceStart;
 use crate::port::Port;
 
@@ -160,6 +160,8 @@ pub(crate) enum Target {
 pub(crate) struct Setup<'a> {
     pub document: &'a Document,
     pub problem: Problem,
+    /// The mesh of the gas if it has its own.
+    pub gas_mesh: GasMesh,
     /// Reasons for the sizes of the mesh.
     pub mesh_notes: Vec<String>,
     /// The kinds of equations that were chosen automatically, with reasons.
@@ -331,8 +333,9 @@ impl<'a> Setup<'a> {
         let mut mesh_notes = Vec::new();
         let mut mesh = match refined {
             Some(mesh) => mesh,
-            None => build_mesh(document, &given, (directory, meshes), &mut mesh_notes)?,
+            None => build_meshes(document, &given, (directory, meshes), &mut mesh_notes)?,
         };
+        let gas_mesh = GasMesh::find(&mesh);
         let mut axis = Vec::new();
         if let Some(entry) = axisymmetric {
             if mesh.dimension() != 2 {
@@ -357,11 +360,12 @@ impl<'a> Setup<'a> {
                 })
                 .collect();
         }
-        let problem = if axisymmetric.is_some() {
+        let mut problem = if axisymmetric.is_some() {
             Problem::axisymmetric(mesh)
         } else {
             Problem::new(mesh)
         };
+        gas_mesh.declare(&mut problem);
         for name in axis_names(axisymmetric.is_some())
             .iter()
             .skip(problem.dimension())
@@ -372,6 +376,7 @@ impl<'a> Setup<'a> {
         let setup = Setup {
             document,
             problem,
+            gas_mesh,
             mesh_notes,
             method_notes: Vec::new(),
             names: given.clone(),
@@ -415,10 +420,16 @@ impl<'a> Setup<'a> {
         &axis_names(self.is_axisymmetric())[..self.problem.dimension()]
     }
 
+    /// All domains, without those that only repeat the place of others.
     pub fn all_domains(&self) -> Vec<DomainId> {
-        (0..self.problem.mesh().domain_names().len())
-            .map(DomainId)
+        let all = (0..self.problem.mesh().domain_names().len()).map(DomainId);
+        all.filter(|&domain| self.gas_mesh.original(domain) == domain)
             .collect()
+    }
+
+    /// Whether some domains are all that the mesh consists of.
+    pub fn is_everywhere(&self, domains: &[DomainId]) -> bool {
+        domains.len() == self.problem.mesh().domain_names().len()
     }
 
     /// Defines a name for formulas that follow.
@@ -454,7 +465,7 @@ impl<'a> Setup<'a> {
 
     /// One value in some domains and another one everywhere else.
     pub fn either(&self, domains: &[DomainId], value: &Expr, other: &Expr) -> Expr {
-        let share = sum(domains.iter().map(|id| Expr::symbol(Symbol::Domain(id.0))));
+        let share = share_of(domains);
         &share * value + (1.0 - &share) * other
     }
 
@@ -676,6 +687,7 @@ impl<'a> Setup<'a> {
         domain: DomainId,
         name: &str,
     ) -> Result<Option<&'a Entry>, ModelError> {
+        let domain = self.gas_mesh.original(domain);
         for section in self.materials() {
             if self.active_domains(section)?.contains(&domain) {
                 return Ok(section.get(name));
@@ -892,6 +904,11 @@ impl<'a> Setup<'a> {
     }
 }
 
+/// One in some domains and zero in others.
+pub(crate) fn share_of(domains: &[DomainId]) -> Expr {
+    sum(domains.iter().map(|id| Expr::symbol(Symbol::Domain(id.0))))
+}
+
 /// The length of a vector, with a derivative that is defined at zero.
 pub(crate) fn magnitude(components: &[Expr]) -> Expr {
     const FLOOR: f64 = 1e-40;
@@ -920,10 +937,10 @@ pub(crate) fn components(
 }
 
 pub(crate) fn unknown(kind: &str, name: &str, available: &[String]) -> String {
-    format!(
-        "Unknown {kind} \"{name}\"; available: {}",
-        available.join(", ")
-    )
+    let available = available.iter().filter(|name| !is_repeated(name));
+    let available: Vec<&str> = available.map(String::as_str).collect();
+    let available = available.join(", ");
+    format!("Unknown {kind} \"{name}\"; available: {available}")
 }
 
 /// Whether formulas can refer to a name.

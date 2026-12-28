@@ -361,7 +361,7 @@ impl Problem {
             let has_neighbors = uses_neighbors(&kernel.program);
             let seen: Vec<Piece>;
             let pieces = match kernel.region {
-                Region::Meeting(index, side) => {
+                Region::Meeting(index, side) | Region::Overlap(index, side) => {
                     let own = meetings
                         .entry(index)
                         .or_insert_with(|| self.meeting_pieces(index, state, plan.points.rules));
@@ -491,7 +491,7 @@ impl Worker {
                 false => Vec::new(),
             };
             let start = self.weights.len();
-            let is_in = |domain| problem.mesh.cell_domain(piece.cell).0 == domain;
+            let is_in = |index| problem.is_in(problem.mesh.cell_domain(piece.cell), index);
             let visit = |weight: f64,
                          location: &Location,
                          own_map: &LocalMap,

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use weakform_symbolic::{Graph, Symbol};
 
 use crate::meeting::Way;
-use crate::problem::{Constraint, FieldData, Problem, Region};
+use crate::problem::{Constraint, FieldData, Problem};
 
 impl Problem {
     /// The equations of fields that depend on each other, in an order in which each part only
@@ -26,8 +26,9 @@ impl Problem {
             let own = self.terms.iter().filter(|term| term.test.field.0 == field);
             // The displacement determines which points meet.
             for term in own.clone() {
-                if let Region::Meeting(index, _) = term.region {
+                if let Some(index) = term.region.meeting() {
                     match &self.meetings[index].way {
+                        Way::Overlap(_) => {}
                         Way::Displacement(displacement) => needs[displacement.id().0] = true,
                         Way::Turning(turning) => {
                             turning.fields().for_each(|field| needs[field] = true);

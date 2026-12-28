@@ -23,6 +23,7 @@ use crate::fatigue::add_fatigue;
 use crate::film::{Fields, add_films};
 use crate::formula::{constant, split_list};
 use crate::gas::{GasFlow, GasNeighbors, add_gas, create_gas};
+use crate::gas_mesh::connect_meshes;
 use crate::global::{add_globals, create_globals};
 use crate::inelastic::{Inelastic, Law, create_inelastic};
 use crate::mixture::add_mixture;
@@ -574,7 +575,8 @@ pub(crate) fn add_physics(
             flow: flow.as_ref().map(|flow| (&flow.velocity, flow.pressure)),
             porous: porous.as_ref(),
         };
-        if setup.problem.element(gas.active.field) == Element::Linear {
+        let has_own_mesh = setup.gas_mesh.exists();
+        if setup.problem.element(gas.active.field) == Element::Linear && !has_own_mesh {
             let mut fields = vec![gas.active.field];
             if let Some(species) = species.as_ref().filter(|_| is_mixture) {
                 fields.extend(species.parts.iter().map(|part| part.field));
@@ -636,6 +638,9 @@ pub(crate) fn add_physics(
         add_source(&mut setup.problem, region, field, &supply);
     }
     add_periodic_boundaries(setup)?;
+    if let Some(gas) = &gas {
+        connect_meshes(setup, gas)?;
+    }
     Ok(initial)
 }
 
@@ -875,7 +880,7 @@ pub(crate) fn create_field<'a>(
 ) -> Result<Active<'a>, ModelError> {
     let domains = setup.active_domains(section)?;
     let field = setup.problem.add_field(name, components, element);
-    if domains.len() < setup.all_domains().len() {
+    if !setup.is_everywhere(&domains) {
         setup.problem.restrict(field, &domains);
     }
     // The densities of a gas are never small, and other fields of a physics have
@@ -2153,7 +2158,7 @@ pub(crate) fn create_motion(
             if active.domains.is_empty() {
                 let problem = &mut setup.problem;
                 problem.restrict_to_boundaries(rate, &active.boundaries);
-            } else if active.domains.len() < setup.all_domains().len() {
+            } else if !setup.is_everywhere(&active.domains) {
                 setup.problem.restrict(rate, &active.domains);
             }
             Some(Motion::Transient(rate))
@@ -2350,7 +2355,7 @@ impl MovingConductors<'_> {
     /// The velocity in a domain along the axes of the model.
     fn velocity(&self, domain: DomainId) -> Option<Vec<Expr>> {
         if let Some(gas) = self.gas.filter(|gas| gas.active.domains.contains(&domain)) {
-            return Some(gas.gas.primitive(gas.active.field).1);
+            return Some(gas.gas.primitive(gas.seen).1);
         }
         let flow = self.flow.filter(|flow| flow.domains.contains(&domain));
         flow.map(|flow| velocity_of(flow.field))
@@ -2359,6 +2364,7 @@ impl MovingConductors<'_> {
     fn add_force(&self, setup: &mut Setup<'_>, domain: DomainId, force: &[Expr]) {
         let region = Region::Domain(domain);
         if let Some(gas) = self.gas.filter(|gas| gas.active.domains.contains(&domain)) {
+            let region = Region::Domain(setup.gas_mesh.copy(domain));
             add_gas_force(
                 &mut setup.problem,
                 region,
@@ -2676,7 +2682,7 @@ fn create_magnetic_part<'a>(
             }
             let name = format!("gauge{suffix}");
             let gauge = setup.problem.add_field(&name, 1, gauge_element(element));
-            if potential.domains.len() < setup.all_domains().len() {
+            if !setup.is_everywhere(&potential.domains) {
                 setup.problem.restrict(gauge, &potential.domains);
             }
             Ok(MagneticPart {
@@ -3008,7 +3014,7 @@ fn create_flow<'a>(
             let mut turbulence = Turbulence::add_fields(&mut setup.problem, model);
             turbulence.swirl = swirl.as_ref().map(|swirl| swirl.field);
             setup.shapes.add_distance(turbulence.distance);
-            if velocity.domains.len() < setup.all_domains().len() {
+            if !setup.is_everywhere(&velocity.domains) {
                 for field in turbulence.unknowns().chain([turbulence.distance]) {
                     setup.problem.restrict(field, &velocity.domains);
                 }
@@ -3040,7 +3046,7 @@ fn create_swirl(
     }
     let element = setup.problem.element(velocity.field);
     let field = setup.problem.add_field("swirl_velocity", 1, element);
-    if velocity.domains.len() < setup.all_domains().len() {
+    if !setup.is_everywhere(&velocity.domains) {
         setup.problem.restrict(field, &velocity.domains);
     }
     setup.define_unknown("vt", field, 0)?;

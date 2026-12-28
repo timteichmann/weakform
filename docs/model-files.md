@@ -1526,6 +1526,7 @@ density, velocity and pressure. Names in formulas: `rho`, `vx`, ..., `p`, `T`,
 | `wall = insulated` | boundary | Wall with friction that no heat passes |
 | `gravity = 0, -9.81` | `[gas]` | Weight |
 | `source` | `[gas]` | Heat generated per volume and time, for example by a flame |
+| `mesh_size` | `[gas]` | Cells of this size only for the gas, see below |
 
 The gas is described by elements that need not be continuous, `method = elements`, or by
 control volumes, `method = volumes`. If neither this nor `order` is given, the one that suits
@@ -1546,6 +1547,16 @@ times as large on the same mesh, with six times fewer unknowns. Friction, `[spec
 `[moving_mesh]` and all other physics work in the same way. Volumes have flat sides, so
 curved walls need cells that are small enough. Streams that part so fast that nothing at all
 remains between them have no solution.
+
+`mesh_size = 0.001` gives the gas a mesh of its own, so that it can have small cells at
+shocks and walls while solids, fields and liquids have the cells of `[mesh]`. `[mesh.layers]`
+then only applies to the gas. Both meshes may lie at the same place, for example with
+`[electric]` in the gas, and need not fit together at walls. What they exchange leaves one
+and reaches the other: heat, forces, currents. Other physics know the mean state of the gas in
+each of their cells. Results and images use the cells of the gas for its quantities, and
+`[output]` writes a second file whose name ends with `_gas`. This does not work together with
+`[refinement]`, `[moving_mesh]`, `[periodic]`, `[species]` in the gas, `surfaces` and meshes from files. If
+`viscosity` or `conductivity` of the gas depend on other physics, both need the same mesh.
 
 A stationary flow is found more easily if `initial` resembles it: `z/length` may be used, for example, to
 describe how the pressure falls.

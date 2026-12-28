@@ -370,7 +370,8 @@ pub(crate) struct Piece {
     pub cell: usize,
     pub facet: Option<usize>,
     pub neighbor: Option<usize>,
-    /// Given if the piece is the part of a facet that meets a cell of another body.
+    /// Given if the piece is the part of a facet that meets a cell of another body, or that of
+    /// a cell where another one lies at the same place.
     pub touch: Option<Touch>,
 }
 
@@ -380,6 +381,7 @@ impl Piece {
         let touch = self.touch.as_ref().map(|touch| Touch {
             points: touch.points.clone(),
             own: touch.own.clone(),
+            seam: touch.seam,
             is_opposite: !touch.is_opposite,
         });
         Piece {
@@ -398,8 +400,15 @@ pub(crate) struct TouchingPoint {
     pub index: usize,
     /// The place in the reference cell of the other body.
     pub place: Point,
-    /// The facet of that cell.
+    /// The facet of that cell, if surfaces meet.
     pub facet: usize,
+}
+
+/// The surface of domains that have a mesh of their own, see [`Problem::add_seam`].
+#[derive(Clone, Copy)]
+pub(crate) struct Seam {
+    /// Whether the points are vertices, as in [`Region::VolumeSides`].
+    pub is_at_vertices: bool,
 }
 
 /// Quadrature points on the surface of a body that meets another one.
@@ -408,6 +417,8 @@ pub(crate) struct Touch {
     pub points: Vec<TouchingPoint>,
     /// The points on the facet, if they are not those of the usual rule.
     pub own: Option<Arc<Vec<ReferencePoint>>>,
+    /// Given if both surfaces are the same one with two meshes.
+    pub seam: Option<Seam>,
     /// Whether the piece is the cell of the other body. The facet always belongs to the
     /// surface with the points.
     pub is_opposite: bool,
@@ -539,7 +550,7 @@ fn reference_points(mesh: &Mesh, region: Region, degree: usize) -> Vec<Vec<Refer
         tables: Tables::reference(dimension, position),
     };
     match region {
-        Region::Volume | Region::Domain(_) => vec![
+        Region::Volume | Region::Domain(_) | Region::Overlap(..) => vec![
             quadrature::simplex(dimension, degree)
                 .into_iter()
                 .map(|(position, weight)| point(position, weight))
@@ -680,7 +691,8 @@ impl Problem {
             Symbol::TimeStep => state.time_step,
             Symbol::Approach => f64::from(u8::from(state.is_approaching)),
             Symbol::Domain(index) => {
-                f64::from(u8::from(self.mesh.cell_domain(side.cell).0 == index))
+                let domain = self.mesh.cell_domain(side.cell);
+                f64::from(u8::from(self.is_in(domain, index)))
             }
             Symbol::Field(slot) => self.evaluate_slot(layout, side, slot, state),
             Symbol::Neighbor(slot) => {
@@ -697,7 +709,8 @@ impl Problem {
             Region::InnerFacets
             | Region::InnerFacetsOf(_)
             | Region::VolumeFaces(_)
-            | Region::Meeting(..) => return true,
+            | Region::Meeting(..)
+            | Region::Overlap(..) => return true,
             Region::Boundary(boundary)
             | Region::Side(boundary, _)
             | Region::VolumeSides(boundary, _) => boundary,
@@ -904,7 +917,7 @@ impl Problem {
             match kernel.region {
                 _ if !has_neighbors => {}
                 Region::InnerFacets | Region::InnerFacetsOf(_) => inner_regions.push(kernel.region),
-                Region::Meeting(..) => {}
+                Region::Meeting(..) | Region::Overlap(..) => {}
                 region => {
                     for piece in self.pieces(region, true, None) {
                         if let (Some(facet), Some(neighbor)) = (piece.facet, piece.neighbor) {
@@ -1030,7 +1043,7 @@ impl Problem {
             touch: None,
         };
         match region {
-            Region::Meeting(index, side) => {
+            Region::Meeting(index, side) | Region::Overlap(index, side) => {
                 let (state, rules) = state.expect("the state tells where bodies meet");
                 let pieces = self.meeting_pieces(index, state, rules);
                 match side {
@@ -1187,8 +1200,13 @@ impl Problem {
         mut visit: impl FnMut(f64, &Location, &LocalMap, Option<&LocalMap>),
     ) {
         if let Some((touch, neighbor)) = piece.touch.as_ref().zip(neighbor) {
-            let facet = piece.facet.expect("surfaces consist of facets");
-            self.visit_touch(facet, touch, rules, (shape, neighbor), visit);
+            self.visit_touch(
+                (piece.cell, piece.facet),
+                touch,
+                rules,
+                (shape, neighbor),
+                visit,
+            );
             return;
         }
         let dimension = self.mesh.dimension();
@@ -1318,7 +1336,7 @@ impl Problem {
     /// Like [`Problem::visit_geometry`] for points where two bodies meet.
     fn visit_touch(
         &self,
-        facet: usize,
+        (cell, facet): (usize, Option<usize>),
         touch: &Touch,
         rules: &Rules,
         (shape, neighbor): (&Shape, &Shape),
@@ -1329,11 +1347,21 @@ impl Problem {
         } else {
             (shape, neighbor)
         };
+        let is_at_vertices = touch.seam.is_some_and(|seam| seam.is_at_vertices);
+        let outline = (is_at_vertices && surface.is_curved()).then(|| Shape {
+            bends: None,
+            ..surface.clone()
+        });
+        let surface = outline.as_ref().unwrap_or(surface);
         let points = match (&touch.own, &surface.bends) {
             (Some(own), _) => own.as_slice(),
-            (None, None) => &rules.straight[facet],
-            (None, Some(_)) => &rules.curved[facet],
+            (None, None) => &rules.straight[facet.unwrap_or(0)],
+            (None, Some(_)) => &rules.curved[facet.unwrap_or(0)],
         };
+        let middle = is_at_vertices.then(|| {
+            let positions = points.iter().map(|p| surface.straight.map(p.position)[0]);
+            positions.sum::<f64>() / points.len() as f64
+        });
         for &TouchingPoint {
             index,
             place,
@@ -1341,9 +1369,29 @@ impl Problem {
         } in &touch.points
         {
             let point = &points[index];
-            let mapped = self.map_point(surface, Some(facet), point, None);
+            let mapped = self.map_point(surface, facet, point, middle);
             let tables = Tables::reference(self.mesh.dimension(), place);
             let (position, geometry) = beyond.at(place, &tables);
+            let first = LocalMap {
+                geometry: &mapped.geometry,
+                tables: &point.tables,
+            };
+            let other = LocalMap {
+                geometry: &geometry,
+                tables: &tables,
+            };
+            if facet.is_none() {
+                // Both cells are at the same place.
+                let (own, other) = match touch.is_opposite {
+                    true => (other, first),
+                    false => (first, other),
+                };
+                let nowhere = [f64::NAN; 3];
+                let place = (cell, None);
+                let location = self.location(shape, place, mapped.position, nowhere, own.geometry);
+                visit(mapped.weight, &location, &own, Some(&other));
+                continue;
+            }
             let mut location = Location {
                 position: mapped.position,
                 normal: mapped.normal,
@@ -1355,14 +1403,15 @@ impl Problem {
                 cell_axes: [[f64::NAN; 3]; 2],
                 corner_slopes: [[f64::NAN; 3]; 3],
             };
-            let first = LocalMap {
-                geometry: &mapped.geometry,
-                tables: &point.tables,
-            };
-            let second = LocalMap {
-                geometry: &geometry,
-                tables: &tables,
-            };
+            if touch.seam.is_some() {
+                // Everything is the same as seen from the first side.
+                location.offset = [0.0; 3];
+                match touch.is_opposite {
+                    true => visit(mapped.weight, &location, &other, Some(&first)),
+                    false => visit(mapped.weight, &location, &first, Some(&other)),
+                }
+                continue;
+            }
             if touch.is_opposite {
                 location.position = position;
                 if touch.own.is_some() {
@@ -1372,9 +1421,9 @@ impl Problem {
                     location.normal = location.normal.map(|x| -x);
                 }
                 location.offset = location.offset.map(|x| -x);
-                visit(mapped.weight, &location, &second, Some(&first));
+                visit(mapped.weight, &location, &other, Some(&first));
             } else {
-                visit(mapped.weight, &location, &first, Some(&second));
+                visit(mapped.weight, &location, &first, Some(&other));
             }
         }
     }
@@ -1789,6 +1838,18 @@ impl Problem {
         exprs: &[Expr],
         positions: &[Point],
     ) -> Result<Vec<Option<Vec<f64>>>, Error> {
+        self.evaluate_in(None, state, exprs, positions)
+    }
+
+    /// Like [`Problem::evaluate_at`], but only in some domains, if any are given. This matters
+    /// where several lie at the same place.
+    pub fn evaluate_in(
+        &self,
+        domains: Option<&[weakform_mesh::DomainId]>,
+        state: &State,
+        exprs: &[Expr],
+        positions: &[Point],
+    ) -> Result<Vec<Option<Vec<f64>>>, Error> {
         let programs = exprs.iter();
         let programs = programs.map(|expr| self.compile_single(expr, Region::Volume));
         let programs: Vec<Program> = programs.collect::<Result<_, _>>()?;
@@ -1798,7 +1859,7 @@ impl Problem {
         let mut last = None;
         let mut results = Vec::new();
         for &position in positions {
-            let Some(cell) = self.cell_at(position, last) else {
+            let Some(cell) = self.cell_at(position, last, domains) else {
                 results.push(None);
                 continue;
             };
@@ -1833,7 +1894,12 @@ impl Problem {
     }
 
     /// The cell that contains a position. `guess` is tried first.
-    fn cell_at(&self, position: Point, guess: Option<usize>) -> Option<usize> {
+    fn cell_at(
+        &self,
+        position: Point,
+        guess: Option<usize>,
+        domains: Option<&[weakform_mesh::DomainId]>,
+    ) -> Option<usize> {
         // Positions on the surface may lie outside by rounding, and those on
         // round parts because the curved sides of cells are not exactly there.
         let tolerance = if self.mesh.is_curved() { 1e-3 } else { 1e-9 };
@@ -1855,7 +1921,10 @@ impl Problem {
             return Some(guess);
         }
         let (mut best, mut cell) = (f64::NEG_INFINITY, 0);
-        for candidate in 0..self.mesh.cell_count() {
+        let is_allowed = |&cell: &usize| {
+            domains.is_none_or(|domains| domains.contains(&self.mesh.cell_domain(cell)))
+        };
+        for candidate in (0..self.mesh.cell_count()).filter(is_allowed) {
             let value = depth(candidate);
             if value > best {
                 (best, cell) = (value, candidate);

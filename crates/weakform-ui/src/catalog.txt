@@ -388,6 +388,7 @@ gas_constant | Specific gas constant | n J/(kg·K) | !287
 initial | Initial state (ρ, v, p) | given f | !$gas | Density, velocity components, pressure
 method | Discretization | one: elements volumes | | Empty: volumes for supersonic flow and in 3D
 order | Element order | one: 0 1 | 1 | Elements only
+mesh_size | Mesh size | given n m | | Separate mesh for the gas
 gravity | Gravity | given v m/s²
 source | Heat source | n W/m³
 [gas@b]

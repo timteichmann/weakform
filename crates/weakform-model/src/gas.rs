@@ -8,13 +8,19 @@ use weakform_symbolic::{Expr, Symbol, sum};
 use crate::ModelError;
 use crate::document::{Entry, Section};
 use crate::formula::{Names, constant};
+use crate::gas_mesh::AVERAGES;
 use crate::gas_method::choose_element;
 use crate::physics::{Active, Initial, boundaries, conditions, create_field, no_condition};
 use crate::porous::{is_compressible, skeleton_velocity};
-use crate::setup::{Setup, magnitude};
+use crate::setup::{Setup, magnitude, share_of};
 
 pub(crate) struct GasFlow<'a> {
     pub active: Active<'a>,
+    /// The domains that contain its cells, which have others with the same place for all other
+    /// physics if the gas has a mesh of its own.
+    pub cells: Vec<DomainId>,
+    /// What other physics know of the state.
+    pub seen: Field,
     pub gas: Gas,
 }
 
@@ -103,26 +109,51 @@ pub(crate) fn create_gas<'a>(
     let element = choose_element(setup, section, &domains, gas.heat_capacity_ratio)?;
     let active = create_field(setup, section, "conserved", count, element)?;
     let field = active.field;
-    let domains = &active.domains;
-    let (density, velocity, pressure) = gas.primitive(field);
-    let temperature = gas.temperature(field);
-    let sound = (gas.heat_capacity_ratio * &pressure / &density).sqrt();
-    let speed = magnitude(&velocity);
-    // The fields have no values outside of the gas, by which nothing can be divided.
-    let is_everywhere = domains.len() == setup.all_domains().len();
-    let share = sum(domains.iter().map(|id| Expr::symbol(Symbol::Domain(id.0))));
-    let defined = |value: Expr| {
-        if is_everywhere {
-            return value;
+    let cells = setup.gas_mesh.copies(&active.domains);
+    let seen = match setup.gas_mesh.exists() {
+        true => {
+            setup.problem.restrict(field, &cells);
+            let seen = (setup.problem).add_field("gas_average", count, AVERAGES);
+            setup.problem.restrict(seen, &active.domains);
+            seen
         }
-        let mass = field.value_slot(0);
-        value.substitute(&|symbol| match symbol {
-            Symbol::Field(slot) if slot == mass => Some(field.value(0) * &share + (1.0 - &share)),
-            _ => None,
-        })
+        false => field,
     };
-    let velocity: Vec<Expr> = velocity.into_iter().map(defined).collect();
-    let [pressure, temperature, sound, speed] = [pressure, temperature, sound, speed].map(defined);
+    let describe = |field: Field, share: &Expr| {
+        let (density, velocity, pressure) = gas.primitive(field);
+        let temperature = gas.temperature(field);
+        let sound = (gas.heat_capacity_ratio * &pressure / &density).sqrt();
+        let speed = magnitude(&velocity);
+        let mut values = vec![density, pressure, temperature, sound, speed];
+        values.extend(velocity);
+        // The fields have no values outside of the gas, by which nothing can be divided.
+        let mass = field.value_slot(0);
+        for value in values
+            .iter_mut()
+            .skip(1)
+            .filter(|_| !setup.is_everywhere(&active.domains))
+        {
+            *value = value.substitute(&|symbol| match symbol {
+                Symbol::Field(slot) if slot == mass => Some(field.value(0) * share + (1.0 - share)),
+                _ => None,
+            });
+        }
+        values
+    };
+    let own = share_of(&cells);
+    let mut values = describe(field, &own);
+    if setup.gas_mesh.exists() {
+        // Other cells know the mean of what is there.
+        let others = describe(seen, &(share_of(&active.domains) * (1.0 - &own)));
+        let pairs = values.iter().zip(&others);
+        values = pairs
+            .map(|(own, other)| setup.either(&cells, own, other))
+            .collect();
+    }
+    let velocity = values.split_off(5);
+    let [density, pressure, temperature, sound, speed] =
+        <[Expr; 5]>::try_from(values).expect("five were given");
+    let domains = &active.domains;
     setup.define("rho", density.clone())?;
     for (axis, value) in setup.axes().to_vec().iter().zip(&velocity) {
         setup.define_in(domains, &format!("v{axis}"), value.clone());
@@ -142,7 +173,12 @@ pub(crate) fn create_gas<'a>(
     setup.output_in(domains, "pressure", vec![pressure]);
     setup.output(label, vec![temperature]);
     setup.output("mach_number", vec![speed / sound]);
-    Ok(Some(GasFlow { active, gas }))
+    Ok(Some(GasFlow {
+        active,
+        cells,
+        seen,
+        gas,
+    }))
 }
 
 /// Other physics that the gas may touch.
@@ -162,8 +198,12 @@ pub(crate) fn add_gas(
 ) -> Result<GasPlace, ModelError> {
     let dimension = setup.problem.dimension();
     let (gas, field) = (&flow.gas, flow.active.field);
-    let (section, domains) = (flow.active.section, &flow.active.domains);
-    let mut edges = find_edges(setup, section, domains)?;
+    let (section, domains) = (flow.active.section, &flow.cells);
+    let mut edges = find_edges(setup, section, &flow.active.domains)?;
+    if setup.gas_mesh.exists() && setup.document.section("moving_mesh").is_some() {
+        let entry = section.require("mesh_size")?;
+        return Err(entry.error("Not compatible with [moving_mesh]"));
+    }
     let shell = others.solid.map_or(&[][..], |solid| &solid.boundaries);
     for edge in edges.iter_mut().filter(|e| shell.contains(&e.boundary)) {
         match edge.beyond {
@@ -199,7 +239,7 @@ pub(crate) fn add_gas(
                 edges
                     .iter()
                     .filter(|edge| edge.beyond == Beyond::Gas)
-                    .map(|edge| Region::Side(edge.boundary, edge.domain)),
+                    .map(|edge| own_side(setup, *edge)),
             )
             .collect(),
     };
@@ -235,8 +275,16 @@ pub(crate) fn add_gas(
     }
     let start = section.require("initial")?;
     let values = read_state(start, &setup.given, gas, dimension)?;
-    let values = gas.stored(field, &values).into_iter().enumerate();
-    initial.extend(values.map(|(component, value)| (field, component, value)));
+    let values = gas.stored(field, &values);
+    let fields = if flow.seen.id() == field.id() {
+        vec![field]
+    } else {
+        vec![field, flow.seen]
+    };
+    for field in fields {
+        let values = values.iter().cloned().enumerate();
+        initial.extend(values.map(|(component, value)| (field, component, value)));
+    }
 
     let motion = place.motion.as_ref();
     let mut open: Vec<Edge> = edges
@@ -275,7 +323,7 @@ pub(crate) fn add_gas(
             }
             open = rest;
             for edge in selected {
-                let region = place.side(edge.boundary, edge.domain);
+                let region = wall(setup, &place, edge);
                 let problem = &mut setup.problem;
                 let force = match entry.key.as_str() {
                     "state" => {
@@ -322,7 +370,7 @@ pub(crate) fn add_gas(
     }
     // Everything else is a wall along which the gas slides, unless it exchanges heat.
     for edge in open {
-        let region = place.side(edge.boundary, edge.domain);
+        let region = wall(setup, &place, edge);
         if let Beyond::Other(material) = edge.beyond
             && let Some(porous) = others.porous.filter(|porous| is_beyond(edge, porous))
         {
@@ -360,6 +408,18 @@ pub(crate) fn add_gas(
         openings,
         walls,
     })
+}
+
+/// The side of a boundary with the cells of the gas.
+fn own_side(setup: &Setup<'_>, edge: Edge) -> Region {
+    let meshes = &setup.gas_mesh;
+    Region::Side(meshes.own_boundary(edge.boundary), meshes.copy(edge.domain))
+}
+
+/// The same for what passes through it.
+fn wall(setup: &Setup<'_>, place: &GasRegions, edge: Edge) -> Region {
+    let meshes = &setup.gas_mesh;
+    place.side(meshes.own_boundary(edge.boundary), meshes.copy(edge.domain))
 }
 
 /// Adds a wall along which the gas slides and returns the force on it per area.
@@ -443,7 +503,7 @@ fn push(
     (edge, motion): (Edge, Option<&MeshMotion>),
     force: &[Expr],
 ) -> Result<(), ModelError> {
-    let region = Region::Side(edge.boundary, edge.domain);
+    let region = own_side(setup, edge);
     if let Some(solid) = others.solid.filter(|solid| is_beyond(edge, solid)) {
         add_force(&mut setup.problem, region, solid.field, force);
     }
@@ -477,7 +537,7 @@ fn seep(
     (edge, material, motion): (Edge, DomainId, Option<&MeshMotion>),
     porous: &Active<'_>,
 ) -> Result<Opening, ModelError> {
-    let region = Region::Side(edge.boundary, edge.domain);
+    let region = own_side(setup, edge);
     let pressure = porous.field.value(0);
     let heat = others.heat.filter(|heat| is_beyond(edge, heat));
     let temperature = heat.map(|heat| heat.field.value(0));

@@ -585,14 +585,15 @@ impl System {
         let kernels = problem.compile_kernels(true)?;
         let mut symbols = kernels.iter().flat_map(|kernel| kernel.program.symbols());
         let has_delay = symbols.any(|&symbol| symbol == Symbol::Approach);
+        let meetings = problem.overlapping_cells(&kernels);
         Ok(System {
             has_delay,
             leaves_out: kernels.iter().any(|kernel| kernel.volumes.is_some()),
             guide: None,
             residual_kernels: problem.compile_kernels(false)?,
-            matrix: Arc::new(problem.create_matrix(&kernels, &Meetings::new())),
+            matrix: Arc::new(problem.create_matrix(&kernels, &meetings)),
             rounding: vec![0.0; problem.dof_count()],
-            meetings: Meetings::new(),
+            meetings,
             kernels,
             remote: Vec::new(),
             completes: Completes::NotYet,
@@ -612,9 +613,12 @@ impl System {
     /// Gives the matrix the couplings of all cells that meet in a state.
     pub fn fit(&mut self, problem: &Problem, state: &State) {
         let regions = self.kernels.iter().map(|kernel| kernel.region);
+        let regions: Vec<Region> = regions.filter(|r| r.meeting().is_some()).collect();
+        // Cells at the same place stay together.
         let is_meeting = |region: &Region| matches!(region, Region::Meeting(..));
-        let regions: Vec<Region> = regions.filter(is_meeting).collect();
-        if !regions.is_empty() && problem.find_meetings(&regions, state, &mut self.meetings) {
+        if regions.iter().any(is_meeting)
+            && problem.find_meetings(&regions, state, &mut self.meetings)
+        {
             self.matrix = Arc::new(problem.create_matrix(&self.kernels, &self.meetings));
             self.guide = None;
             self.factors = None;

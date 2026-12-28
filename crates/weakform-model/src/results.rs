@@ -24,7 +24,9 @@ enum Operation {
     Integral(Vec<(Region, Expr)>),
     /// The integrals of a quantity and of one.
     Average(Vec<(Region, Expr)>, Vec<(Region, Expr)>),
-    At(Point, Expr),
+    /// The place, what is evaluated, and the domains in which this happens if some lie at
+    /// the same place.
+    At(Point, Expr, Option<Vec<DomainId>>),
     /// Boundaries, a component of a field, and further supplies per area.
     Reaction(Vec<BoundaryId>, Field, usize, Vec<(Region, Expr)>),
     /// The wave that leaves through a port, and the power that enters through all of them.
@@ -276,7 +278,10 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             .filter(|coordinates| coordinates.len() == dimension)
             .ok_or_else(|| entry.error(format!("{dimension} coordinates required")))?;
         let position = std::array::from_fn(|i| coordinates.get(i).copied().unwrap_or(0.0));
-        return Ok(Operation::At(position, expr));
+        let places = setup
+            .gas_mesh
+            .places(&setup.problem, std::slice::from_ref(&expr));
+        return Ok(Operation::At(position, expr, places));
     }
 
     // Arguments are boundaries, domains, or boundaries seen from a domain.
@@ -410,16 +415,21 @@ pub(crate) fn regions(
     };
     if boundaries.is_empty() {
         // Quantities may jump between domains, so these are kept apart.
-        return Ok(select(None)?.into_iter().map(Region::Domain).collect());
+        let selected = select(None)?.into_iter();
+        let best = selected.map(|domain| setup.gas_mesh.best(&setup.problem, domain, expr));
+        return Ok(best.map(Region::Domain).collect());
     }
     let mut regions = Vec::new();
     for &boundary in boundaries {
         let mut selected = select(Some(boundary))?;
         if domains.is_empty() {
             leave_empty_sides(setup, expr, boundary, &mut selected);
-            regions.extend(setup.sides(entry.line, boundary, &selected)?);
+            for region in setup.sides(entry.line, boundary, &selected)? {
+                regions.extend(best_sides(setup, expr, boundary, region));
+            }
         } else {
-            regions.extend(selected.iter().map(|&id| Region::Side(boundary, id)));
+            let sides = selected.iter().map(|&id| Region::Side(boundary, id));
+            regions.extend(sides.flat_map(|side| best_sides(setup, expr, boundary, side)));
         }
     }
     // Fields of a surface only know one of its sides.
@@ -440,6 +450,38 @@ pub(crate) fn regions(
         return Err(entry.error(message));
     }
     Ok(regions)
+}
+
+/// The same part of a boundary, seen from the cells that know a formula best.
+fn best_sides(setup: &Setup<'_>, expr: &Expr, boundary: BoundaryId, region: Region) -> Vec<Region> {
+    let (meshes, mesh) = (&setup.gas_mesh, setup.problem.mesh());
+    if !meshes.exists() {
+        return vec![region];
+    }
+    // Each facet counts once.
+    let mut domains: Vec<DomainId> = Vec::new();
+    if let Region::Side(_, domain) = region {
+        domains.push(domain);
+    } else {
+        let facets = mesh.boundary_facets().iter();
+        for facet in facets.filter(|facet| facet.boundary == boundary) {
+            let sides = mesh.facet_sides(facet).map(|(cell, _)| cell);
+            let sides: Vec<DomainId> = sides.map(|cell| mesh.cell_domain(cell)).collect();
+            if !sides.iter().any(|side| domains.contains(side)) {
+                domains.push(sides[0]);
+            }
+        }
+    }
+    let best = |&domain: &DomainId| meshes.best(&setup.problem, domain, expr);
+    if domains.iter().all(|domain| best(domain) == *domain) {
+        return vec![region];
+    }
+    // The mesh of the gas has its own facets there.
+    let sides = domains.iter().map(|domain| match best(domain) {
+        best if best == *domain => Region::Side(boundary, best),
+        best => Region::Side(meshes.own_boundary(boundary), best),
+    });
+    sides.collect()
 }
 
 /// Leaves out domains in which nothing contributes to a formula if there are others behind
@@ -741,9 +783,9 @@ impl Operation {
             found.get()
         };
         match self {
-            Operation::Largest(_, expr) | Operation::Smallest(_, expr) | Operation::At(_, expr) => {
-                is_rate(expr)
-            }
+            Operation::Largest(_, expr)
+            | Operation::Smallest(_, expr)
+            | Operation::At(_, expr, _) => is_rate(expr),
             Operation::Integral(parts) | Operation::Average(parts, _) => {
                 parts.iter().any(|(_, expr)| is_rate(expr))
             }
@@ -770,7 +812,7 @@ impl Operation {
                 let factor = 1.0 / integrate(problem, state, sizes)?;
                 return Ok(Some((factor, Goal::Integrals(parts.clone()))));
             }
-            Operation::At(position, expr) => Some(Goal::At(*position, expr.clone())),
+            Operation::At(position, expr, _) => Some(Goal::At(*position, expr.clone())),
             Operation::Reaction(boundaries, field, component, supplies) => Some(Goal::Reaction(
                 boundaries.clone(),
                 *field,
@@ -802,7 +844,11 @@ impl Operation {
             Operation::Smallest(regions, expr) => extreme(regions, expr, f64::min).map(Some),
             Operation::Integral(parts) => integrate(parts).map(Some),
             Operation::Average(parts, sizes) => Ok(Some(integrate(parts)? / integrate(sizes)?)),
-            Operation::At(position, expr) => problem.evaluate(state, expr, *position),
+            Operation::At(position, expr, places) => {
+                let exprs = std::slice::from_ref(expr);
+                let values = problem.evaluate_in(places.as_deref(), state, exprs, &[*position])?;
+                Ok(values[0].as_ref().map(|values| values[0]))
+            }
             Operation::Around(domains, flux) => problem
                 .integrate_around(state, domains, flux, DEGREE)
                 .map(Some),

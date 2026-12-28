@@ -24,6 +24,10 @@ pub(crate) fn add_mixture(
         let message = "[species] and [gas] must have the same domains";
         return Err(ModelError::new(section.line, message));
     }
+    if setup.gas_mesh.exists() {
+        let message = "[species] in [gas]: not compatible with \"mesh_size\" in [gas]";
+        return Err(ModelError::new(section.line, message));
+    }
     if let Some(entry) = section.get("charges") {
         return Err(entry.error("Not compatible with [gas]"));
     }

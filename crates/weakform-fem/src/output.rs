@@ -26,14 +26,18 @@ const QUADRATIC_TYPES: [i64; 4] = [1, 21, 22, 24];
 ///
 /// Cells are written as quadratic ones if any field is quadratic or cells are
 /// curved. Every domain has its own points, since quantities may jump between
-/// them. Within a domain, those that are not continuous are averaged.
+/// them. Within a domain, those that are not continuous are averaged. Only the given domains
+/// are written, if any, with the fields that exist there.
 pub fn write_vtu(
     writer: &mut dyn Write,
-    problem: &Problem,
+    (problem, domains): (&Problem, Option<&[DomainId]>),
     state: &State,
     outputs: &[Output],
 ) -> io::Result<()> {
     let mesh = problem.mesh();
+    let is_written =
+        |&cell: &usize| domains.is_none_or(|domains| domains.contains(&mesh.cell_domain(cell)));
+    let cells: Vec<usize> = (0..mesh.cell_count()).filter(is_written).collect();
     let is_quadratic = problem
         .fields
         .iter()
@@ -45,14 +49,14 @@ pub fn write_vtu(
         (Element::Linear, LINEAR_TYPES)
     };
     let nodes_per_cell = element.local_count(mesh.dimension());
-    let cell_count = mesh.cell_count();
+    let cell_count = cells.len();
     // The points of each domain, given by their nodes, and the point of each
     // node of each cell.
     let domain_count = mesh.domain_names().len();
     let mut points: Vec<(usize, usize)> = Vec::new();
     let mut known = vec![HashMap::new(); domain_count];
     let mut connectivity = Vec::with_capacity(cell_count * nodes_per_cell);
-    for cell in 0..cell_count {
+    for &cell in &cells {
         let domain = mesh.cell_domain(cell).0;
         for local in 0..nodes_per_cell {
             let node = element.node(mesh, cell, local);
@@ -115,6 +119,10 @@ pub fn write_vtu(
     };
     for (index, data) in problem.fields.iter().enumerate() {
         let field = Field::from_index(index, data.components);
+        let mut selected = domains.unwrap_or_default().iter();
+        if domains.is_some() && !selected.any(|&domain| problem.is_active(field.id(), domain)) {
+            continue;
+        }
         let components: Vec<Expr> = (0..data.components).map(|i| field.value(i)).collect();
         write(&data.name, &components)?;
     }
@@ -122,7 +130,7 @@ pub fn write_vtu(
         write(&output.name, &output.components)?;
     }
     writeln!(writer, "</PointData>\n<CellData>")?;
-    let domains = (0..cell_count).map(|cell| mesh.cell_domain(cell).0 as i64);
+    let domains = cells.iter().map(|&cell| mesh.cell_domain(cell).0 as i64);
     write_integers(writer, "Int64", "domain", domains)?;
     writeln!(
         writer,

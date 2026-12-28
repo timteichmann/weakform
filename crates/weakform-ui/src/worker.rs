@@ -12,8 +12,8 @@ use weakform_fem::State;
 use weakform_mesh::Mesh;
 use weakform_model::{
     Cut, Display, History, ImportedDrawing, Meshes, ModelError, OscillatingResult, Progress,
-    Simulation, Solution, Suggestion, TimeSteps, mesh_scene, plain_results, read_drawing,
-    read_mesh, read_optimization, read_quantities, read_sweep,
+    Simulation, Solution, Suggestion, TimeSteps, known_names, mesh_scene, plain_results,
+    read_drawing, read_mesh, read_optimization, read_quantities, read_sweep,
 };
 use weakform_render::{Curves, Face, Picture, Scene};
 
@@ -317,8 +317,8 @@ impl MeshView {
         }
         MeshView {
             scene,
-            boundaries: mesh.boundary_names().to_vec(),
-            domains: mesh.domain_names().to_vec(),
+            boundaries: known_names(mesh.boundary_names()),
+            domains: known_names(mesh.domain_names()),
             cells: mesh.cell_count(),
             notes: Vec::new(),
             methods: Vec::new(),

@@ -68,6 +68,15 @@ impl Entry {
 }
 
 impl Section {
+    pub fn new(line: usize, path: Vec<String>) -> Self {
+        Section {
+            line,
+            path,
+            entries: Vec::new(),
+            used: Cell::new(false),
+        }
+    }
+
     pub fn name(&self) -> String {
         self.path.join(".")
     }
@@ -183,6 +192,38 @@ impl Document {
             section.entries.push(Entry::new(number, key, value));
         }
         Ok(Document { sections })
+    }
+
+    /// The same sections, of which nothing has been looked up.
+    pub fn copy(&self) -> Self {
+        let copy = |section: &Section| {
+            let mut copy = Section::new(section.line, section.path.clone());
+            let entries = section.entries.iter();
+            let entries = entries.map(|e| Entry::new(e.line, e.key.clone(), e.value.clone()));
+            copy.entries = entries.collect();
+            copy
+        };
+        Document {
+            sections: self.sections.iter().map(copy).collect(),
+        }
+    }
+
+    /// Counts everything as looked up that was so in a copy.
+    pub fn mark_used(&self, copy: &Document) {
+        for section in &self.sections {
+            let same = copy
+                .sections
+                .iter()
+                .filter(|other| other.line == section.line);
+            for other in same.filter(|other| other.path == section.path) {
+                section.used.set(section.used.get() || other.used.get());
+                for entry in &section.entries {
+                    let mut others = other.entries.iter();
+                    let is_used = others.any(|e| e.line == entry.line && e.used.get());
+                    entry.used.set(entry.used.get() || is_used);
+                }
+            }
+        }
     }
 
     pub fn section(&self, name: &str) -> Option<&Section> {

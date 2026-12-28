@@ -498,7 +498,7 @@ impl Problem {
                 Symbol::TimeStep => Input::Constant(state.time_step),
                 Symbol::Approach => Input::Constant(f64::from(u8::from(state.is_approaching))),
                 Symbol::Domain(index) => Input::Constant(f64::from(u8::from(
-                    kernel.region.volumes_of() == Some(DomainId(index)),
+                    (kernel.region.volumes_of()).is_some_and(|domain| self.is_in(domain, index)),
                 ))),
                 Symbol::Field(slot) => input(slot, false),
                 Symbol::Neighbor(slot) => input(slot, true),

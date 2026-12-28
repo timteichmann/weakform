@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use weakform_fem::{Problem, State};
-use weakform_mesh::Point;
+use weakform_mesh::{DomainId, Point};
 use weakform_render::{Curves, Series, Style};
 use weakform_symbolic::Expr;
 
@@ -24,6 +24,8 @@ enum Content {
     Line {
         ends: [Point; 2],
         formulas: Vec<(String, Expr)>,
+        /// The domains in which they are evaluated if some lie at the same place.
+        places: Option<Vec<DomainId>>,
         /// What the horizontal axis shows: a coordinate or the distance.
         axis: Option<usize>,
         axis_name: String,
@@ -251,9 +253,12 @@ fn read_line(setup: &Setup<'_>, section: &Section, values: &Entry) -> Result<Con
         &[axis] => Some(axis),
         _ => None,
     };
+    let formulas: Vec<(String, Expr)> = formulas.collect::<Result<_, ModelError>>()?;
+    let values: Vec<Expr> = formulas.iter().map(|(_, value)| value.clone()).collect();
     Ok(Content::Line {
         ends,
-        formulas: formulas.collect::<Result<_, ModelError>>()?,
+        places: setup.gas_mesh.places(&setup.problem, &values),
+        formulas,
         axis,
         axis_name: axis
             .map_or("distance", |axis| setup.axes()[axis])
@@ -314,6 +319,7 @@ impl Graph {
         let Content::Line {
             ends,
             formulas,
+            places,
             axis,
             axis_name,
         } = &self.content
@@ -325,7 +331,7 @@ impl Graph {
             .map(|x| std::array::from_fn(|i| ends[0][i] + x * (ends[1][i] - ends[0][i])))
             .collect();
         let exprs: Vec<Expr> = formulas.iter().map(|(_, expr)| expr.clone()).collect();
-        let values = problem.evaluate_at(state, &exprs, &positions)?;
+        let values = problem.evaluate_in(places.as_deref(), state, &exprs, &positions)?;
         let along = |position: &Point| match axis {
             Some(axis) => position[*axis],
             None => {

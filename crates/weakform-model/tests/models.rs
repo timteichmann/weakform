@@ -3789,7 +3789,13 @@ fn check_a_porous_piston_compresses_a_gas(method: &str) {
 
 #[test]
 fn a_turning_gas_drags_a_liquid_along() {
-    let results = solve(
+    for mesh in ["", "mesh_size = 0.2"] {
+        check_a_turning_gas_drags_a_liquid_along(mesh);
+    }
+}
+
+fn check_a_turning_gas_drags_a_liquid_along(mesh: &str) {
+    let results = solve(&format!(
         "
         [geometry]
         [sketch]
@@ -3814,6 +3820,7 @@ fn a_turning_gas_drags_a_liquid_along() {
         [gas]
         domains = air
         order = 1
+        {mesh}
         heat_capacity_ratio = 1.4
         gas_constant = 1
         initial = 1, 0, 0, 1
@@ -3844,8 +3851,8 @@ fn a_turning_gas_drags_a_liquid_along() {
         turning = average(middle): (x*vy - y*vx)/4
         heat = reaction(shell): T
         salt = reaction(shell): salt
-        ",
-    );
+        "
+    ));
     // The torque is the same at each radius, and so is the flow of heat.
     let (gas, liquid) = ((1.0 - 1.0 / 4.0) / 0.1, 1.0 / 4.0 - 1.0 / 9.0);
     check(&results, "turning", 0.01 * liquid / (gas + liquid), 0.01);
@@ -4996,13 +5003,15 @@ fn a_magnetic_field_brakes_a_supersonic_gas() {
         values = [0, 1].map(|i| values[i] + step * middle[i]);
     }
     let (speed, temperature) = state(values[0], values[1]);
-    for method in GAS_METHODS {
+    let own_mesh = "method = volumes\nmesh_size = 0.025";
+    let [elements, volumes] = GAS_METHODS;
+    for (divisions, method) in [("40, 4", elements), ("40, 4", volumes), ("20, 2", own_mesh)] {
         let results = solve(&format!(
             "
             [geometry]
             rectangle = 0, 0, 1, 0.1
             [mesh]
-            divisions = 40, 4
+            divisions = {divisions}
             [material.air]
             electrical_conductivity = 0.8
             [gas]
@@ -5314,6 +5323,93 @@ fn detonations_have_the_speed_of_chapman_and_jouguet() {
 fn gas_exchanges_heat_and_forces_with_walls() {
     for method in GAS_METHODS {
         check_gas_exchanges_heat_and_forces_with_walls(method);
+    }
+    check_gas_exchanges_heat_and_forces_with_walls("method = volumes\nmesh_size = 0.05");
+}
+
+#[test]
+fn gas_has_a_mesh_of_its_own_along_a_curved_wall() {
+    // Heat flows from a ring in the gas to one around it, whose cells are much larger.
+    let model = |size: f64, more: &str| {
+        format!(
+            "
+            [geometry]
+            [sketch]
+            m = point 0, 0
+            a = point 0.5, 0
+            b = point 1, 0
+            c = point 1.5, 0
+            d = point 0, 1.5
+            e = point 0, 1
+            f = point 0, 0.5
+            bottom = line a, b
+            foot = line b, c
+            outside = arc m, c, d
+            top = line d, e
+            left = line e, f
+            hot = arc m, a, f
+            middle = arc m, b, e
+            air = domain bottom, middle, left, hot
+            shell = domain foot, outside, top, middle
+            [mesh]
+            size = 0.15
+            [material.air]
+            domains = air
+            viscosity = 0.01
+            conductivity = 0.02
+            [material.shell]
+            domains = shell
+            conductivity = 0.03
+            density = 1
+            heat_capacity = 0.1
+            [gas]
+            domains = air
+            method = volumes
+            mesh_size = {size}
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1, 0, 0, 1
+            [gas.hot]
+            wall = 2
+            [heat]
+            domains = shell
+            initial = 1
+            [heat.outside]
+            temperature = 1
+            [study]
+            end = 300
+            [results]
+            heat = reaction(outside): T
+            surface = average(middle): T
+            gas = average(middle): T_gas
+            length = integral(middle): T_gas/T_gas
+            {more}
+            "
+        )
+    };
+    let results = solve(&model(0.08, ""));
+    let heat = 1.0 / (2.0_f64.ln() / 0.02 + 1.5_f64.ln() / 0.03);
+    let surface = 1.0 + heat * 1.5_f64.ln() / 0.03;
+    check(&results, "heat", -heat * PI / 2.0, 5e-3);
+    check(&results, "surface", surface, 5e-3);
+    check(&results, "gas", surface, 5e-3);
+    check(&results, "length", PI / 2.0, 1e-4);
+
+    // Other sections either work together with this or say that they do not.
+    for (more, message) in [
+        ("[refinement]", "[refinement]: not compatible"),
+        (
+            "[moving_mesh]\ndomains = air",
+            "Not compatible with [moving_mesh]",
+        ),
+        (
+            "[species]\ndomains = air\nnames = a",
+            "[species] in [gas]: not compatible",
+        ),
+    ] {
+        let error = Simulation::new(&model(0.08, more), Path::new(""), &[]);
+        let error = error.err().expect(more).to_string();
+        assert!(error.contains(message), "{error}");
     }
 }
 
