@@ -15,21 +15,34 @@ pub(crate) fn find_trial(models: &[Quadratic], merit: &Merit, ranges: &[[f64; 2]
     // Within a small region, everything changes little. The search works with
     // quantities that change by about one instead.
     let outputs: Vec<f64> = models.iter().map(|model| model.value(&step)).collect();
-    let steepness = |slopes: &[(usize, f64)]| -> f64 {
-        let mut gradient = vec![0.0; ranges.len()];
-        for &(output, slope) in slopes {
-            for (total, part) in gradient.iter_mut().zip(models[output].gradient(&step)) {
-                *total += slope * part;
-            }
+    // The slope can vanish in the middle, but not everywhere.
+    let mut places = vec![step.clone()];
+    for axis in 0..ranges.len() {
+        for end in ranges[axis] {
+            let mut place = step.clone();
+            place[axis] = end;
+            places.push(place);
         }
-        let size = gradient.iter().fold(0.0f64, |a, x| a.max(x.abs()));
+    }
+    let steepness = |slopes: &dyn Fn(&[f64]) -> Vec<(usize, f64)>| -> f64 {
+        let mut size = 0.0f64;
+        for place in &places {
+            let outputs: Vec<f64> = models.iter().map(|model| model.value(place)).collect();
+            let mut gradient = vec![0.0; ranges.len()];
+            for (output, slope) in slopes(&outputs) {
+                for (total, part) in gradient.iter_mut().zip(models[output].gradient(place)) {
+                    *total += slope * part;
+                }
+            }
+            size = gradient.iter().fold(size, |a, x| a.max(x.abs()));
+        }
         if size > 0.0 { 1.0 / size } else { 1.0 }
     };
     let initial = merit.goal(&outputs);
-    let goal_factor = steepness(&merit.goal_slopes(&outputs));
+    let goal_factor = steepness(&|outputs| merit.goal_slopes(outputs));
     let limits = merit.limits.iter().zip(&merit.limit_scales);
     let limit_factors: Vec<f64> = limits
-        .map(|(limit, scale)| steepness(&[(limit.output, 1.0 / scale)]))
+        .map(|(limit, scale)| steepness(&|_| vec![(limit.output, 1.0 / scale)]))
         .collect();
     let local_excess = |outputs: &[f64]| -> Vec<f64> {
         let factors = merit.excess(outputs).zip(&limit_factors);

@@ -225,7 +225,7 @@ impl Optimization {
             deviations,
             evaluations: optimum.evaluations,
             has_converged: optimum.has_converged,
-            meets_limits: optimum.violation <= 1e-3,
+            meets_limits: optimum.meets_limits(),
         })
     }
 

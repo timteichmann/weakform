@@ -67,6 +67,16 @@ pub struct Optimum {
     pub slopes: Vec<Vec<f64>>,
 }
 
+impl Optimum {
+    /// Whether no limit is exceeded by more than a small part of its size.
+    pub fn meets_limits(&self) -> bool {
+        self.violation <= VIOLATION
+    }
+}
+
+/// The violation of limits that does not matter, relative to their size.
+const VIOLATION: f64 = 1e-3;
+
 struct Point {
     /// Relative to the ranges, from 0 to 1.
     position: Vec<f64>,
@@ -220,11 +230,25 @@ pub fn optimize(
     // The point around which the models were formed last.
     let mut origin = 0;
     let mut failures = 0;
+    // Positions without a result, which need no second attempt.
+    let mut failed: Vec<Vec<f64>> = Vec::new();
+    // Whether the outputs around the best point are known, so that a small radius means that
+    // the variables have their final values.
+    let mut is_known = false;
+    let mut attempts = 0;
 
     while used < task.evaluations {
         if radius < task.tolerance {
-            has_converged = true;
-            break;
+            let is_allowed = merit.violation(&points[merit.best(&points)].outputs) <= VIOLATION;
+            if is_allowed || attempts == 3 {
+                has_converged = is_allowed && is_known;
+                break;
+            }
+            // Violated limits have to matter more, further away as well.
+            attempts += 1;
+            merit.penalty *= 10.0;
+            radius = task.first_step.min(0.5);
+            continue;
         }
         let center = merit.best(&points);
         let middle = points[center].position.clone();
@@ -252,14 +276,22 @@ pub fn optimize(
                 if added.is_none()
                     && used < task.evaluations
                     && distance(&side) > (0.3 * radius).powi(2)
+                    && !failed.contains(&side)
+                    && points.iter().all(|point| point.position != side)
                 {
                     used += 1;
-                    added = compute(side);
+                    added = compute(side.clone());
+                    if added.is_none() {
+                        failed.push(side);
+                    }
                 }
             }
             match added {
                 Some(point) => points.push(point),
-                None => radius /= 2.0,
+                None => {
+                    radius /= 2.0;
+                    is_known = false;
+                }
             }
             if is_first_round {
                 merit.update_scales(&points);
@@ -269,6 +301,7 @@ pub fn optimize(
 
         models = fit(&points, &chosen, center, radius, &models);
         origin = center;
+        is_known = true;
         let limits: Vec<[f64; 2]> = middle
             .iter()
             .map(|x| [(-x / radius).max(-1.0), ((1.0 - x) / radius).min(1.0)])
@@ -296,7 +329,9 @@ pub fn optimize(
         let position = position.map(|(x, d)| (x + radius * d).clamp(0.0, 1.0));
         used += 1;
         let Some(point) = compute(position.collect()) else {
-            radius /= 2.0;
+            // The next step must end closer to the center than this one.
+            radius *= 0.5 * step.min(1.0);
+            is_known = false;
             continue;
         };
         let ratio = (current - merit.value(&point.outputs)) / hoped;
@@ -329,8 +364,9 @@ pub fn optimize(
             .zip(&points[origin].position)
             .map(|(a, b)| a - b)
             .collect();
-        let slopes = models.iter().map(|model| {
-            let slope = model.slope_at(&shift);
+        let slopes = models.iter().enumerate().map(|(output, model)| {
+            let slope = model::regression(&points, best, output);
+            let slope = slope.unwrap_or_else(|| model.slope_at(&shift));
             let slope = slope.iter().zip(&task.ranges);
             slope.map(|(d, [low, high])| d / (high - low)).collect()
         });
@@ -533,6 +569,63 @@ mod tests {
             let expected = [1.0, 0.2 * optimum.variables[1]];
             for (slope, expected) in optimum.slopes[1].iter().zip(expected) {
                 assert!((slope - expected).abs() < 1e-6, "{slope} {expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn uncertainties_survive_jumps() {
+        let targets: Vec<Target> = [2.01, 1.20, 0.74, 0.44, 0.28, 0.155]
+            .into_iter()
+            .enumerate()
+            .map(|(output, value)| Target {
+                output,
+                value,
+                deviation: 0.01,
+            })
+            .collect();
+        let ranges = [[0.5, 5.0], [0.1, 5.0]];
+        let mut task = task(&[1.0, 1.0], &ranges, Goal::Fit(targets.clone()));
+        task.tolerance = 1e-3;
+        let deviations = |size: f64| {
+            let optimum = optimize(&task, |x| {
+                let output = |i: usize| {
+                    let jump = size * (1e5 * (x[0] + 0.7 * x[1]) + i as f64).sin();
+                    x[0] * (-x[1] * i as f64 / 3.0).exp() * (1.0 + jump)
+                };
+                Some((0..6).map(output).collect())
+            });
+            optimum.unwrap().deviations(&targets, true).unwrap()
+        };
+        for (value, exact) in deviations(1e-3).iter().zip(deviations(0.0)) {
+            assert!((value / exact - 1.0).abs() < 0.1, "{value} {exact}");
+        }
+    }
+
+    #[test]
+    fn convergence_needs_results_around_the_start() {
+        let task = task(&[0.5; 2], &[[0.0, 1.0]; 2], Goal::Minimize(0));
+        let optimum = optimize(&task, |x| (x == [0.5; 2]).then(|| vec![1.0]));
+        assert!(!optimum.unwrap().has_converged);
+    }
+
+    #[test]
+    fn limits_matter_where_the_goal_is_flat() {
+        // The start is the best point without the limit.
+        for best in (0..20).map(|i| 0.3 + 0.0171 * f64::from(i)) {
+            for gap in (1..20).map(|i| 0.0113 * f64::from(i)) {
+                let mut task = task(&[best], &[[0.0, 1.0]], Goal::Minimize(0));
+                task.limits = vec![Limit {
+                    output: 1,
+                    value: 1.0,
+                    is_upper: true,
+                }];
+                let optimum = optimize(&task, |x| {
+                    Some(vec![(x[0] - best).powi(2), 1.0 + x[0] - (best - gap)])
+                });
+                let optimum = optimum.unwrap();
+                check(&optimum, &[best - gap], 1e-3);
+                assert!(optimum.meets_limits());
             }
         }
     }

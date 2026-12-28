@@ -223,3 +223,104 @@ pub(crate) fn fit(
         })
         .collect()
 }
+
+/// The slope of an output at a point from all others, or nothing if there are too few.
+///
+/// Close points say little about the slope where the outputs have irregular errors, and
+/// distant ones where they bend. So the variance of each point is taken as the sum of a
+/// constant and of a part that grows with the distance like the first term that is
+/// neglected. Their ratio is the most likely one, and the outputs are linear or quadratic,
+/// whatever makes the slope more certain.
+pub(crate) fn regression(points: &[Point], center: usize, output: usize) -> Option<Vec<f64>> {
+    let middle = &points[center];
+    let near: Vec<(f64, Vec<f64>, f64)> = points
+        .iter()
+        .map(|point| {
+            let pairs = point.position.iter().zip(&middle.position);
+            let step: Vec<f64> = pairs.map(|(a, b)| a - b).collect();
+            let change = point.outputs[output] - middle.outputs[output];
+            (dot(&step, &step).sqrt(), step, change)
+        })
+        .collect();
+    let results = [1, 2].into_iter().filter_map(|order| {
+        let distances = near.iter().map(|(distance, ..)| *distance);
+        let fits = distances
+            .filter(|distance| *distance > 0.0)
+            .filter_map(|distance| weighted(&near, order, distance));
+        fits.min_by(|a, b| a.unlikeliness.total_cmp(&b.unlikeliness))
+    });
+    let best = results.min_by(|a, b| a.variance.total_cmp(&b.variance));
+    best.map(|fit| fit.slope)
+}
+
+struct Regression {
+    slope: Vec<f64>,
+    /// The sum of the variances of all slopes.
+    variance: f64,
+    /// Minus the logarithm of the likelihood, without constants.
+    unlikeliness: f64,
+}
+
+/// Fits a function of some order to changes of an output, given with the distances and steps.
+///
+/// At the distance `transition`, irregular errors are as large as neglected terms.
+fn weighted(near: &[(f64, Vec<f64>, f64)], order: i32, transition: f64) -> Option<Regression> {
+    let count = near[0].1.len();
+    let row = |step: &[f64]| -> Vec<f64> {
+        let steps: Vec<f64> = step.iter().map(|x| x / transition).collect();
+        let mut row = vec![1.0];
+        row.extend(&steps);
+        if order == 2 {
+            for (i, x) in steps.iter().enumerate() {
+                row.extend(steps[..=i].iter().map(|y| x * y));
+            }
+        }
+        row
+    };
+    let rows: Vec<Vec<f64>> = near.iter().map(|(_, step, _)| row(step)).collect();
+    let size = rows[0].len();
+    // Fewer differences could be small by chance.
+    if near.len() < size + count + 1 {
+        return None;
+    }
+    let weights = near.iter().map(|(distance, ..)| {
+        let bend = (distance / transition).powi(2 * (order + 1));
+        1.0 / (1.0 + bend)
+    });
+    let weights: Vec<f64> = weights.collect();
+    let sum = |value: &dyn Fn(usize) -> f64| -> f64 {
+        let terms = weights.iter().enumerate();
+        terms.map(|(k, weight)| weight * value(k)).sum()
+    };
+    let normal = |i: usize, j: usize| sum(&|k| rows[k][i] * rows[k][j]);
+    let scales: Vec<f64> = (0..size).map(|i| normal(i, i).sqrt()).collect();
+    if scales.contains(&0.0) {
+        return None;
+    }
+    let mut matrix: Vec<Vec<f64>> = (0..size)
+        .map(|i| {
+            let row = (0..size).map(|j| normal(i, j) / (scales[i] * scales[j]));
+            row.collect()
+        })
+        .collect();
+    let mut inverse: Vec<Vec<f64>> = (0..size)
+        .map(|i| (0..size).map(|j| f64::from(i == j)).collect())
+        .collect();
+    if !solve(&mut matrix, &mut inverse, 1e-12) {
+        return None;
+    }
+    let right: Vec<f64> = (0..size)
+        .map(|i| sum(&|k| rows[k][i] * near[k].2) / scales[i])
+        .collect();
+    let result: Vec<f64> = (0..size)
+        .map(|i| dot(&inverse[i], &right) / scales[i])
+        .collect();
+    let squares = sum(&|k| (dot(&rows[k], &result) - near[k].2).powi(2));
+    let spread = |i: usize| inverse[i][i] / (scales[i] * transition).powi(2);
+    let logarithms: f64 = weights.iter().map(|weight| weight.ln()).sum();
+    Some(Regression {
+        slope: result[1..=count].iter().map(|x| x / transition).collect(),
+        variance: squares / (near.len() - size) as f64 * (1..=count).map(spread).sum::<f64>(),
+        unlikeliness: near.len() as f64 * squares.max(f64::MIN_POSITIVE).ln() - logarithms,
+    })
+}

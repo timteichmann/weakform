@@ -41,7 +41,7 @@ Files without a directory are in that of the row above.
 | Multigrid from quadratic to linear elements | `solve.rs` | - | `iterations_for_a_pressure_do_not_grow` |
 | Overlapping parts and coarse corrections | `schwarz.rs`, `overlay.rs`, `two_level.rs` | - | `a_single_part_is_exact_and_many_converge`, `coarse_correction_saves_iterations` |
 | Preconditioner for edge elements | `edges.rs` | potentials in floating conductors are relative to one place | `induced_currents_in_a_solid_block`, `a_conductor_that_floats_in_air_needs_one_jacobian` |
-| Fits and optimization without slopes | `weakform-optimize` | steps and when to stop | `follows_a_curved_valley`, `respects_limits`, `fits_a_decay_and_tells_the_uncertainty` |
+| Fits and optimization without slopes | `weakform-optimize` | steps and when to stop | `follows_a_curved_valley`, `respects_limits`, `fits_a_decay_and_tells_the_uncertainty`, `uncertainties_survive_jumps` |
 | Incompressible flow, quadratic velocity | `weakform-physics/src/flow.rs` | strength of the stabilization | `flow_behind_grid_converges`, `decaying_vortices_match_exact_solution` |
 | Incompressible flow, linear elements | `stabilized.rs` | factor 9 for diffusion | `linear_flow.rs` |
 | Flow with control volumes | `volumes.rs`, `weakform-fem/src/control.rs` | the flow through faces from the equations of the elements; where substances and heat are spread to avoid new extremes | `volumes_conserve_what_they_carry`, `volumes_carry_no_more_than_there_is`, `linear_flow.rs` |
