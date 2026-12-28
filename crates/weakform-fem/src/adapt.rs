@@ -32,11 +32,15 @@ struct Part {
     /// them that take the place of this one.
     own: f64,
     all: f64,
+    is_kept: bool,
 }
 
 impl Part {
     /// The size of new cells with a wanted error, relative to the present size.
     fn size(&self, error: f64) -> f64 {
+        if self.is_kept {
+            return 1.0;
+        }
         let size = (error / self.error).powf(1.0 / self.own);
         size.clamp(SMALLER, LARGER)
     }
@@ -88,12 +92,13 @@ impl Adaptation {
     /// `roughness` is the squared error in each cell relative to the square of the size of
     /// the field there. It is small where the mesh resolves the solution. The sum of all
     /// contributions falls to the part `reduction`, unless this needs more cells than `limit`.
-    /// There are not fewer cells than at present.
+    /// There are not fewer cells than at present. Cells keep their size where `is_kept` is
+    /// true.
     pub fn metrics(
         &self,
         problem: &Problem,
-        squares: &[f64],
-        roughness: &[f64],
+        (squares, roughness): (&[f64], &[f64]),
+        is_kept: &dyn Fn(DomainId) -> bool,
         reduction: f64,
         limit: f64,
     ) -> Vec<Metric> {
@@ -102,7 +107,8 @@ impl Adaptation {
         let power = dimension as f64;
         let smooth = 2.0 * self.degree as f64;
         let sum: f64 = squares.iter().sum();
-        let parts = squares.iter().zip(roughness).map(|(error, rough)| {
+        let parts = squares.iter().zip(roughness).enumerate();
+        let parts = parts.map(|(cell, (error, rough))| {
             // Errors fall slowly at places that are never resolved, such as sharp corners.
             let rough = (rough / RESOLVED).max(1.0).ln() / (UNRESOLVED / RESOLVED).ln();
             let rough = rough.min(1.0);
@@ -114,6 +120,7 @@ impl Adaptation {
                 error: error / sum,
                 own,
                 all,
+                is_kept: is_kept(mesh.cell_domain(cell)),
             }
         });
         let parts: Vec<Part> = parts.collect();

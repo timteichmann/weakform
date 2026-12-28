@@ -357,6 +357,7 @@ shocks, and larger elsewhere. They are long along layers and thin across them:
 | `cells` | No refinement beyond this number of cells, 200000 |
 | `fraction` | Divides cells instead, which have this part of the squared error |
 | `physics = heat, solid` | Sections whose errors count, by default all |
+| `meshes = gas` | With `[mesh.gas]`: only this mesh, or only the `shared` one. By default `all` |
 
 With a `goal`, the mesh is refined until it is known accurately enough, and only where
 it depends on the solution. This is usually the best choice, as nothing else has to be decided.
@@ -1584,8 +1585,10 @@ meshes may lie at the same place, for example with
 and reaches the other: heat, forces, currents. Other physics know the mean state of the gas in
 each of their cells. Results and images use the cells of the gas for its quantities, and
 `[output]` writes a second file whose name ends with `_gas`. `[refinement]` changes both
-meshes. This does not work together with `[moving_mesh]`, `[periodic]`, `[species]` in the
-gas, `surfaces` and meshes from files. If `viscosity` or `conductivity` of the gas depend on
+meshes unless its entry `meshes` selects one. The other one then keeps its cells, as does a
+mesh without any of the selected `physics`, and its errors are not part of the estimated ones.
+A mesh of its own does not work together with `[moving_mesh]`, `[periodic]`, `[species]` in
+the gas, `surfaces` and meshes from files. If `viscosity` or `conductivity` of the gas depend on
 other physics, both need the same mesh.
 
 A stationary flow is found more easily if `initial` resembles it: `z/length` may be used, for example, to

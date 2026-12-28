@@ -692,6 +692,40 @@ impl Mesh {
         bends.fold(0.0, f64::max)
     }
 
+    /// This mesh, with the domains for which something is true taken from another one that has
+    /// the same names. Nothing may connect them with the others.
+    ///
+    /// # Panics
+    /// If the names or dimensions differ, or a mesh repeats itself.
+    pub fn with_domains_of(&self, other: &Mesh, is_replaced: &dyn Fn(DomainId) -> bool) -> Self {
+        assert_eq!(self.domain_names, other.domain_names);
+        let empty = Mesh {
+            vertices: Vec::new(),
+            cells: Vec::new(),
+            edges: Vec::new(),
+            bends: Vec::new(),
+            cell_edges: Vec::new(),
+            triangles: Vec::new(),
+            cell_triangles: Vec::new(),
+            neighbors: Vec::new(),
+            domains: Vec::new(),
+            boundary_facets: Vec::new(),
+            ..self.clone()
+        };
+        let from = |is_wanted: bool| {
+            let domains = (0..self.domain_names.len()).map(DomainId);
+            let wanted = domains.filter(move |&domain| is_replaced(domain) == is_wanted);
+            let names: Vec<&String> = wanted.map(|domain| &self.domain_names[domain.0]).collect();
+            move |name: &str| {
+                let is_there = names.iter().any(|other| *other == name);
+                is_there.then(|| name.to_owned())
+            }
+        };
+        empty
+            .with_overlay(self, &from(false))
+            .with_overlay(other, &from(true))
+    }
+
     /// Whether the mesh, or that it is a refinement of, got thin layers of cells at walls.
     pub fn has_layers(&self) -> bool {
         self.has_layers

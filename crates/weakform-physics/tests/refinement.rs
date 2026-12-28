@@ -350,7 +350,13 @@ fn new_meshes_resolve_thin_layers_with_few_cells() {
         let roughness: Vec<f64> = sizes.map(|(e, s)| e / (s + 1e-6)).collect();
         let mut adaptation = Adaptation::new(&problem);
         adaptation.add(&problem, &state, field).unwrap();
-        let metrics = adaptation.metrics(&problem, &estimate.squares, &roughness, 0.1, 2000.0);
+        let metrics = adaptation.metrics(
+            &problem,
+            (&estimate.squares, &roughness),
+            &|_| false,
+            0.1,
+            2000.0,
+        );
         mesh = problem.mesh().remeshed(&metrics);
     }
     let count = mesh.cell_count();

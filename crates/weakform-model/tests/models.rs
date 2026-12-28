@@ -5583,6 +5583,66 @@ fn couplings_follow_from_the_equations() {
 }
 
 #[test]
+fn only_selected_meshes_are_refined() {
+    let solve = |refinement: &str| {
+        let text = format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 1
+            [mesh]
+            size = 0.5
+            [mesh.gas]
+            size = 0.4
+            [material.air]
+            electrical_conductivity = 1 + 50*exp(-100*((x - 0.5)^2 + (y - 0.5)^2))
+            [gas]
+            method = volumes
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1.4, 3, 0, 1 + 0.2*y
+            [gas.x_min]
+            state = 1.4, 3, 0, 1 + 0.2*y
+            [gas.x_max]
+            state = rho, vx, vy, p
+            [electric]
+            kind = currents
+            [electric.x_min]
+            potential = 0
+            [electric.x_max]
+            potential = 1
+            [refinement]
+            steps = 1
+            {refinement}
+            "
+        );
+        let mut simulation = Simulation::new(&text, Path::new(""), &[])
+            .unwrap_or_else(|error| panic!("{refinement}: {error}"));
+        let volumes = |simulation: &Simulation, name: &str| {
+            let mesh = simulation.problem().mesh();
+            let domain = mesh.domain(name).unwrap();
+            let cells = (0..mesh.cell_count()).filter(|&c| mesh.cell_domain(c) == domain);
+            cells.map(|c| mesh.cell_measure(c)).collect::<Vec<f64>>()
+        };
+        let names = ["domain_1", "domain_1 (gas)"];
+        let before = names.map(|name| volumes(&simulation, name));
+        simulation.run(None, |_| {}).unwrap();
+        let after = names.map(|name| volumes(&simulation, name));
+        for volumes in &after {
+            assert!((volumes.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        }
+        [0, 1].map(|i| before[i] != after[i])
+    };
+    assert_eq!(solve(""), [true, true]);
+    assert_eq!(solve("meshes = gas"), [false, true]);
+    assert_eq!(solve("meshes = shared"), [true, false]);
+    // Dividing cells follows the same choice.
+    assert_eq!(solve("meshes = gas\nfraction = 0.5"), [false, true]);
+    // Without known errors, there is no reason to change a mesh.
+    assert_eq!(solve("physics = electric"), [true, false]);
+    assert_eq!(solve("physics = gas"), [false, true]);
+}
+
+#[test]
 fn both_meshes_have_their_own_settings() {
     let model = |mesh: &str| {
         let text = format!(

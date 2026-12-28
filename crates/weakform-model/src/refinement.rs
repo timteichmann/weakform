@@ -5,12 +5,13 @@ use std::sync::Arc;
 use weakform_fem::{
     Adaptation, Coordinates, Element, Error, ErrorEstimate, Goal, Problem, Region, State,
 };
-use weakform_mesh::Mesh;
+use weakform_mesh::{DomainId, Mesh};
 use weakform_symbolic::Expr;
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
 use crate::formula::split_list;
+use crate::gas_mesh::GasMesh;
 use crate::results::{Quantity, regions};
 use crate::setup::{MainField, Setup, unknown};
 
@@ -28,9 +29,18 @@ pub(crate) struct Refinement {
     /// The relative error that is accurate enough.
     pub tolerance: f64,
     fields: Vec<MainField>,
+    /// The mesh that keeps its cells, if a gas has one of its own.
+    kept: Option<Side>,
     is_transient: bool,
     /// What the mesh is made for, with the relative error it may have.
     pub goal: Option<(Arc<Target>, f64)>,
+}
+
+/// One of two meshes at the same place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Shared,
+    Gas,
 }
 
 /// What a mesh can be made for.
@@ -249,6 +259,7 @@ pub(crate) fn read_refinement(
         limit: if is_transient { 50_000 } else { 200_000 },
         tolerance: 0.0,
         fields: Vec::new(),
+        kept: None,
         is_transient,
     };
     if is_transient {
@@ -297,7 +308,47 @@ pub(crate) fn read_refinement(
     refinement.fields = fields
         .filter(|field| selected.contains(&field.physics))
         .collect();
+    refinement.kept = read_kept(setup, section, &refinement.fields)?;
     Ok(refinement)
+}
+
+/// The mesh that is not refined: the one that is not selected, or on which no error is known.
+fn read_kept(
+    setup: &Setup<'_>,
+    section: &Section,
+    fields: &[MainField],
+) -> Result<Option<Side>, ModelError> {
+    let has_own_mesh = setup.gas_mesh.exists();
+    let is_known = |side: Side| {
+        let mut fields = fields.iter();
+        fields.any(|field| (field.physics == "gas") == (side == Side::Gas))
+    };
+    let sides = [Side::Shared, Side::Gas];
+    let selected = match section.get("meshes") {
+        None => None,
+        Some(entry) if !has_own_mesh => return Err(entry.error("[mesh.gas] required")),
+        Some(entry) => {
+            let side = match entry.value.as_str() {
+                "all" => None,
+                "shared" => Some(Side::Shared),
+                "gas" => Some(Side::Gas),
+                _ => {
+                    let message = "Valid values: \"all\", \"shared\", \"gas\"";
+                    return Err(entry.error(message));
+                }
+            };
+            let mut wanted = sides.into_iter();
+            if wanted.any(|other| side.is_none_or(|side| side == other) && !is_known(other)) {
+                return Err(entry.error("No selected physics on this mesh"));
+            }
+            side
+        }
+    };
+    let is_kept = |side: &Side| match selected {
+        Some(selected) => *side != selected,
+        None => !is_known(*side),
+    };
+    Ok(sides.into_iter().find(is_kept).filter(|_| has_own_mesh))
 }
 
 /// Squares of errors relative to those of the field in each cell.
@@ -365,6 +416,7 @@ impl Refinement {
                 }
             }
         }
+        self.forget_kept(problem.mesh(), &mut squares);
         weigh(&mut roughness, &squares);
         Ok(Errors {
             squares,
@@ -405,6 +457,7 @@ impl Refinement {
                 }
             }
         }
+        self.forget_kept(problem.mesh(), &mut squares);
         let is_useful = squares.iter().sum::<f64>() > 0.0;
         weigh(&mut roughness, &squares);
         Ok(is_useful.then_some(Errors {
@@ -412,6 +465,28 @@ impl Refinement {
             roughness,
             influence: Some(influence.state),
         }))
+    }
+
+    /// Which domains keep their cells.
+    fn is_kept(&self, mesh: &Mesh) -> impl Fn(DomainId) -> bool + use<> {
+        let (meshes, kept) = (GasMesh::find(mesh), self.kept);
+        move |domain| {
+            let side = match meshes.original(domain) == domain {
+                true => Side::Shared,
+                false => Side::Gas,
+            };
+            kept == Some(side)
+        }
+    }
+
+    /// No refinement can reduce the errors on a mesh that keeps its cells.
+    fn forget_kept(&self, mesh: &Mesh, squares: &mut [f64]) {
+        let is_kept = self.is_kept(mesh);
+        for (cell, square) in squares.iter_mut().enumerate() {
+            if is_kept(mesh.cell_domain(cell)) {
+                *square = 0.0;
+            }
+        }
     }
 
     /// A new mesh with cells of suitable sizes and shapes, or `None` if the present one is
@@ -455,11 +530,20 @@ impl Refinement {
         } else {
             USUAL_GROWTH
         };
-        let limit = (growth * count as f64).min(self.limit as f64);
+        let mesh = problem.mesh();
+        let is_kept = self.is_kept(mesh);
+        let kept = (0..count).filter(|&cell| is_kept(mesh.cell_domain(cell)));
+        let kept = kept.count() as f64;
+        let limit = (kept + growth * (count as f64 - kept)).min(self.limit as f64);
         let (squares, roughness) = (&errors.squares, &errors.roughness);
         let reduction = reduction.powi(power);
-        let metrics = adaptation.metrics(problem, squares, roughness, reduction, limit);
-        Ok(Some(problem.mesh().remeshed(&metrics)))
+        let errors = (&squares[..], &roughness[..]);
+        let metrics = adaptation.metrics(problem, errors, &is_kept, reduction, limit);
+        let new = mesh.remeshed(&metrics);
+        Ok(Some(match self.kept {
+            Some(_) => mesh.with_domains_of(&new, &|domain| !is_kept(domain)),
+            None => new,
+        }))
     }
 
     /// Whether the goal is a single number.
@@ -499,6 +583,8 @@ impl Refinement {
         });
         let count = count.count();
         order.truncate(count);
+        // Those of a mesh that keeps its cells have no errors.
+        order.retain(|&cell| squares[cell] > 0.0);
         Some(order)
     }
 }
