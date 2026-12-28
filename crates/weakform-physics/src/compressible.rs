@@ -1601,16 +1601,23 @@ pub fn add_gas_seepage(
     }
     let kinetic = 0.5 * sum(inside.velocity.iter().map(|v| v.pow(2.0)));
     let own_energy = gas.enthalpy(&own_temperature, &inside.shares) + kinetic;
-    let still = &volume + &moved;
     let enthalpy = gas.enthalpy(temperature, &inside.shares);
-    let energy = &enthalpy + 0.5 * still.pow(2.0);
+    let emerging = pores.motion.iter().enumerate();
+    let emerging = emerging.map(|(axis, motion)| (&volume * Expr::normal(axis) + motion).pow(2.0));
+    let energy = &enthalpy + 0.5 * sum(emerging);
     // The gas also does work on a material that moves away.
-    let work = pores.pressure * &moved;
-    flux.push(&entering * own_energy + &leaving * energy + &work);
+    flux.push(&entering * own_energy + &leaving * energy + pores.pressure * &moved);
     add_through_facets(problem, &[side], (flow, gas), 0, &flux);
     add_ring_pressure(problem, side, (flow, gas));
-    let mut heat = &flux[dimension + 1] - &mass * enthalpy - work;
     let mut force = flux[1..=dimension].to_vec();
+    // What the force does as work on the material is no heat. Seen from the material, only
+    // the relative velocity counts.
+    let work = |force: &[Expr]| {
+        let pairs = force.iter().zip(pores.motion);
+        sum(pairs.map(|(force, motion)| force * motion))
+    };
+    let own_kinetic = 0.5 * &mass * sum(pores.motion.iter().map(|motion| motion.pow(2.0)));
+    let mut heat = &flux[dimension + 1] - &mass * enthalpy - work(&force) + own_kinetic;
     if let Some((viscosity, conductivity, resistance)) = pores.friction {
         let state = ViscousState::new(problem, (flow, gas), &inside, false);
         let along = inside.velocity.iter().enumerate();
@@ -1633,7 +1640,7 @@ pub fn add_gas_seepage(
             None => zero,
         };
         heat = heat + &conducted;
-        resisted.push(conducted);
+        resisted.push(conducted + work(&resisted));
         add_through_facets(problem, &[side], (flow, gas), 1, &resisted);
     }
     Seepage {

@@ -3788,6 +3788,98 @@ fn check_a_porous_piston_compresses_a_gas(method: &str) {
 }
 
 #[test]
+fn a_gas_and_a_sponge_may_slide_together() {
+    // A hot gas enters a sponge, and both move along the surface between them.
+    let solve_at = |method: &str, speed: f64| {
+        solve(&format!(
+            "
+            [geometry]
+            [sketch]
+            a = point 0, 0
+            b = point 1, 0
+            c = point 2, 0
+            d = point 2, 0.5
+            e = point 1, 0.5
+            f = point 0, 0.5
+            low = line a, b
+            low2 = line b, c
+            far = line c, d
+            high2 = line d, e
+            high = line e, f
+            near = line f, a
+            face = line b, e
+            duct = domain low, face, high, near
+            plug = domain low2, far, high2, face
+            [mesh]
+            size = 0.125
+            [material.plug]
+            domains = plug
+            permeability = 0.05
+            viscosity = 1
+            fluid_density = pp
+            porosity = 0.5
+            density = 1
+            youngs_modulus = 1e6
+            poisson_ratio = 0
+            conductivity = 1
+            heat_capacity = 1
+            fluid_heat_capacity = 3.5
+            [material.air]
+            domains = duct
+            viscosity = 0.05
+            conductivity = 0.05
+            [gas]
+            domains = duct
+            {method}
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1, 0, {speed}, 1.5
+            [gas.near]
+            wall = 1.5
+            velocity = 0, {speed}
+            [gas.ends]
+            boundaries = low, high
+            slip
+            [porous]
+            domains = plug
+            compressible
+            initial = 1
+            [porous.far]
+            pressure = 1
+            [heat]
+            domains = plug
+            initial = 1
+            [solid]
+            domains = plug
+            large_deformation
+            [solid.all]
+            boundaries = low2, far, high2
+            displacement = 0, {speed}*t
+            [moving_mesh]
+            domains = duct
+            [moving_mesh.edge]
+            boundaries = near, low, high
+            displacement = 0, {speed}*t
+            [study]
+            end = 0.2
+            step = 0.01
+            [results]
+            air = integral(duct): rho
+            temperature = average(plug): T
+            gas_temperature = average(duct): p/rho
+            "
+        ))
+    };
+    for method in GAS_METHODS {
+        let [resting, moving] = [0.0, 1.0].map(|speed| solve_at(method, speed));
+        for name in ["air", "temperature", "gas_temperature"] {
+            let expected = find(&resting, name);
+            check(&moving, name, expected, 1e-6 * expected);
+        }
+    }
+}
+
+#[test]
 fn a_turning_gas_drags_a_liquid_along() {
     for mesh in ["", "[mesh.gas]\nsize = 0.2"] {
         check_a_turning_gas_drags_a_liquid_along(mesh);
