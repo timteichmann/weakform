@@ -1964,7 +1964,7 @@ impl Problem {
     }
 
     /// The cell that contains a position. `guess` is tried first.
-    fn cell_at(
+    pub(crate) fn cell_at(
         &self,
         position: Point,
         guess: Option<usize>,

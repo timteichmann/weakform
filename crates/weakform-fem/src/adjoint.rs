@@ -161,7 +161,13 @@ impl Problem {
             Goal::Integrals(parts) | Goal::Reaction(.., parts) => parts.clone(),
             Goal::Extreme(parts, is_smallest) => self.around_extreme(state, parts, *is_smallest)?,
             Goal::At(position, expr) => {
-                let width = 1.5 * self.mean_cell_length();
+                // Cells elsewhere can have very different sizes.
+                let cell = self.cell_at(*position, None, None);
+                let length = |cell: usize| {
+                    let measure = self.mesh.cell_measure(cell);
+                    measure.powf(1.0 / self.mesh.dimension() as f64)
+                };
+                let width = 1.5 * cell.map_or_else(|| self.mean_cell_length(), length);
                 let distance = (0..self.mesh.axes())
                     .map(|axis| ((Expr::coordinate(axis) - position[axis]) / width).pow(2.0));
                 let weight = (-distance.fold(Expr::from(0.0), |sum, part| sum + part)).exp();
@@ -238,7 +244,7 @@ impl Problem {
 mod tests {
     use super::*;
     use crate::{Element, SolveOptions};
-    use weakform_mesh::rectangle_mesh;
+    use weakform_mesh::{interval_mesh, rectangle_mesh};
 
     /// Heat that flow carries through a rectangle with a source.
     fn heated() -> (Problem, Field) {
@@ -301,5 +307,30 @@ mod tests {
             );
             assert!(influence.sizes[0] > 0.0);
         }
+    }
+
+    #[test]
+    fn the_influence_on_a_place_depends_only_on_the_cells_there() {
+        let mean_place = |movement: fn(f64) -> f64, place: f64| {
+            let mut mesh = interval_mesh(0.0, 1.0, 1000);
+            mesh.move_interior_vertices(|_, [x, y, z]| [movement(x), y, z]);
+            let mut problem = Problem::new(mesh);
+            let field = problem.add_field("temperature", 1, Element::Linear);
+            problem.add_term(Region::Volume, field.value_slot(0), field.value(0));
+            // The goal is the coordinate of the place.
+            let mut state = problem.zero_state();
+            let x = Expr::coordinate(0);
+            problem.interpolate(&mut state, field, 0, &x).unwrap();
+            let goal = Goal::At([place, 0.0, 0.0], field.value(0));
+            let weights = problem.gradient(&state, &goal).unwrap();
+            let products = weights.iter().zip(&state.values).map(|(a, b)| a * b);
+            products.sum::<f64>()
+        };
+        // Among small cells, with much larger ones elsewhere.
+        let mean = mean_place(|x| x.powi(4), 1e-4);
+        assert!((mean - 1e-4).abs() < 1e-5, "{mean}");
+        // Within a large cell, with much smaller ones elsewhere.
+        let mean = mean_place(|x| 0.1 * x, 0.55);
+        assert!((mean - 0.55).abs() < 0.1, "{mean}");
     }
 }
