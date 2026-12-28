@@ -1576,7 +1576,21 @@ describe how the pressure falls.
 The gas can fill some of the domains, given by `domains`, and touch others. It pushes
 at those with a `[solid]`. With friction, it exchanges heat with those with `[heat]` and
 sticks to them. The temperature of the gas is then called `T_gas`. No conditions are
-needed for this. The movement of the solid only changes the flow if the domains of the gas
+needed for this, and there can be none in `[gas]`. A section for the boundary selects another
+contact:
+
+```
+[coupling.liner]
+contact = insulated
+```
+
+| `contact` | What the gas exchanges at the interface |
+|---|---|
+| none | Pressure, friction and heat |
+| `insulated` | Pressure and friction |
+| `slip` | Pressure |
+
+The movement of the solid only changes the flow if the domains of the gas
 are part of `[moving_mesh]`, all of them or none.
 
 There, walls move with the mesh: `slip` walls push the gas like a piston. At a `wall` with

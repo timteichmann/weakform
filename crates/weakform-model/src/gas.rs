@@ -321,6 +321,21 @@ pub(crate) fn add_gas(
             if selected.is_empty() {
                 return Err(entry.error(format!("Boundary \"{name}\": duplicate condition")));
             }
+            for &edge in &selected {
+                let has_velocity = section.get("velocity").is_some() && motion.is_some();
+                let coupled = coupled_with(edge, others, friction.is_some());
+                if let Some(physics) = match (entry.key.as_str(), coupled) {
+                    // The force on a solid does not depend on the kind of the wall.
+                    ("slip" | "wall", Some("solid")) if !has_velocity => None,
+                    (_, coupled) => coupled,
+                } {
+                    let name = &setup.problem.mesh().boundary_names()[boundary.0];
+                    let message = format!(
+                        "Interface with [{physics}]; no condition required, contact type: [coupling.{name}]"
+                    );
+                    return Err(entry.error(message));
+                }
+            }
             open = rest;
             for edge in selected {
                 let region = wall(setup, &place, edge);
@@ -368,9 +383,22 @@ pub(crate) fn add_gas(
             }
         }
     }
+    let contacts = read_contacts(setup, &open, others, friction.is_some())?;
     // Everything else is a wall along which the gas slides, unless it exchanges heat.
     for edge in open {
         let region = wall(setup, &place, edge);
+        let contact = contacts.iter().find(|(id, _)| *id == edge.boundary);
+        if let Some((_, contact)) = contact {
+            let force = match (contact, &friction) {
+                (Contact::Insulated, Some(friction)) => {
+                    let velocity = wall_velocity(setup, motion, others, edge);
+                    add_wall(setup, flow, friction, region, (None, velocity))[..dimension].to_vec()
+                }
+                _ => add_slip_wall(setup, flow, friction.as_ref(), motion, region),
+            };
+            push(setup, others, (edge, motion), &force)?;
+            continue;
+        }
         if let Beyond::Other(material) = edge.beyond
             && let Some(porous) = others.porous.filter(|porous| is_beyond(edge, porous))
         {
@@ -492,6 +520,74 @@ fn add_wall(
 fn is_beyond(edge: Edge, other: &Active<'_>) -> bool {
     other.boundaries.contains(&edge.boundary)
         || matches!(edge.beyond, Beyond::Other(domain) if other.domains.contains(&domain))
+}
+
+/// What the gas exchanges with other physics beyond a boundary, if not everything.
+#[derive(Clone, Copy)]
+enum Contact {
+    /// Friction and pressure, but no heat.
+    Insulated,
+    /// Only pressure.
+    Slip,
+}
+
+/// The name of a physics beyond a boundary with which the gas exchanges something.
+fn coupled_with(edge: Edge, others: &GasNeighbors<'_>, has_friction: bool) -> Option<&'static str> {
+    let is_there = |other: Option<&Active<'_>>| other.is_some_and(|other| is_beyond(edge, other));
+    if is_there(others.porous) {
+        Some("porous")
+    } else if is_there(others.flow.map(|(flow, _)| flow)) {
+        Some("flow")
+    } else if has_friction && is_there(others.heat) {
+        Some("heat")
+    } else {
+        is_there(others.solid).then_some("solid")
+    }
+}
+
+/// Reads the kinds of contact that the model selects for interfaces.
+fn read_contacts(
+    setup: &Setup<'_>,
+    open: &[Edge],
+    others: &GasNeighbors<'_>,
+    has_friction: bool,
+) -> Result<Vec<(BoundaryId, Contact)>, ModelError> {
+    let mut contacts: Vec<(BoundaryId, Contact)> = Vec::new();
+    for (section, target) in conditions(setup, "coupling")? {
+        let Some(entry) = section.get("contact") else {
+            return Err(no_condition(section, "contact"));
+        };
+        let contact = match entry.value.as_str() {
+            "insulated" => Contact::Insulated,
+            "slip" => Contact::Slip,
+            _ => return Err(entry.error("Valid values: \"insulated\", \"slip\"")),
+        };
+        for &boundary in boundaries(entry, &target)? {
+            let name = &setup.problem.mesh().boundary_names()[boundary.0];
+            let edge = open.iter().find(|edge| edge.boundary == boundary);
+            let physics = edge.and_then(|edge| coupled_with(*edge, others, has_friction));
+            match physics {
+                None => {
+                    let message = format!("Boundary \"{name}\": no interface of [gas]");
+                    return Err(entry.error(message));
+                }
+                Some("porous") => {
+                    let message = format!("Boundary \"{name}\": not available for [porous]");
+                    return Err(entry.error(message));
+                }
+                Some(_) => {}
+            }
+            if matches!(contact, Contact::Insulated) && !has_friction {
+                let message = "Material with viscosity and conductivity required";
+                return Err(entry.error(message));
+            }
+            if contacts.iter().any(|(known, _)| *known == boundary) {
+                return Err(entry.error(format!("Boundary \"{name}\": duplicate contact")));
+            }
+            contacts.push((boundary, contact));
+        }
+    }
+    Ok(contacts)
 }
 
 /// Lets the gas push at a solid or liquid beyond a boundary.

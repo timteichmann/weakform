@@ -400,6 +400,9 @@ wall | No-slip wall | n K | | Temperature or "insulated"
 velocity | Wall velocity | given v m/s
 [gas@d]
 source | Heat source | n W/m³
+[coupling@b] Coupling | couplings | form
+contact | Contact | one: insulated slip | | Gas interface; empty: pressure, friction, heat
+
 [electric] Electric Fields | physics | form
 kind | Formulation | one: currents static | !currents
 domains | Domains | domains | all

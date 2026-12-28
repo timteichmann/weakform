@@ -5482,9 +5482,9 @@ fn gas_has_a_mesh_of_its_own_along_a_curved_wall() {
     }
 }
 
-fn check_gas_exchanges_heat_and_forces_with_walls(method: &str) {
-    // Resting gas between a hot wall and a solid.
-    let results = solve(&format!(
+/// Resting gas between a hot wall and a solid.
+fn gas_next_to_a_solid(method: &str, more: &str) -> String {
+    format!(
         "
         [geometry]
         interval = 0, 2
@@ -5529,8 +5529,13 @@ fn check_gas_exchanges_heat_and_forces_with_walls(method: &str) {
         gas = at(0.9999): T_gas
         force = reaction(x_max): ux
         movement = at(1.0001): ux
+        {more}
         "
-    ));
+    )
+}
+
+fn check_gas_exchanges_heat_and_forces_with_walls(method: &str) {
+    let results = solve(&gas_next_to_a_solid(method, ""));
     let heat: f64 = 1.0 / (1.0 / 0.02 + 1.0 / 0.03);
     let surface = 1.0 + heat / 0.03;
     check(&results, "heat", -heat, 1e-3);
@@ -5540,6 +5545,34 @@ fn check_gas_exchanges_heat_and_forces_with_walls(method: &str) {
     let pressure = (2.0 - surface) / (2.0 / surface).ln();
     check(&results, "force", -pressure, 1e-3);
     check(&results, "movement", pressure / 1e3, 1e-3);
+}
+
+#[test]
+fn contacts_decide_what_a_gas_exchanges() {
+    // The gas takes on the temperature of the hot wall, and all of the solid stays cold.
+    let contact = "[coupling.air/wall]\ncontact = insulated";
+    // One side alone takes longer to warm the gas.
+    let text = gas_next_to_a_solid("order = 1", contact).replace("end = 300", "end = 1000");
+    let results = solve(&text);
+    check(&results, "gas", 2.0, 1e-3);
+    check(&results, "surface", 1.0, 1e-3);
+    check(&results, "force", -2.0, 1e-3);
+
+    // Nothing silently replaces what the gas exchanges.
+    let message = "Interface with [heat]; no condition required";
+    for (more, message) in [
+        ("[gas.air/wall]\nwall = 2", message),
+        ("[gas.air/wall]\nslip", message),
+        ("[gas.air/wall]\nstate = rho, vx, p", message),
+        ("[coupling.x_min]\ncontact = slip", "no interface of [gas]"),
+        ("[coupling.air/wall]", "available: contact"),
+        ("[coupling.air/wall]\ncontact = glued", "Valid values"),
+    ] {
+        let text = gas_next_to_a_solid("order = 1", more);
+        let error = Simulation::new(&text, Path::new("."), &[]).err();
+        let error = error.map(|error| error.message).unwrap_or_default();
+        assert!(error.contains(message), "{more}: {error}");
+    }
 }
 
 #[test]
