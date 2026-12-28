@@ -51,15 +51,18 @@ impl Oscillation {
 }
 
 /// Values of the imaginary unit for which the equations are evaluated.
-const SAMPLES: [f64; 5] = [0.0, 1.0, -1.0, 2.0, -2.0];
+const SAMPLES: [f64; 7] = [0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0];
 /// Factors of these samples that give the real and imaginary part of a cubic
 /// polynomial with real coefficients.
-const REAL: [f64; 5] = [2.0, -0.5, -0.5, 0.0, 0.0];
-const IMAGINARY: [f64; 5] = [-1.0, 1.5, -1.0 / 6.0, -1.0 / 3.0, 0.0];
-/// Factors that give zero for a cubic polynomial.
-const EXCESS: [f64; 5] = [6.0, -4.0, -4.0, 1.0, 1.0];
+const REAL: [f64; 7] = [2.0, -0.5, -0.5, 0.0, 0.0, 0.0, 0.0];
+const IMAGINARY: [f64; 7] = [-1.0, 1.5, -1.0 / 6.0, -1.0 / 3.0, 0.0, 0.0, 0.0];
+/// Factors that give zero for a cubic polynomial, for even functions and for odd ones.
+const EXCESSES: [[f64; 7]; 2] = [
+    [6.0, -4.0, -4.0, 1.0, 1.0, 0.0, 0.0],
+    [0.0, 5.0, -5.0, -4.0, 4.0, 1.0, -1.0],
+];
 
-fn weighted_sum(samples: &[Vec<f64>], weights: [f64; 5]) -> Vec<f64> {
+fn weighted_sum(samples: &[Vec<f64>], weights: [f64; 7]) -> Vec<f64> {
     let mut result = vec![0.0; samples[0].len()];
     for (sample, weight) in samples.iter().zip(weights) {
         for (value, sample) in result.iter_mut().zip(sample) {
@@ -76,7 +79,8 @@ fn complex_parts(samples: &[Vec<f64>]) -> Result<[Vec<f64>; 2], Error> {
         .iter()
         .map(|sample| largest(sample))
         .fold(0.0, f64::max);
-    if largest(&weighted_sum(samples, EXCESS)) > 1e-9 * size {
+    let is_excessive = |weights| largest(&weighted_sum(samples, weights)) > 1e-9 * size;
+    if EXCESSES.into_iter().any(is_excessive) {
         return Err(Error::ImaginaryUnit);
     }
     Ok([REAL, IMAGINARY].map(|weights| weighted_sum(samples, weights)))
@@ -197,9 +201,11 @@ impl Problem {
     /// Sources, prescribed values and material properties are complex numbers,
     /// written with [`imaginary_unit`]. Time derivatives become factors `i ω`.
     pub fn solve_harmonic(&self, angular_frequency: f64) -> Result<Oscillation, Error> {
+        let mut system = System::new(self)?;
+        system.fit(self, &self.zero_state());
         let System {
             kernels, matrix, ..
-        } = System::new(self)?;
+        } = system;
         let mut pattern = Arc::unwrap_or_clone(matrix);
         let size = self.dof_count();
         let mut fixed = Vec::new();
@@ -389,7 +395,14 @@ mod tests {
         let units = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
         for (power, [real, imaginary]) in units.into_iter().enumerate() {
             let samples = SAMPLES.map(|sample| vec![sample.powi(power as i32)]);
-            for (weights, expected) in [(REAL, real), (IMAGINARY, imaginary), (EXCESS, 0.0)] {
+            let [even, odd] = EXCESSES;
+            let expected = [
+                (REAL, real),
+                (IMAGINARY, imaginary),
+                (even, 0.0),
+                (odd, 0.0),
+            ];
+            for (weights, expected) in expected {
                 assert!((weighted_sum(&samples, weights)[0] - expected).abs() < 1e-14);
             }
         }

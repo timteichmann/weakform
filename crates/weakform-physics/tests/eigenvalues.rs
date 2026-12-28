@@ -39,6 +39,31 @@ fn decay_of_temperature_in_a_square() {
 }
 
 #[test]
+fn eigenvalues_of_many_equal_bars_are_all_found() {
+    const BARS: usize = 9;
+    let mut problem = Problem::new(interval_mesh(0.0, 1.0, 10));
+    let t = problem.add_field("temperature", BARS, Element::Quadratic);
+    for bar in 0..BARS {
+        problem.add_term(
+            Region::Volume,
+            t.derivative_slot(bar, 0),
+            t.derivative(bar, 0),
+        );
+        problem.add_term(Region::Volume, t.value_slot(bar), t.rate(bar));
+    }
+    constrain_all(&mut problem, t, &["x_min", "x_max"]);
+    let values = eigenvalues(&problem, &EigenOptions::smallest(BARS + 2));
+    assert_eq!(values.len(), BARS + 2);
+    for (index, value) in values.iter().enumerate() {
+        let expected = if index < BARS { 1.0 } else { 4.0 };
+        assert!(
+            (value / (PI * PI * expected) - 1.0).abs() < 1e-3,
+            "{values:?}"
+        );
+    }
+}
+
+#[test]
 fn vibrations_of_a_free_bar() {
     let (length, modulus, density) = (2.0, 9.0, 4.0);
     let mut problem = Problem::new(interval_mesh(0.0, length, 40));

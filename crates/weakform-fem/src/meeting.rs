@@ -562,11 +562,11 @@ impl Problem {
         state: &State,
         known: &mut Meetings,
     ) -> bool {
-        let degree = self.quadrature_degree();
         let mut current: BTreeSet<[usize; 2]> = BTreeSet::new();
         let meetings: BTreeSet<usize> = regions.iter().filter_map(Region::meeting).collect();
         for index in meetings {
-            let rules = self.rules(Region::Meeting(index, 0), degree, degree + 2);
+            // The same points as in the assembly, so that it finds all couplings.
+            let rules = self.assembly_rules(Region::Meeting(index, 0));
             for piece in self.meeting_pieces(index, state, &rules).iter() {
                 let other = piece.neighbor.expect("pieces meet something");
                 current.extend([[piece.cell, other], [other, piece.cell]]);

@@ -12701,6 +12701,43 @@ fn an_enclosed_gas_keeps_its_mass() {
 }
 
 #[test]
+fn a_sector_repeats_in_studies_with_a_frequency() {
+    // Without conductivity, the field oscillates as the one at rest.
+    let model = |study: &str| {
+        format!(
+            "
+            [geometry]
+            [sketch]
+            o = point 0, 0
+            a = point 0.05, 0
+            b = point 0, 0.05
+            c = arc o, a, b
+            d = line o, a
+            e = line b, o
+            core = domain d, c, e
+            [mesh]
+            size = 0.015
+            [material.core]
+            [magnetic]
+            [magnetic.core]
+            current_density = 1e6*x*y/0.05^2
+            [magnetic.c]
+            insulated
+            [sector.s]
+            boundaries = d, e
+            antiperiodic
+            {study}
+            [results]
+            energy = integral(core): B^2
+            "
+        )
+    };
+    let steady = find(&solve(&model("")), "energy");
+    let [mean, ..] = oscillate(&model("[study]\nfrequency = 50"))[0].1;
+    assert!((2.0 * mean / steady - 1.0).abs() < 1e-9, "{mean} {steady}");
+}
+
+#[test]
 fn values_at_points_in_thin_layers_are_exact() {
     let results = solve(
         "

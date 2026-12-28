@@ -44,8 +44,12 @@ pub struct Mode {
     pub state: State,
 }
 
-/// Vectors that are found together, so that repeated eigenvalues are not missed.
+/// Vectors that are found together, which finds repeated eigenvalues faster.
 const BLOCK: usize = 4;
+/// Relative difference of eigenvalues that count as the same.
+const SAME: f64 = 1e-6;
+/// Relative difference to the last eigenvalue from which one that is left out matters.
+const CLOSE: f64 = 1e-2;
 /// Largest number of basis vectors in addition to four per eigenvalue.
 const EXTRA: usize = 120;
 /// How far the shift is from the requested value, relative to the smallest ratio of
@@ -250,21 +254,28 @@ impl Problem {
         let mut basis = Basis::default();
         // Start from arbitrary vectors that contain all modes.
         let mut seed = 1_u64;
-        for _ in 0..BLOCK {
-            let start: Vec<f64> = fixed
-                .iter()
-                .map(|&fixed| {
-                    // A linear congruential generator.
-                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-                    let random = (seed >> 33) as f64 / f64::from(u32::MAX) - 0.25;
-                    if fixed { 0.0 } else { random }
-                })
-                .collect();
-            let mut product = vec![0.0; size];
-            mass.multiply(&start, &mut product);
-            basis.add(inverse.solve(&product)?, &metric);
-        }
-        let limit = if is_indefinite && shift == 0.0 {
+        let mut add_arbitrary = |basis: &mut Basis| -> Result<bool, Error> {
+            let mut has_new = false;
+            for _ in 0..BLOCK {
+                let start: Vec<f64> = fixed
+                    .iter()
+                    .map(|&fixed| {
+                        // A linear congruential generator.
+                        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                        let random = (seed >> 33) as f64 / f64::from(u32::MAX) - 0.25;
+                        if fixed { 0.0 } else { random }
+                    })
+                    .collect();
+                let mut product = vec![0.0; size];
+                mass.multiply(&start, &mut product);
+                has_new |= basis.add(inverse.solve(&product)?, &metric);
+            }
+            Ok(has_new)
+        };
+        add_arbitrary(&mut basis)?;
+        // The eigenvalues that were known when arbitrary vectors were added again.
+        let mut before: Option<Vec<f64>> = None;
+        let mut limit = if is_indefinite && shift == 0.0 {
             2 * options.count + FIRST
         } else {
             largest_basis(options)
@@ -304,7 +315,7 @@ impl Problem {
                     projected[j][i] = projected[i][j];
                 }
             }
-            for index in added {
+            for index in added.clone() {
                 basis.add(images[index].clone(), &metric);
             }
             let is_complete = basis.vectors.len() == images.len();
@@ -322,24 +333,54 @@ impl Problem {
                 order.retain(|&i| values[i].abs() > 1e-9 * largest && eigenvalue(i) > 0.0);
                 order.sort_by(|&i, &j| eigenvalue(i).total_cmp(&eigenvalue(j)));
             }
-            order.truncate(options.count);
             // Values that vanish belong to unknowns without mass.
             order.retain(|&i| values[i].abs() > 1e-12 * largest);
-            // The error of a vector is the part of its image outside of the basis
-            // before the last block was added.
+            let others = order.split_off(options.count.min(order.len()));
+            // The error of a vector is the part of its image outside of the basis before the
+            // last block was added. All images but the last ones are inside.
             let known = images.len();
+            let outside: Vec<Vec<f64>> = basis.products[known..]
+                .iter()
+                .map(|product| {
+                    let images = images[added.clone()].iter();
+                    images.map(|image| dot(product, image)).collect()
+                })
+                .collect();
             let error = |&i: &usize| {
-                let outside = basis.products[known..].iter().map(|product| {
-                    let parts = images.iter().zip(&vectors[i]);
-                    parts.map(|(image, x)| x * dot(product, image)).sum::<f64>()
-                });
-                outside.map(|x| x * x).sum::<f64>().sqrt() / values[i].abs()
+                let factors = &vectors[i][added.clone()];
+                let parts = outside.iter().map(|products| dot(products, factors));
+                parts.map(|x| x * x).sum::<f64>().sqrt() / values[i].abs()
             };
             // Others may only show up later if those of the opposite sign are closer.
             let is_missing = is_indefinite && order.len() < options.count;
             let is_accurate =
                 !is_missing && order.iter().map(error).all(|e| e <= options.tolerance);
             if is_complete || is_accurate {
+                // Vectors that are found from the first ones contain at most as many of the
+                // same eigenvalue. Further copies of it can only come from others.
+                let found: Vec<f64> = order.iter().map(|&i| values[i]).collect();
+                let is_same = before.as_ref().is_some_and(|before| {
+                    let mut pairs = before.iter().zip(&found);
+                    before.len() == found.len()
+                        && pairs.all(|(a, b)| (a - b).abs() <= SAME * b.abs())
+                });
+                if !is_same {
+                    before = Some(found);
+                    if add_arbitrary(&mut basis)? {
+                        limit = images.len() + largest_basis(options);
+                        continue;
+                    }
+                } else if !is_complete {
+                    // An eigenvalue differs from its estimate by at most the error.
+                    let last = order.last().map_or(0.0, |&i| values[i].abs());
+                    let reaches = |i: &usize| {
+                        let is_opposite = is_indefinite && values[*i] < 0.0;
+                        !is_opposite && values[*i].abs() * (1.0 + error(i)) > (1.0 + CLOSE) * last
+                    };
+                    if others.iter().any(reaches) && images.len() <= limit {
+                        continue;
+                    }
+                }
                 let mut modes: Vec<Mode> = order
                     .iter()
                     .map(|&i| Mode {
@@ -383,7 +424,8 @@ impl Problem {
                 fixed[self.dof_range(data)].fill(true);
             }
         }
-        let system = System::new(self)?;
+        let mut system = System::new(self)?;
+        system.fit(self, &state);
         let assemble = |factor: f64| {
             let mut matrix = CsrMatrix::clone(&system.matrix);
             let factors = vec![factor; self.fields.len()];
