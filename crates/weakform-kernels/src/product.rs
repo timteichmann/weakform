@@ -157,10 +157,12 @@ fn for_each_panel<T: Real>(
     let panels = values.len() / size;
     // Several panels per task.
     let group = if parallel {
-        panels.div_ceil(2 * thread_count()).max(1)
+        panels.div_ceil(2 * thread_count())
     } else {
         panels
     };
+    // Factors can be empty.
+    let group = group.max(1);
     for_each_chunk(values, group * size, |index, part| {
         for (offset, panel) in part.chunks_exact_mut(size).enumerate() {
             work(index * group + offset, panel);
@@ -444,7 +446,8 @@ mod tests {
         let tolerance = 1e6 * T::EPSILON;
         let value = |i: usize| T::from_f64(((i * 7919) % 1009) as f64 / 100.0 - 5.0);
         for level in supported() {
-            for (rows, inner, columns) in [(1, 1, 1), (8, 5, 48), (37, 13, 53), (300, 130, 31)] {
+            let sizes = [(1, 1, 1), (8, 5, 48), (37, 13, 53), (300, 130, 31)];
+            for (rows, inner, columns) in [&sizes[..], &[(0, 3, 4), (4, 3, 0)]].concat() {
                 // The factors and the target are parts of larger matrices.
                 let (left_stride, right_stride, stride) = (inner + 2, columns + 1, columns + 3);
                 let a: Vec<T> = (0..rows * left_stride).map(value).collect();
