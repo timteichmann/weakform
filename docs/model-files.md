@@ -1619,7 +1619,8 @@ On walls with friction, `friction_x` and so on are the force per area by frictio
 `wall_heat` is less accurate than the balance of the solid, such as `reaction(outside): T`. The
 cells there must be thin, see `[mesh.layers]`. About 15 cells across the slow layer at a wall, for
 example with `growth = 1.1`, make friction accurate to a few percent; with 9 cells, it was too
-high by a tenth at a plate. If the model also has a `[flow]`, `friction_x` is that
+high by a tenth at a plate. In thin layers of supersonic flow, use volumes: friction with
+`method = elements` was too high by 40 % and more on the same mesh. If the model also has a `[flow]`, `friction_x` is that
 of the liquid.
 
 A stationary flow is found more easily if `initial` resembles it: `z/length` may be used, for example, to

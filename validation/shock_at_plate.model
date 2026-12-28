@@ -1,0 +1,198 @@
+# A shock meets the laminar layer of air at a plate at twice the speed of sound. The layer
+# separates from the plate and attaches again. Lengths are in inches from the leading edge, and
+# the speed of sound outside is 1.
+#
+# The shock deflects the flow by 3.09 degrees. Together with its reflection, it raises the pressure
+# by a factor of 1.4. Without the layer, it would reach the plate at 1.96.
+
+[parameters]
+# Of the mesh at the plate
+fineness = 2
+# Reynolds number of 296000 up to this place
+viscosity = 1.4*2*1.96/2.96e5
+# Outside temperature for air of 294 K at rest, in the law of Sutherland
+s = 110.4/(294/1.8)
+# Where the shock enters through the upper boundary, and how much of it is at a place there
+entry = 1.96 - 1/tan(32.5835*pi/180)
+behind = step(x - entry, 0.02)
+
+[geometry]
+[sketch]
+b0 = point 0, 0
+b1 = point 0.45, 0
+b2 = point 0.55, 0
+b3 = point 0.65, 0
+b4 = point 0.75, 0
+b5 = point 0.85, 0
+b6 = point 0.95, 0
+b7 = point 1.05, 0
+b8 = point 1.15, 0
+b9 = point 1.25, 0
+b10 = point 1.35, 0
+b11 = point 1.45, 0
+b12 = point 1.55, 0
+b13 = point 1.65, 0
+b14 = point 1.75, 0
+b15 = point 1.85, 0
+b16 = point 1.95, 0
+b17 = point 2.05, 0
+b18 = point 2.15, 0
+b19 = point 2.25, 0
+b20 = point 2.35, 0
+b21 = point 2.45, 0
+b22 = point 2.55, 0
+b23 = point 2.65, 0
+b24 = point 2.75, 0
+b25 = point 2.85, 0
+b26 = point 2.95, 0
+b27 = point 3.05, 0
+b28 = point 3.5, 0
+c = point 3.5, 1
+d = point 0, 1
+front = line b0, b1
+w5 = line b1, b2
+w6 = line b2, b3
+w7 = line b3, b4
+w8 = line b4, b5
+w9 = line b5, b6
+w10 = line b6, b7
+w11 = line b7, b8
+w12 = line b8, b9
+w13 = line b9, b10
+w14 = line b10, b11
+w15 = line b11, b12
+w16 = line b12, b13
+w17 = line b13, b14
+w18 = line b14, b15
+w19 = line b15, b16
+w20 = line b16, b17
+w21 = line b17, b18
+w22 = line b18, b19
+w23 = line b19, b20
+w24 = line b20, b21
+w25 = line b21, b22
+w26 = line b22, b23
+w27 = line b23, b24
+w28 = line b24, b25
+w29 = line b25, b26
+w30 = line b26, b27
+rear = line b27, b28
+outlet = line b28, c
+upper = line c, d
+inlet = line d, b0
+air = domain front, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30, rear, outlet, upper, inlet
+
+[mesh]
+size = 0.05
+
+[mesh.curves]
+front = 0.025/fineness
+w5 = 0.025/fineness
+w6 = 0.025/fineness
+w7 = 0.025/fineness
+w8 = 0.025/fineness
+w9 = 0.025/fineness
+w10 = 0.025/fineness
+w11 = 0.025/fineness
+w12 = 0.025/fineness
+w13 = 0.025/fineness
+w14 = 0.025/fineness
+w15 = 0.025/fineness
+w16 = 0.025/fineness
+w17 = 0.025/fineness
+w18 = 0.025/fineness
+w19 = 0.025/fineness
+w20 = 0.025/fineness
+w21 = 0.025/fineness
+w22 = 0.025/fineness
+w23 = 0.025/fineness
+w24 = 0.025/fineness
+w25 = 0.025/fineness
+w26 = 0.025/fineness
+w27 = 0.025/fineness
+w28 = 0.025/fineness
+w29 = 0.025/fineness
+w30 = 0.025/fineness
+rear = 0.025/fineness
+
+[mesh.layers]
+boundaries = front, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30, rear
+first = 0.001/fineness
+count = 18*fineness
+growth = 1.12^(1/fineness)
+
+[material.air]
+viscosity = viscosity*(1.4*T)^1.5*(1 + s)/(1.4*T + s)
+conductivity = 3.5/0.72*viscosity*(1.4*T)^1.5*(1 + s)/(1.4*T + s)
+
+[gas]
+heat_capacity_ratio = 1.4
+gas_constant = 1
+initial = 1.4, 2, 0, 1
+
+[gas.inlet]
+state = 1.4, 2, 0, 1
+
+[gas.upper]
+state = 1.4 + 0.181874*behind, 2 - 0.066688*behind, -0.104343*behind, 1 + 0.186726*behind
+
+[gas.outlet]
+state = rho, vx, vy, p
+
+[gas.plate]
+boundaries = front, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30, rear
+wall = insulated
+
+[results]
+pressure_5 = average(w5): p
+pressure_6 = average(w6): p
+pressure_7 = average(w7): p
+pressure_8 = average(w8): p
+pressure_9 = average(w9): p
+pressure_10 = average(w10): p
+pressure_11 = average(w11): p
+pressure_12 = average(w12): p
+pressure_13 = average(w13): p
+pressure_14 = average(w14): p
+pressure_15 = average(w15): p
+pressure_16 = average(w16): p
+pressure_17 = average(w17): p
+pressure_18 = average(w18): p
+pressure_19 = average(w19): p
+pressure_20 = average(w20): p
+pressure_21 = average(w21): p
+pressure_22 = average(w22): p
+pressure_23 = average(w23): p
+pressure_24 = average(w24): p
+pressure_25 = average(w25): p
+pressure_26 = average(w26): p
+pressure_27 = average(w27): p
+pressure_28 = average(w28): p
+pressure_29 = average(w29): p
+pressure_30 = average(w30): p
+friction_5 = average(w5): friction_x/2.8*1e3
+friction_6 = average(w6): friction_x/2.8*1e3
+friction_7 = average(w7): friction_x/2.8*1e3
+friction_8 = average(w8): friction_x/2.8*1e3
+friction_9 = average(w9): friction_x/2.8*1e3
+friction_10 = average(w10): friction_x/2.8*1e3
+friction_11 = average(w11): friction_x/2.8*1e3
+friction_12 = average(w12): friction_x/2.8*1e3
+friction_13 = average(w13): friction_x/2.8*1e3
+friction_14 = average(w14): friction_x/2.8*1e3
+friction_15 = average(w15): friction_x/2.8*1e3
+friction_16 = average(w16): friction_x/2.8*1e3
+friction_17 = average(w17): friction_x/2.8*1e3
+friction_18 = average(w18): friction_x/2.8*1e3
+friction_19 = average(w19): friction_x/2.8*1e3
+friction_20 = average(w20): friction_x/2.8*1e3
+friction_21 = average(w21): friction_x/2.8*1e3
+friction_22 = average(w22): friction_x/2.8*1e3
+friction_23 = average(w23): friction_x/2.8*1e3
+friction_24 = average(w24): friction_x/2.8*1e3
+friction_25 = average(w25): friction_x/2.8*1e3
+friction_26 = average(w26): friction_x/2.8*1e3
+friction_27 = average(w27): friction_x/2.8*1e3
+friction_28 = average(w28): friction_x/2.8*1e3
+friction_29 = average(w29): friction_x/2.8*1e3
+friction_30 = average(w30): friction_x/2.8*1e3

@@ -25,7 +25,7 @@ OUTPUT = ROOT / "target" / "validation"
 # `periodic`: the length of a period, and for every result the kind of mean over the last
 # period (`mean` or `rms`), its published value and the largest relative difference.
 # `measured`: a file with measured values, and the largest root mean square of the differences
-# on each line compared to the largest value there.
+# on each line compared to the largest value there, for all lines or for each. None is only printed.
 # `curve`: a file with published values, the column that selects the case and its value, the
 # result along the curve, and the largest root mean square of the differences of the other one
 # compared to its largest value.
@@ -103,6 +103,13 @@ CASES = {
         "validation/steel_plates.model",
         {},
         {"measured": ("steel_plates.csv", 0.05)},
+    ),
+    # Figure 6(b) of ref. Hakkinen1959, read from the printed plot. The computed separation is
+    # longer than the measured one on all meshes, see docs/methods.md.
+    "shock_at_plate": (
+        "validation/shock_at_plate.model",
+        {},
+        {"measured": ("shock_at_plate.csv", {"pressure": 0.05, "friction": None})},
     ),
     **{
         # Exact solution, table for three phases in the description of problem 30 of the TEAM
@@ -197,7 +204,7 @@ def compare(name, value, published, limit):
     return not is_wrong
 
 
-def compare_lines(final, file, limit):
+def compare_lines(final, file, limits):
     """Compares measured values along lines, where several at a place are components."""
     lines = {}
     with open(ROOT / "validation" / file) as rows:
@@ -210,7 +217,8 @@ def compare_lines(final, file, limit):
         largest = max(math.hypot(*(b for _, b in pairs)) for pairs in places.values())
         squares = sum((a - b) ** 2 for pairs in places.values() for a, b in pairs)
         error = math.sqrt(squares / len(places)) / largest
-        is_close = error <= limit
+        limit = limits[line] if isinstance(limits, dict) else limits
+        is_close = limit is None or error <= limit
         is_right &= is_close
         text = f"  {line:22} differs by {error:.1%} of the largest measured value"
         print(f"{text}{'' if is_close else '  TOO FAR'}")
