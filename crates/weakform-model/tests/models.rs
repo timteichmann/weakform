@@ -12499,3 +12499,38 @@ fn a_stationary_state_keeps_the_salt_in_the_pores() {
     );
     check(&results, "amount", 0.12, 1e-6);
 }
+
+#[test]
+fn waves_leave_lossy_materials_without_reflection() {
+    // The loss tangent is 1.
+    let results = oscillate(
+        "
+        [geometry]
+        rectangle = 0, 0, 0.3, 0.05
+        [mesh]
+        divisions = 60, 1
+        [material.m]
+        loss_tangent = 0.4
+        electrical_conductivity = 0.6*2*pi*1e9*8.8541878e-12
+        [waves]
+        polarization = out_of_plane
+        [waves.x_min]
+        open
+        incoming = 1
+        [waves.x_max]
+        open
+        [study]
+        frequency = 1e9
+        [results]
+        start = at(0, 0.02): Ez
+        end = at(0.3, 0.02): Ez
+        largest = max(x_max): Ez
+        ",
+    );
+    let decay = (0.5 * (2.0_f64.sqrt() - 1.0)).sqrt() * TAU * 1e9 / SPEED_OF_LIGHT;
+    let end = (-0.3 * decay).exp();
+    let amplitudes = [results[0].1[1], results[1].1[1], results[2].1[0]];
+    for (amplitude, expected) in amplitudes.into_iter().zip([1.0, end, end]) {
+        assert!((amplitude / expected - 1.0).abs() < 1e-4, "{amplitude}");
+    }
+}

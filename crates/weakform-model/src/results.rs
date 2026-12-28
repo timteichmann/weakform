@@ -648,8 +648,22 @@ impl Quantity {
                 });
             }
         };
-        let values = values(36)?.into_iter().map(|(_, value)| value);
-        Ok(OscillatingResult::Extreme(values.fold(f64::NAN, pick)))
+        let values = values(36)?;
+        let extreme = values.iter().fold(f64::NAN, |best, &(_, v)| pick(best, v));
+        let Some(place) = values.iter().position(|&(_, value)| value == extreme) else {
+            return Ok(OscillatingResult::Extreme(extreme));
+        };
+        // Where a parabola through the best phase and its neighbors has its extreme.
+        let count = values.len();
+        let before = values[(place + count - 1) % count].1 - extreme;
+        let after = values[(place + 1) % count].1 - extreme;
+        let ahead = 0.5 * (before - after) / (before + after);
+        if !ahead.is_finite() {
+            return Ok(OscillatingResult::Extreme(extreme));
+        }
+        let phase = values[place].0 + ahead * TAU / count as f64;
+        let value = self.evaluate(problem, &oscillation.at_phase(phase))?;
+        Ok(OscillatingResult::Extreme(pick(extreme, value)))
     }
 
     /// What the result depends on in the surroundings of a solution, with factors, if errors

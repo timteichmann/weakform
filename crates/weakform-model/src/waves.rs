@@ -186,7 +186,7 @@ pub(crate) fn add_waves(
     let mut fluxes = Vec::new();
     for (domain, material) in &materials {
         let region = Region::Domain(*domain);
-        let loss = &material.conductivity / omega + &material.permittivity * &material.loss_tangent;
+        let loss = material.loss(omega);
         let permittivity = Complex::new(material.permittivity.clone(), -&loss);
         let permeability: Complex = material.permeability.clone().into();
         let layer = layers.iter().find(|(id, _)| id == domain);
@@ -307,9 +307,28 @@ impl Material {
             .any(|part| crate::formula::constant(part) != zero)
     }
 
-    /// The ratio of the tangential magnetic and electric field of a plane wave.
+    /// The ratio of the tangential magnetic and electric field of a plane wave if nothing
+    /// is lost.
     pub fn admittance(&self) -> Expr {
         (&self.permittivity / &self.permeability).sqrt()
+    }
+
+    /// What losses add to the permittivity, as the negative imaginary part.
+    pub fn loss(&self, angular_frequency: f64) -> Expr {
+        &self.conductivity / angular_frequency + &self.permittivity * &self.loss_tangent
+    }
+
+    /// The ratio at a frequency, where losses let the magnetic field lag behind.
+    pub fn admittance_at(&self, angular_frequency: f64) -> Complex {
+        if !self.loses_energy() {
+            return self.admittance().into();
+        }
+        let loss = self.loss(angular_frequency);
+        let size = (self.permittivity.pow(2.0) + loss.pow(2.0)).sqrt();
+        let real = (0.5 * (size + &self.permittivity)).sqrt();
+        let imaginary = -loss / (2.0 * &real);
+        let share = 1.0 / self.permeability.sqrt();
+        Complex::new(real * &share, imaginary * share)
     }
 }
 
@@ -627,7 +646,7 @@ fn add_open_boundary(
             let admittance: Complex = match entry.key.as_str() {
                 "open" => {
                     entry.switch()?;
-                    material.admittance().into()
+                    material.admittance_at(wave.angular_frequency)
                 }
                 "impedance" => (1.0 / entry.formula(&names)?).into(),
                 _ => {

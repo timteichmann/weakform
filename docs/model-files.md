@@ -1178,7 +1178,7 @@ Materials may have a `relative_permittivity`, a `relative_permeability`, a
 |---|---|---|
 | `conductor` | boundary | Metal without losses |
 | `metal = 5.8e7` | boundary | Metal with this conductivity and a thin skin |
-| `open` | boundary | Waves leave without reflection at a right angle |
+| `open` | boundary | Waves leave without reflection at a right angle, also from materials with losses |
 | `impedance` | boundary | Ratio of the electric and magnetic field along the boundary |
 | `port = TE10` | boundary | End of a waveguide, with the pattern of its wave |
 | `power = 1` | with `port` | Mean power that enters, by default none |
@@ -1265,7 +1265,7 @@ time, of modes or with a frequency.
 |---|---|---|
 | `pressure` | boundary | Prescribed pressure, zero for an opening |
 | `velocity` | boundary | Velocity of a vibrating wall towards the inside |
-| `open` | boundary | Waves leave without reflection |
+| `open` | boundary | Waves leave without reflection, except from materials with an `electrical_conductivity` |
 | `impedance` | boundary | Pressure divided by velocity of an absorbing wall |
 
 Other boundaries are hard walls. A solid with `inertia` and the sound at its
