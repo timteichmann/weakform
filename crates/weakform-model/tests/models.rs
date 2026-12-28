@@ -10573,8 +10573,10 @@ fn oxygen_limits_corrosion() {
 #[test]
 fn lithium_moves_through_a_cell() {
     let text = include_str!("../../../examples/battery.model");
-    let first_hour = text.replace("end = 2*hour", "end = hour");
-    let text = &first_hour;
+    let text = text.split("[output]").next().unwrap();
+    assert!(text.contains("end = 1.3*hour/rate"));
+    let most = text.replace("end = 1.3*hour/rate", "end = 0.75*hour");
+    let text = &most;
     // All that the voltage loses becomes heat.
     let text = format!(
         "{text}
@@ -10586,7 +10588,7 @@ fn lithium_moves_through_a_cell() {
         [global.heat.negative]
         integral = -1.8e5*reaction_negative*graphite(filling_negative)
         [global.heat.positive]
-        integral = -3e5*reaction_positive*oxide(filling_positive)"
+        integral = -1.5e5*reaction_positive*oxide(stretch*filling_positive)"
     );
     let text = text
         .replace(
@@ -10603,12 +10605,12 @@ fn lithium_moves_through_a_cell() {
     assert!(heat > 1e3);
     check(&results, "stored", heat, 1e-4);
 
-    let results = solve(&first_hour);
-    check(&results, "voltage", 3.38953, 1e-3);
-    check(&results, "negative_filling", 0.152233, 1e-4);
-    check(&results, "positive_filling", 0.897485, 1e-4);
-    check(&results, "most_salt", 1142.5, 1e-3);
-    check(&results, "least_salt", 860.0, 1e-3);
+    let results = solve(&most);
+    check(&results, "voltage", 3.58106, 1e-3);
+    check(&results, "negative_filling", 0.351959, 1e-4);
+    check(&results, "positive_filling", 0.862253, 1e-4);
+    check(&results, "most_salt", 1165.12, 1e-3);
+    check(&results, "least_salt", 840.55, 1e-3);
 }
 
 /// A wall with a thin resistance cools down like a single number.

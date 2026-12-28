@@ -114,12 +114,12 @@ CASES = {
     },
     **{
         # Curves of the full model in figure 2 of ref. Marquis2019, solved on a coarse mesh.
-        f"lithium_ion_cell_{rate}": (
-            "validation/lithium_ion_cell.model",
+        f"battery_{rate}": (
+            "examples/battery.model",
             {"rate": rate},
             {
                 "values": {"capacity": (capacity, 0.02)},
-                "curve": ("lithium_ion_cell.csv", "rate", rate, "capacity", "voltage", 0.005),
+                "curve": ("battery.csv", "rate", rate, "capacity", "voltage", 0.005),
             },
         )
         for rate, capacity in ((0.1, 24.569), (1, 24.008), (3, 22.881))
