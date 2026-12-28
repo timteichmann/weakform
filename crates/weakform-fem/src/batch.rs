@@ -63,7 +63,8 @@ pub(crate) enum Input {
     CellAxis(usize, usize),
     CornerSlope(usize, usize),
     CellMetric(usize, usize),
-    Domain(usize),
+    /// Whether the cell, or the one on the other side, belongs to a domain.
+    Domain(usize, bool),
     /// What became of a part of a facet when the mesh moved.
     Moved(Slot),
     /// The same everywhere.
@@ -196,7 +197,8 @@ impl Problem {
             Symbol::Time => Input::Constant(state.time),
             Symbol::TimeStep => Input::Constant(state.time_step),
             Symbol::Approach => Input::Constant(f64::from(u8::from(state.is_approaching))),
-            Symbol::Domain(index) => Input::Domain(index),
+            Symbol::Domain(index) => Input::Domain(index, false),
+            Symbol::NeighborDomain(index) => Input::Domain(index, true),
             Symbol::Field(slot) => field(slot, false),
             Symbol::Neighbor(slot) => field(slot, true),
             Symbol::Exchange(_) => unreachable!("only control volumes have faces"),
@@ -524,7 +526,15 @@ impl Worker {
                 false => Vec::new(),
             };
             let start = self.weights.len();
-            let is_in = |index| problem.is_in(problem.mesh.cell_domain(piece.cell), index);
+            let is_in = |index, neighbor| {
+                let cell = match neighbor {
+                    true => piece
+                        .neighbor
+                        .expect("checked when the program was compiled"),
+                    false => piece.cell,
+                };
+                problem.is_in(problem.mesh.cell_domain(cell), index)
+            };
             let visit = |weight: f64,
                          location: &Location,
                          own_map: &LocalMap,
@@ -563,7 +573,9 @@ impl Worker {
                         Input::CellAxis(index, axis) => location.cell_axes[index][axis],
                         Input::CornerSlope(axis, other) => location.corner_slopes[axis][other],
                         Input::CellMetric(row, column) => metric[row][column],
-                        Input::Domain(index) => f64::from(u8::from(is_in(index))),
+                        Input::Domain(index, neighbor) => {
+                            f64::from(u8::from(is_in(index, neighbor)))
+                        }
                         Input::Constant(value) => value,
                         Input::Field {
                             basis,

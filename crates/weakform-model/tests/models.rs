@@ -12329,3 +12329,130 @@ fn a_moving_mesh_around_an_axis_does_not_disturb_wind() {
     check(&results, "densest", 1.0, 1e-7);
     assert!(find(&results, "sideways") < 1e-7);
 }
+
+#[test]
+fn a_gas_in_a_porous_ring_stays_at_rest() {
+    let results = solve(
+        "
+        [geometry]
+        axisymmetric
+        rectangle = 0, 0, 0.7, 0.3
+        [domains]
+        gas = 0, 0, 0.5, 0.3
+        wall = 0.5, 0, 0.7, 0.3
+        [mesh]
+        size = 0.1
+        [material.sponge]
+        domains = wall
+        permeability = 1e-10
+        viscosity = 1e-5
+        porosity = 0.3
+        [gas]
+        domains = gas
+        method = volumes
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1, 0, 0, 1
+        [porous]
+        domains = wall
+        initial = 1
+        [porous.x_max]
+        pressure = 1
+        [study]
+        end = 0.1
+        step = 0.01
+        [results]
+        thinnest = min(gas): rho
+        fastest = max(gas): speed
+        ",
+    );
+    check(&results, "thinnest", 1.0, 1e-9);
+    assert!(find(&results, "fastest") < 1e-9);
+}
+
+#[test]
+fn heat_and_substances_pass_from_one_gas_domain_to_another() {
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 0.2
+        [domains]
+        one = 0, 0, 0.5, 0.2
+        two = 0.5, 0, 1, 0.2
+        [mesh]
+        divisions = 8, 2
+        [material.a]
+        domains = one
+        viscosity = 0.1
+        conductivity = 1
+        diffusivity = 1
+        [material.b]
+        domains = two
+        viscosity = 0.1
+        conductivity = 4
+        diffusivity = 4
+        [gas]
+        method = elements
+        order = 1
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1, 0, 0, 1
+        [gas.x_min]
+        wall = 1
+        [gas.x_max]
+        wall = 1.5
+        [species]
+        names = a
+        initial = 0
+        [species.x_min]
+        concentration = 1
+        [species.x_max]
+        concentration = 0
+        [results]
+        left = average(x_min): wall_heat
+        right = average(x_max): -wall_heat
+        spread = average(two): j_a_x
+        mass = integral: rho
+        ",
+    );
+    // The gas is as heavy as at the start.
+    check(&results, "mass", 0.2, 1e-9);
+    check(&results, "left", 0.8, 1e-3);
+    check(&results, "right", 0.8, 1e-3);
+    // The density, which also matters here, changes by a third.
+    let spread = find(&results, "spread");
+    assert!((1.2..2.0).contains(&spread), "{spread}");
+}
+
+#[test]
+fn an_enclosed_gas_keeps_its_mass() {
+    for method in ["volumes", "elements"] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 0.1, 0.05
+            [mesh]
+            divisions = 10, 5
+            [material.air]
+            viscosity = 1.8e-5
+            conductivity = 0.026
+            [gas]
+            method = {method}
+            heat_capacity_ratio = 1.4
+            gas_constant = 287
+            initial = 1.2, 0, 0, 1.2*287*300
+            [gas.x_min]
+            wall = 300
+            [gas.x_max]
+            wall = 600
+            [results]
+            mass = integral: rho
+            pressure = average: p
+            "
+        ));
+        check(&results, "mass", 1.2 * 0.1 * 0.05, 1e-9);
+        // The mean of 1/T for a uniform slope is ln(2)/300.
+        let pressure = 1.2 * 287.0 * 300.0 / 2.0_f64.ln();
+        check(&results, "pressure", pressure, 5e-3);
+    }
+}

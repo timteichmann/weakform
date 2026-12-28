@@ -647,6 +647,7 @@ pub(crate) fn add_physics(
             separate_sides(setup, &gas.active, &fields, structure);
         }
         let place = add_gas(setup, gas, &others, &mut initial)?;
+        setup.own("gas");
         if let Some(species) = species.as_ref().filter(|_| is_mixture) {
             add_mixture(setup, species, gas, &place, &mut initial)?;
         }

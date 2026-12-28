@@ -4,7 +4,7 @@ use weakform_fem::{Field, Problem, Region, cell_size};
 use weakform_symbolic::{Expr, sum};
 
 use crate::compressible::{Gas, GasRegions, PENALTY, through};
-use crate::volumes::bounded_change_to_face;
+use crate::volumes::{between, bounded_change_to_face, other_side};
 
 /// A substance in a gas, given by its concentration on the same elements as the gas.
 ///
@@ -157,8 +157,10 @@ impl Substance<'_> {
         let (inside, outside) = (self.inside(), self.outside());
         let density = 0.5 * (&inside.density + &outside.density);
         let jump = density * (&inside.fraction - &outside.fraction);
-        let mean = 0.5 * (&inside.spreading + &outside.spreading);
-        let flux = diffusivity * (mean + PENALTY / cell_size() * jump);
+        // What leaves a cell has to enter the next one, where the material may be another one.
+        let far = other_side(diffusivity) * &outside.spreading;
+        let mean = 0.5 * (diffusivity * &inside.spreading + far);
+        let flux = mean + between(diffusivity) * PENALTY / cell_size() * jump;
         for &region in &place.facets {
             problem.add_term(region, self.concentration.value_slot(0), flux.clone());
         }

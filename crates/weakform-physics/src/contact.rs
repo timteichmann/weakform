@@ -60,6 +60,7 @@ pub fn other_side(expr: &Expr, domain: DomainId) -> Expr {
         Symbol::Normal(axis) => Some(-Expr::normal(axis)),
         Symbol::Offset(axis) => Some(-offset(axis)),
         Symbol::Domain(index) => Some(f64::from(u8::from(index == domain.0)).into()),
+        Symbol::NeighborDomain(index) => Some(Expr::symbol(Symbol::Domain(index))),
         _ => None,
     })
 }

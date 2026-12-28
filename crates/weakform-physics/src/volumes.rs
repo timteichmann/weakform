@@ -256,15 +256,16 @@ pub(crate) fn bounded_change_to_face(
     0.5 * ahead * &share * (1.0 + sharpness * (1.0 - &share))
 }
 
-/// The mean of a quantity in two neighboring volumes.
-fn between(value: &Expr) -> Expr {
+/// The mean of a quantity in two neighboring volumes or cells.
+pub(crate) fn between(value: &Expr) -> Expr {
     (value + other_side(value)) / 2.0
 }
 
-/// A quantity in the neighboring volume.
+/// A quantity in the neighboring volume or cell.
 pub(crate) fn other_side(value: &Expr) -> Expr {
     value.substitute(&|symbol| match symbol {
         Symbol::Field(slot) => Some(Expr::symbol(Symbol::Neighbor(slot))),
+        Symbol::Domain(index) => Some(Expr::symbol(Symbol::NeighborDomain(index))),
         _ => None,
     })
 }

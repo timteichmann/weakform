@@ -1606,8 +1606,12 @@ outlet is not the one that is sought. A warning tells where this happens.
 
 At a boundary with a `pressure`, gas that leaves faster than sound does not notice the pressure
 outside, unless it is high enough to push a shock into the domain. If gas enters there, the
-pressure is its total pressure. Gas with a `total_pressure` enters at most with the speed of
-sound, as fast as the pressure inside allows, and does not leave.
+pressure is its total pressure. Its temperature and composition are those inside, which nothing
+determines if this goes on. A warning tells where, and `total_pressure` or `state` describe such
+gas. Gas with a `total_pressure` enters at most with the speed of sound, as fast as the pressure
+inside allows, and does not leave.
+
+Without an opening, a stationary state keeps the mass of `initial`.
 
 The switch `turbulent` in `[gas]` computes the mean flow at high Reynolds numbers with the
 model of Spalart and Allmaras. It needs `method = volumes`, which is then chosen automatically,

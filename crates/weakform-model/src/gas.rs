@@ -11,6 +11,7 @@ use crate::formula::{Names, constant, split_list};
 use crate::gas_mesh::AVERAGES;
 use crate::gas_method::choose_element;
 use crate::mixture::{amounts_at, entering_shares, initial_shares};
+use crate::periodic::total_area;
 use crate::physics::{
     Active, INCOMING_TURBULENCE, Initial, TURBULENT_PRANDTL_NUMBER, TurbulenceStart, boundaries,
     conditions, create_field, no_condition,
@@ -398,6 +399,7 @@ pub(crate) fn add_gas(
     let start = section.require("initial")?;
     let values = start.formulas(&setup.given, dimension + 2)?;
     let shares = initial_shares(setup, flow, &values[0])?;
+    let density = values[0].clone();
     let values = gas.stored(field, &read_state(&values, gas, &shares));
     let fields = if flow.seen.id() == field.id() {
         vec![field]
@@ -519,6 +521,9 @@ pub(crate) fn add_gas(
                             let message = "Not available at \"pressure\"; gas that enters there has the composition inside";
                             return Err(amounts.error(message));
                         }
+                        if entry.key == "pressure" {
+                            warn_of_entering(setup, flow, edge);
+                        }
                         let shares = entering_shares(setup, flow, edge.boundary, None)?;
                         let opening = read_opening((section, entry), &names, dimension, shares)?;
                         let problem = &mut setup.problem;
@@ -596,8 +601,9 @@ pub(crate) fn add_gas(
                 let message = "[porous] not compatible with \"gas_constant\" in [species]";
                 return Err(ModelError::new(porous.section.line, message));
             }
-            let place = (edge, material, motion);
-            let opening = seep(setup, flow, friction.as_ref(), others, place, porous)?;
+            let region = wall(setup, &place, edge);
+            let through = ((edge, region), material, motion);
+            let opening = seep(setup, flow, friction.as_ref(), others, through, porous)?;
             openings.push(opening);
             incoming.push(0.0.into());
             continue;
@@ -632,6 +638,9 @@ pub(crate) fn add_gas(
         push(setup, others, (edge, motion), &force)?;
     }
     describe_walls(setup, &exchanges, others.flow.is_some());
+    if !setup.is_transient {
+        keep_mass(setup, flow, &place, (&edges, &openings), &density)?;
+    }
     if let Some(turbulence) = &flow.turbulence {
         /// Height of the cells at walls in units of the viscous layer from which friction is
         /// wrong. The layer ends there.
@@ -666,6 +675,60 @@ pub(crate) fn add_gas(
         openings,
         walls,
     })
+}
+
+/// Keeps the mass of gas that is enclosed on all sides, on which nothing else decides
+/// without a study in time.
+fn keep_mass(
+    setup: &mut Setup<'_>,
+    flow: &GasFlow<'_>,
+    place: &GasRegions,
+    (edges, openings): (&[Edge], &[Opening]),
+    start: &Expr,
+) -> Result<(), ModelError> {
+    let is_open = |domain: DomainId| openings.iter().any(|opening| opening.domain == domain);
+    let mut rest = flow.active.domains.clone();
+    while let Some(first) = rest.pop() {
+        // All domains that exchange gas.
+        let mut connected = vec![first];
+        let mut index = 0;
+        while let Some(&domain) = connected.get(index) {
+            let own = edges.iter().filter(|edge| edge.domain == domain);
+            let shared = own.filter(|edge| edge.beyond == Beyond::Gas);
+            let shared: Vec<BoundaryId> = shared.map(|edge| edge.boundary).collect();
+            let is_next = |domain: DomainId| {
+                let mut sides = edges.iter().filter(|edge| edge.domain == domain);
+                sides.any(|edge| edge.beyond == Beyond::Gas && shared.contains(&edge.boundary))
+            };
+            let (next, others) = rest.into_iter().partition(|&domain| is_next(domain));
+            rest = others;
+            connected.extend::<Vec<DomainId>>(next);
+            index += 1;
+        }
+        if connected.iter().any(|&domain| is_open(domain)) {
+            continue;
+        }
+        let copies = setup.gas_mesh.copies(&connected);
+        let cells: Vec<Region> = copies.iter().map(|&id| Region::Domain(id)).collect();
+        let volume = total_area(setup, &cells)?;
+        let name = format!("gas_supply_{}", first.0);
+        let supply = setup.problem.add_field(&name, 1, Element::Uniform);
+        let (field, gas) = (flow.active.field, &flow.gas);
+        let unit = gas.typical_density * volume;
+        for (region, domain) in cells.into_iter().zip(copies) {
+            // The gas may be compressed, but not what it fills initially.
+            setup.final_terms.push((region, supply, -start / unit));
+            let problem = &mut setup.problem;
+            let mass = gas.value(field, 0) / unit;
+            problem.add_term(region, supply.value_slot(0), -mass);
+            let store = match place.has_volumes() {
+                true => Region::Volumes(domain),
+                false => region,
+            };
+            problem.add_term(store, field.value_slot(0), -supply.value(0));
+        }
+    }
+    Ok(())
 }
 
 /// Reads an opening of which only the pressure is known, or that of a reservoir.
@@ -800,13 +863,36 @@ fn start_turbulence(
     Ok(())
 }
 
+/// The speed of gas that enters through an outlet, compared to one close to that of sound,
+/// that is no error of the mesh.
+const RETURNING: f64 = 0.01;
+
+/// Warns of a gas that enters where only the pressure outside is known.
+///
+/// Its temperature and composition are those inside, so nothing determines them if this goes
+/// on.
+fn warn_of_entering(setup: &mut Setup<'_>, flow: &GasFlow<'_>, edge: Edge) {
+    let name = &setup.problem.mesh().boundary_names()[edge.boundary.0];
+    let message = format!(
+        "Gas enters at \"{name}\" with \"pressure\", temperature and composition not unique; \"total_pressure\" or \"state\" required"
+    );
+    let (field, gas) = (flow.active.field, &flow.gas);
+    let axes = 0..setup.problem.dimension();
+    let leaving = sum(axes.map(|axis| gas.value(field, 1 + axis) * Expr::normal(axis)));
+    let (density, _, pressure) = gas.primitive(field);
+    setup.checks.push(Check {
+        message,
+        region: own_side(setup, edge),
+        value: -leaving / (density * pressure).sqrt(),
+        limit: RETURNING,
+        is_for_volumes: false,
+    });
+}
+
 /// Warns of a gas that comes back through the outlet of a supersonic flow.
 ///
 /// The state outside is the one inside, so nothing tells how much enters.
 fn warn_of_return(setup: &mut Setup<'_>, edge: Edge, leaving: &Expr, state: &[Expr]) {
-    /// The speed of what enters, compared to one close to that of sound, that is no error of
-    /// the mesh.
-    const RETURNING: f64 = 0.01;
     let name = &setup.problem.mesh().boundary_names()[edge.boundary.0];
     let message = format!(
         "Backflow at outlet \"{name}\", solution not unique; outlet further downstream or \"pressure\" required"
@@ -1048,10 +1134,9 @@ fn seep(
     flow: &GasFlow<'_>,
     friction: Option<&Friction>,
     others: &GasNeighbors<'_>,
-    (edge, material, motion): (Edge, DomainId, Option<&MeshMotion>),
+    ((edge, region), material, motion): ((Edge, Region), DomainId, Option<&MeshMotion>),
     porous: &Active<'_>,
 ) -> Result<Opening, ModelError> {
-    let region = own_side(setup, edge);
     let pressure = porous.field.value(0);
     let heat = others.heat.filter(|heat| is_beyond(edge, heat));
     let temperature = heat.map(|heat| heat.field.value(0));

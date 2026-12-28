@@ -162,7 +162,7 @@ impl CellPlan {
             Input::CellAxis(index, axis) => CellInput::CellAxis(index, axis),
             Input::CornerSlope(axis, other) => CellInput::CornerSlope(axis, other),
             Input::CellMetric(row, column) => CellInput::CellMetric(row, column),
-            Input::Domain(index) => CellInput::Domain(index),
+            Input::Domain(index, _) => CellInput::Domain(index),
             Input::Constant(value) => CellInput::Constant(value),
             Input::Field {
                 basis,

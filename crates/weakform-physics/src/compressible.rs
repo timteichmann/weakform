@@ -18,7 +18,7 @@ use weakform_symbolic::{Expr, sum};
 use crate::caloric::{PureGas, power};
 use crate::mixture::Substance;
 use crate::turbulence::steepest_slope;
-use crate::volumes::{bounded_change_to_face, other_side};
+use crate::volumes::{between, bounded_change_to_face, other_side};
 
 /// An ideal gas, or a mixture of them.
 #[derive(Clone, Debug)]
@@ -1437,8 +1437,17 @@ pub fn add_viscous_flow(
     };
     let inside = ViscousState::new(problem, (flow, gas), &gas.inside(flow, None), false);
     let outside = ViscousState::new(problem, (flow, gas), &gas.outside(flow, None), true);
-    let (near, far) = (viscous.flux(&inside), viscous.flux(&outside));
-    let penalty = viscous.penalty(&inside, &outside);
+    // What leaves a cell has to enter the next one, where the material may be another one.
+    let beyond = Viscous {
+        viscosity: other_side(viscosity),
+        conductivity: other_side(conductivity),
+    };
+    let mean = Viscous {
+        viscosity: between(viscosity),
+        conductivity: between(conductivity),
+    };
+    let (near, far) = (viscous.flux(&inside), beyond.flux(&outside));
+    let penalty = mean.penalty(&inside, &outside);
     add_through_cells(problem, &place.cells, (flow, gas), 1, &near);
     if problem.coordinates() == Coordinates::Axisymmetric {
         let stretch = 2.0 * &inside.hoop - 2.0 / 3.0 * Viscous::expansion(&inside);

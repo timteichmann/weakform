@@ -77,7 +77,8 @@ impl Kernel {
 
 /// Whether a program uses fields on the other side of facets.
 pub(crate) fn uses_neighbors(program: &Program) -> bool {
-    let is_neighbor = |symbol: &Symbol| matches!(symbol, Symbol::Neighbor(_));
+    let is_neighbor =
+        |symbol: &Symbol| matches!(symbol, Symbol::Neighbor(_) | Symbol::NeighborDomain(_));
     program.symbols().iter().any(is_neighbor)
 }
 
@@ -700,6 +701,11 @@ impl Problem {
                 let domain = self.mesh.cell_domain(side.cell);
                 f64::from(u8::from(self.is_in(domain, index)))
             }
+            Symbol::NeighborDomain(index) => {
+                let neighbor = neighbor.expect("checked when the program was compiled");
+                let domain = self.mesh.cell_domain(neighbor.cell);
+                f64::from(u8::from(self.is_in(domain, index)))
+            }
             Symbol::Field(slot) => self.evaluate_slot(layout, side, slot, state),
             Symbol::Neighbor(slot) => {
                 let neighbor = neighbor.expect("checked when the program was compiled");
@@ -751,7 +757,7 @@ impl Problem {
                 {
                     false
                 }
-                Symbol::Neighbor(_) if !has_neighbors => false,
+                Symbol::Neighbor(_) | Symbol::NeighborDomain(_) if !has_neighbors => false,
                 Symbol::Field(slot) | Symbol::Neighbor(slot) => self
                     .fields
                     .get(slot.field.0)
