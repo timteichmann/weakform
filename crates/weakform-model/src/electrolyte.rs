@@ -336,10 +336,15 @@ fn keep_amount(setup: &mut Setup<'_>, part: &Active<'_>, start: &Expr) -> Result
     let regions: Vec<Region> = part.domains.iter().map(|&id| Region::Domain(id)).collect();
     let volume = total_area(setup, &regions)?;
     let supply = setup.problem.add_field("salt_supply", 1, Element::Uniform);
-    for region in regions {
+    for (&domain, region) in part.domains.iter().zip(regions) {
         let slot = part.field.value_slot(0);
-        setup.problem.add_term(region, slot, -supply.value(0));
-        let excess = (start - part.field.value(0)) / volume;
+        // Only pores contain salt.
+        let share = setup.optional_property(domain, "porosity")?;
+        let share = share.unwrap_or(1.0.into());
+        setup
+            .problem
+            .add_term(region, slot, -&share * supply.value(0));
+        let excess = share * (start - part.field.value(0)) / volume;
         setup.problem.add_term(region, supply.value_slot(0), excess);
     }
     Ok(())

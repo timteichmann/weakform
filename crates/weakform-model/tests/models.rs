@@ -12456,3 +12456,46 @@ fn an_enclosed_gas_keeps_its_mass() {
         check(&results, "pressure", pressure, 5e-3);
     }
 }
+
+#[test]
+fn a_stationary_state_keeps_the_salt_in_the_pores() {
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 2e-4
+        [domains]
+        a = 0, 1e-4
+        b = 1e-4, 2e-4
+        [mesh]
+        divisions = 8
+        [material.a]
+        domains = a
+        porosity = 0.2
+        ionic_conductivity = 1
+        diffusivity = 1e-9
+        transference_number = 0.4
+        [material.b]
+        domains = b
+        ionic_conductivity = 1
+        diffusivity = 1e-9
+        transference_number = 0.4
+        [electrolyte]
+        initial = 1000
+        [electrode.l]
+        boundaries = x_min
+        current = 100
+        exchange_current = 10
+        equilibrium = 0
+        [electrode.r]
+        boundaries = x_max
+        potential = 0
+        exchange_current = 10
+        equilibrium = 0
+        [results]
+        in_pores = integral(a): 0.2*ce
+        free = integral(b): ce
+        amount = in_pores + free
+        ",
+    );
+    check(&results, "amount", 0.12, 1e-6);
+}

@@ -939,7 +939,7 @@ of the whole domain.
 
 | Entry of `[electrolyte]` | Where | Meaning |
 |---|---|---|
-| `initial` | `[electrolyte]` | Concentration at the start. A stationary state keeps this amount of salt, unless a `concentration` is given |
+| `initial` | `[electrolyte]` | Concentration at the start. A stationary state keeps this amount of salt in the pores, unless a `concentration` is given |
 | `temperature` | `[electrolyte]` | 298.15 K by default, or `T` where `[heat]` is active |
 | `charge_number` | `[electrolyte]` | Elementary charges of each cation and anion, 1 by default |
 | `potential`, `concentration` | boundary | Prescribed values |
