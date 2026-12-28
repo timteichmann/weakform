@@ -2,18 +2,27 @@
 # separates from the plate and attaches again. Lengths are in inches from the leading edge, and
 # the speed of sound outside is 1.
 #
-# The shock deflects the flow by 3.09 degrees. Together with its reflection, it raises the pressure
-# by a factor of 1.4. Without the layer, it would reach the plate at 1.96.
+# With the values below, the shock deflects the flow by 3.09 degrees. Together with its reflection,
+# it raises the pressure by a factor of 1.4.
 
 [parameters]
 # Of the mesh at the plate
 fineness = 2
-# Reynolds number of 296000 up to this place
-viscosity = 1.4*2*1.96/2.96e5
+# Pressure behind the incident shock, whose reflection raises it further, compared to that outside
+step_of_pressure = 1.186726
+# Where the shock would reach the plate, and the Reynolds number up to there
+shock = 1.96
+reynolds = 2.96e5
+viscosity = 1.4*2*shock/reynolds
 # Outside temperature for air of 294 K at rest, in the law of Sutherland
 s = 110.4/(294/1.8)
+# Angle of the shock, and what it changes, from the conservation of mass, momentum and energy
+sine = sqrt(1 + 6/7*(step_of_pressure - 1))/2
+cosine = sqrt(1 - sine^2)
+denser = (6*step_of_pressure + 1)/(step_of_pressure + 6)
+slower = 2*sine*(1 - 1/denser)
 # Where the shock enters through the upper boundary, and how much of it is at a place there
-entry = 1.96 - 1/tan(32.5835*pi/180)
+entry = shock - cosine/sine
 behind = step(x - entry, 0.02)
 
 [geometry]
@@ -134,7 +143,7 @@ initial = 1.4, 2, 0, 1
 state = 1.4, 2, 0, 1
 
 [gas.upper]
-state = 1.4 + 0.181874*behind, 2 - 0.066688*behind, -0.104343*behind, 1 + 0.186726*behind
+state = 1.4*(1 + (denser - 1)*behind), 2 - slower*sine*behind, -slower*cosine*behind, 1 + (step_of_pressure - 1)*behind
 
 [gas.outlet]
 state = rho, vx, vy, p
@@ -144,6 +153,12 @@ boundaries = front, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, 
 wall = insulated
 
 [results]
+# Where the gas at the plate flows back: length, and its product with the middle
+separated = integral(front, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30, rear): step(-friction_x, 1e-9)
+moment = integral(front, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30, rear): x*step(-friction_x, 1e-9)
+middle = moment/max(separated, 1e-9)
+separation = middle - separated/2
+attachment = middle + separated/2
 pressure_5 = average(w5): p
 pressure_6 = average(w6): p
 pressure_7 = average(w7): p

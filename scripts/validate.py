@@ -104,12 +104,23 @@ CASES = {
         {},
         {"measured": ("steel_plates.csv", 0.05)},
     ),
-    # Figure 6(b) of ref. Hakkinen1959, read from the printed plot. The computed separation is
-    # longer than the measured one on all meshes, see docs/methods.md.
+    # Figure 6(b) of ref. Hakkinen1959, read from the printed plot. Where the layer separates and
+    # attaches is compared with a computation by Lusher that ref. Lui2022 shows, as the measured
+    # part is shorter than in all laminar computations, see docs/methods.md.
     "shock_at_plate": (
         "validation/shock_at_plate.model",
         {},
-        {"measured": ("shock_at_plate.csv", {"pressure": 0.05, "friction": None})},
+        {
+            "values": {"separation": (1.553, 0.05), "attachment": (2.390, 0.05)},
+            "measured": ("shock_at_plate.csv", {"pressure": 0.05, "friction": None}),
+        },
+    ),
+    # Figure 6(a), a shock too weak to separate the layer. The measured friction differs from
+    # that of a laminar plate ahead of the shock already.
+    "weak_shock_at_plate": (
+        "validation/shock_at_plate.model",
+        {"step_of_pressure": 1.096412, "shock": 1.927, "reynolds": 2.84e5},
+        {"measured": ("weak_shock_at_plate.csv", {"pressure": 0.05, "friction": None})},
     ),
     **{
         # Exact solution, table for three phases in the description of problem 30 of the TEAM
