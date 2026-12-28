@@ -1327,6 +1327,18 @@ impl Problem {
         }
     }
 
+    /// The values of one component of a field at its nodes, see [`Problem::set_values`].
+    ///
+    /// # Panics
+    /// If the field uses edge elements.
+    pub fn values(&self, state: &State, field: Field, component: usize) -> Vec<f64> {
+        assert!(component < field.components);
+        let data = self.data(field);
+        assert!(!data.element.is_edge());
+        let node = |node: usize| state.values[data.offset + node * data.stride + component];
+        (0..self.node_count(data)).map(node).collect()
+    }
+
     /// The same problem with only the equations and prescribed values of one field.
     ///
     /// All other unknowns keep their values in its solutions.

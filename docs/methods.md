@@ -49,6 +49,9 @@ Files without a directory are in that of the row above.
 | Turbulence with two equations | `frequency.rs`, `turbulence.rs` | logarithm includes the distance from the wall | `energy_and_dissipation_converge`, `limited_shear_stress_converges` |
 | Walls and heat in turbulent flow | `turbulence.rs` | constants of the profile, fitted to 3 % | `velocity_follows_the_law_of_the_wall`, `turbulent_flow_takes_heat_from_walls` |
 | Compressible flow | `compressible.rs` | viscosity at shocks, penalty of 20 | `shock_tube_approaches_exact_solution`, `oblique_shock_has_exact_strength` |
+| Compressible flow in finite volumes (prototype) | `weakform-volumes/src/gas.rs` | flux without the contact at shocks and two volumes around them, from which jumps of the pressure this begins | `shocks_of_any_strength_are_captured`, `vortices_converge_with_second_order`, `standing_shocks_stay_straight` |
+| Polyhedra around the vertices of a mesh | `weakform-volumes/src/polyhedra.rs` | places at boundaries where fluxes are taken, exact for linear ones | `volumes_are_closed` |
+| Exchange between two meshes | `weakform-volumes/src/overlap.rs` | cells are cut in barycentric coordinates; at curved walls, all of an amount goes to the volumes that a cell touches | `nothing_is_lost_between_meshes`, `a_current_heats_and_slows_a_supersonic_flow` |
 | Mixtures of gases | `mixture.rs` | - | `gases_carry_substances` |
 | Moving meshes | `moving.rs` | strength for small cells; strength that grows without limit as cells are squeezed | `a_mesh_makes_way_for_a_flap`, `a_moving_mesh_does_not_disturb_wind`, `beam_behind_cylinder_matches_benchmark` |
 | Two fluids | `phase_field.rs` | mobility, cells per thickness | `surface_tension_compresses_drops`, `drops_meet_walls_at_an_angle` |

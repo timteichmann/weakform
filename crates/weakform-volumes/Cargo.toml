@@ -1,0 +1,19 @@
+[package]
+name = "weakform-volumes"
+description = "Finite volumes on polyhedra and the exchange with other meshes"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+weakform-geometry.workspace = true
+weakform-kernels.workspace = true
+weakform-mesh.workspace = true
+
+[dev-dependencies]
+weakform-fem.workspace = true
+weakform-physics.workspace = true
+weakform-symbolic.workspace = true
