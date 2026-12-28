@@ -162,18 +162,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "weakform-volumes"
-version = "0.1.0"
-dependencies = [
- "weakform-fem",
- "weakform-geometry",
- "weakform-kernels",
- "weakform-mesh",
- "weakform-physics",
- "weakform-symbolic",
-]
-
-[[package]]
 name = "weakform-window"
 version = "0.1.0"
 dependencies = [

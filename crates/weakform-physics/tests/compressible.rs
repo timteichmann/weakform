@@ -48,7 +48,11 @@ fn initialize(problem: &Problem, flow: Field, values: &[Expr]) -> State {
 
 /// Error of the density after a vortex has moved with the flow.
 fn vortex_error(element: Element, n: usize) -> f64 {
-    let (mut problem, flow) = create(rectangle_mesh([0.0; 2], [10.0; 2], [n, n]), element);
+    // An irregular mesh, so that errors of opposite cells do not cancel.
+    let wave = |a: f64, b: f64| 0.4 * (PI * a / 5.0).sin() * (PI * b / 5.0).sin();
+    let mesh = rectangle_mesh([0.0; 2], [10.0; 2], [n, n])
+        .with_positions(|[x, y, _]| [x + wave(x, y), y - wave(x, y), 0.0]);
+    let (mut problem, flow) = create(mesh, element);
     add_compressible_storage(&mut problem, &place(element), flow);
     let (strength, gamma) = (3.0, AIR.main.ratio(1.0));
     let x = Expr::coordinate(0) - 4.0 - time();
@@ -145,6 +149,61 @@ fn shock_tube_approaches_exact_solution() {
     let volumes = shock_tube_error(Element::Linear, 150);
     println!("shock tube with volumes {volumes:e}");
     assert!(volumes < 0.01);
+}
+
+/// Strong shocks that stand still collapse if a method is unstable.
+#[test]
+fn standing_shocks_stay_straight() {
+    let mesh = rectangle_mesh([0.0; 2], [24.0, 16.0], [24, 16]);
+    let (mut problem, flow) = create(mesh, Element::Linear);
+    let everywhere = place(Element::Linear);
+    add_compressible_storage(&mut problem, &everywhere, flow);
+    // A shock at Mach 10.
+    let state = |density: f64, speed: f64, pressure: f64| {
+        AIR.conserved(
+            &density.into(),
+            &[speed.into(), 0.0.into()],
+            &pressure.into(),
+            &[],
+        )
+    };
+    let (ahead, behind) = (state(1.4, 10.0, 1.0), state(8.0, 1.75, 116.5));
+    let x = Expr::coordinate(0) - 8.5;
+    let share = 0.5 + 0.5 * (&x / x.abs());
+    let initial: Vec<Expr> = ahead
+        .iter()
+        .zip(&behind)
+        .map(|(a, b)| a + (b - a) * &share)
+        .collect();
+    for name in ["y_min", "y_max"] {
+        let side = side(&problem, flow, name);
+        add_compressible_boundary(&mut problem, side, flow, &AIR, None, None);
+    }
+    for (name, state) in [("x_min", &ahead), ("x_max", &behind)] {
+        let side = side(&problem, flow, name);
+        add_compressible_boundary(&mut problem, side, flow, &AIR, None, Some((state, &[])));
+    }
+    let mut state = initialize(&problem, flow, &initial);
+    let options = TransientOptions::fixed(30.0, 0.1);
+    problem
+        .solve_transient(&mut state, &options, |_| {})
+        .unwrap();
+    // The mass in each row of cells tells where the shock is.
+    let y = Expr::coordinate(1);
+    let positions: Vec<f64> = (0..16)
+        .map(|row| {
+            let distance = 0.5 - (&y - (row as f64 + 0.5)).abs();
+            let is_in_row = 0.5 + 0.5 * (&distance / distance.abs());
+            let mass = problem
+                .integrate(&state, Region::Volume, &(is_in_row * flow.value(0)), 4)
+                .unwrap();
+            (8.0 * 24.0 - mass) / (8.0 - 1.4)
+        })
+        .collect();
+    let first = positions.iter().copied().fold(f64::INFINITY, f64::min);
+    let last = positions.iter().copied().fold(0.0, f64::max);
+    println!("shock between {first} and {last}");
+    assert!(last - first < 0.5, "half a cell");
 }
 
 /// Supersonic flow against a wedge, which causes an oblique shock.
