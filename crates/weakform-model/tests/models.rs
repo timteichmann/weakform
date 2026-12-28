@@ -5121,54 +5121,63 @@ fn cells_become_small_where_shocks_matter() {
 #[test]
 fn a_plate_at_rest_warms_a_fast_gas() {
     // With a Prandtl number of one and a viscosity proportional to the temperature, the friction
-    // is that of Blasius and an insulated wall reaches the stagnation temperature. The
-    // friction at single points depends on how the cells there lie.
-    let results = solve(
-        "
-        [geometry]
-        [sketch]
-        a = point -0.1, 0
-        b = point 0, 0
-        c = point 0.8, 0
-        d = point 0.8, 0.25
-        e = point -0.1, 0.25
-        front = line a, b
-        plate = line b, c
-        outlet = line c, d
-        far = line d, e, a
-        air = domain front, plate, outlet, far
-        [mesh]
-        size = 0.04
-        [mesh.layers]
-        boundaries = front, plate
-        first = 5e-4
-        count = 16
-        [material.air]
-        viscosity = 2.8e-5*T*1.4
-        conductivity = 9.8e-5*T*1.4
-        [gas]
-        method = volumes
-        heat_capacity_ratio = 1.4
-        gas_constant = 1
-        initial = 1.4, 2, 0, 1
-        [gas.far]
-        state = 1.4, 2, 0, 1
-        [gas.outlet]
-        state = rho, vx, vy, p
-        [gas.plate]
-        wall = insulated
-        [results]
-        friction_1 = at(0.3, 0.0004): 1.4*T*vx/y*sqrt(x*1e-5)
-        friction_2 = at(0.4, 0.0004): 1.4*T*vx/y*sqrt(x*1e-5)
-        friction_3 = at(0.5, 0.0004): 1.4*T*vx/y*sqrt(x*1e-5)
-        friction_4 = at(0.6, 0.0004): 1.4*T*vx/y*sqrt(x*1e-5)
-        friction_5 = at(0.7, 0.0004): 1.4*T*vx/y*sqrt(x*1e-5)
-        friction = (friction_1 + friction_2 + friction_3 + friction_4 + friction_5)/5
-        temperature = at(0.5, 0): 1.4*T
-        ",
-    );
-    check(&results, "friction", 0.664, 0.05);
-    check(&results, "temperature", 1.8, 0.02);
+    // is that of Blasius, an insulated wall reaches the stagnation temperature, and heat passes
+    // a colder one in proportion to the friction. The displaced flow raises the
+    // pressure and the friction slightly.
+    let plate = |wall: &str, size: f64, first: f64, growth: f64| {
+        solve(&format!(
+            "
+            [geometry]
+            [sketch]
+            a = point -0.1, 0
+            b = point 0, 0
+            m = point 0.4, 0
+            c = point 0.8, 0
+            d = point 0.8, 0.25
+            e = point -0.1, 0.25
+            front = line a, b
+            first = line b, m
+            second = line m, c
+            outlet = line c, d
+            far = line d, e, a
+            air = domain front, first, second, outlet, far
+            [mesh]
+            size = {size}
+            [mesh.layers]
+            boundaries = front, first, second
+            first = {first}
+            count = 12
+            growth = {growth}
+            [material.air]
+            viscosity = 2.8e-5*T*1.4
+            conductivity = 9.8e-5*T*1.4
+            [gas]
+            method = volumes
+            heat_capacity_ratio = 1.4
+            gas_constant = 1
+            initial = 1.4, 2, 0, 1
+            [gas.far]
+            state = 1.4, 2, 0, 1
+            [gas.outlet]
+            state = rho, vx, vy, p
+            [gas.first]
+            wall = {wall}
+            [gas.second]
+            wall = {wall}
+            [results]
+            friction = average(second): friction_x/2.8*sqrt(x*1e5)
+            temperature = at(0.5, 0): 1.4*T
+            force = integral(second): friction_x
+            heat = integral(second): wall_heat
+            analogy = heat/(force*3.5*(1.8 - 1.4)/1.4/2)
+            "
+        ))
+    };
+    let warm = plate("insulated", 0.04, 1e-3, 1.3);
+    check(&warm, "temperature", 1.8, 0.02);
+    let cold = plate("1", 0.02, 5e-4, 1.12);
+    check(&cold, "friction", 0.664, 0.05);
+    check(&cold, "analogy", 1.0, 0.05);
 }
 
 #[test]

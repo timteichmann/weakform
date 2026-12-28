@@ -264,6 +264,14 @@ pub(crate) fn add_gas(
         }
         let problem = &mut setup.problem;
         add_viscous_flow(problem, &place, field, gas, viscosity, conductivity);
+        let exchange = WallExchange::new(problem, (field, gas), viscosity, conductivity);
+        // A liquid has names for its own friction.
+        if others.flow.is_none() {
+            for (axis, friction) in setup.axes().to_vec().iter().zip(exchange.friction) {
+                setup.define_on_boundaries(&format!("friction_{axis}"), friction);
+            }
+        }
+        setup.define_on_boundaries("wall_heat", exchange.heat);
     }
     if let Some(entry) = section.get("gravity") {
         let gravity = entry.formulas(&setup.given, dimension)?;

@@ -1599,6 +1599,13 @@ outside, unless it is high enough to push a shock into the domain. If gas enters
 pressure is its total pressure. Gas with a `total_pressure` enters at most with the speed of
 sound, as fast as the pressure inside allows, and does not leave.
 
+On walls with friction, `friction_x` and so on are the force per area by friction, and
+`wall_heat` is the heat per area that enters the wall. Both follow from the cells at the wall,
+which must be thin, see `[mesh.layers]`. About 15 cells across the slow layer at a wall, for
+example with `growth = 1.1`, make friction accurate to a few percent; with 9 cells, it was too
+high by a tenth at a plate. If the model also has a `[flow]`, `friction_x` is that
+of the liquid.
+
 A stationary flow is found more easily if `initial` resembles it: `z/length` may be used, for example, to
 describe how the pressure falls.
 

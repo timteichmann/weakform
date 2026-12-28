@@ -1038,6 +1038,39 @@ pub fn add_viscous_flow(
     add_through_facets(problem, &place.facets, (flow, gas), 1, &mean);
 }
 
+/// What a gas exchanges with a wall per area by friction and conduction, from the flow in the
+/// cells next to it.
+pub struct WallExchange {
+    /// The force on the wall along each axis.
+    pub friction: Vec<Expr>,
+    /// The heat that enters the wall.
+    pub heat: Expr,
+}
+
+impl WallExchange {
+    /// `viscosity` and `conductivity` are those of the gas at the wall.
+    pub fn new(
+        problem: &Problem,
+        (flow, gas): (Field, &Gas),
+        viscosity: &Expr,
+        conductivity: &Expr,
+    ) -> Self {
+        let state = ViscousState::new(problem, gas, &gas.inside(flow, None), &|i, j| {
+            gas.unit(flow, i) * flow.derivative(i, j)
+        });
+        let viscous = Viscous {
+            viscosity: viscosity.clone(),
+            conductivity: conductivity.clone(),
+        };
+        let mut fluxes = viscous.flux(&state);
+        fluxes.pop();
+        WallExchange {
+            friction: fluxes.iter().map(|flux| through(flux)).collect(),
+            heat: -(conductivity * through(&state.temperature_gradient)),
+        }
+    }
+}
+
 /// Adds what friction does at a wall along which the gas slides, besides
 /// [`add_compressible_boundary`].
 ///
