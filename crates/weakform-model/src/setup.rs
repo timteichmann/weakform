@@ -16,7 +16,7 @@ use crate::far_field::FarField;
 use crate::formula::{Names, split_list};
 use crate::functions::define_functions;
 use crate::gas_mesh::{GasMesh, build_meshes, is_repeated};
-use crate::physics::TurbulenceStart;
+use crate::physics::{Streamlines, TurbulenceStart};
 use crate::port::Port;
 
 /// Properties that materials may have.
@@ -202,6 +202,8 @@ pub(crate) struct Setup<'a> {
     pub linear_flows: Vec<(DomainId, LinearFlow)>,
     /// Flows that control volumes describe, which also carry other quantities.
     pub volume_flows: Vec<(DomainId, VolumeFlow)>,
+    /// Flows that carry linear fields.
+    pub streamlines: Vec<Streamlines>,
     /// How the mesh moves if a section says so.
     pub mesh_displacement: Option<Field>,
     /// Where the mesh moves, and how much larger its cells are than initially.
@@ -404,6 +406,7 @@ impl<'a> Setup<'a> {
             vibrating: Vec::new(),
             linear_flows: Vec::new(),
             volume_flows: Vec::new(),
+            streamlines: Vec::new(),
             is_transient: false,
             can_approach: false,
             mesh_displacement: None,

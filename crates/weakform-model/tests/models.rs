@@ -12595,3 +12595,36 @@ fn the_pressure_on_a_solid_turns_with_it() {
     check(&results, "mean", pressure, 1e-6);
     check(&results, "largest", pressure, 1e-6);
 }
+
+#[test]
+fn sources_do_not_disturb_what_a_flow_carries() {
+    for method in ["order = 1", "method = volumes"] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 0.25
+            [mesh]
+            divisions = 16, 2
+            [material.f]
+            density = 1
+            viscosity = 1
+            conductivity = 1e-3
+            heat_capacity = 1
+            [flow]
+            {method}
+            [flow.sides]
+            boundaries = x_min, y_min, y_max
+            velocity = 1, 0
+            [heat]
+            order = 1
+            source = 2*x
+            [heat.x_min]
+            temperature = 0
+            [results]
+            middle = at(0.5, 0.125): T
+            "
+        ));
+        // Far from the outlet, conduction adds 2e-3*x to x^2.
+        check(&results, "middle", 0.251, 5e-3);
+    }
+}

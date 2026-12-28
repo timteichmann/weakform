@@ -661,6 +661,7 @@ pub(crate) fn add_physics(
     if let Some(solid) = &solid {
         add_forces_of_fields(setup, solid)?;
     }
+    add_streamlines(setup);
     setup.shapes.convert_terms(&mut setup.problem, first_term);
     convert_names(setup, &finished, finished_outputs);
     if let (Some(solid), Some(body)) = (&solid, &body) {
@@ -1136,10 +1137,10 @@ pub(crate) fn add_transport(
     let (domain, velocity) = (stream.domain, &stream.velocity);
     let problem = &mut setup.problem;
     let mut flows = setup.volume_flows.iter();
-    if !stream.is_seeping
-        && problem.element(active.field) == Element::Linear
-        && let Some((_, flow)) = flows.find(|(other, _)| *other == domain)
-    {
+    let volumes = flows.find(|(other, _)| *other == domain);
+    let volumes = volumes.filter(|_| !stream.is_seeping);
+    let is_in_volumes = volumes.is_some() && problem.element(active.field) == Element::Linear;
+    if let Some((_, flow)) = volumes.filter(|_| is_in_volumes) {
         // Tiny differences do not matter.
         let negligible = 1e-4 * active.field.value(0).abs() + 1e-30;
         flow.carry(problem, active.field, (capacity, diffusivity), &negligible);
@@ -1147,7 +1148,8 @@ pub(crate) fn add_transport(
         let region = Region::Domain(domain);
         add_advection(problem, region, velocity, active.field, capacity);
     }
-    stabilize(setup, active, domain, velocity, capacity, diffusivity)
+    let factors = (capacity, diffusivity);
+    stabilize(setup, active, domain, velocity, factors, is_in_volumes)
 }
 
 /// Stabilizes the transport of an unknown if the section asks for it.
@@ -1159,8 +1161,8 @@ pub(crate) fn stabilize(
     active: &Active<'_>,
     domain: DomainId,
     velocity: &[Expr],
-    capacity: &Expr,
-    diffusivity: &Expr,
+    (capacity, diffusivity): (&Expr, &Expr),
+    is_in_volumes: bool,
 ) -> Result<(), ModelError> {
     if setup.problem.element(active.field) == Element::Linear {
         if let Some(entry) = active.section.get("stabilized") {
@@ -1168,16 +1170,17 @@ pub(crate) fn stabilize(
         }
         let along = velocity.iter().enumerate();
         let along = sum(along.map(|(axis, v)| v * active.field.derivative(0, axis)));
-        let motion = setup.mesh_motion(domain);
-        add_streamline_stabilization(
-            &mut setup.problem,
-            Region::Domain(domain),
-            (velocity, &motion),
-            active.field,
-            (capacity, diffusivity),
-            &(capacity * (active.field.rate(0) + along)),
-            setup.is_transient,
-        );
+        setup.streamlines.push(Streamlines {
+            domain,
+            velocity: velocity.to_vec(),
+            field: active.field,
+            capacity: capacity.clone(),
+            diffusivity: diffusivity.clone(),
+            missing: match is_in_volumes {
+                true => capacity * along,
+                false => 0.0.into(),
+            },
+        });
     } else if let Some(entry) = active.section.get("stabilized") {
         entry.switch()?;
         // Oscillations arise where the flow passes through the cells.
@@ -1200,6 +1203,44 @@ pub(crate) fn stabilize(
         });
     }
     Ok(())
+}
+
+/// A flow that carries a linear field, which has to be kept from oscillating.
+pub(crate) struct Streamlines {
+    domain: DomainId,
+    velocity: Vec<Expr>,
+    field: Field,
+    /// The amount per volume and unit of the field that the flow carries.
+    capacity: Expr,
+    diffusivity: Expr,
+    /// The part of the balance that no term in the cells describes.
+    missing: Expr,
+}
+
+/// Stabilizes linear fields that a flow carries, once all that supplies them is known.
+///
+/// Whatever takes part in the balance of a cell matters. Without a source, for example, the
+/// stabilization would mistake the slope that it causes for an oscillation.
+fn add_streamlines(setup: &mut Setup<'_>) {
+    for part in std::mem::take(&mut setup.streamlines) {
+        let region = Region::Domain(part.domain);
+        let test = part.field.value_slot(0);
+        let terms = setup.problem.terms();
+        let terms = terms.filter(|(place, slot, _)| {
+            (*place == region || *place == Region::Volume) && *slot == test
+        });
+        let excess = part.missing + sum(terms.map(|(.., coefficient)| coefficient));
+        let motion = setup.mesh_motion(part.domain);
+        add_streamline_stabilization(
+            &mut setup.problem,
+            region,
+            (&part.velocity, &motion),
+            part.field,
+            (&part.capacity, &part.diffusivity),
+            &excess,
+            setup.is_transient,
+        );
+    }
 }
 
 /// The velocity of a fluid as seen from a mesh with a certain `motion`, which is empty if
@@ -3293,7 +3334,7 @@ fn add_flow(
         });
         if !is_linear {
             add_incompressible_flow(problem, region, fields.0, fields.1, &density, &total);
-            stabilize(setup, active, domain, &transport, &density, &total)?;
+            stabilize(setup, active, domain, &transport, (&density, &total), false)?;
         }
         if let Some(swirl) = &flow.swirl {
             let problem = &mut setup.problem;
