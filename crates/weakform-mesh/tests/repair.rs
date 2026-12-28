@@ -218,6 +218,21 @@ fn narrow_faces_vanish() {
     assert!((measure(&solid).0 / volume - 1.0).abs() < 1e-3);
 }
 
+/// A low step and a thin layer have edges that are as short as those of narrow faces.
+#[test]
+fn thin_layers_remain() {
+    let plate = block("plate", [0.0; 3], [1.0, 1.0, 0.2]).unwrap();
+    let layer = block("layer", [0.3, 0.3, 0.2], [0.6, 0.6, 0.2 + 8e-6]).unwrap();
+    for solid in [
+        union("both", &[&plate, &layer]).unwrap(),
+        together(&[&plate, &layer]).unwrap(),
+    ] {
+        let count = solid.faces.len();
+        let (solid, repairs) = solid.repaired().unwrap();
+        assert_eq!(solid.faces.len(), count, "{:?}", repairs.notes());
+    }
+}
+
 #[test]
 fn bodies_that_touch_remain_connected() {
     let plate = block("plate", [0.0; 3], [2.0, 1.0, 0.5]).unwrap();

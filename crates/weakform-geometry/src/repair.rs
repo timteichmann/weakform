@@ -145,7 +145,10 @@ impl Solid {
                 let mut repair = Repair::new(&self, tiny);
                 repair.run(false);
                 let (solid, repairs) = repair.finish();
-                if solid.validate().is_ok() {
+                // Low steps and thin layers have such edges as well. Without them, surfaces
+                // would have to meet that do not.
+                let is_same = solid.largest_gap() <= self.largest_gap() + 0.1 * tiny;
+                if is_same && solid.validate().is_ok() {
                     return Ok((solid, repairs));
                 }
             }
@@ -188,6 +191,21 @@ impl Solid {
             }
         }
         Err(message)
+    }
+}
+
+impl Solid {
+    /// The largest distance of a vertex from the surface of one of its faces.
+    fn largest_gap(&self) -> f64 {
+        let gaps = self.faces.iter().flat_map(|face| {
+            let edges = face.loops.iter().flatten();
+            let vertices = edges.flat_map(|edge| self.edges[edge.edge].vertices);
+            vertices.map(|vertex| {
+                let point = self.vertices[vertex];
+                distance(face.surface.project(point), point)
+            })
+        });
+        gaps.fold(0.0, f64::max)
     }
 }
 
