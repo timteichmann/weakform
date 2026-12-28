@@ -84,7 +84,7 @@ use plot::{Plot, Quantities, read_plots};
 pub use refinement::GoalStatus;
 use refinement::{Convergence, Errors, Refinement, Target, read_goal, read_refinement};
 pub use results::OscillatingResult;
-use results::{Quantity, read_results};
+use results::{Known, Quantity, read_results};
 pub use setup::parameter_values;
 use setup::{Check, ContactCheck, Setup, axis_names, check_name, read_parameters};
 use stop::{Stop, Watch, read_stop};
@@ -1164,10 +1164,11 @@ impl Simulation {
 
     /// The quantities in the section `[results]`, by name.
     pub fn results(&self, state: &State) -> Result<Vec<(String, f64)>, ModelError> {
+        let mut known = Known::default();
         self.results
             .iter()
             .map(|quantity| {
-                let value = quantity.evaluate(&self.problem, state)?;
+                let value = quantity.evaluate_with(&self.problem, state, &mut known)?;
                 Ok((quantity.name.clone(), value))
             })
             .collect()

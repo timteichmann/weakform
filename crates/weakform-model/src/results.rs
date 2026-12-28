@@ -1,10 +1,12 @@
 //! Numbers that are computed from a solution.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use weakform_fem::{Coordinates, Field, Goal, Oscillation, Problem, Region, State};
+use weakform_kernels::map;
 use weakform_mesh::{BoundaryId, DomainId, Point};
 use weakform_symbolic::{Expr, Symbol};
 
@@ -86,6 +88,10 @@ impl Values {
         }
     }
 }
+
+/// Values of operations for a certain state, as several results can refer to the same ones.
+#[derive(Default)]
+pub(crate) struct Known(HashMap<*const Operation, f64>);
 
 /// A named result.
 #[derive(Clone)]
@@ -656,7 +662,9 @@ impl Quantity {
         let operation = match &self.source {
             Source::Solution(operation) => operation,
             Source::Formula(formula, parts) => {
-                let values = parts.iter().map(|part| part.evaluate(problem, state));
+                let mut known = Known::default();
+                let values = parts.iter();
+                let values = values.map(|part| part.evaluate_with(problem, state, &mut known));
                 let values: Vec<f64> = values.collect::<Result<_, _>>()?;
                 let mut goals = Vec::new();
                 for (index, part) in parts.iter().enumerate() {
@@ -680,7 +688,17 @@ impl Quantity {
     }
 
     pub fn evaluate(&self, problem: &Problem, state: &State) -> Result<f64, ModelError> {
-        self.source.evaluate(&self.name, problem, state)
+        self.evaluate_with(problem, state, &mut Known::default())
+    }
+
+    /// The same for one of several results, where `known` is only for this state.
+    pub fn evaluate_with(
+        &self,
+        problem: &Problem,
+        state: &State,
+        known: &mut Known,
+    ) -> Result<f64, ModelError> {
+        self.source.evaluate(&self.name, (problem, state), known)
     }
 
     /// Whether the result depends on all times before.
@@ -744,19 +762,32 @@ impl Source {
         }
     }
 
-    fn evaluate(&self, name: &str, problem: &Problem, state: &State) -> Result<f64, ModelError> {
+    fn evaluate(
+        &self,
+        name: &str,
+        (problem, state): (&Problem, &State),
+        known: &mut Known,
+    ) -> Result<f64, ModelError> {
         let failed = |message: String| ModelError::general(format!("{name}: {message}"));
         match self {
             Source::Mean(period, source, values) => {
-                let value = source.evaluate(name, problem, state)?;
+                let value = source.evaluate(name, (problem, state), known)?;
                 Ok(values.mean(state.time, value, *period, source.has_rates()))
             }
-            Source::Solution(operation) => operation
-                .compute(problem, state)
-                .map_err(|error| failed(error.to_string()))?
-                .ok_or_else(|| failed("Position outside the model".to_owned())),
+            Source::Solution(operation) => {
+                if let Some(value) = known.0.get(&Arc::as_ptr(operation)) {
+                    return Ok(*value);
+                }
+                let value = operation
+                    .compute(problem, state)
+                    .map_err(|error| failed(error.to_string()))?
+                    .ok_or_else(|| failed("Position outside the model".to_owned()))?;
+                known.0.insert(Arc::as_ptr(operation), value);
+                Ok(value)
+            }
             Source::Formula(formula, parts) => {
-                let values = parts.iter().map(|part| part.evaluate(problem, state));
+                let values = parts.iter();
+                let values = values.map(|part| part.evaluate_with(problem, state, known));
                 let values: Vec<f64> = values.collect::<Result<_, _>>()?;
                 Ok(combine(formula, &values, state.time))
             }
@@ -780,10 +811,11 @@ fn integrate(
     state: &State,
     parts: &[(Region, Expr)],
 ) -> Result<f64, weakform_fem::Error> {
-    let parts = parts.iter();
-    parts
-        .map(|(region, expr)| problem.integrate(state, *region, expr, DEGREE))
-        .sum()
+    let integrals = map(parts.len(), |index| {
+        let (region, expr) = &parts[index];
+        problem.integrate(state, *region, expr, DEGREE)
+    });
+    integrals.into_iter().sum()
 }
 
 impl Operation {

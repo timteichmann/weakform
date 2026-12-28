@@ -14,7 +14,7 @@ use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES, Table, Tables, reference_n
 use crate::batch::{GROUP, Worker};
 use crate::control::ControlVolumes;
 use crate::meeting::Meetings;
-use crate::problem::{Coordinates, Term};
+use crate::problem::{Coordinates, FieldData, Term};
 use crate::{Error, Field, Problem, Region, State, quadrature};
 
 /// How far quantities on the axis of symmetry are evaluated beside it, compared to the cell.
@@ -45,15 +45,21 @@ pub(crate) struct Kernel {
     pub time_degree: Option<u32>,
     /// Set if the region consists of control volumes or of the faces between them.
     pub volumes: Option<Arc<ControlVolumes>>,
-    /// Quadrature points, which are found when they are needed for the first time.
-    pub rules: OnceLock<Rules>,
-    /// The same for the cells or facets, unless they depend on the state.
+    /// See [`Self::rules`].
+    rules: OnceLock<Rules>,
+    /// The cells or facets, unless they depend on the state.
     pub pieces: OnceLock<Vec<Piece>>,
     /// Buffers that all kernels of a problem share.
     pub workers: Arc<Mutex<Vec<Worker>>>,
 }
 
 impl Kernel {
+    /// The quadrature points, which are found when they are needed for the first time.
+    pub fn rules(&self, problem: &Problem) -> &Rules {
+        let find = || problem.assembly_rules(self.region);
+        self.rules.get_or_init(find)
+    }
+
     /// Number of values that the program computes.
     pub fn output_count(&self) -> usize {
         self.tests.len() + self.jacobian.len() + self.ahead.len()
@@ -895,8 +901,9 @@ impl Problem {
     /// `meetings` are the cells that currently meet each cell across a gap.
     pub(crate) fn create_matrix(&self, kernels: &[Kernel], meetings: &Meetings) -> CsrMatrix {
         // Row and column field, separately for columns that belong to a neighbor.
-        let mut couplings: HashSet<(usize, usize)> = HashSet::new();
-        let mut outer_couplings: HashSet<(usize, usize)> = HashSet::new();
+        let field_count = self.fields.len();
+        let mut couplings = vec![vec![false; field_count]; field_count];
+        let mut outer_couplings = couplings.clone();
         let mut inner_regions = Vec::new();
         let tests = kernels.iter().flat_map(|kernel| &kernel.tests);
         let solved: HashSet<usize> = tests.map(|test| test.field.0).collect();
@@ -905,13 +912,13 @@ impl Problem {
         for kernel in kernels {
             let mut has_neighbors = false;
             for &(test, trial) in &kernel.jacobian {
-                let pair = (kernel.tests[test].field.0, trial.slot.field.0);
+                let (row, column) = (kernel.tests[test].field.0, trial.slot.field.0);
                 // Neighboring control volumes belong to a common cell.
                 if trial.neighbor && kernel.volumes.is_none() {
                     has_neighbors = true;
-                    outer_couplings.insert(pair);
+                    outer_couplings[row][column] = true;
                 } else {
-                    couplings.insert(pair);
+                    couplings[row][column] = true;
                 }
             }
             match kernel.region {
@@ -944,73 +951,108 @@ impl Problem {
         for (&cell, others) in meetings {
             across[cell] = Some(others);
         }
-        let size = self.dof_count();
-        let mut row_starts = Vec::with_capacity(size + 1);
-        row_starts.push(0);
-        let mut columns: Vec<u32> = Vec::new();
-        let mut dofs = Vec::new();
         // Nodes that stand for all places without a field would connect everything.
         let voids = self.fields.iter().filter_map(|field| {
             let first = field.offset + field.facets.as_ref()?.void() * field.stride;
             Some(first..first + field.stride)
         });
         let voids: Vec<std::ops::Range<usize>> = voids.collect();
-        for (row_field, data) in self.fields.iter().enumerate() {
-            let mut node_cells = vec![Vec::new(); self.node_count(data)];
-            for cell in 0..self.mesh.cell_count() {
-                for local in 0..data.element.local_count(self.mesh.dimension()) {
-                    node_cells[self.node(data, cell, local)].push(cell);
-                }
-            }
-            if let Some(facets) = &data.facets {
-                node_cells[facets.void()].clear();
-            }
-            for (node, cells) in node_cells.iter().enumerate() {
-                // All unknowns of a node couple to the same columns.
-                dofs.clear();
-                if cells.is_empty() || !solved.contains(&row_field) {
-                    // Another node takes its place, see `Problem::unite`, or the values are
-                    // given.
-                    let first = data.offset + node * data.stride;
-                    dofs.extend(first..first + data.stride);
-                }
-                let coupled = cells.iter().filter(|_| solved.contains(&row_field));
-                for &cell in coupled {
-                    for (column_field, column_data) in self.fields.iter().enumerate() {
-                        // The diagonal block is always present to hold constraint rows.
-                        if row_field == column_field
-                            || couplings.contains(&(row_field, column_field))
-                        {
-                            self.cell_dofs(column_data, cell, &mut dofs);
+        // The columns that all unknowns of a node are coupled to.
+        let columns_of = |row_field: usize, node: usize, cells: &[u32], dofs: &mut Vec<usize>| {
+            let data = &self.fields[row_field];
+            dofs.clear();
+            if cells.is_empty() || !solved.contains(&row_field) {
+                // Another node takes its place, see `Problem::unite`, or the values are given.
+                let first = data.offset + node * data.stride;
+                dofs.extend(first..first + data.stride);
+            } else {
+                for (column_field, column_data) in self.fields.iter().enumerate() {
+                    // The diagonal block is always present to hold constraint rows.
+                    if row_field == column_field || couplings[row_field][column_field] {
+                        for &cell in cells {
+                            self.cell_dofs(column_data, cell as usize, dofs);
                         }
-                        if outer_couplings.contains(&(row_field, column_field)) {
+                    }
+                    if outer_couplings[row_field][column_field] {
+                        for cell in cells.iter().map(|&cell| cell as usize) {
                             let facets = 0..=self.mesh.dimension();
                             for facet in facets.filter(|_| is_connected) {
                                 if let Some(neighbor) = connected(cell, facet) {
-                                    self.cell_dofs(column_data, neighbor, &mut dofs);
+                                    self.cell_dofs(column_data, neighbor, dofs);
                                 }
                             }
                             for &other in across[cell].into_iter().flatten() {
-                                self.cell_dofs(column_data, other, &mut dofs);
+                                self.cell_dofs(column_data, other, dofs);
                             }
                         }
                     }
                 }
-                if !cells.is_empty() {
-                    dofs.retain(|dof| !voids.iter().any(|void| void.contains(dof)));
+            }
+            if !cells.is_empty() {
+                dofs.retain(|dof| !voids.iter().any(|void| void.contains(dof)));
+            }
+            dofs.sort_unstable();
+            dofs.dedup();
+        };
+        let mut row_starts = Vec::with_capacity(self.dof_count() + 1);
+        row_starts.push(0);
+        let mut columns: Vec<u32> = Vec::new();
+        for (row_field, data) in self.fields.iter().enumerate() {
+            let void = data.facets.as_ref().map(|facets| facets.void());
+            let (starts, cells) = self.cells_of_nodes(data);
+            let count = self.node_count(data);
+            let parts =
+                map(count.div_ceil(PART), |part| {
+                    let mut dofs = Vec::new();
+                    let (mut lengths, mut columns) = (Vec::new(), Vec::<u32>::new());
+                    for node in part * PART..((part + 1) * PART).min(count) {
+                        let cells = match void == Some(node) {
+                            true => &[],
+                            false => &cells[starts[node]..starts[node + 1]],
+                        };
+                        columns_of(row_field, node, cells, &mut dofs);
+                        for _ in 0..data.stride {
+                            columns.extend(dofs.iter().map(|&dof| {
+                                u32::try_from(dof).expect("too many degrees of freedom")
+                            }));
+                            lengths.push(dofs.len());
+                        }
+                    }
+                    (lengths, columns)
+                });
+            for (lengths, own) in parts {
+                for length in lengths {
+                    row_starts.push(row_starts[row_starts.len() - 1] + length);
                 }
-                dofs.sort_unstable();
-                dofs.dedup();
-                for _ in 0..data.stride {
-                    columns.extend(
-                        dofs.iter()
-                            .map(|&dof| u32::try_from(dof).expect("too many degrees of freedom")),
-                    );
-                    row_starts.push(columns.len());
-                }
+                columns.extend(own);
             }
         }
         CsrMatrix::from_pattern(row_starts, columns)
+    }
+
+    /// The cells around each node of a field, one node after the other, and where those of
+    /// each begin.
+    fn cells_of_nodes(&self, field: &FieldData) -> (Vec<usize>, Vec<u32>) {
+        let locals = 0..field.element.local_count(self.mesh.dimension());
+        let places = (0..self.mesh.cell_count())
+            .flat_map(|cell| locals.clone().map(move |local| (cell, local)));
+        let nodes: Vec<(u32, usize)> = places
+            .map(|(cell, local)| (cell as u32, self.node(field, cell, local)))
+            .collect();
+        let mut starts = vec![0; self.node_count(field) + 1];
+        for (_, node) in &nodes {
+            starts[node + 1] += 1;
+        }
+        for node in 1..starts.len() {
+            starts[node] += starts[node - 1];
+        }
+        let mut next = starts.clone();
+        let mut cells = vec![0; nodes.len()];
+        for (cell, node) in nodes {
+            cells[next[node]] = cell;
+            next[node] += 1;
+        }
+        (starts, cells)
     }
 
     /// Polynomial degree integrated exactly in the assembly.
@@ -1669,37 +1711,50 @@ impl Problem {
                 is_touched[vertex] = true;
             }
         }
-        let (mut inputs, mut registers) = (Vec::new(), Vec::new());
-        let mut values = vec![0.0; flux.len()];
-        let mut total = 0.0;
-        for piece in self.pieces(region, false, None) {
-            let vertices = self.mesh.cell_vertices(piece.cell);
-            if is_inside(piece.cell) || vertices.iter().all(|&vertex| !is_touched[vertex]) {
-                continue;
+        let is_near = |cell: &usize| {
+            let mut vertices = self.mesh.cell_vertices(*cell).iter();
+            !is_inside(*cell) && vertices.any(|&vertex| is_touched[vertex])
+        };
+        let cells: Vec<usize> = (0..self.mesh.cell_count()).filter(is_near).collect();
+        let sum = |cells: &[usize]| {
+            let (mut inputs, mut registers) = (Vec::new(), Vec::new());
+            let mut values = vec![0.0; flux.len()];
+            let mut total = 0.0;
+            for &cell in cells {
+                let vertices = self.mesh.cell_vertices(cell);
+                let piece = Piece {
+                    cell,
+                    facet: None,
+                    neighbor: None,
+                    touch: None,
+                };
+                self.visit_points(
+                    &piece,
+                    false,
+                    &points,
+                    &mut self.side(cell),
+                    &mut None,
+                    |weight, location, side, neighbor| {
+                        // A function that falls from 1 to 0 across the layer.
+                        let slopes = |axis: usize| -> f64 {
+                            let touched = (0..vertices.len()).filter(|&v| is_touched[vertices[v]]);
+                            touched.map(|v| side.tables.linear[axis + 1][v]).sum()
+                        };
+                        let sides = (side, neighbor);
+                        self.gather_inputs(&program, &layout, location, sides, state, &mut inputs);
+                        program.evaluate(&inputs, &mut registers, &mut values);
+                        let along = values.iter().enumerate();
+                        let along: f64 = along.map(|(axis, value)| value * slopes(axis)).sum();
+                        total -= weight * along;
+                    },
+                );
             }
-            let mut side = self.side(piece.cell);
-            self.visit_points(
-                &piece,
-                false,
-                &points,
-                &mut side,
-                &mut None,
-                |weight, location, side, neighbor| {
-                    // A function that falls from 1 to 0 across the layer.
-                    let slopes = |axis: usize| -> f64 {
-                        let touched = (0..vertices.len()).filter(|&v| is_touched[vertices[v]]);
-                        touched.map(|v| side.tables.linear[axis + 1][v]).sum()
-                    };
-                    let sides = (side, neighbor);
-                    self.gather_inputs(&program, &layout, location, sides, state, &mut inputs);
-                    program.evaluate(&inputs, &mut registers, &mut values);
-                    let along = values.iter().enumerate();
-                    let along: f64 = along.map(|(axis, value)| value * slopes(axis)).sum();
-                    total -= weight * along;
-                },
-            );
-        }
-        Ok(total)
+            total
+        };
+        let parts = map(cells.len().div_ceil(PART), |index| {
+            sum(&cells[index * PART..((index + 1) * PART).min(cells.len())])
+        });
+        Ok(parts.into_iter().sum())
     }
 
     /// Evaluates an expression at all vertices and edge midpoints.

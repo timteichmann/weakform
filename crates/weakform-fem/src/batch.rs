@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError};
 
-use weakform_kernels::{for_each_chunk, thread_count, vectorized};
+use weakform_kernels::{for_each_chunk, map, thread_count, vectorized};
 use weakform_linalg::{CsrMatrix, RowBlock};
 use weakform_mesh::facet_vertices;
 use weakform_symbolic::{LANES, Lanes, Part, Program, Slot, Symbol};
@@ -18,8 +18,8 @@ use crate::moved::{MovedCell, on_face};
 use crate::volume::{CellBuffers, CellPlan};
 use crate::{Problem, Region, State};
 
-/// Number of parts of the mesh that are processed at the same time. It does not depend
-/// on the number of threads, and so neither does the result.
+/// Number of tasks that are processed at the same time. It does not depend on the number of
+/// threads, and so neither does the result.
 const SEGMENTS: usize = 64;
 /// Fewer pieces than this are processed by a single thread.
 const PARALLEL_PIECES: usize = 64;
@@ -242,7 +242,7 @@ impl Problem {
         rate_factors: &[f64],
         with_matrix: bool,
     ) -> Plan<'a> {
-        let rules = (kernel.rules).get_or_init(|| self.assembly_rules(kernel.region));
+        let rules = kernel.rules(self);
         let is_boundary = kernel.region.is_on_boundary();
         let program = (&kernel.program, kernel.output_count());
         let mut points = self.points(program, rules, state, is_boundary);
@@ -346,6 +346,7 @@ impl Problem {
         });
         // Where bodies meet, which is the same for the terms on both sides.
         let mut meetings: HashMap<usize, Arc<Vec<Piece>>> = HashMap::new();
+        let mut seen: Vec<(&Kernel, Arc<Vec<Piece>>)> = Vec::new();
         for kernel in kernels {
             if kernel.volumes.is_some() {
                 let matrix = matrix.as_deref_mut();
@@ -356,56 +357,88 @@ impl Problem {
                 }
                 continue;
             }
-            let plan = self.plan(kernel, state, rate_factors, matrix.is_some());
-            let cells = CellPlan::new(&plan);
-            let has_neighbors = uses_neighbors(&kernel.program);
-            let seen: Vec<Piece>;
-            let pieces = match kernel.region {
-                Region::Meeting(index, side) | Region::Overlap(index, side) => {
-                    let own = meetings
-                        .entry(index)
-                        .or_insert_with(|| self.meeting_pieces(index, state, plan.points.rules));
-                    if side == 0 {
-                        own
-                    } else {
-                        seen = own.iter().map(Piece::seen_from_neighbor).collect();
-                        &seen
+            if let Region::Meeting(index, side) | Region::Overlap(index, side) = kernel.region {
+                let rules = kernel.rules(self);
+                let own = meetings
+                    .entry(index)
+                    .or_insert_with(|| self.meeting_pieces(index, state, rules));
+                seen.push(match side {
+                    0 => (kernel, own.clone()),
+                    _ => {
+                        let others = own.iter().map(Piece::seen_from_neighbor);
+                        (kernel, Arc::new(others.collect()))
                     }
+                });
+            }
+        }
+        let mut seen = seen.iter();
+        let mut parts: Vec<(&Kernel, &[Piece])> = Vec::new();
+        for kernel in kernels.iter().filter(|kernel| kernel.volumes.is_none()) {
+            let pieces = match kernel.region {
+                Region::Meeting(..) | Region::Overlap(..) => {
+                    &seen.next().expect("found above").1[..]
                 }
-                region => (kernel.pieces).get_or_init(|| self.pieces(region, has_neighbors, None)),
+                region => kernel.pieces.get_or_init(|| {
+                    let has_neighbors = uses_neighbors(&kernel.program);
+                    self.pieces(region, has_neighbors, None)
+                }),
             };
-            let is_parallel = pieces.len() >= PARALLEL_PIECES;
-            // Threads work on distant parts of the mesh at the same time, so that their
-            // results also belong to distant rows and can be added in parallel.
-            let segments = if is_parallel { SEGMENTS } else { 1 };
-            workers.resize_with(segments.max(workers.len()), Worker::default);
-            let segment = pieces.len().div_ceil(segments).max(1);
+            parts.push((kernel, pieces));
+        }
+        let with_matrix = matrix.is_some();
+        let plans = map(parts.len(), |index| {
+            let plan = self.plan(parts[index].0, state, rate_factors, with_matrix);
+            let cells = CellPlan::new(&plan);
+            (plan, cells)
+        });
+        // Many kernels have few pieces, so that threads work on several of them at a time.
+        let mut tasks: Vec<(usize, &[Piece])> = Vec::new();
+        for (index, (_, pieces)) in parts.iter().enumerate() {
+            let plan = &plans[index].0;
             let part = BATCH_VALUES / SEGMENTS / (plan.entries + 2 * plan.points.layout.size);
             let part = part.clamp(1, 32) * GROUP;
-            let blocks = if is_parallel { 4 * thread_count() } else { 1 };
-            let rows = size.div_ceil(blocks).max(1);
+            // Threads work on distant parts of the mesh at the same time, so that their
+            // results also belong to distant rows and can be added in parallel.
+            let segment = pieces.len().div_ceil(SEGMENTS).next_multiple_of(GROUP);
             for start in (0..segment).step_by(part) {
-                for_each_chunk(&mut workers[..segments], 1, |index, worker| {
-                    let first = (index * segment + start).min(pieces.len());
-                    let end = ((index + 1) * segment).min(pieces.len());
-                    let pieces = &pieces[first..end.max(first).min(first + part)];
-                    worker[0].process(self, (&plan, cells.as_ref()), pieces);
-                    worker[0].find_blocks(rows, blocks);
-                });
-                let workers = &workers[..segments];
-                for_each_chunk(&mut totals, rows, |index, totals| {
-                    for worker in workers.iter().filter(|worker| worker.blocks[index]) {
-                        worker.add_residual(&plan, index * rows, totals);
+                let length = part.min(segment - start);
+                let segments = pieces.chunks(segment);
+                let own = segments.filter_map(|pieces| pieces.get(start..));
+                let own = own.map(|pieces| &pieces[..length.min(pieces.len())]);
+                tasks.extend(own.filter(|own| !own.is_empty()).map(|own| (index, own)));
+            }
+        }
+        let count: usize = parts.iter().map(|(_, pieces)| pieces.len()).sum();
+        let is_parallel = count >= PARALLEL_PIECES;
+        let blocks = if is_parallel { 4 * thread_count() } else { 1 };
+        let rows = size.div_ceil(blocks).max(1);
+        let round = if is_parallel { SEGMENTS } else { 1 };
+        workers.resize_with(round.max(workers.len()), Worker::default);
+        for tasks in tasks.chunks(round) {
+            for_each_chunk(&mut workers[..tasks.len()], 1, |index, worker| {
+                let (kernel, pieces) = tasks[index];
+                let (plan, cells) = &plans[kernel];
+                worker[0].process(self, (plan, cells.as_ref()), pieces);
+                worker[0].find_blocks(rows, blocks);
+            });
+            let results = || {
+                let plans = tasks.iter().map(|&(kernel, _)| &plans[kernel].0);
+                workers.iter().zip(plans)
+            };
+            for_each_chunk(&mut totals, rows, |index, totals| {
+                for (worker, plan) in results().filter(|(worker, _)| worker.blocks[index]) {
+                    worker.add_residual(plan, index * rows, totals);
+                }
+            });
+            let has_entries = || results().any(|(_, plan)| plan.entries > 0);
+            if let Some(matrix) = matrix.as_deref_mut().filter(|_| has_entries()) {
+                let mut blocks = matrix.row_blocks(blocks);
+                for_each_chunk(&mut blocks, 1, |index, block| {
+                    let own = results().filter(|(worker, _)| worker.blocks[index]);
+                    for (worker, plan) in own.filter(|(_, plan)| plan.entries > 0) {
+                        worker.add_matrix(plan, &mut block[0]);
                     }
                 });
-                if let Some(matrix) = matrix.as_deref_mut().filter(|_| plan.entries > 0) {
-                    let mut blocks = matrix.row_blocks(blocks);
-                    for_each_chunk(&mut blocks, 1, |index, block| {
-                        for worker in workers.iter().filter(|worker| worker.blocks[index]) {
-                            worker.add_matrix(&plan, &mut block[0]);
-                        }
-                    });
-                }
             }
         }
         if let Some(shared) = shared {
