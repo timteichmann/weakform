@@ -1,4 +1,4 @@
-//! Finite element discretization of systems given in weak form.
+//! Discretization of systems given in weak form with finite elements and control volumes.
 //!
 //! A [`Problem`] holds a mesh, any number of fields and the terms of their weak
 //! form. All fields are solved together, with a Jacobian derived automatically
