@@ -1530,7 +1530,9 @@ and `circuit` of electrodes, but not for prescribed values such as `temperature`
 
 `[gas]` needs `heat_capacity_ratio`, `gas_constant` and `initial`, which lists
 density, velocity and pressure. Names in formulas: `rho`, `vx`, ..., `p`, `T`,
-`speed`, `mach`.
+`speed`, `mach`. `heat_capacity`, at constant pressure per mass, can replace the ratio and may
+depend on the temperature `T`: `heat_capacity = 950 + 0.2*T`. Where a formula gives no possible
+value, far from the temperatures of the model, the last one is kept.
 
 | Entry | Where | Meaning |
 |---|---|---|
@@ -1655,10 +1657,38 @@ place: friction pulls at the liquid along it, and heat passes if the gas has a
 `conductivity`. Gas enters and leaves the pores of `[porous]` with its heat.
 
 The gas carries the substances of `[species]` in the same domains. They move with the
-mass: `a/rho` never leaves the range of the values that start or enter. `concentration` at
+mass: `a/rho` stays in the range of the values that start or enter, except for small errors
+where the mesh is coarse, such as in a jet that is only two cells wide. `concentration` at
 a boundary with a `state` is that of the gas that enters there, and at a wall it is kept
 by diffusion. A `diffusivity` is optional and needs `order = 1` or `method = volumes`; the flux follows from
-the fraction `a/rho`. The properties of the gas do not depend on its composition.
+the fraction `a/rho`. `fraction` gives `a/rho` of the gas that enters instead, which is the
+only way at a `total_pressure`.
+
+The properties of the gas depend on its composition if the substances have a `gas_constant`:
+
+```
+[gas]                         # air
+heat_capacity_ratio = 1.4
+gas_constant = 287
+initial = 1.2, 0, 0, 1e5
+
+[species]
+names = helium, argon
+gas_constant = 2077, 208
+heat_capacity_ratio = 1.667   # or heat_capacity = 5193, 520
+
+[species.inlet]
+fraction = 1, 0
+```
+
+Concentrations are then masses per volume, and `[gas]` describes the rest of `rho`. This needs
+`method = volumes`, which is chosen automatically. `viscosity` and other properties of the material
+can depend on `helium/rho`. Substances that spread carry their heat along. Gas that enters at
+a `pressure` has the composition inside. Where gases of different temperature and composition
+meet, the pressure is disturbed by about a percent, less on finer meshes. If a reaction turns
+substances into each other, their energy counted from `T = 0` stays the same, to which `source`
+in `[gas]` adds the heat of the reaction.
+
 Together with a `source` in `[gas]`, this describes flames and explosions, see
 `examples/detonation.model`.
 

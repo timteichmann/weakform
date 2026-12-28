@@ -1,7 +1,7 @@
 //! Substances that a gas carries along.
 
 use weakform_fem::{Field, Problem, Region, cell_size};
-use weakform_symbolic::Expr;
+use weakform_symbolic::{Expr, sum};
 
 use crate::compressible::{Gas, GasRegions, PENALTY, through};
 use crate::volumes::bounded_change_to_face;
@@ -104,7 +104,7 @@ impl Substance<'_> {
 
     /// The amounts per mass on both sides of a face between control volumes, which change
     /// linearly up to there as far as this leads to no new extremes.
-    fn fractions_at_face(&self) -> [Expr; 2] {
+    pub(crate) fn fractions_at_face(&self) -> [Expr; 2] {
         /// Differences below this part of the larger fraction may lead to new extremes that are
         /// even smaller.
         const NEGLIGIBLE: f64 = 1e-6;
@@ -194,6 +194,29 @@ impl Substance<'_> {
         let spreading = self.inside().spreading;
         let flux = diffusivity * (spreading + 2.0 * PENALTY / cell_size() * jump);
         problem.add_term(region, self.concentration.value_slot(0), flux);
+    }
+}
+
+/// Adds the enthalpy that substances with properties of their own carry along when they spread.
+///
+/// The main gas takes their place, so that no mass moves on the whole. `fluxes` are those of
+/// their masses along each axis.
+pub fn add_enthalpy_of_diffusion(
+    problem: &mut Problem,
+    place: &GasRegions,
+    (flow, gas): (Field, &Gas),
+    fluxes: &[Vec<Expr>],
+) {
+    let last = flow.components() - 1;
+    let unit = gas.typical_density * gas.typical_speed.powi(2);
+    let enthalpies = gas.enthalpies(&gas.temperature(flow));
+    for axis in 0..problem.dimension() {
+        let parts = enthalpies.iter().zip(fluxes);
+        let carried = sum(parts.map(|(enthalpy, flux)| enthalpy * &flux[axis]));
+        for &region in &place.cells {
+            let test = flow.derivative_slot(last, axis);
+            problem.add_term(region, test, -(&carried / unit));
+        }
     }
 }
 

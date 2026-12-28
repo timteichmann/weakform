@@ -89,6 +89,11 @@ impl Expr {
         Expr::new(Node::Table(table.clone(), 0, self.clone()))
     }
 
+    /// The slope that a table has there.
+    pub fn look_up_slope(&self, table: &Arc<Table>) -> Self {
+        Expr::new(Node::Table(table.clone(), 1, self.clone()))
+    }
+
     pub fn abs(&self) -> Self {
         Expr::new(Node::Unary(Unary::Abs, self.clone()))
     }

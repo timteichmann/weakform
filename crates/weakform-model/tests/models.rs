@@ -5216,6 +5216,152 @@ fn friction_acts_on_a_gas_around_the_axis_of_a_pipe() {
 }
 
 #[test]
+fn different_gases_mix_and_push_each_other() {
+    // Helium next to air with the same pressure and temperature: nothing but the composition
+    // changes while both move along, and also when they mix.
+    let tube = |start: &str, more: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            interval = 0, 1
+            [mesh]
+            divisions = 100
+            [parameters]
+            share = {start}
+            [gas]
+            heat_capacity = 3.5
+            gas_constant = 1
+            initial = 1 - (1 - 1/7.24)*share, 0.5, 1
+            [gas.x_min]
+            state = 1/7.24, 0.5, 1
+            [gas.x_max]
+            pressure = 1
+            [species]
+            names = helium
+            gas_constant = 7.24
+            heat_capacity = 18.1
+            initial = share/7.24
+            [species.x_min]
+            fraction = 1
+            [study]
+            end = 0.4
+            tolerance = 1e-5
+            {more}
+            [results]
+            pressure = max: abs(p - 1)
+            temperature = max: abs(T - 1)
+            speed = max: abs(vx - 0.5)
+            helium = integral: helium
+            "
+        ))
+    };
+    let start = "step(0.5 - x, 0.02)";
+    let results = tube(start, "");
+    for (name, value) in &results[..3] {
+        assert!(*value < 1e-9, "{name}: {value}");
+    }
+    check(&results, "helium", 0.7 / 7.24, 1e-3);
+    let mixing = "[material.gas]\nviscosity = 1e-3\nconductivity = 1e-2\ndiffusivity = 5e-4";
+    // The gas makes room for the other one, which causes weak sound.
+    let results = tube(start, mixing);
+    assert!(results[1].1 < 2e-3, "{}", results[1].1);
+
+    // Helium with ten times the pressure drives a shock into air. The solution for two gases
+    // with constant heat capacities is exact.
+    let results = solve(
+        "
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 200
+        [gas]
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1 + (10/7.24 - 1)*step(0.4 - x, 1e-9), 0, 1 + 9*step(0.4 - x, 1e-9)
+        [species]
+        names = helium
+        gas_constant = 7.24
+        heat_capacity_ratio = 5/3
+        initial = 10/7.24*step(0.4 - x, 1e-9)
+        [study]
+        end = 0.12
+        [results]
+        pressure = at(0.63): p
+        speed = at(0.53): vx
+        air = at(0.63): rho
+        helium = at(0.53): rho
+        ",
+    );
+    check(&results, "pressure", 4.590456, 0.01);
+    check(&results, "speed", 1.502750, 0.01);
+    check(&results, "air", 2.695138, 0.01);
+    check(&results, "helium", 0.865715, 0.01);
+}
+
+#[test]
+fn heat_capacities_of_gases_vary() {
+    // The solutions follow from the balances of mass, momentum and energy, and for the duct
+    // from an expansion without losses, with this heat capacity.
+    let capacity = "3.3 + 0.4*T - 0.02*T^2";
+    // A gas hits a wall. A substance with the same properties changes nothing.
+    let same = format!(
+        "[species]\nnames = a\ngas_constant = 1\nheat_capacity = {capacity}\ninitial = 0.3\n[species.x_min]\nfraction = 0.3"
+    );
+    for species in ["", &same] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            interval = 0, 1
+            [mesh]
+            divisions = 60
+            [gas]
+            method = volumes
+            heat_capacity = {capacity}
+            gas_constant = 1
+            initial = 1, 4, 1
+            [gas.x_min]
+            state = 1, 4, 1
+            {species}
+            [study]
+            end = 0.6
+            [results]
+            pressure = average(x_max): p
+            density = at(0.75): rho
+            temperature = at(0.75): T
+            "
+        ));
+        check(&results, "pressure", 20.628256, 0.01);
+        check(&results, "density", 5.409832, 0.01);
+        check(&results, "temperature", 3.813105, 0.01);
+    }
+    for method in ["elements", "volumes"] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            interval = 0, 1
+            [mesh]
+            divisions = 10
+            [gas]
+            method = {method}
+            heat_capacity = {capacity}
+            gas_constant = 1
+            initial = 0.3, 0.3, 1.5
+            [gas.x_min]
+            total_pressure = 2
+            total_temperature = 5
+            [gas.x_max]
+            pressure = 1.4
+            [results]
+            temperature = average: T
+            speed = average: vx
+            "
+        ));
+        check(&results, "temperature", 4.639223, 1e-3);
+        check(&results, "speed", 1.853861, 1e-3);
+    }
+}
+
+#[test]
 fn turbulence_slows_a_supersonic_gas_at_a_cold_plate() {
     // Published friction for this model at a Reynolds number of the lost momentum of 5700
     // (ref. NasaTurbulence2026, see validation/supersonic_plate.csv).

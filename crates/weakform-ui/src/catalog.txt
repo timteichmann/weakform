@@ -402,6 +402,7 @@ phase | Phase fraction | given n
 domains | Domains | domains | all
 heat_capacity_ratio | Ratio of specific heats | n | !1.4
 gas_constant | Specific gas constant | n J/(kg·K) | !287
+heat_capacity | Specific heat capacity | f J/(kg·K) | | Constant pressure; function of T; replaces ratio
 initial | Initial state (ρ, v, p) | given f | !$gas | Density, velocity components, pressure
 method | Discretization | one: elements volumes | automatic | Empty: volumes for supersonic flow and in 3D
 order | Element order | one: 0 1 | 1 | Elements only
@@ -554,12 +555,16 @@ domains | Domains | domains | all
 source | Reaction rates | f mol/(m³·s) | | One per species
 initial | Initial concentrations | given f mol/m³ | | One per species
 charges | Charge numbers | text | | One per species
+gas_constant | Specific gas constants | text J/(kg·K) | | One per species; gas mixtures
+heat_capacity_ratio | Ratios of specific heats | text | | One per species
+heat_capacity | Specific heat capacities | text J/(kg·K) | | One per species; constant pressure; functions of T
 temperature | Temperature | n K
 stabilized | Convection stabilization | sw
 order | Element order | one: 1 2 | 2
 typical_size | Concentration scale | given n mol/m³
 [species@b]
 concentration | Concentration | given f mol/m³ | | One per species
+fraction | Mass fraction | f | | One per species; gas openings
 inflow | Molar flux | f mol/(m²·s) | | One per species
 membrane | Membrane permeability | f m/s | | One per species
 [species@d]

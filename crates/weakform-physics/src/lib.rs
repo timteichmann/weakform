@@ -7,6 +7,7 @@
 
 mod anisotropic;
 mod buckling;
+mod caloric;
 mod compressible;
 mod contact;
 mod elasticity;
@@ -41,6 +42,7 @@ mod waves;
 
 pub use anisotropic::{Orthotropic, Piezoelectric, diagonal, turned};
 pub use buckling::{add_buckling, linear_rate};
+pub use caloric::{PureGas, StoredHeat};
 pub use compressible::{
     Gas, GasOpening, GasRegions, MeshMotion, Pores, Seepage, WallExchange,
     add_compressible_boundary, add_compressible_flow, add_compressible_storage, add_gas_force,
@@ -76,7 +78,7 @@ pub use magnetic::{
     Harmonic, VACUUM_PERMEABILITY, add_current, add_eddy_currents, add_gauge, add_magnetic_field,
     curl, flux_density, gauge_element,
 };
-pub use mixture::{Substance, add_gas_heating};
+pub use mixture::{Substance, add_enthalpy_of_diffusion, add_gas_heating};
 pub use motion::{Motion, rate_of};
 pub use moving::{MovingDomains, MovingMesh, add_flat_surface, add_flow_contact};
 pub use operators::{

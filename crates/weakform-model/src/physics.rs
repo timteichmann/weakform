@@ -199,7 +199,8 @@ impl TurbulenceStart {
         };
         let (density, velocity, pressure) = gas.primitive(*field);
         let velocity: Vec<Expr> = velocity.iter().map(|value| value * slowdown).collect();
-        let values = gas.stored(*field, &gas.conserved(&density, &velocity, &pressure));
+        let values = gas.conserved(&density, &velocity, &pressure, &gas.shares(*field));
+        let values = gas.stored(*field, &values);
         let values = values.into_iter().enumerate();
         values.map(|(i, value)| (*field, i, value)).collect()
     }
@@ -316,7 +317,8 @@ pub(crate) fn add_physics(
     let flow = create_flow(setup, study)?;
     setup.own("flow");
     let moving = create_moving_mesh(setup)?;
-    let gas = create_gas(setup, heat.is_some())?;
+    let mut gas = create_gas(setup, heat.is_some())?;
+    let mixed = gas.as_mut().and_then(|gas| gas.species.take());
     setup.own("gas");
     let phases = create_phases(setup, study)?;
     let sound = create(setup, "sound", "sound_pressure", Element::Quadratic, |_| 1)?;
@@ -340,7 +342,10 @@ pub(crate) fn add_physics(
         _ => false,
     };
     let carrier = gas.as_ref().filter(|_| is_mixture);
-    let species = create_species(setup, carrier.map(|gas| gas.active.field))?;
+    let species = match mixed {
+        Some(species) => Some(species),
+        None => create_species(setup, carrier.map(|gas| gas.active.field))?,
+    };
     let electrolyte = create_electrolyte(setup, study)?;
     setup.own("electrolyte");
     let equations = create_equations(setup)?;

@@ -7,15 +7,17 @@ use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
-use crate::formula::{Names, constant};
+use crate::formula::{Names, constant, split_list};
 use crate::gas_mesh::{AVERAGES, own_mesh};
 use crate::gas_method::choose_element;
+use crate::mixture::{amounts_at, entering_shares, initial_shares};
 use crate::physics::{
     Active, INCOMING_TURBULENCE, Initial, TURBULENT_PRANDTL_NUMBER, TurbulenceStart, boundaries,
     conditions, create_field, no_condition,
 };
 use crate::porous::{is_compressible, skeleton_velocity};
 use crate::setup::{Check, Setup, magnitude, share_of};
+use crate::species::{Species, create_species};
 
 pub(crate) struct GasFlow<'a> {
     pub active: Active<'a>,
@@ -25,6 +27,8 @@ pub(crate) struct GasFlow<'a> {
     /// What other physics know of the state.
     pub seen: Field,
     pub gas: Gas,
+    /// The substances whose properties count for those of the gas.
+    pub species: Option<Species<'a>>,
     pub turbulence: Option<GasTurbulence>,
 }
 
@@ -97,22 +101,38 @@ pub(crate) fn create_gas<'a>(
     let (Some(density), Some(pressure)) = (typical(&values[0]), typical(&values[count - 1])) else {
         return Err(start.error("Positive density and pressure required"));
     };
-    let gas = Gas {
+    let gas_constant = section.require("gas_constant")?.positive(&setup.given)?;
+    let temperature = pressure / (density * gas_constant);
+    let main = read_pure(setup, section, &[gas_constant], temperature)?;
+    let mut gas = Gas {
         typical_density: density,
         typical_speed: (pressure / density).sqrt(),
-        heat_capacity_ratio: section
-            .require("heat_capacity_ratio")?
-            .number(&setup.given)?,
-        gas_constant: section.require("gas_constant")?.positive(&setup.given)?,
+        main: main.into_iter().next().expect("one was requested"),
+        parts: Vec::new(),
     };
-    if gas.heat_capacity_ratio <= 1.0 {
-        return Err(section
-            .require("heat_capacity_ratio")?
-            .error("Value > 1 required"));
-    }
-    let element = choose_element(setup, section, &domains, gas.heat_capacity_ratio)?;
+    let mixed = setup.document.section("species");
+    let mixed = mixed.filter(|species| species.get("gas_constant").is_some());
+    let ratio = gas.main.ratio(temperature);
+    let element = choose_element(setup, section, &domains, (ratio, mixed.is_some()))?;
     let active = create_field(setup, section, "conserved", count, element)?;
     let field = active.field;
+    let species = match mixed {
+        Some(section) => {
+            let names = section.require("names")?;
+            let count = split_list(&names.value).len();
+            let constants = section.require("gas_constant")?;
+            let values = constants.numbers(&setup.given, count)?;
+            if values.iter().any(|value| *value <= 0.0) {
+                return Err(constants.error("Positive values required"));
+            }
+            let pure = read_pure(setup, section, &values, temperature)?;
+            let species = create_species(setup, Some(field))?;
+            let parts = species.iter().flat_map(|species| &species.parts);
+            gas.parts = parts.map(|part| part.field).zip(pure).collect();
+            species
+        }
+        None => None,
+    };
     let cells = setup.gas_mesh.copies(&active.domains);
     let seen = match setup.gas_mesh.exists() {
         true => {
@@ -143,7 +163,7 @@ pub(crate) fn create_gas<'a>(
     let describe = |field: Field, share: &Expr| {
         let (density, velocity, pressure) = gas.primitive(field);
         let temperature = gas.temperature(field);
-        let sound = (gas.heat_capacity_ratio * &pressure / &density).sqrt();
+        let sound = gas.sound(field);
         let speed = magnitude(&velocity);
         let mut values = vec![density, pressure, temperature, sound, speed];
         values.extend(velocity);
@@ -199,8 +219,65 @@ pub(crate) fn create_gas<'a>(
         cells,
         seen,
         gas,
+        species,
         turbulence,
     }))
+}
+
+/// Reads the heat capacities of gases with given gas constants, one entry for all of them.
+fn read_pure(
+    setup: &Setup<'_>,
+    section: &Section,
+    constants: &[f64],
+    temperature: f64,
+) -> Result<Vec<PureGas>, ModelError> {
+    let count = constants.len();
+    let Some(entry) = section.get("heat_capacity") else {
+        let entry = section.require("heat_capacity_ratio")?;
+        let ratios = entry.numbers(&setup.given, count)?;
+        if ratios.iter().any(|ratio| *ratio <= 1.0) {
+            return Err(entry.error("Value > 1 required"));
+        }
+        let gases = ratios.into_iter().zip(constants);
+        let gases = gases.map(|(ratio, &gas_constant)| PureGas {
+            gas_constant,
+            heat: StoredHeat::Constant { ratio },
+        });
+        return Ok(gases.collect());
+    };
+    if let Some(other) = section.get("heat_capacity_ratio") {
+        return Err(other.error("Only one of \"heat_capacity\", \"heat_capacity_ratio\" allowed"));
+    }
+    // The time stands for the temperature, after it is clear that the formula has none.
+    let formulas = |temperature: Expr| {
+        let mut names = setup.given.clone();
+        names.insert("T".to_owned(), temperature);
+        entry.formulas(&names, count)
+    };
+    if (formulas(temperature.into())?.iter()).any(|value| constant(value).is_none()) {
+        return Err(entry.error("Only \"T\" allowed as variable"));
+    }
+    let unknown = formulas(f64::NAN.into())?;
+    let varying = formulas(Expr::symbol(Symbol::Time))?;
+    let gases = unknown.iter().zip(&varying).zip(constants);
+    let gases = gases.map(|((unknown, varying), &gas_constant)| {
+        if let Some(capacity) = constant(unknown) {
+            return (capacity > gas_constant).then(|| PureGas {
+                gas_constant,
+                heat: StoredHeat::Constant {
+                    ratio: capacity / (capacity - gas_constant),
+                },
+            });
+        }
+        PureGas::with_heat_capacity(gas_constant, temperature, &|temperature| {
+            constant(&varying.substitute(&|symbol| match symbol {
+                Symbol::Time => Some(temperature.into()),
+                _ => None,
+            }))
+        })
+    });
+    let gases: Option<Vec<PureGas>> = gases.collect();
+    gases.ok_or_else(|| entry.error("Larger value than \"gas_constant\" required"))
 }
 
 /// Other physics that the gas may touch.
@@ -296,8 +373,7 @@ pub(crate) fn add_gas(
             setup.output("eddy_viscosity", vec![kinematic]);
         }
         // Turbulence spreads heat almost as fast as momentum.
-        let ratio = gas.heat_capacity_ratio;
-        let heat_capacity = gas.gas_constant * ratio / (ratio - 1.0);
+        let heat_capacity = gas.heat_capacity_at_pressure(field);
         *conductivity = &*conductivity + heat_capacity / TURBULENT_PRANDTL_NUMBER * &eddy;
         *viscosity = &*viscosity + eddy;
     }
@@ -322,8 +398,9 @@ pub(crate) fn add_gas(
         }
     }
     let start = section.require("initial")?;
-    let values = read_state(start, &setup.given, gas, dimension)?;
-    let values = gas.stored(field, &values);
+    let values = start.formulas(&setup.given, dimension + 2)?;
+    let shares = initial_shares(setup, flow, &values[0])?;
+    let values = gas.stored(field, &read_state(&values, gas, &shares));
     let fields = if flow.seen.id() == field.id() {
         vec![field]
     } else {
@@ -404,11 +481,13 @@ pub(crate) fn add_gas(
             }
             for edge in selected {
                 let region = wall(setup, &place, edge);
-                let problem = &mut setup.problem;
                 let force = match entry.key.as_str() {
                     "state" => {
-                        let outside = read_state(entry, &names, gas, dimension)?;
-                        let outside_of = Some(outside.as_slice());
+                        let values = entry.formulas(&names, dimension + 2)?;
+                        let shares = entering_shares(setup, flow, edge.boundary, Some(&values[0]))?;
+                        let outside = read_state(&values, gas, &shares);
+                        let outside_of = Some((outside.as_slice(), shares.as_slice()));
+                        let problem = &mut setup.problem;
                         let leaving = add_compressible_boundary(
                             problem, region, field, gas, motion, outside_of,
                         );
@@ -422,7 +501,16 @@ pub(crate) fn add_gas(
                         continue;
                     }
                     "pressure" | "total_pressure" => {
-                        let opening = read_opening((section, entry), &names, dimension)?;
+                        if entry.key == "pressure"
+                            && !gas.parts.is_empty()
+                            && let Some((amounts, _)) = amounts_at(setup, edge.boundary)?
+                        {
+                            let message = "Not available at \"pressure\"; gas that enters there has the composition inside";
+                            return Err(amounts.error(message));
+                        }
+                        let shares = entering_shares(setup, flow, edge.boundary, None)?;
+                        let opening = read_opening((section, entry), &names, dimension, shares)?;
+                        let problem = &mut setup.problem;
                         let (leaving, density) =
                             add_gas_opening(problem, region, field, gas, motion, &opening);
                         openings.push(Opening {
@@ -491,6 +579,10 @@ pub(crate) fn add_gas(
         if let Beyond::Other(material) = edge.beyond
             && let Some(porous) = others.porous.filter(|porous| is_beyond(edge, porous))
         {
+            if !gas.parts.is_empty() {
+                let message = "[porous] not compatible with \"gas_constant\" in [species]";
+                return Err(ModelError::new(porous.section.line, message));
+            }
             let place = (edge, material, motion);
             let opening = seep(setup, flow, friction.as_ref(), others, place, porous)?;
             openings.push(opening);
@@ -568,6 +660,7 @@ fn read_opening(
     (section, entry): (&Section, &Entry),
     names: &Names,
     dimension: usize,
+    shares: Vec<Expr>,
 ) -> Result<GasOpening, ModelError> {
     let pressure = entry.formula(names)?;
     if entry.key == "pressure" {
@@ -585,6 +678,7 @@ fn read_opening(
         pressure,
         temperature: section.require("total_temperature")?.formula(names)?,
         direction,
+        shares,
     })
 }
 
@@ -687,7 +781,7 @@ fn start_turbulence(
         walls,
         viscosities,
         speed,
-        (field, flow.gas),
+        (field, flow.gas.clone()),
     );
     setup.turbulence.push(start);
     Ok(())
@@ -959,7 +1053,8 @@ fn seep(
         boundary: edge.boundary,
         domain: edge.domain,
         mass: seepage.mass,
-        density: pressure / (flow.gas.gas_constant * temperature),
+        density: pressure
+            / (flow.gas.gas_constant(&flow.gas.shares(flow.active.field)) * temperature),
     })
 }
 
@@ -1012,16 +1107,10 @@ fn find_edges(
     Ok(edges)
 }
 
-/// Reads density, velocity and pressure of a gas as conserved quantities.
-fn read_state(
-    entry: &Entry,
-    names: &Names,
-    gas: &Gas,
-    dimension: usize,
-) -> Result<Vec<Expr>, ModelError> {
-    let values = entry.formulas(names, dimension + 2)?;
-    let (density, pressure) = (&values[0], &values[dimension + 1]);
-    Ok(gas.conserved(density, &values[1..=dimension], pressure))
+/// The conserved quantities of a gas with some density, velocity and pressure.
+fn read_state(values: &[Expr], gas: &Gas, shares: &[Expr]) -> Vec<Expr> {
+    let last = values.len() - 1;
+    gas.conserved(&values[0], &values[1..last], &values[last], shares)
 }
 
 /// Viscosity and conductivity of a gas, if its material has them.

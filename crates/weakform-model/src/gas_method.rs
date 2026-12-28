@@ -23,8 +23,15 @@ pub(crate) fn choose_element(
     setup: &mut Setup<'_>,
     section: &Section,
     domains: &[DomainId],
-    heat_capacity_ratio: f64,
+    (heat_capacity_ratio, is_mixture): (f64, bool),
 ) -> Result<Element, ModelError> {
+    for key in ["method", "order"] {
+        if let Some(entry) = section.get(key).filter(|_| is_mixture)
+            && !matches!(entry.value.as_str(), "volumes" | "1")
+        {
+            return Err(entry.error("Mixtures require \"method = volumes\""));
+        }
+    }
     let has_volumes = match section.get("method") {
         None => None,
         Some(entry) => match entry.value.as_str() {
@@ -36,6 +43,7 @@ pub(crate) fn choose_element(
     if let Some(entry) = section.get("order") {
         return match (entry.value.as_str(), has_volumes) {
             ("1", Some(true)) => Ok(Element::Linear),
+            ("1", None) if is_mixture => Ok(Element::Linear),
             (_, Some(true)) => Err(entry.error("\"method = volumes\" requires order 1")),
             ("0", _) => Ok(Element::Constant),
             ("1", _) => Ok(Element::DiscontinuousLinear),
@@ -50,6 +58,8 @@ pub(crate) fn choose_element(
     }
     let reason = if section.get("turbulent").is_some() {
         Some("turbulent flow")
+    } else if is_mixture {
+        Some("mixture")
     } else if setup.problem.dimension() == 3 {
         Some("3D")
     } else {
