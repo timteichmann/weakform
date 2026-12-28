@@ -7,6 +7,7 @@ use weakform_geometry::hash::{HashMap, HashSet};
 use weakform_geometry::vector::{Point, add, cross, distance, dot, norm, scale, sub, unit};
 use weakform_geometry::{Chart, Curve, Edge, EdgeUse, Frame, Surface};
 
+use crate::combine::THINNEST;
 use crate::curves::closest;
 use crate::open::{chart_line, widest_gap};
 
@@ -957,9 +958,10 @@ pub(crate) fn divide(
         }
     }
     for (from, to, shift) in pairs {
-        let walk = drawing
-            .connect(from, to, shift)
-            .ok_or("curves on face too close")?;
+        let walk = drawing.connect(from, to, shift).ok_or_else(|| {
+            let limit = THINNEST * tolerance;
+            format!("curves on face closer than {limit:.1e} m")
+        })?;
         let side = |line: usize, is_left: bool| cycle_at[line][usize::from(!is_left)];
         let mut current = side(from, walk.starts_left);
         for hit in &walk.hits {

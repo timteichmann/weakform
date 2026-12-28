@@ -58,6 +58,9 @@ pub fn together(solids: &[&Solid]) -> Result<Solid, String> {
     })
 }
 
+/// The least thickness of a body and distance of curves, relative to the tolerance.
+pub(crate) const THINNEST: f64 = 4.0;
+
 /// Divides space along the faces of some solids and chooses what each place becomes.
 ///
 /// `select` gets the body of each solid to which a place belongs, and returns the index
@@ -141,7 +144,8 @@ pub fn combine(
                 let own_normal = own.contains(&index).then_some(normal);
                 probe.sides(body, sample, own_normal).ok_or_else(|| {
                     let name = &all.bodies[index].name;
-                    format!("Faces of \"{name}\" without enclosed volume")
+                    let limit = THINNEST * tolerance;
+                    format!("\"{name}\" without enclosed volume, or thinner than {limit:.1e} m")
                 })
             });
             sides = around.collect::<Result<Vec<_>, String>>();

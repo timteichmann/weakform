@@ -86,6 +86,17 @@ fn small_details_of_large_faces() {
     }
 }
 
+#[test]
+fn parts_without_a_volume_tell_how_thick_they_must_be() {
+    let below = block("below", [0.0; 3], [1.0; 3]).unwrap();
+    let film = block("film", [0.0, 0.0, 1.0], [1.0, 1.0, 1.000_001]).unwrap();
+    let message = together(&[&below, &film]).unwrap_err();
+    assert!(
+        message.contains("\"film\"") && message.contains("thinner than 5.7e-6 m"),
+        "{message}"
+    );
+}
+
 /// A film that is thinner than the distance at which points are the same.
 #[test]
 fn vanishing_films_are_an_error() {
