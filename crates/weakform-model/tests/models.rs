@@ -5646,6 +5646,7 @@ fn contacts_decide_what_a_gas_exchanges() {
         ("[coupling.x_min]\ncontact = slip", "no interface of [gas]"),
         ("[coupling.air/wall]", "available: contact"),
         ("[coupling.air/wall]\ncontact = glued", "Valid values"),
+        ("[parameters]\nspeed = 2", "Ambiguous name \"speed\""),
     ] {
         let text = gas_next_to_a_solid("order = 1", more);
         let error = Simulation::new(&text, Path::new("."), &[]).err();

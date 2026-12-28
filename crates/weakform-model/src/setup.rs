@@ -315,6 +315,10 @@ pub fn parameter_values(text: &str) -> Vec<(String, f64)> {
     values.collect()
 }
 
+fn ambiguous(name: &str) -> ModelError {
+    ModelError::general(format!("Ambiguous name \"{name}\"; rename the parameter"))
+}
+
 impl<'a> Setup<'a> {
     pub fn new(
         document: &'a Document,
@@ -439,20 +443,29 @@ impl<'a> Setup<'a> {
 
     /// Defines a name for formulas that follow.
     pub fn define(&mut self, name: &str, value: Expr) -> Result<(), ModelError> {
-        if self.names.insert(name.to_owned(), value).is_some() {
-            let message = format!("Ambiguous name \"{name}\"; rename the parameter");
-            return Err(ModelError::general(message));
+        match self.names.insert(name.to_owned(), value) {
+            Some(_) => Err(ambiguous(name)),
+            None => Ok(()),
         }
-        Ok(())
     }
 
-    /// Defines a name that may have another meaning in other domains already.
-    pub fn define_in(&mut self, domains: &[DomainId], name: &str, value: Expr) {
+    /// Defines a name that may have another meaning in other domains already, but not in the
+    /// parameters.
+    pub fn define_in(
+        &mut self,
+        domains: &[DomainId],
+        name: &str,
+        value: Expr,
+    ) -> Result<(), ModelError> {
+        if self.given.contains_key(name) {
+            return Err(ambiguous(name));
+        }
         let value = match self.names.get(name) {
             Some(other) => self.either(domains, &value, other),
             None => value,
         };
         self.names.insert(name.to_owned(), value);
+        Ok(())
     }
 
     /// Adds results that other domains may have with the same name already.

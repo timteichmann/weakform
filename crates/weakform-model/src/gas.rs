@@ -156,9 +156,9 @@ pub(crate) fn create_gas<'a>(
     let domains = &active.domains;
     setup.define("rho", density.clone())?;
     for (axis, value) in setup.axes().to_vec().iter().zip(&velocity) {
-        setup.define_in(domains, &format!("v{axis}"), value.clone());
+        setup.define_in(domains, &format!("v{axis}"), value.clone())?;
     }
-    setup.define_in(domains, "p", pressure.clone());
+    setup.define_in(domains, "p", pressure.clone())?;
     // The temperature of solids has the usual name.
     let (name, label) = if has_heat {
         ("T_gas", "gas_temperature")
@@ -166,7 +166,7 @@ pub(crate) fn create_gas<'a>(
         ("T", "temperature")
     };
     setup.define(name, temperature.clone())?;
-    setup.define_in(domains, "speed", speed.clone());
+    setup.define_in(domains, "speed", speed.clone())?;
     setup.define("mach", &speed / &sound)?;
     setup.output("density", vec![density]);
     setup.output_in(domains, "velocity", velocity);
