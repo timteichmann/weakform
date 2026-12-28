@@ -5,6 +5,7 @@ use weakform_symbolic::{Expr, Part, Slot, Symbol, sum};
 
 use crate::compressible::MeshMotion;
 use crate::large_strain::Deformation;
+use crate::motion::rate_of;
 use crate::operators::{Tensor, add_tensor_flux};
 use crate::volumes::other_side;
 
@@ -594,12 +595,30 @@ impl MovingDomain {
                     }
                     _ => None,
                 };
-                match stretch {
-                    Some(stretch) => {
-                        Some(stretch * converted.unwrap_or_else(|| Expr::symbol(symbol)))
-                    }
-                    None => converted,
+                let Some(stretch) = stretch else {
+                    return converted;
+                };
+                let mut current = &stretch * converted.unwrap_or_else(|| Expr::symbol(symbol));
+                if slot.part == Part::Rate {
+                    // The way from the wall also changes along with the shape.
+                    let displacement = part.mesh.displacement;
+                    let distance = Expr::symbol(Symbol::Field(Slot {
+                        part: Part::Value,
+                        ..slot
+                    }));
+                    let own = part.stretch(
+                        dimension,
+                        *(part.distances.iter().find(|d| d.id() == slot.field))
+                            .expect("it has a stretch"),
+                    );
+                    let growth = rate_of(&own, displacement, dimension) * distance;
+                    let growth = match symbol {
+                        Symbol::Neighbor(_) => other_side(&growth),
+                        _ => growth,
+                    };
+                    current = current + (1.0 - approaching()) * growth;
                 }
+                Some(current)
             }
             _ => None,
         })
@@ -757,5 +776,53 @@ pub fn add_flow_contact(
         let force = RESISTANCE * viscosity / cell_size() * slip - traction;
         problem.add_term(side, displacement.value_slot(i), -&force);
         problem.add_term(side, velocity.value_slot(i), force);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use weakform_fem::{Element, TransientOptions, time};
+    use weakform_mesh::rectangle_mesh;
+
+    use super::*;
+
+    #[test]
+    fn the_distance_from_a_wall_does_not_change_at_a_fixed_place() {
+        // The mesh is squeezed towards a wall at y = 0, which does not move.
+        let mut problem = Problem::new(rectangle_mesh([0.0; 2], [1.0; 2], [2, 2]));
+        let displacement = problem.add_field("displacement", 2, Element::Quadratic);
+        let distance = problem.add_field("distance", 1, Element::Linear);
+        let mesh = MovingMesh::new(&mut problem, displacement);
+        let y = Expr::coordinate(1);
+        let squeezed = displacement.value(1) + 0.2 * time() * &y;
+        problem.add_term(
+            Region::Volume,
+            displacement.value_slot(0),
+            displacement.value(0),
+        );
+        problem.add_term(Region::Volume, displacement.value_slot(1), squeezed);
+        problem.add_term(
+            Region::Volume,
+            distance.value_slot(0),
+            distance.value(0) - &y,
+        );
+        let mut shapes = MovingDomains::default();
+        shapes.add_space(DomainId(0), mesh);
+        shapes.add_distance(distance);
+        let current = [distance.value(0), distance.rate(0)]
+            .map(|value| shapes.current(&problem, DomainId(0), &value));
+        let mut state = problem.zero_state();
+        problem.interpolate(&mut state, distance, 0, &y).unwrap();
+        let options = TransientOptions::fixed(1.0, 0.5);
+        problem
+            .solve_transient(&mut state, &options, |_| {})
+            .unwrap();
+        for (value, expected) in current.iter().zip([0.4, 0.0]) {
+            let mean = problem.integrate(&state, Region::Volume, value, 4).unwrap();
+            assert!(
+                (mean - expected).abs() < 1e-5,
+                "{mean} instead of {expected}"
+            );
+        }
     }
 }
