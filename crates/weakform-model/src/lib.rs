@@ -7,6 +7,7 @@ mod bolt;
 mod coil;
 mod contact;
 mod core_loss;
+mod couplings;
 mod document;
 mod electrolyte;
 mod equation;
@@ -63,6 +64,7 @@ use weakform_fem::{
     write_vtu,
 };
 
+pub use couplings::Coupling;
 use document::{Document, Section};
 pub use document::{ModelError, split_comment, unquoted};
 use formula::Names;
@@ -127,6 +129,7 @@ pub struct Simulation {
     refinement: Option<Refinement>,
     mesh_notes: Vec<String>,
     method_notes: Vec<String>,
+    couplings: Vec<Coupling>,
     /// How well the goal of the refinement is known after a solution.
     goal: Option<GoalReport>,
     /// See [`Report::fluctuation`].
@@ -425,6 +428,7 @@ impl Simulation {
             refinement,
             mesh_notes: setup.mesh_notes,
             method_notes: setup.method_notes,
+            couplings: setup.couplings,
             goal: None,
             fluctuation: None,
             source,
@@ -513,6 +517,11 @@ impl Simulation {
     /// The kinds of equations that were chosen automatically, with reasons.
     pub fn method_notes(&self) -> &[String] {
         &self.method_notes
+    }
+
+    /// Which physics depend on each other.
+    pub fn couplings(&self) -> &[Coupling] {
+        &self.couplings
     }
 
     /// Evaluates the results of an oscillating solution.

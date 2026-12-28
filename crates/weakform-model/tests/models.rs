@@ -5554,6 +5554,35 @@ fn check_gas_exchanges_heat_and_forces_with_walls(method: &str) {
 }
 
 #[test]
+fn couplings_follow_from_the_equations() {
+    let couplings = |more: &str| {
+        let text = gas_next_to_a_solid("method = volumes", more);
+        let simulation = Simulation::new(&text, Path::new(""), &[]);
+        let simulation = simulation.unwrap_or_else(|error| panic!("{more}: {error}"));
+        let couplings = simulation.couplings().iter();
+        let texts = couplings.map(|coupling| {
+            let [first, second] = &coupling.sections;
+            let [given, taken] = coupling.given.each_ref().map(|names| names.join(" and "));
+            let places = [&coupling.domains[..], &coupling.boundaries].concat();
+            format!(
+                "{first} ({given}), {second} ({taken}): {}",
+                places.join(", ")
+            )
+        });
+        let mut texts: Vec<String> = texts.collect();
+        texts.sort();
+        texts
+    };
+    let force = "gas (Density, velocity, pressure), solid (): air/wall";
+    let heat = "heat (Temperature), gas (Density, velocity, pressure): air/wall";
+    for mesh in ["", "[mesh.gas]\nsize = 0.05"] {
+        assert_eq!(couplings(mesh), [force, heat]);
+    }
+    let contact = "[coupling.air/wall]\ncontact = insulated";
+    assert_eq!(couplings(contact), [force]);
+}
+
+#[test]
 fn both_meshes_have_their_own_settings() {
     let model = |mesh: &str| {
         let text = format!(

@@ -16,6 +16,7 @@ use crate::bolt::{Bolt, create_bolts};
 use crate::coil::{Coil, create_coils};
 use crate::contact::{Stiff, add_barrier, find_sliding, read_contact};
 use crate::core_loss::{Change, core_loss, is_laminated};
+use crate::couplings::find_couplings;
 use crate::document::{Entry, Section};
 use crate::electrolyte::{Surroundings, add_electrolyte, create_electrolyte};
 use crate::equation::{add_equations, create_equations};
@@ -244,6 +245,7 @@ pub(crate) fn add_physics(
     if let Some(heat) = &heat {
         setup.define_unknown("T", heat.field, 0)?;
         create_melting(setup, heat)?;
+        setup.own("heat");
     }
     let solid = create(
         setup,
@@ -259,16 +261,22 @@ pub(crate) fn add_physics(
     }
     let plate = create_plate(setup)?;
     let mut shell = create_shell(setup, solid.as_ref())?;
+    setup.own("shell");
     let electric = create_electric(setup)?;
+    setup.own("electric");
     let mut magnetic = create_magnetic(setup, study)?;
+    setup.own("magnetic");
     let pulses = create_pulses(setup, study)?;
     let mut waves = match pulses {
         Some(_) => None,
         None => create_waves(setup, study)?,
     };
+    setup.own("waves");
     let flow = create_flow(setup, study)?;
+    setup.own("flow");
     let moving = create_moving_mesh(setup)?;
     let gas = create_gas(setup, heat.is_some())?;
+    setup.own("gas");
     let phases = create_phases(setup, study)?;
     let sound = create(setup, "sound", "sound_pressure", Element::Quadratic, |_| 1)?;
     if let Some(sound) = &sound {
@@ -293,6 +301,7 @@ pub(crate) fn add_physics(
     let carrier = gas.as_ref().filter(|_| is_mixture);
     let species = create_species(setup, carrier.map(|gas| gas.active.field))?;
     let electrolyte = create_electrolyte(setup, study)?;
+    setup.own("electrolyte");
     let equations = create_equations(setup)?;
     let globals = create_globals(setup)?;
     if let Some(magnetic) = &mut magnetic {
@@ -329,6 +338,7 @@ pub(crate) fn add_physics(
     }
     let bolts = create_bolts(setup, solid.as_ref(), study)?;
     let remotes = create_remotes(setup, solid.as_ref())?;
+    setup.own("solid");
     if solid
         .as_ref()
         .is_some_and(|solid| setup.vibrating.contains(&solid.field))
@@ -404,6 +414,7 @@ pub(crate) fn add_physics(
     if let Some(solid) = &solid {
         find_sliding(setup, solid)?;
     }
+    setup.own("solid");
     // The equations of the solid are written for its changing shape. All others are
     // converted.
     let mut finished: HashSet<String> = setup.names.keys().cloned().collect();
@@ -451,6 +462,7 @@ pub(crate) fn add_physics(
             setup.vibrating.push(electric.potential.field);
         }
     }
+    setup.own("electric");
     let mut heating = Vec::new();
     if let Some(magnetic) = &magnetic {
         heating = add_magnetic(setup, magnetic, has_rates, &mut initial)?;
@@ -459,12 +471,14 @@ pub(crate) fn add_physics(
             heating.clear();
         }
     }
+    setup.own("magnetic");
     if let Some(waves) = &mut waves {
         heating.extend(add_waves(setup, waves)?);
     }
     if let Some(pulses) = &pulses {
         heating.extend(add_pulses(setup, pulses, &mut initial)?);
     }
+    setup.own("waves");
     let mut fluids = Fluids::default();
     if let Some(flow) = &flow {
         for &domain in &flow.velocity.domains {
@@ -534,6 +548,7 @@ pub(crate) fn add_physics(
             fluids: &fluids,
         };
         add_electrolyte(setup, electrolyte, &others, has_rates, &mut initial)?;
+        setup.own("electrolyte");
     }
     if let Some(heat) = &heat {
         add_heat(
@@ -567,6 +582,7 @@ pub(crate) fn add_physics(
             None => body.as_ref().and_then(|body| body.motion),
         };
         add_sound_waves(setup, sound, structure.zip(motion), study, &mut initial)?;
+        setup.own("sound");
     }
     if let Some(gas) = &gas {
         let others = GasNeighbors {
@@ -638,6 +654,7 @@ pub(crate) fn add_physics(
         add_source(&mut setup.problem, region, field, &supply);
     }
     add_periodic_boundaries(setup)?;
+    setup.couplings = find_couplings(setup);
     if let Some(gas) = &gas {
         connect_meshes(setup, gas)?;
     }
@@ -880,6 +897,7 @@ pub(crate) fn create_field<'a>(
 ) -> Result<Active<'a>, ModelError> {
     let domains = setup.active_domains(section)?;
     let field = setup.problem.add_field(name, components, element);
+    setup.owners.add(field, &section.name());
     if !setup.is_everywhere(&domains) {
         setup.problem.restrict(field, &domains);
     }

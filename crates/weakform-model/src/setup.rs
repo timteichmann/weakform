@@ -10,6 +10,7 @@ use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
 use crate::contact::SlidingContact;
+use crate::couplings::{Coupling, Owners};
 use crate::document::{Document, Entry, Section};
 use crate::far_field::FarField;
 use crate::formula::{Names, split_list};
@@ -229,6 +230,8 @@ pub(crate) struct Setup<'a> {
     pub phase: Option<Field>,
     /// The melted fraction in domains that can melt.
     pub melting: Vec<(DomainId, Field)>,
+    pub owners: Owners,
+    pub couplings: Vec<Coupling>,
 }
 
 /// Names of the coordinates.
@@ -411,6 +414,8 @@ impl<'a> Setup<'a> {
             shapes: MovingDomains::default(),
             phase: None,
             melting: Vec::new(),
+            owners: Owners::default(),
+            couplings: Vec::new(),
         };
         setup.check_materials()?;
         Ok(setup)
