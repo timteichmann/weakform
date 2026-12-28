@@ -80,6 +80,27 @@ impl Joiner {
         for vertex in self.edges.iter_mut().flat_map(|edge| &mut edge.vertices) {
             *vertex = places[*vertex];
         }
+        self.remove_short_edges();
+    }
+
+    /// Removes edges that are too short to have two different ends.
+    fn remove_short_edges(&mut self) {
+        let is_short = |edge: &Edge| {
+            edge.vertices[0] == edge.vertices[1] && edge.curve.length() <= 10.0 * self.tolerance
+        };
+        let is_short: Vec<bool> = self.edges.iter().map(is_short).collect();
+        if !is_short.contains(&true) {
+            return;
+        }
+        self.parts.retain_mut(|part| {
+            // Without a boundary, it would be a closed surface.
+            let was_closed = part.loops.is_empty();
+            for boundary in &mut part.loops {
+                boundary.retain(|edge| !is_short[edge.edge]);
+            }
+            part.loops.retain(|boundary| !boundary.is_empty());
+            was_closed || !part.loops.is_empty()
+        });
     }
 
     /// Vertices that lie inside of edges, with their parameters, for each edge.

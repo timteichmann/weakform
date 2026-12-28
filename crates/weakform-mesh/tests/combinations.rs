@@ -69,6 +69,35 @@ fn holes_and_cavities() {
     assert_close(volume(&mesh(&blind, 0.3)), 8.0 - 0.16 * PI, 1e-3);
 }
 
+/// Small holes and dimples in a plate that is much larger.
+#[test]
+fn small_details_of_large_faces() {
+    for length in [20.0, 300.0] {
+        let plate = block("plate", [0.0; 3], [length, length, 10.0]).unwrap();
+        let place = |height: f64| [0.31 * length, 0.57 * length, height];
+        let hole = cylinder("hole", place(-1.0), [0.0, 0.0, 12.0], 0.5).unwrap();
+        // The widest part of the ball is above the plate.
+        let ball = sphere("ball", place(10.1), 0.5).unwrap();
+        let ring = torus("ring", place(10.1), [0.1, 0.0, 1.0], 1.0, 0.3).unwrap();
+        for (tool, faces) in [(hole, 7), (ball, 7), (ring, 8)] {
+            let part = difference("part", &[&plate, &tool]).unwrap();
+            assert_eq!(part.faces.len(), faces, "{}", tool.bodies[0].name);
+        }
+    }
+}
+
+/// A film that is thinner than the distance at which points are the same.
+#[test]
+fn vanishing_films_are_an_error() {
+    let block_below = block("block", [0.0; 3], [1.0, 0.2, 0.2]).unwrap();
+    let film = |height: f64| {
+        let film = block("film", [0.0, 0.0, 0.2], [2e-3, 2e-3, 0.2 + height]).unwrap();
+        let both = together(&[&block_below, &film]).unwrap();
+        mesh_solid(&both, &MeshOptions::with_size(0.2))
+    };
+    assert!(film(5e-7).is_err());
+}
+
 #[test]
 fn round_shapes() {
     let balls = [0.0, 1.0].map(|x| sphere("ball", [x, 0.0, 0.0], 1.0).unwrap());

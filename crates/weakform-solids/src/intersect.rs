@@ -342,21 +342,19 @@ impl Pair<'_> {
             _ => region.point(position),
         };
         const COUNT: usize = 16;
-        const DEPTH: u32 = 5;
         let size = distance(self.bounds.low, self.bounds.high);
         let mut seeds = Vec::new();
         let cell = [0, 1].map(|i| (high[i] - low[i]) / COUNT as f64);
-        let mut stack: Vec<([f64; 2], u32)> = (0..COUNT * COUNT)
+        let mut stack: Vec<([f64; 2], [f64; 2])> = (0..COUNT * COUNT)
             .map(|k| {
                 let index = [k % COUNT, k / COUNT];
                 (
                     [0, 1].map(|i| low[i] + (index[i] as f64 + 0.5) * cell[i]),
-                    0,
+                    cell.map(|width| 0.5 * width),
                 )
             })
             .collect();
-        while let Some((center, depth)) = stack.pop() {
-            let half = cell.map(|width| 0.5 * width / f64::from(1 << depth));
+        while let Some((center, half)) = stack.pop() {
             let middle = place(center);
             let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
                 .map(|s| place([center[0] + s[0] * half[0], center[1] + s[1] * half[1]]));
@@ -386,11 +384,22 @@ impl Pair<'_> {
                     continue;
                 }
             }
-            if depth < DEPTH {
-                stack.extend(
-                    [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]
-                        .map(|s| ([0, 1].map(|i| center[i] + s[i] * half[i]), depth + 1)),
-                );
+            // Faces can be much larger than the common part of both. Curves smaller than this
+            // are lost.
+            if reach > size / 600.0 {
+                let width = |axis: usize| {
+                    let mut end = center;
+                    end[axis] += half[axis];
+                    distance(place(end), middle)
+                };
+                let longer = usize::from(width(1) > width(0));
+                let mut part = half;
+                part[longer] *= 0.5;
+                stack.extend([-1.0, 1.0].map(|side| {
+                    let mut middle = center;
+                    middle[longer] += side * part[longer];
+                    (middle, part)
+                }));
             }
         }
         seeds
