@@ -1,5 +1,7 @@
 //! Curves of results, described by sections like `[graph.heating]`.
 
+use std::sync::Arc;
+
 use weakform_fem::{Problem, State};
 use weakform_mesh::Point;
 use weakform_render::{Curves, Series, Style};
@@ -7,6 +9,7 @@ use weakform_symbolic::Expr;
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
+use crate::far_field::FarField;
 use crate::formula::{parse, split_list};
 use crate::setup::{Setup, unknown};
 
@@ -23,6 +26,12 @@ enum Content {
         formulas: Vec<(String, Expr)>,
         /// What the horizontal axis shows: a coordinate or the distance.
         axis: Option<usize>,
+        axis_name: String,
+    },
+    /// The waves far away, over the angle between two axes.
+    Directions {
+        far: Arc<FarField>,
+        axes: [usize; 2],
         axis_name: String,
     },
 }
@@ -109,8 +118,18 @@ fn read_graph(
     results: &[&str],
     has_history: bool,
 ) -> Result<Graph, ModelError> {
-    let (content, names) = match (section.get("results"), section.get("values")) {
-        (Some(entry), None) => {
+    let far = section.get("far_field");
+    let (content, names) = match (section.get("results"), section.get("values"), far) {
+        (None, None, Some(entry)) => {
+            if let Some(entry) = section.get("line") {
+                return Err(entry.error("Requires \"values\", not \"far_field\""));
+            }
+            if let Some(entry) = section.get("logarithmic") {
+                return Err(entry.error("Decibels are logarithmic already"));
+            }
+            (read_directions(setup, entry)?, entry)
+        }
+        (Some(entry), None, None) => {
             if !has_history {
                 let message = "Study with \"end\" or [sweep] required";
                 return Err(entry.error(message));
@@ -120,10 +139,10 @@ fn read_graph(
             }
             (Content::Results(read_names(entry, results)?), entry)
         }
-        (None, Some(entry)) => (read_line(setup, section, entry)?, entry),
+        (None, Some(entry), None) => (read_line(setup, section, entry)?, entry),
         _ => {
             let message = format!(
-                "[{}]: \"results\", or \"values\" with \"line\" required",
+                "[{}]: \"results\", \"values\" with \"line\", or \"far_field\" required",
                 section.name()
             );
             return Err(ModelError::new(section.line, message));
@@ -132,6 +151,7 @@ fn read_graph(
     let count = match &content {
         Content::Results(names) => names.len(),
         Content::Line { formulas, .. } => formulas.len(),
+        Content::Directions { .. } => 1,
     };
     if count > Curves::LARGEST_COUNT {
         let message = format!("Maximum number of curves: {}", Curves::LARGEST_COUNT);
@@ -156,6 +176,7 @@ fn read_graph(
         file: crate::plot::read_file_name(section)?,
         title: match section.get("title") {
             Some(entry) => entry.value.clone(),
+            None if far.is_some() => "Directivity in dB".to_owned(),
             None if count == 1 => names.value.clone(),
             None => section.path[1].replace('_', " "),
         },
@@ -179,6 +200,26 @@ fn read_names(entry: &Entry, results: &[&str]) -> Result<Vec<String>, ModelError
             }
         })
         .collect()
+}
+
+/// Reads the axis at which the angle is zero and the one at 90 degrees.
+fn read_directions(setup: &Setup<'_>, entry: &Entry) -> Result<Content, ModelError> {
+    let far = crate::far_field::require(setup, entry)?;
+    let known = setup.axes();
+    let names = split_list(&entry.value).into_iter();
+    let axes: Option<Vec<usize>> = names
+        .map(|name| known.iter().position(|other| *other == name))
+        .collect();
+    let axes: Option<[usize; 2]> = axes.and_then(|axes| axes.try_into().ok());
+    let Some([first, second]) = axes.filter(|[first, second]| first != second) else {
+        let message = format!("Two of the axes required: {}", known.join(", "));
+        return Err(entry.error(message));
+    };
+    Ok(Content::Directions {
+        far,
+        axes: [first, second],
+        axis_name: format!("Angle from {} to {} in °", known[first], known[second]),
+    })
 }
 
 fn read_line(setup: &Setup<'_>, section: &Section, values: &Entry) -> Result<Content, ModelError> {
@@ -235,12 +276,41 @@ impl Graph {
         Some(self.curves(series, axis))
     }
 
-    /// The values along a line, if the graph is meant for them.
+    /// The values along a line or over angles, if the graph is meant for them.
     pub fn line(
         &self,
         problem: &Problem,
         state: &State,
     ) -> Result<Option<Curves>, weakform_fem::Error> {
+        if let Content::Directions {
+            far,
+            axes: [first, second],
+            axis_name,
+        } = &self.content
+        {
+            let angles = 0..=360;
+            let directions = angles.clone().map(|angle| {
+                let (sin, cos) = f64::from(angle).to_radians().sin_cos();
+                let mut direction = [0.0; 3];
+                direction[*first] = cos;
+                direction[*second] = sin;
+                direction
+            });
+            let values = far.decibels(problem, state, &directions.collect::<Vec<_>>())?;
+            let mut parts = vec![Vec::new()];
+            for (angle, value) in angles.zip(values) {
+                match value {
+                    Some(value) => parts
+                        .last_mut()
+                        .expect("there is always one")
+                        .push([f64::from(angle), value]),
+                    None => parts.push(Vec::new()),
+                }
+            }
+            parts.retain(|part| !part.is_empty());
+            let name = "directivity".to_owned();
+            return Ok(Some(self.curves(vec![Series { name, parts }], axis_name)));
+        }
         let Content::Line {
             ends,
             formulas,

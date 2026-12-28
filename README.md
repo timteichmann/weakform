@@ -29,8 +29,8 @@ Early development. Implemented so far:
   - Electrodes and electrolytes: lithium-ion cells, plating and corrosion
   - Magnetic fields and eddy currents
   - Forces and torques of electric and magnetic fields, also on deformable solids
-  - Microwaves, antennas and light, with absorbing layers and heating, and
-    pulses of any shape in time
+  - Microwaves, antennas and light, with ports of waveguides, radiation patterns,
+    absorbing layers and heating, and pulses of any shape in time
   - Sound, also coupled to vibrating solids
   - Incompressible flow, also turning around an axis, carrying heat and moving solids
   - Regions that change their shape: valves, pumps, electrostatic switches

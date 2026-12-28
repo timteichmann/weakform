@@ -493,6 +493,9 @@ conductor | Perfect electric conductor | sw
 metal | Impedance boundary (conductivity) | n S/m
 open | Absorbing boundary | sw
 impedance | Wave impedance | n Ω
+port | Waveguide port (mode) | text | !TE10 | TE10, TM11, TEM, TE1, ...
+power | Input power | given n W | 0 | Port only; per depth in 2D
+axis @3 | Mode orientation | given v | automatic | Mode TE11 of circular ports
 incoming | Incident electric field | given f V/m
 direction | Incidence direction | v
 electric_field | Electric field | given f V/m
@@ -502,6 +505,11 @@ phase | Phase | given n ° | 0
 absorbing | Perfectly matched layer | sw
 current_density | Current density | f A/m²
 phase | Phase | given n ° | 0
+[far_field] Far Field | physics | form
+boundaries | Closed surface | boundaries
+ground | Ground plane | text | | Normal axis; plane through the origin
+electric_symmetry | Electric symmetry planes | text | | Normal axes; planes through the origin
+magnetic_symmetry | Magnetic symmetry planes | text | | Normal axes; planes through the origin
 [sound] Pressure Acoustics | physics | form
 domains | Domains | domains | all
 initial | Initial pressure | given n Pa | 0
@@ -624,9 +632,11 @@ size | Image size | c px: Width Height | 1600, 1100
 [graph.*] Graph | results | form
 > Line Plot | values | line logarithmic range title file size
 > Time, Sweep | results | logarithmic range title file size
+> Far-Field Pattern | far_field | range title file size
 results | Derived values | outcomes | !$result
 values | Expressions | qs | !$main | Comma-separated
 line | Line start, end | text m | !$line
+far_field | Pattern plane | text | !$plane | Axis at 0°, axis at 90°
 logarithmic | Logarithmic axis | sw
 range | Value range | c: min max | auto | Number or "auto"
 title | Title | text

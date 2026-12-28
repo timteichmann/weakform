@@ -1,0 +1,65 @@
+# A filter in a rectangular waveguide, seen from above. Two pairs of metal plates
+# form a cavity that only lets waves of its resonance pass.
+
+[parameters]
+f = 10e9
+# Width of the waveguide, opening and thickness of the plates, length of the cavity.
+a = 0.02286
+opening = 0.009
+plate = 0.001
+cavity = 0.0165
+# Positions along the waveguide.
+x1 = 0.02
+x2 = x1 + plate
+x3 = x2 + cavity
+x4 = x3 + plate
+end = x4 + 0.02
+low = (a - opening)/2
+high = (a + opening)/2
+
+[geometry]
+rectangle = 0, 0, end, a
+
+[domains]
+metal_1 = x1, 0, x2, low
+metal_2 = x1, high, x2, a
+metal_3 = x3, 0, x4, low
+metal_4 = x3, high, x4, a
+
+[mesh]
+size = 0.001
+
+[material.air]
+
+[waves]
+domains = rest
+
+[waves.walls]
+boundaries = y_min, y_max, rest/metal_1, rest/metal_2, rest/metal_3, rest/metal_4
+conductor
+
+[waves.x_min]
+port = TE1
+power = 1
+
+[waves.x_max]
+port = TE1
+
+[study]
+frequency = f
+
+[sweep]
+f = 9e9, 9.25e9, 9.5e9, 9.7e9, 9.8e9, 9.9e9, 10e9, 10.1e9, 10.2e9, 10.3e9, 10.5e9, 10.75e9, 11e9
+
+[results]
+S11 = port(x_min): decibel
+S21 = port(x_max): decibel
+
+[graph.response]
+results = S11, S21
+title = Reflection and transmission in dB
+
+[plot.field]
+title = Electric field in V/m at phase zero
+color = Ez
+domains = rest

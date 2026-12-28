@@ -1447,6 +1447,76 @@ impl Problem {
         Ok(parts.concat())
     }
 
+    /// The points at which integrals next to a surface are evaluated, in the layer of cells of
+    /// a domain that touch it.
+    ///
+    /// Each has the values of expressions and a vector, whose integral over the layer is that
+    /// of the normal vector over the surface, directed out of the domain. Products with it are
+    /// therefore integrals over the surface, if their divergence vanishes in the layer, but
+    /// much more accurate, see [`Problem::integrate_around`]. `degree` is as for
+    /// [`Problem::integrate`].
+    pub fn samples_along(
+        &self,
+        state: &State,
+        domain: weakform_mesh::DomainId,
+        surface: &[weakform_mesh::BoundaryId],
+        exprs: &[Expr],
+        degree: usize,
+    ) -> Result<Vec<(Point, Vec<f64>)>, Error> {
+        let region = Region::Domain(domain);
+        let mut graph = Graph::default();
+        let outputs: Vec<NodeId> = exprs.iter().map(|expr| graph.insert(expr)).collect();
+        let program = graph.compile(&outputs);
+        self.check_symbols(&program, region)?;
+        let layout = self.layout();
+        let rules = self.rules(region, degree, 2 * degree + self.mesh.dimension());
+        let mut is_touched = vec![false; self.mesh.vertices().len()];
+        for facet in self.mesh.boundary_facets() {
+            if surface.contains(&facet.boundary) {
+                let own = weakform_mesh::facet_vertices(self.mesh.dimension(), facet.facet);
+                let vertices = self.mesh.cell_vertices(facet.cell);
+                for &vertex in own {
+                    is_touched[vertices[vertex]] = true;
+                }
+            }
+        }
+        let (mut inputs, mut registers) = (Vec::new(), Vec::new());
+        let mut samples = Vec::new();
+        for piece in self.pieces(region, false, None) {
+            let vertices = self.mesh.cell_vertices(piece.cell);
+            if vertices.iter().all(|&vertex| !is_touched[vertex]) {
+                continue;
+            }
+            let mut side = self.side(piece.cell);
+            self.visit_points(
+                &piece,
+                false,
+                &rules,
+                &mut side,
+                &mut None,
+                |weight, location, side, neighbor| {
+                    // Of a function that falls from 1 to 0 across the layer.
+                    let slope = |axis: usize| -> f64 {
+                        let touched = (0..vertices.len()).filter(|&v| is_touched[vertices[v]]);
+                        touched.map(|v| side.tables.linear[axis + 1][v]).sum()
+                    };
+                    let mut slopes = [0.0; 3];
+                    for (axis, value) in slopes.iter_mut().enumerate() {
+                        if axis < self.mesh.dimension() {
+                            *value = weight * slope(axis);
+                        }
+                    }
+                    let sides = (side, neighbor);
+                    self.gather_inputs(&program, &layout, location, sides, state, &mut inputs);
+                    let mut values = vec![0.0; exprs.len()];
+                    program.evaluate(&inputs, &mut registers, &mut values);
+                    samples.push((slopes, values));
+                },
+            );
+        }
+        Ok(samples)
+    }
+
     /// Integrates a flux through a closed surface around some domains, from outside to
     /// inside.
     ///

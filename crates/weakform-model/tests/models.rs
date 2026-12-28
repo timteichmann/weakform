@@ -10651,3 +10651,412 @@ fn studies_end_at_a_limit() {
     let results = model("stop = mean > 200");
     check(&results, "time", 100.0, 1e-9);
 }
+
+/// The wave that leaves through a port relative to the one that enters, for a layer with a
+/// permittivity of 3 in a waveguide: the exact amplitude and phase of both ends.
+fn layer_in_waveguide(cutoff: f64, frequency: f64) -> [[f64; 2]; 2] {
+    // Lengths before, in and behind the layer.
+    let [before, inside, behind] = [0.01, 0.008, 0.012];
+    let k = TAU * frequency / SPEED_OF_LIGHT;
+    let outer = (k * k - cutoff * cutoff).sqrt();
+    let inner = (3.0 * k * k - cutoff * cutoff).sqrt();
+    // The denominator of both amplitudes, without the phase of the waves outside.
+    let (sin, cos) = (inner * inside).sin_cos();
+    let real = 2.0 * cos;
+    let imaginary = (outer / inner + inner / outer) * sin;
+    let size = real.hypot(imaginary);
+    let phase = imaginary.atan2(real).to_degrees();
+    let reflected = (outer / inner - inner / outer) * sin;
+    let turn = |length: f64| (outer * length).to_degrees();
+    [
+        [
+            reflected.abs() / size,
+            90.0 * reflected.signum() - phase - turn(2.0 * before),
+        ],
+        [2.0 / size, -phase - turn(before + behind)],
+    ]
+}
+
+/// Compares the ports of a waveguide with a layer to the exact values.
+fn check_ports(sections: &str, cutoff: f64, frequency: f64) {
+    let results = oscillate(&format!(
+        "
+        {sections}
+        [material.air]
+        domains = rest
+        [material.layer]
+        domains = layer
+        relative_permittivity = 3
+        [study]
+        frequency = {frequency}
+        [results]
+        reflected = port(first): amplitude
+        first_phase = port(first): phase
+        transmitted = port(second): amplitude
+        second_phase = port(second): phase
+        first_power = port(first): power
+        second_power = port(second): power
+        total = first_power + second_power"
+    ));
+    let value = |index: usize| results[index].1[0];
+    let exact = layer_in_waveguide(cutoff, frequency);
+    for (index, [amplitude, phase]) in exact.into_iter().enumerate() {
+        let [found, angle] = [value(2 * index), value(2 * index + 1)];
+        println!("{found} at {angle} instead of {amplitude} at {phase}");
+        assert!((found - amplitude).abs() < 2e-3);
+        let difference = (angle - phase + 180.0).rem_euclid(360.0) - 180.0;
+        assert!(difference.abs() < 0.3);
+    }
+    // All that enters leaves.
+    let total = value(6);
+    assert!((total - 2.0).abs() < 2e-3, "{total}");
+}
+
+#[test]
+fn ports_give_the_exact_transmission() {
+    let width = 0.02286;
+    check_ports(
+        &format!(
+            "
+            [geometry]
+            box = 0, 0, 0, 0.03, {width}, 0.01016
+            [domains]
+            layer = 0.01, 0, 0, 0.018, {width}, 0.01016
+            [mesh]
+            divisions = 15, 8, 3
+            [waves]
+            [waves.walls]
+            boundaries = y_min, y_max, z_min, z_max
+            conductor
+            [waves.first]
+            boundaries = x_min
+            port = TE10
+            power = 2
+            [waves.second]
+            boundaries = x_max
+            port = TE10"
+        ),
+        PI / width,
+        1e10,
+    );
+    // A coaxial cable
+    check_ports(
+        "
+        [geometry]
+        axisymmetric
+        rectangle = 0.001, 0, 0.0035, 0.03
+        [domains]
+        layer = 0.001, 0.01, 0.0035, 0.018
+        [mesh]
+        divisions = 6, 30
+        [waves]
+        polarization = in_plane
+        [waves.walls]
+        boundaries = x_min, x_max
+        conductor
+        [waves.first]
+        boundaries = y_min
+        port = TEM
+        power = 2
+        [waves.second]
+        boundaries = y_max
+        port = TEM",
+        0.0,
+        5e9,
+    );
+    // Between two plates, with a field along the waveguide
+    check_ports(
+        "
+        [geometry]
+        rectangle = 0, 0, 0.03, 0.01
+        [domains]
+        layer = 0.01, 0, 0.018, 0.01
+        [mesh]
+        divisions = 60, 16
+        [waves]
+        [waves.walls]
+        boundaries = y_min, y_max
+        conductor
+        [waves.first]
+        boundaries = x_min
+        port = TE1
+        power = 2
+        [waves.second]
+        boundaries = x_max
+        port = TE1",
+        PI / 0.01,
+        2e10,
+    );
+}
+
+/// Waves pass an empty waveguide only if the pattern of the ports is right.
+#[test]
+fn ports_fit_round_waveguides() {
+    let check = |geometry: &str, ports: [&str; 3], cutoff: f64, frequency: f64| {
+        let [first, second, mode] = ports;
+        let results = oscillate(&format!(
+            "
+            {geometry}
+            conductor
+            [material.air]
+            [waves.first]
+            boundaries = {first}
+            port = {mode}
+            power = 1
+            phase = 40
+            [waves.second]
+            boundaries = {second}
+            port = {mode}
+            [study]
+            frequency = {frequency}
+            [results]
+            reflected = port(first): decibel
+            transmitted = port(second): amplitude
+            phase = port(second): phase"
+        ));
+        let value = |index: usize| results[index].1[0];
+        println!("{mode}: {} {} {}", value(0), value(1), value(2));
+        assert!(value(0) < -50.0);
+        assert!((value(1) - 1.0).abs() < 1e-3);
+        let k = TAU * frequency / SPEED_OF_LIGHT;
+        let phase = 40.0 - (0.03 * (k * k - cutoff * cutoff).sqrt()).to_degrees();
+        let difference = (value(2) - phase + 180.0).rem_euclid(360.0) - 180.0;
+        assert!(difference.abs() < 0.3, "{difference}");
+    };
+    let tube = "
+        [geometry]
+        shapes = guide
+        [shape.guide]
+        cylinder = 0, 0, 0, 0, 0, 0.03, 0.012
+        [mesh]
+        size = 0.004
+        [waves]
+        [waves.walls]
+        boundaries = guide_side";
+    let ends = |mode| ["guide_bottom", "guide_top", mode];
+    check(tube, ends("TE11"), 1.841_183_781 / 0.012, 1.2e10);
+    check(tube, ends("TM01"), 2.404_825_558 / 0.012, 1.2e10);
+    let cable = "
+        [geometry]
+        shapes = guide
+        [shape.outer]
+        cylinder = 0, 0, 0, 0, 0, 0.03, 0.007
+        [shape.inner]
+        cylinder = 0, 0, 0, 0, 0, 0.03, 0.003
+        [shape.guide]
+        difference = outer, inner
+        [mesh]
+        size = 0.003
+        [waves]
+        [waves.walls]
+        boundaries = outer_side, inner_side";
+    check(cable, ["outer_bottom", "outer_top", "TEM"], 0.0, 5e9);
+    let half = |polarization: &str| {
+        format!(
+            "
+            [geometry]
+            axisymmetric
+            rectangle = 0, 0, 0.012, 0.03
+            [mesh]
+            divisions = 8, 20
+            [waves]
+            polarization = {polarization}
+            [waves.walls]
+            boundaries = x_max"
+        )
+    };
+    let ends = |mode| ["y_min", "y_max", mode];
+    check(
+        &half("in_plane"),
+        ends("TM01"),
+        2.404_825_558 / 0.012,
+        1.2e10,
+    );
+    check(
+        &half("out_of_plane"),
+        ends("TE01"),
+        3.831_705_970 / 0.012,
+        2e10,
+    );
+}
+
+/// The result does not depend on whether the imaginary part has a field of its own.
+#[test]
+fn ports_work_next_to_steady_physics() {
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 0.03, 0.02286
+        [mesh]
+        divisions = 30, 16
+        [material.lossy]
+        relative_permittivity = 1
+        electrical_conductivity = 0
+        [waves]
+        frequency = 1e10
+        [waves.walls]
+        boundaries = y_min, y_max
+        conductor
+        [waves.x_min]
+        port = TE1
+        power = 3
+        [waves.x_max]
+        port = TE1
+        [results]
+        power = port(x_max): power
+        phase = port(x_max): phase
+        reflected = port(x_min): amplitude",
+    );
+    check(&results, "power", 3.0, 1e-3);
+    let k = TAU * 1e10 / SPEED_OF_LIGHT;
+    let along = (k * k - (PI / 0.02286_f64).powi(2)).sqrt();
+    let turns = (-0.03 * along).to_degrees() + 360.0;
+    check(&results, "phase", turns, 1e-3);
+    assert!(find(&results, "reflected") < 2e-3);
+}
+
+#[test]
+fn ports_refuse_other_modes() {
+    let message = |port: &str, frequency: &str| {
+        let conditions = format!(
+            "[waves]\nfrequency = {frequency}\n[waves.walls]\nboundaries = y_min, y_max\n\
+             conductor\n[waves.x_min]\n{port}\n[waves.x_max]\nopen"
+        );
+        refusal(&conditions).unwrap_or_default()
+    };
+    assert!(message("port = TE10", "2e8").contains("TE1, TE2"));
+    // Half a wave across is 1.5e8 Hz.
+    assert!(message("port = TE1", "1e8").contains("only above 1.498962e8 Hz"));
+    assert_eq!(message("port = TE1", "2e8"), "");
+    assert!(message("port = TE1\npower = -1", "2e8").contains("≥ 0"));
+}
+
+/// The intensity in each direction of a small cloud of currents, which is that of a dipole.
+#[test]
+fn dipoles_radiate_into_the_distance() {
+    let k = TAU * 1e9 / SPEED_OF_LIGHT;
+    let vacuum = 376.730_313;
+    // The cloud extends over a part of the wavelength.
+    let spread = |size: f64| (-(k * size).powi(2) / 4.0).exp();
+    let results = oscillate(
+        "
+        [geometry]
+        box = 0, 0, 0, 0.25, 0.25, 0.25
+        [domains]
+        near = 0, 0, 0, 0.15, 0.15, 0.15
+        [mesh]
+        divisions = 10, 10, 10
+        [material.air]
+        [waves]
+        [waves.layer]
+        domains = rest
+        absorbing
+        [waves.near]
+        current_density = 0, 0, exp(-(x^2 + y^2 + z^2)/0.03^2)
+        [waves.z_min]
+        conductor
+        [far_field]
+        boundaries = rest/near
+        electric_symmetry = z
+        magnetic_symmetry = x, y
+        [study]
+        frequency = 1e9
+        [results]
+        largest = far_field(max): directivity
+        decibel = far_field(max): decibel
+        inclined = far_field(1, 0, 1): directivity
+        side = far_field(0, 2, 0): intensity",
+    );
+    let results: Vec<_> = results.into_iter().map(|(n, v)| (n, v[0])).collect();
+    let moment = PI.powf(1.5) * 0.03_f64.powi(3) * spread(0.03);
+    let intensity = vacuum * (k * moment).powi(2) / (32.0 * PI * PI);
+    check(&results, "largest", 1.5, 2e-3);
+    check(&results, "decibel", 10.0 * 1.5_f64.log10(), 5e-3);
+    check(&results, "inclined", 0.75, 2e-3);
+    check(&results, "side", intensity, 2e-3);
+
+    // A wire that is not in the middle
+    let results = oscillate(
+        "
+        [geometry]
+        rectangle = -0.3, -0.3, 0.3, 0.3
+        [domains]
+        near = -0.2, -0.2, 0.2, 0.2
+        [mesh]
+        divisions = 60, 60
+        [material.air]
+        [waves]
+        [waves.layer]
+        domains = rest
+        absorbing
+        [waves.near]
+        current_density = exp(-((x - 0.05)^2 + (y + 0.03)^2)/0.02^2)
+        [far_field]
+        boundaries = rest/near
+        [study]
+        frequency = 1e9
+        [results]
+        largest = far_field(max): directivity
+        inclined = far_field(1, 1): directivity
+        side = far_field(1, 0): intensity",
+    );
+    let results: Vec<_> = results.into_iter().map(|(n, v)| (n, v[0])).collect();
+    let current = PI * 0.02 * 0.02 * spread(0.02);
+    check(&results, "largest", 1.0, 1e-3);
+    check(&results, "inclined", 1.0, 1e-3);
+    let intensity = vacuum * k / (16.0 * PI) * current * current;
+    check(&results, "side", intensity, 2e-3);
+}
+
+/// A rod of a quarter of a wavelength has the field of a thin half-wave dipole: a directivity
+/// of 1.6409, and twice this above a plate.
+#[test]
+fn antennas_have_their_directivity() {
+    let model = |plane: &str| {
+        oscillate(&format!(
+            "
+            [geometry]
+            axisymmetric
+            rectangle = 0, 0, 0.42, 0.42
+            [domains]
+            near = 0, 0, 0.3, 0.3
+            [mesh]
+            divisions = 42, 42
+            [material.air]
+            [waves]
+            polarization = in_plane
+            [waves.layer]
+            domains = rest
+            absorbing
+            [waves.near]
+            # A current along the axis as in a thin rod
+            current_density = 0, exp(-(r/0.015)^2)*cos(min(z*{k}, pi/2))
+            [waves.y_min]
+            conductor
+            [far_field]
+            boundaries = rest/near
+            {plane} = z
+            [study]
+            frequency = 1e9
+            [results]
+            largest = far_field(max): directivity
+            side = far_field(1, 0): directivity
+            below = far_field(1, -1): directivity",
+            k = TAU * 1e9 / SPEED_OF_LIGHT,
+        ))
+    };
+    let results = model("electric_symmetry");
+    let value = |results: &[(String, [f64; 3])], index: usize| results[index].1[0];
+    println!("{results:?}");
+    assert!((value(&results, 0) / 1.6409 - 1.0).abs() < 1e-2);
+    assert!((value(&results, 1) / 1.6409 - 1.0).abs() < 1e-2);
+    let above = model("ground");
+    let ratio = value(&above, 0) / value(&results, 0);
+    assert!((ratio - 2.0).abs() < 1e-9);
+    assert_eq!(value(&above, 2), 0.0);
+
+    let message = refusal(
+        "[waves]\nfrequency = 1e9\n[waves.x_min]\nopen\n[far_field]\nboundaries = x_min, y_min",
+    );
+    assert!(message.unwrap().contains("closed surface"));
+}

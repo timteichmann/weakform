@@ -7,9 +7,6 @@ power = 10
 # Cross-section of the waveguide.
 a = 0.0864
 b = 0.0432
-# Phase per length and impedance of the wave in the waveguide.
-beta = sqrt((2*pi*f/299792458)^2 - (pi/a)^2)
-Z = 2*pi*f*4e-7*pi/beta
 
 [geometry]
 box = 0, 0, 0, 0.24, a, b
@@ -37,11 +34,11 @@ boundaries = y_min, y_max, z_min, z_max
 conductor
 
 [waves.x_min]
-impedance = Z
-incoming = 0, 0, sqrt(4*Z*power/(a*b))*sin(pi*y/a)
+port = TE10
+power = power
 
 [waves.x_max]
-impedance = Z
+port = TE10
 
 [heat]
 domains = wood
@@ -52,8 +49,8 @@ boundaries = rest/wood
 convection = 30, 293
 
 [results]
-entering = integral(x_min): -Sx*nx
-leaving = integral(x_max): Sx*nx
+reflected = port(x_min): power
+transmitted = port(x_max): power
 heating = integral(wood): wave_heating
 coldest = min: T
 hottest = max: T

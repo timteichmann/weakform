@@ -1,6 +1,7 @@
 //! Translation of a document into a problem.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use weakform_fem::{Element, Field, Measure, Problem, Region, imaginary_unit, time};
 use weakform_mesh::{BoundaryId, DomainId, Mesh, Meshes};
@@ -10,10 +11,12 @@ use weakform_symbolic::{Expr, Symbol, sum};
 use crate::ModelError;
 use crate::contact::SlidingContact;
 use crate::document::{Document, Entry, Section};
+use crate::far_field::FarField;
 use crate::formula::{Names, split_list};
 use crate::functions::define_functions;
 use crate::geometry::build_mesh;
 use crate::physics::TurbulenceStart;
+use crate::port::Port;
 
 /// Properties that materials may have.
 pub(crate) const PROPERTIES: [&str; 48] = [
@@ -181,6 +184,10 @@ pub(crate) struct Setup<'a> {
     /// Initial values in single domains, which replace those for all.
     pub starts: Vec<(Field, DomainId, Expr)>,
     pub contacts: Vec<ContactCheck>,
+    /// The surface from which waves far away follow.
+    pub far_field: Option<Arc<FarField>>,
+    /// Where known waves enter and leave.
+    pub ports: Vec<Port>,
     /// The pressure on boundaries of a solid.
     pub contact_pressure: Option<Expr>,
     /// Boundaries of volumes that a shell covers.
@@ -376,6 +383,8 @@ impl<'a> Setup<'a> {
             substances: Vec::new(),
             starts: Vec::new(),
             contacts: Vec::new(),
+            far_field: None,
+            ports: Vec::new(),
             contact_pressure: None,
             shell: Vec::new(),
             vibrating: Vec::new(),

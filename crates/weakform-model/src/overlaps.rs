@@ -80,8 +80,8 @@ const RULES: [Rule; 20] = [
     rule(
         "waves",
         &["conductor", "electric_field"],
-        &["open", "impedance", "metal", "current_density"],
-        &["open", "impedance", "metal"],
+        &["open", "impedance", "metal", "port", "current_density"],
+        &["open", "impedance", "metal", "port"],
     ),
     rule(
         "sound",

@@ -59,6 +59,9 @@ pub(crate) enum Wanted<'a> {
     Shapes(&'a str),
     Material,
     Axis,
+    Port,
+    /// One of some words with their titles.
+    Words(&'a [(&'a str, &'a str)]),
 }
 
 /// Functions that every formula can use.
@@ -127,7 +130,9 @@ impl Wanted<'_> {
             | Wanted::Curve
             | Wanted::Shape(_)
             | Wanted::Material
-            | Wanted::Axis => Refers::Name,
+            | Wanted::Axis
+            | Wanted::Port
+            | Wanted::Words(_) => Refers::Name,
             Wanted::Outcomes
             | Wanted::Places(_)
             | Wanted::AnyPlaces
@@ -206,6 +211,18 @@ impl Model {
             Wanted::Axis => {
                 let axes = self.axes().iter();
                 axes.map(|axis| Row::new(axis, "Axis")).collect()
+            }
+            Wanted::Port => {
+                let parts = self.parts().into_iter();
+                let ports = parts.filter(|part| {
+                    let is_condition = part.path[0] == "waves" && part.path.len() == 2;
+                    is_condition && part.items.iter().any(|item| item.key == "port")
+                });
+                ports.map(|part| Row::new(&part.path[1], "Port")).collect()
+            }
+            Wanted::Words(words) => {
+                let words = words.iter();
+                words.map(|(word, title)| Row::new(word, title)).collect()
             }
         };
         // The first meaning of a name counts.

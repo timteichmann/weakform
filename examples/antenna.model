@@ -57,23 +57,29 @@ boundaries = metal, plate, plate_outside
 conductor
 
 [waves.feed]
-open
-# The field of a wave in a coaxial cable falls with the distance from the axis.
-incoming = 1/r, 0
+port = TEM
+power = 1
+
+[far_field]
+boundaries = inside
+ground = z
 
 [study]
 frequency = f
 
 [results]
-incoming_power = integral(feed): 1/(2*r^2*376.73)
-accepted_power = integral(feed): Sz
+S11 = port(feed): decibel
 radiated_power = integral(inside): Sr*nr + Sz*nz
+directivity = far_field(max): decibel
+
+[graph.pattern]
+far_field = z, r
 
 [plot.antenna]
 title = Magnetic field in A/m at phase zero
 color = Hphi
 domains = air
-range = -0.01, 0.01
+range = -0.4, 0.4
 
 [output]
 file = antenna.vtu

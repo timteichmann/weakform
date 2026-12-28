@@ -9,7 +9,9 @@ use weakform_mesh::{BoundaryId, DomainId, Point};
 use weakform_symbolic::{Expr, Symbol};
 
 use crate::document::Entry;
+use crate::far_field::{FarField, FarValue};
 use crate::formula::{constant, parse, split_list};
+use crate::port::{Port, PortValue};
 use crate::setup::{Setup, is_name, unknown};
 use crate::{ModelError, failed};
 
@@ -25,6 +27,10 @@ enum Operation {
     At(Point, Expr),
     /// Boundaries, a component of a field, and further supplies per area.
     Reaction(Vec<BoundaryId>, Field, usize, Vec<(Region, Expr)>),
+    /// The wave that leaves through a port, and the power that enters through all of them.
+    Port(Box<Port>, PortValue, f64),
+    /// The waves far away, in a direction or where they are strongest.
+    FarField(Arc<FarField>, Option<Point>, FarValue),
     /// A flux of momentum into domains.
     Around(Vec<DomainId>, Vec<Expr>),
 }
@@ -250,6 +256,15 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
         ));
     }
 
+    if kind == "port" {
+        return read_port(setup, entry, &arguments, formula);
+    }
+    if kind == "far_field" {
+        let (far, direction, value) =
+            crate::far_field::read_result(setup, entry, &arguments, formula)?;
+        return Ok(Operation::FarField(far, direction, value));
+    }
+
     let mut names = setup.names.clone();
     if kind == "at" {
         let expr = parse(formula, &names).map_err(|message| entry.error(message))?;
@@ -300,10 +315,34 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             }
         }
         _ => {
-            let known = "max, min, integral, average, at, reaction, force, torque and mean";
+            let known = "max, min, integral, average, at, reaction, force, torque, port, far_field and mean";
             Err(entry.error(format!("Unknown operation \"{kind}\"; available: {known}")))
         }
     }
+}
+
+/// Reads a result such as `port(output): decibel`.
+fn read_port(
+    setup: &Setup<'_>,
+    entry: &Entry,
+    arguments: &[&str],
+    value: &str,
+) -> Result<Operation, ModelError> {
+    let names: Vec<String> = setup.ports.iter().map(|port| port.name.clone()).collect();
+    let [name] = arguments else {
+        return Err(entry.error("Name of a port required, e.g. \"port(output): decibel\""));
+    };
+    let port = setup.ports.iter().find(|port| port.name == *name);
+    let port = port.ok_or_else(|| entry.error(unknown("port", name, &names)))?;
+    let kind = PortValue::NAMES.iter().find(|(name, _)| *name == value);
+    let Some((_, kind)) = kind else {
+        return Err(entry.error("Valid values: amplitude, decibel, phase, power"));
+    };
+    let entering = setup.ports.iter().map(|port| port.power).sum();
+    if entering == 0.0 && matches!(kind, PortValue::Amplitude | PortValue::Decibel) {
+        return Err(entry.error("\"power\" of a port required"));
+    }
+    Ok(Operation::Port(Box::new(port.clone()), *kind, entering))
 }
 
 /// The stress of electric and magnetic fields along an axis, or its moment around it.
@@ -513,6 +552,11 @@ impl Quantity {
             }
             Source::Mean(..) => return Err(ModelError::general("Time-dependent study required")),
         };
+        if let Operation::Port(..) | Operation::FarField(..) = **operation {
+            // These are about the amplitudes and not about moments.
+            let value = self.evaluate(problem, &oscillation.at_phase(0.0))?;
+            return Ok(OscillatingResult::Formula(value));
+        }
         let values = |count: u32| -> Result<Vec<(f64, f64)>, ModelError> {
             (0..count)
                 .map(|step| {
@@ -704,7 +748,7 @@ impl Operation {
                 parts.iter().any(|(_, expr)| is_rate(expr))
             }
             Operation::Around(_, flux) => flux.iter().any(is_rate),
-            Operation::Reaction(..) => false,
+            Operation::Reaction(..) | Operation::Port(..) | Operation::FarField(..) => false,
         }
     }
 
@@ -733,7 +777,7 @@ impl Operation {
                 *component,
                 supplies.clone(),
             )),
-            Operation::Around(..) => None,
+            Operation::Around(..) | Operation::Port(..) | Operation::FarField(..) => None,
         };
         Ok(goal.map(|goal| (1.0, goal)))
     }
@@ -762,6 +806,12 @@ impl Operation {
             Operation::Around(domains, flux) => problem
                 .integrate_around(state, domains, flux, DEGREE)
                 .map(Some),
+            Operation::Port(port, kind, entering) => {
+                port.evaluate(problem, state, (*kind, *entering)).map(Some)
+            }
+            Operation::FarField(far, direction, kind) => {
+                far.evaluate(problem, state, *direction, *kind).map(Some)
+            }
             Operation::Reaction(boundaries, field, component, supplies) => {
                 let prescribed: f64 = boundaries
                     .iter()

@@ -15,6 +15,7 @@ use crate::physics::{
     Active, StudyKind, boundaries, conditions, constrain_axis, create_field, no_condition,
     read_element, touches,
 };
+use crate::port::add_port;
 use crate::setup::{Check, Setup, Target};
 
 /// Phase in radians per cell above which the shape of a wave is not resolved.
@@ -254,6 +255,10 @@ pub(crate) fn add_waves(
     setup.define("wave_heating", power.clone())?;
     setup.output("wave_heating", vec![power]);
     add_conditions(setup, waves, &materials)?;
+    let outside = materials.iter().filter(|(domain, material)| {
+        !material.loses_energy() && layers.iter().all(|(layer, _)| layer != domain)
+    });
+    crate::far_field::add_far_field(setup, &wave, outside)?;
     if wave.imaginary.is_none() {
         // Heat has no single frequency.
         heating.clear();
@@ -480,6 +485,7 @@ fn add_conditions(
             }
         }
         let kinds = ["open", "impedance", "metal"].map(|key| section.get(key));
+        let given_kind = kinds.iter().flatten().next();
         let mut given = kinds.iter().flatten();
         if let Some(entry) = given.next() {
             any = true;
@@ -493,8 +499,23 @@ fn add_conditions(
         } else if let Some(entry) = section.get("incoming") {
             return Err(entry.error("\"open\" or \"impedance\" required on this boundary"));
         }
+        if let Some(entry) = section.get("port") {
+            any = true;
+            let wave = require_wave(waves, entry)?;
+            if let Some(other) = given_kind {
+                let message = format!("Not compatible with \"{}\"", other.key);
+                return Err(entry.error(message));
+            }
+            let ids = boundaries(entry, target)?;
+            let values = materials.iter().map(|(domain, material)| {
+                let values = [&material.permittivity, &material.permeability];
+                (*domain, values.map(Expr::clone))
+            });
+            let values: Vec<(DomainId, [Expr; 2])> = values.collect();
+            add_port(setup, wave, section, entry, ids, &values)?;
+        }
         if !any {
-            let known = "conductor, open, impedance, metal, electric_field, current_density and \
+            let known = "conductor, open, port, impedance, metal, electric_field, current_density and \
                          absorbing";
             return Err(no_condition(section, known));
         }

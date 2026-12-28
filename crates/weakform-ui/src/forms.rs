@@ -56,7 +56,7 @@ impl Hint {
 }
 
 /// Operations of results with their titles.
-pub(crate) const OPERATIONS: [(&str, &str); 9] = [
+pub(crate) const OPERATIONS: [(&str, &str); 11] = [
     ("max", "Maximum"),
     ("min", "Minimum"),
     ("integral", "Integral"),
@@ -65,8 +65,28 @@ pub(crate) const OPERATIONS: [(&str, &str); 9] = [
     ("reaction", "Reaction"),
     ("force", "Field Force"),
     ("torque", "Field Torque"),
+    ("port", "Port Output"),
+    ("far_field", "Far Field"),
     ("mean", "Mean over Time"),
 ];
+
+/// What can be asked about the waves at a port or far away.
+pub(crate) fn wave_values(kind: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    match kind {
+        "port" => Some(&[
+            ("decibel", "S-parameter [dB]"),
+            ("amplitude", "S-parameter, magnitude"),
+            ("phase", "Phase [°]"),
+            ("power", "Output power [W]"),
+        ]),
+        "far_field" => Some(&[
+            ("decibel", "Directivity [dB]"),
+            ("directivity", "Directivity"),
+            ("intensity", "Radiation intensity [W/sr]"),
+        ]),
+        _ => None,
+    }
+}
 
 /// A word of the file format as a label.
 pub(crate) fn readable(word: &str) -> String {
@@ -620,6 +640,9 @@ impl Model {
         let key = setting.key;
         let draft = self.draft();
         let is_free = |key: &str| draft.value(section, key).is_none();
+        if matches!(key, "power" | "axis") && section.starts_with("waves.") && is_free("port") {
+            self.assign(section, "port", "TE10".to_owned(), true);
+        }
         // A wave only enters where waves can also leave.
         if key == "incoming" && is_free("open") && is_free("impedance") {
             self.assign(section, "open", String::new(), true);
@@ -1507,6 +1530,7 @@ impl Model {
                 let is_force = |kind: &str| matches!(kind, "force" | "torque");
                 // Without places, but with results.
                 let is_mean = |kind: &str| kind == "mean";
+                let is_wave = |kind: &str| wave_values(kind).is_some();
                 let origin = vec!["0"; axes.len()].join(", ");
                 let places = match (is_point(kind), is_point(&old)) {
                     _ if kind == old => places.clone(),
@@ -1514,11 +1538,17 @@ impl Model {
                     (false, false) if is_mean(&old) => String::new(),
                     (true, false) => origin,
                     (false, true) => String::new(),
-                    _ if kind.is_empty() => String::new(),
+                    _ if kind == "far_field" => "max".to_owned(),
+                    _ if kind == "port" => {
+                        let ports = model.names(Wanted::Port);
+                        ports.first().map_or(String::new(), |row| row.value.clone())
+                    }
+                    _ if is_wave(&old) || kind.is_empty() => String::new(),
                     _ => places.clone(),
                 };
                 let formula = match (is_force(kind), is_force(&old)) {
                     _ if kind == old => formula.clone(),
+                    _ if is_wave(kind) => "decibel".to_owned(),
                     _ if is_mean(kind) && old.is_empty() || kind.is_empty() && is_mean(&old) => {
                         formula.clone()
                     }
@@ -1531,6 +1561,7 @@ impl Model {
                     (true, _) => model.force_axis(kind),
                     _ if kind == "reaction" => model.supplied_quantity(&formula),
                     (false, true) => model.main_quantity(),
+                    _ if is_wave(&old) => model.main_quantity(),
                     _ if old.is_empty() || is_mean(&old) => model.main_quantity(),
                     _ => formula.clone(),
                 };
@@ -1562,6 +1593,21 @@ impl Model {
             {
                 self.assign(SECTION, &key, result_text(&kind, &period, &formula), true);
             }
+        } else if wave_values(&kind).is_some() {
+            let row = rows.take_top(LINE);
+            let (label, wanted) = match kind.as_str() {
+                "port" => ("Port", Some(Wanted::Port)),
+                _ => ("Direction", None),
+            };
+            let field = self.labelled(ui, row, label);
+            let entry = Entry {
+                is_wrong: is_wrong || places.is_empty(),
+                ..plain(&places)
+            };
+            let place = (SECTION, key.as_str(), 1);
+            if let Some(places) = self.value_field(ui, field, place, entry, wanted) {
+                self.assign(SECTION, &key, result_text(&kind, &places, &formula), true);
+            }
         } else if !kind.is_empty() {
             let row = rows.take_top(LINE);
             let field = self.labelled(ui, row, "Selection");
@@ -1587,11 +1633,13 @@ impl Model {
             "reaction" => "Unknown",
             "force" => "Direction",
             "torque" => "Axis",
+            "port" | "far_field" => "Quantity",
             _ => "Expression",
         };
         let field = self.labelled(ui, row, label);
         let wanted = match kind.as_str() {
             "force" | "torque" => Wanted::Axis,
+            "port" | "far_field" => Wanted::Words(wave_values(&kind).unwrap_or_default()),
             "" | "mean" => Wanted::ResultsAbove(&key),
             _ => {
                 // Surfaces have a normal.
@@ -1909,6 +1957,11 @@ impl Model {
                 let texts: Vec<String> = start.chain(end).map(number).collect();
                 texts.join(", ")
             }
+            "$plane" => match axes {
+                ["r", ..] => "z, r".to_owned(),
+                [x, _, z] => format!("{z}, {x}"),
+                _ => axes.join(", "),
+            },
             "$result" => {
                 let results = self.names(Wanted::Outcome);
                 results

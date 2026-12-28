@@ -530,6 +530,41 @@ impl Wave {
         }
     }
 
+    /// The real and the imaginary part of the electric and of the magnetic field.
+    ///
+    /// Without a field for the imaginary part, the state must be that at phase zero.
+    pub fn amplitudes(&self, problem: &Problem, permeability: &Expr) -> [[Vec<Expr>; 2]; 2] {
+        let values = |field: Field| (0..field.components()).map(move |i| field.value(i));
+        let electric: Vec<Expr> = values(self.field).collect();
+        let [magnetic, other] = self.magnetic_field(problem, permeability);
+        if let Some(imaginary) = self.imaginary {
+            return [[electric, magnetic], [values(imaginary).collect(), other]];
+        }
+        let turned = |parts: &[Expr]| parts.iter().map(|part| self.turned(part)).collect();
+        let others = [turned(&electric), turned(&magnetic)];
+        [[electric, magnetic], others]
+    }
+
+    /// What an expression is a quarter of an oscillation earlier. This is its imaginary part
+    /// if the expression itself is the real one.
+    fn turned(&self, expr: &Expr) -> Expr {
+        let omega = self.angular_frequency;
+        let own = self.field.value_slot(0).field;
+        expr.substitute(&|symbol| match symbol {
+            Symbol::Field(slot) if slot.field == own => {
+                let (part, factor) = match slot.part {
+                    Part::Value => (Part::Rate, -1.0 / omega),
+                    Part::Derivative(axis) => (Part::DerivativeRate(axis), -1.0 / omega),
+                    Part::Rate => (Part::Value, omega),
+                    Part::DerivativeRate(axis) => (Part::Derivative(axis), omega),
+                    _ => return None,
+                };
+                Some(factor * Expr::symbol(Symbol::Field(Slot { part, ..slot })))
+            }
+            _ => None,
+        })
+    }
+
     /// The flux of energy for each axis of the problem: its mean over time, or,
     /// without a field for the imaginary part, that at the time of the solution.
     pub fn energy_flux(&self, problem: &Problem, permeability: &Expr) -> Vec<Expr> {

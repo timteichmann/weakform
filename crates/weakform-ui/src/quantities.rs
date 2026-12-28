@@ -171,6 +171,13 @@ pub fn unit_of_result(value: &str, dimension: usize, species: &[String]) -> Opti
     let unit = match kind {
         "max" | "min" | "average" | "at" => describe(formula, species)?.1,
         "force" => total("N"),
+        "port" | "far_field" => match (kind, formula) {
+            (_, "decibel") => "dB".to_owned(),
+            ("port", "phase") => "°".to_owned(),
+            ("port", "power") if dimension == 2 => "W/m".to_owned(),
+            ("port", "power") => "W".to_owned(),
+            _ => return None,
+        },
         "torque" => total("N·m"),
         "reaction" if formula == "T" => total("W"),
         "reaction" if formula.len() == 2 && formula.starts_with('u') => total("N"),

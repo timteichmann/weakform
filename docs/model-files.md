@@ -1154,6 +1154,9 @@ Materials may have a `relative_permittivity`, a `relative_permeability`, a
 | `metal = 5.8e7` | boundary | Metal with this conductivity and a thin skin |
 | `open` | boundary | Waves leave without reflection at a right angle |
 | `impedance` | boundary | Ratio of the electric and magnetic field along the boundary |
+| `port = TE10` | boundary | End of a waveguide, with the pattern of its wave |
+| `power = 1` | with `port` | Mean power that enters, by default none |
+| `axis = 0, 0, 1` | with `port` | Direction of the field in the middle of a circle, for `TE11` |
 | `incoming = 0, 1` | with `open` or `impedance` | Electric field of a wave that enters |
 | `direction = 1, 0` | with `incoming` | Its direction, by default at a right angle |
 | `electric_field` | boundary | Prescribed field along the boundary |
@@ -1167,9 +1170,57 @@ An `absorbing` layer surrounds the box that contains all other domains. Half a
 wavelength of thickness and five cells across are sufficient. Where it consists of several
 materials, continue those of the inside.
 
-In a waveguide the impedance differs from that of the material. If the electric
-field is perpendicular to the waveguide, it is `377/sqrt(1 - (fc/f)^2)` in air,
-where `fc` is the cut-off frequency.
+**Ports:** waveguides and cables end at a `port`, which lets one pattern of waves in and out.
+Its shape is recognized from the boundary, which must be flat, with a single material without
+losses. The first number of a mode counts half waves along the longer side:
+
+| Cross-section | Modes |
+|---|---|
+| Rectangle | `TE10`, `TE01`, `TE11`, `TM11`, ... with numbers up to 9 |
+| Circle | `TE11`, `TM01` |
+| Ring, as in coaxial cables | `TEM` |
+| 2D, `out_of_plane` | `TE1`, `TE2`, ... |
+| 2D, `in_plane` | `TEM`, `TM1`, `TM2`, ... |
+| Axisymmetric | `TEM` for a ring, `TM01` for a circle, `TE01` for a circle with `out_of_plane` |
+| 1D | `TEM` |
+
+The rest of the outline must be a `conductor`, or a plane of symmetry where the pattern allows it.
+In 2D `power` is that per depth. Results are those of the wave that leaves:
+`port(NAME): decibel` or `amplitude` relative to the power that enters through all ports,
+its `phase` in degrees, and its mean `power`. `NAME` is that of the section `[waves.NAME]`. With `power` at a
+single port, the values in decibels are the parameters S11, S21, ... Other patterns than the one of the
+port are partly reflected, so keep some distance to what disturbs the waves; half the width of the
+waveguide is often sufficient.
+
+**Far field:** `[far_field]` computes what antennas radiate from the fields at a surface around them:
+
+```
+[far_field]
+boundaries = inside
+ground = z
+
+[results]
+strongest = far_field(max): decibel
+upwards = far_field(0, 0, 1): directivity
+
+[graph.pattern]
+far_field = z, x
+```
+
+| Entry | Meaning |
+|---|---|
+| `boundaries` | Closed surface around all sources and bodies, such as the inside of an `absorbing` layer |
+| `ground = z` | Conducting plate at `z = 0` that extends to infinity; nothing is radiated behind it |
+| `electric_symmetry = z` | Plane at `z = 0` with a `conductor` that stands for the other half |
+| `magnetic_symmetry = x, y` | Planes of symmetry without a condition |
+
+The surface ends at these planes. Next to it, the material has no losses and is the same
+everywhere, and there are no currents within one element of it. `far_field(max)` is about the direction
+with the largest value, others are given by a vector, `r, z` with axial symmetry. `directivity` compares
+the power per angle with the mean over all directions, `decibel` is the same in decibels, and
+`intensity` is the power per solid angle, or per angle and depth in 2D. Losses in the antenna
+and reflections at its port are not included. The graph shows decibels over the angle from the first axis to
+the second one, at most 40 below the largest value.
 
 In a study with an `end` and without a `frequency`, the waves have any shape in time,
 such as the pulses of a radar. `incoming`, `electric_field` and `current_density` are
@@ -1616,6 +1667,8 @@ Entries of `[results]` are printed at the end.
 | `at(0.1, 0.2): T` | Value at a point |
 | `reaction(left): T` | What a prescribed value supplies: heat, force, current |
 | `force(magnet): x` | Force of magnetic and static electric fields on domains |
+| `port(output): decibel` | The wave that leaves through a port, see [waves](#electromagnetic-waves) |
+| `far_field(max): decibel` | Radiation far from an antenna, see [waves](#electromagnetic-waves) |
 | `torque(rotor): z` | Torque of these fields around an axis through the origin |
 | `mean(0.02): power` | Mean over the last 0.02 s of a formula of the results above it, in a study in time |
 
@@ -1673,6 +1726,7 @@ axial symmetry, integrals and reactions are those of the full circumference.
 | `results = a, b` | Names in `[results]`, over time or over the values of a `[sweep]`. For studies of `modes`, also `frequency_1`, ..., and of `buckling`, `load_factor_1`, ... |
 | `values = T, sqrt(T)` | Instead of `results`: formulas along a line |
 | `line = 0, 0, 1, 0` | With `values`: the coordinates of its start and its end |
+| `far_field = z, x` | Instead of `results`: radiation over the angle from the axis `z` to `x`, see [`[far_field]`](#electromagnetic-waves) |
 | `logarithmic` | Equal distances stand for equal ratios of the values |
 | `range = 0, 100` | Limits of the values, or `auto` |
 | `title`, `file`, `size` | As for plots |

@@ -32,7 +32,7 @@ macro_rules! example {
 }
 
 /// Examples in the order of their physics.
-const EXAMPLES: [Example; 33] = [
+const EXAMPLES: [Example; 34] = [
     example!(
         "cantilever",
         "solid",
@@ -152,6 +152,12 @@ const EXAMPLES: [Example; 33] = [
         "waves",
         "Rod Antenna",
         "Radiation, absorbing layer"
+    ),
+    example!(
+        "filter",
+        "waves",
+        "Waveguide Filter",
+        "S-parameters over frequency"
     ),
     example!(
         "microwave",

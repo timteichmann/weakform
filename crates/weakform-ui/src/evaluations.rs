@@ -8,6 +8,7 @@ use crate::change::{clean_name, split_list};
 use crate::controls::{Pointer, Ui, id, width};
 use crate::forms::{LINE, OPERATIONS, result_parts, result_text};
 use crate::icons::Icon;
+use crate::library::Wanted;
 use crate::list::{ROW, Row};
 use crate::outline::{Item, Part};
 use crate::paint::Rect;
@@ -21,7 +22,7 @@ pub(crate) fn evaluation(value: &str) -> (String, Vec<String>, String) {
     let (kind, places, formula) = result_parts(value);
     // Those of a point are numbers, like the period of a mean.
     let mut names = match kind.as_str() {
-        "at" | "mean" => Vec::new(),
+        "at" | "mean" | "far_field" => Vec::new(),
         _ => split_list(&places),
     };
     names.retain(|name| !name.is_empty());
@@ -154,7 +155,11 @@ impl Model {
         let marker = self.marker();
         let is_possible = |kind: &str| match kind {
             // Of other results, not of places.
-            "mean" => false,
+            "mean" | "far_field" => false,
+            "port" => self
+                .names(Wanted::Port)
+                .iter()
+                .any(|row| [&row.value] == picked.iter().collect::<Vec<_>>()[..]),
             "at" => marker.is_some(),
             "reaction" => place == Place::Boundary,
             // Nothing turns around the axis of a model that is the same all around it.
@@ -168,6 +173,7 @@ impl Model {
             let formula = match *kind {
                 "reaction" => self.supplied_quantity(&formula),
                 "force" | "torque" => self.force_axis(kind),
+                "port" => "decibel".to_owned(),
                 _ => formula.clone(),
             };
             let remark = match *kind {

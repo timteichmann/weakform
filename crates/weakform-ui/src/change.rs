@@ -327,6 +327,19 @@ impl Draft {
                     self.replace_names(Scope::Formula, &old, &new);
                 }
             }
+            // Ports of several boundaries have names of their own.
+            "waves" if depth == 1 => {
+                for part in self.parts().iter().filter(|part| part.name() == "results") {
+                    for item in &part.items {
+                        if let Some((head, value)) = item.value.rsplit_once(':')
+                            && head.starts_with("port")
+                        {
+                            let value = format!("{}:{value}", replace_word(head, &old, &name));
+                            self.lines[item.line] = with_value(&self.lines[item.line], &value);
+                        }
+                    }
+                }
+            }
             "table" => self.replace_names(Scope::Formula, &old, &name),
             _ => {}
         }
@@ -377,7 +390,11 @@ impl Draft {
                         if !has_names {
                             // The places of results are no formulas.
                             let (head, text) = match section.as_str() {
-                                "results" | "refinement" if !item.value.starts_with("at") => {
+                                "results" | "refinement"
+                                    if !["at", "far_field"]
+                                        .iter()
+                                        .any(|kind| item.value.starts_with(kind)) =>
+                                {
                                     let place = item.value.rfind(':').map_or(0, |i| i + 1);
                                     item.value.split_at(place)
                                 }
@@ -404,7 +421,9 @@ impl Draft {
                         } else if (section == "results"
                             || section == "refinement" && item.key == "goal")
                             && let Some((head, text)) = item.value.rsplit_once(':')
-                            && !head.starts_with("at")
+                            && !["at", "far_field"]
+                                .iter()
+                                .any(|kind| head.starts_with(kind))
                         {
                             let value = format!("{}:{text}", replace_word(head, old, new));
                             self.lines[item.line] = with_value(&self.lines[item.line], &value);
