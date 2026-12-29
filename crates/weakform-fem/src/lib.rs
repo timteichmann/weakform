@@ -51,8 +51,8 @@ pub use output::{Output, write_mesh_vtu, write_vtu};
 pub use passage::Passage;
 pub use path::load_share;
 pub use problem::{
-    Coordinates, Field, Problem, Region, State, cell_axis, cell_bend, cell_metric, cell_size,
-    corner_slope, edge_conductance, offset, surface_size,
+    Coordinates, Field, Followers, Problem, Region, State, cell_axis, cell_bend, cell_metric,
+    cell_size, corner_slope, edge_conductance, offset, surface_size,
 };
 pub use quadrature::gauss_points;
 pub use refine::{ErrorEstimate, Measure};

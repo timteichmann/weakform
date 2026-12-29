@@ -315,6 +315,7 @@ impl Model {
             (part_names("equation"), "PDE unknown"),
             (part_names("state"), "State variable"),
             (part_names("particles"), "Number density [1/m³]"),
+            (part_names("rays"), "Intensity [W/m²]"),
             (part_names("global"), "ODE unknown"),
         ] {
             own.extend(names.iter().map(|name| Row::new(name, remark)));

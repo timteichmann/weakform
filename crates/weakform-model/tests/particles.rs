@@ -198,6 +198,43 @@ fn a_current_through_vacuum() {
     assert_close(results[2], current / CHARGE * CHARGE * voltage, 1e-5);
 }
 
+/// In time, the stream belongs to the fields of each moment, also close to the largest current.
+#[test]
+fn a_current_follows_the_voltage() {
+    let model = |study: &str, voltage: &str| {
+        let largest = 4.0 / 9.0 * VACUUM * (2.0 * CHARGE / MASS).sqrt() * 1e3 / 1e-4;
+        solve(&format!(
+            "
+            [geometry]
+            interval = 0, 0.01
+            [mesh]
+            divisions = 100
+            [electric]
+            kind = static
+            [electric.x_min]
+            potential = 0
+            [electric.x_max]
+            potential = {voltage}
+            [particles.electrons]
+            mass = {MASS}
+            charge = {}
+            [particles.electrons.x_min]
+            current = {}
+            speed = 1
+            count = 1
+            {study}
+            [results]
+            middle = at(0.005): V
+            ",
+            -CHARGE,
+            0.9 * largest
+        ))[0]
+    };
+    let rest = model("", "100");
+    let study = "[study]\nend = 1\nstep = 0.2";
+    assert_close(model(study, "300 - 200*t"), rest, 1e-4);
+}
+
 /// The kinetic energy of fast electrons, and the heat where they arrive.
 #[test]
 fn a_beam_heats_its_target() {

@@ -453,7 +453,7 @@ pub(crate) struct Touch {
 }
 
 /// The normal of a facet, with the slope of the barycentric coordinate that is zero on it.
-fn facet_normal(geometry: &Geometry, tables: &Tables, facet: usize) -> (Point, f64) {
+pub(crate) fn facet_normal(geometry: &Geometry, tables: &Tables, facet: usize) -> (Point, f64) {
     // The coordinate grows against the normal.
     let slopes = [1, 2, 3].map(|row| tables.linear[row][facet]);
     let gradient = geometry.gradient(slopes);

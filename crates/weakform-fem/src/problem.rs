@@ -400,13 +400,27 @@ pub struct Problem {
     pub(crate) extra_degree: Option<usize>,
     /// The shapes of facets on which fields live, by cell and facet.
     surface_shapes: HashMap<(usize, usize), SurfaceShape>,
+    /// Values that follow from the solution, see [`Problem::set_followers`].
+    pub(crate) followers: Option<Followers>,
     /// How the last matrix was factorized, which often suits the next one.
     pub(crate) analysis: Mutex<Option<Analysis>>,
 }
 
+/// Changes values that follow from a state, given the number of times that this has been done
+/// since the last step in time. Returns whether they already fit.
+pub type Followers = Arc<dyn Fn(&Problem, &mut State, usize) -> Result<bool, Error> + Send + Sync>;
+
 impl Problem {
     pub fn new(mesh: Mesh) -> Self {
         Problem::with_coordinates(mesh, Coordinates::Cartesian)
+    }
+
+    /// Lets values follow the solution in time that no equation describes.
+    ///
+    /// Each step is solved again until they fit. It begins with values that continue those of
+    /// the last ones.
+    pub fn set_followers(&mut self, followers: Followers) {
+        self.followers = Some(followers);
     }
 
     /// Frees memory that only helps to solve the equations again.
@@ -480,6 +494,7 @@ impl Problem {
             meetings: Vec::new(),
             extra_degree: None,
             surface_shapes: HashMap::new(),
+            followers: None,
             analysis: Mutex::default(),
         }
     }
@@ -719,6 +734,7 @@ impl Problem {
             meetings: Vec::new(),
             extra_degree: self.extra_degree,
             surface_shapes: HashMap::new(),
+            followers: None,
             analysis: Mutex::default(),
         };
         problem.number_unknowns();
@@ -1563,6 +1579,7 @@ impl Problem {
             meetings: self.meetings.clone(),
             extra_degree: self.extra_degree,
             surface_shapes: self.surface_shapes.clone(),
+            followers: None,
             analysis: Mutex::default(),
         }
     }

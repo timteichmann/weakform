@@ -9,6 +9,7 @@ use weakform_mesh::{Mesh, Refinement as Parts};
 
 use crate::refinement::{Errors, Refinement};
 use crate::stop::Watch;
+use crate::streams::begin_streams;
 use crate::{ModelError, Progress, Recorder, Report, Simulation, Solution, failed};
 
 /// New meshes have this part of the accepted error, so they last for some time.
@@ -250,6 +251,7 @@ impl Simulation {
             state = self.initial_state()?;
         }
 
+        begin_streams(&self.problem, &self.streams, &mut state)?;
         let mut recorder = Recorder::new(self);
         recorder.record(self, &state)?;
         let mut watch = Watch::new(self, &state)?;
@@ -333,8 +335,16 @@ impl Simulation {
                 let state = next.initial_state()?;
                 evolution.replace(|_| vec![state]);
             } else {
-                evolution
-                    .replace(|states| next.transfer(&self.problem, states, &plan.parts, &parts));
+                let mut outcome = Ok(());
+                evolution.replace(|states| {
+                    let mut states = next.transfer(&self.problem, states, &plan.parts, &parts);
+                    // The balance of what streams leave behind is exact on the new mesh.
+                    outcome = states
+                        .iter_mut()
+                        .try_for_each(|state| begin_streams(&next.problem, &next.streams, state));
+                    states
+                });
+                outcome?;
                 next.problem
                     .settle(&mut evolution, options)
                     .map_err(failed)?;

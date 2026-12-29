@@ -39,6 +39,7 @@ use crate::plot::extent;
 use crate::porous::{add_porous, balanced_density, biot_coefficient, create_porous, without_pores};
 use crate::pulses::{add_pulses, create_pulses};
 use crate::radiation::add_surface_radiation;
+use crate::rays::{add_rays, create_rays};
 use crate::remote::{Remote, create_remotes};
 use crate::rotation::create_joints;
 use crate::semiconductor::{add_semiconductor, create_semiconductor};
@@ -46,6 +47,7 @@ use crate::setup::{Check, MainField, Setup, Target, components, magnitude};
 use crate::shell::{ActiveShell, add_shell, check_surface, create_shell, define_surface_normal};
 use crate::species::{Drift, add_species, create_species};
 use crate::state::{add_states, create_states, define_strains};
+use crate::streams::follow_in_time;
 use crate::time_scale::apply_time_scales;
 use crate::waves::{add_waves, create_waves};
 use crate::{ModelError, failed};
@@ -386,6 +388,7 @@ fn add_equations_of_all(
     let equations = create_equations(setup)?;
     let states = create_states(setup, study)?;
     let particles = create_particles(setup)?;
+    let rays = create_rays(setup)?;
     let globals = create_globals(setup)?;
     if let Some(magnetic) = &mut magnetic {
         let fields: Vec<Field> = magnetic.parts.iter().map(|p| p.potential.field).collect();
@@ -433,7 +436,7 @@ fn add_equations_of_all(
             .extend(remotes.iter().flat_map(Remote::fields));
     }
     let has_others = magnetic.is_some() || waves.is_some() || pulses.is_some() || gas.is_some();
-    let has_others = has_others || !particles.is_empty();
+    let has_others = has_others || !particles.is_empty() || !rays.is_empty();
     if setup.unknowns.is_empty() && !has_others {
         return Err(ModelError::general("No physics defined"));
     }
@@ -732,11 +735,15 @@ fn add_equations_of_all(
     if let Some(solid) = &solid {
         add_forces_of_fields(setup, solid)?;
     }
-    if let Some(first) = particles.first() {
-        if !matches!(study, StudyKind::Stationary) {
-            let message = "Particles require a stationary study";
-            return Err(ModelError::new(first.section.line, message));
+    let streams = particles.iter().map(|active| active.section);
+    let streams = streams.chain(rays.iter().map(|active| active.section));
+    for section in streams {
+        if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
+            let message = "Only available in stationary and time-dependent studies";
+            return Err(ModelError::new(section.line, message));
         }
+    }
+    if !particles.is_empty() {
         let of_carriers = semiconductor.as_ref().map(|active| &active.potential);
         let others = Feelings {
             potential: electric
@@ -751,8 +758,15 @@ fn add_equations_of_all(
         };
         for active in &particles {
             let added = add_particles(setup, active, &others)?;
-            setup.particles.push(Arc::new(added));
+            setup.streams.push(Arc::new(added));
         }
+    }
+    for active in &rays {
+        let added = add_rays(setup, active, heat.as_ref())?;
+        setup.streams.push(Arc::new(added));
+    }
+    if matches!(study, StudyKind::Transient) {
+        follow_in_time(&mut setup.problem, &setup.streams);
     }
     add_streamlines(setup);
     setup.shapes.convert_terms(&mut setup.problem, first_term);

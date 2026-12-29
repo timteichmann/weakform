@@ -331,6 +331,19 @@ impl Problem {
                     outcome = staged;
                 }
             }
+            if let (Some(follow), Ok(first)) = (&self.followers, &mut outcome) {
+                let mut round = 0;
+                outcome = loop {
+                    if follow(self, &mut next, round)? {
+                        break outcome;
+                    }
+                    round += 1;
+                    match self.newton(&mut system, &mut next, &rates, &options.nonlinear) {
+                        Ok(more) => first.newton_iterations += more.newton_iterations,
+                        error => break error,
+                    }
+                };
+            }
             match outcome {
                 Ok(outcome) => report.newton_iterations += outcome.newton_iterations,
                 // A different step may help, but not with equations that have no solution.

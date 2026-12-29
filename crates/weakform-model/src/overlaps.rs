@@ -36,7 +36,7 @@ const fn rule(
     }
 }
 
-const RULES: [Rule; 22] = [
+const RULES: [Rule; 23] = [
     rule(
         "heat",
         &["temperature"],
@@ -106,6 +106,7 @@ const RULES: [Rule; 22] = [
         &[],
     ),
     rule("particles", &[], &[], &["bounce", "absorbs"]),
+    rule("rays", &[], &[], &["mirror", "coating", "absorbs"]),
     rule("electrolyte", &["potential"], &["current_density"], &[]),
     rule("electrolyte", &["concentration"], &["inflow"], &[]),
     rule("porous", &["pressure"], &["inflow"], &[]),
@@ -139,7 +140,7 @@ const UNIQUE: [(&str, &[&str]); 12] = [
 ];
 
 /// Physics whose sections have a name of their own, such as `[equation.u]`.
-const NAMED: [&str; 4] = ["equation", "particles", "radiation", "state"];
+const NAMED: [&str; 5] = ["equation", "particles", "radiation", "rays", "state"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -200,8 +201,8 @@ pub(crate) fn check_overlaps(setup: &Setup<'_>) -> Result<(), ModelError> {
         }
         let mut conditions: Vec<Condition<'_>> = Vec::new();
         for section in setup.document.sections_below(&physics.path) {
-            // Particles that start at a point have no other place.
-            if name == "particles" && section.peek("position").is_some() {
+            // What starts at a point has no other place.
+            if ["particles", "rays"].contains(&name) && section.peek("position").is_some() {
                 continue;
             }
             let places = match setup.target(section)? {

@@ -20,13 +20,13 @@ use crate::ModelError;
 use crate::document::{Entry, Section};
 use crate::formula::{Names, split_list};
 use crate::gas_mesh::{GasMesh, is_repeated};
-use crate::particles::Particles;
 use crate::results::regions;
 use crate::setup::Setup;
 use crate::shape::{
     displacement_everywhere, is_known_in, moving_domains, suitable_factor, without_collapse,
 };
 use crate::streamlines::{Flow, Place, streamlines};
+use crate::streams::Stream;
 
 /// Arrows along the longer side of an image.
 const ARROW_COUNT: f64 = 30.0;
@@ -129,7 +129,7 @@ pub(crate) struct Plot {
     /// The vector that lines follow.
     streamlines: Option<Vec<Expr>>,
     /// The particles whose ways are shown.
-    tracks: Vec<Arc<Particles>>,
+    tracks: Vec<Arc<Stream>>,
     /// How many times as many arrows and lines there are along each axis.
     density: f64,
     /// The displacement and the factor that exaggerates it, if it is given.
@@ -233,10 +233,10 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
                 return Err(entry.error("Not compatible with \"boundaries\""));
             }
             let find = |name: &str| {
-                let mut all = setup.particles.iter();
+                let mut all = setup.streams.iter();
                 let found = all.find(|particles| particles.name == name);
                 found.cloned().ok_or_else(|| {
-                    let known = setup.particles.iter().map(|known| known.name.as_str());
+                    let known = setup.streams.iter().map(|known| known.name.as_str());
                     let known = known.collect::<Vec<_>>().join(", ");
                     entry.error(format!("Unknown particles \"{name}\"; available: {known}"))
                 })
@@ -872,7 +872,7 @@ impl Plot {
             false => Vec::new(),
         };
         for particles in &self.tracks {
-            let tracks = particles.tracks(problem, state);
+            let tracks = particles.visible_tracks(problem, state);
             let tracks = tracks.map_err(|error| weakform_fem::Error::Exchange(error.message))?;
             lines.extend(lines_of(problem, &parts, &tracks, self.density));
         }
@@ -1821,7 +1821,7 @@ pub(crate) struct Quantities {
     of_shell: Vec<(String, Expr)>,
     shell_displacement: Option<Vec<Expr>>,
     axes: [String; 3],
-    particles: Vec<Arc<Particles>>,
+    particles: Vec<Arc<Stream>>,
 }
 
 impl Quantities {
@@ -1869,7 +1869,7 @@ impl Quantities {
             shell,
             of_shell,
             axes,
-            particles: setup.particles.clone(),
+            particles: setup.streams.clone(),
         }
     }
 

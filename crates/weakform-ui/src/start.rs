@@ -32,7 +32,7 @@ macro_rules! example {
 }
 
 /// Examples in the order of their physics.
-const EXAMPLES: [Example; 41] = [
+const EXAMPLES: [Example; 42] = [
     example!(
         "cantilever",
         "solid",
@@ -176,6 +176,12 @@ const EXAMPLES: [Example; 41] = [
         "particles",
         "Electron Lens",
         "Beam focus over lens voltage"
+    ),
+    example!(
+        "burning_glass",
+        "rays",
+        "Burning Glass",
+        "Refraction, heating of a plate"
     ),
     example!(
         "antenna",

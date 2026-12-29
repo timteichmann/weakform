@@ -295,8 +295,23 @@ impl Draft {
                     self.replace_names(Scope::Formula, &old, &new);
                 }
             }
-            "particles" if depth == 1 => {
-                for end in ["", "_vx", "_vy", "_vz", "_vr", "_vphi", "_speed", "_energy"] {
+            "particles" | "rays" if depth == 1 => {
+                for end in [
+                    "",
+                    "_vx",
+                    "_vy",
+                    "_vz",
+                    "_vr",
+                    "_vphi",
+                    "_speed",
+                    "_energy",
+                    "_kx",
+                    "_ky",
+                    "_kz",
+                    "_kr",
+                    "_kphi",
+                    "_absorbed",
+                ] {
                     let [old, new] = [&old, &name].map(|name| format!("{name}{end}"));
                     self.replace_names(Scope::Formula, &old, &new);
                 }

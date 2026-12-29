@@ -1,0 +1,97 @@
+# A lens of glass focuses the sun on a steel plate, symmetric around the axis r = 0.
+# weakform run examples/burning_glass.model
+
+[parameters]
+radius = 0.03                # of the curved side, m
+aperture = 0.02
+thickness = radius - sqrt(radius^2 - aperture^2) + 0.001
+distance = 0.05              # between lens and plate
+power = 900                  # W/m^2
+
+[geometry]
+axisymmetric
+
+[sketch]
+a = point 0, -0.002
+b = point 0.025, -0.002
+c = point 0.025, 0
+d = point 0.025, distance + 0.02
+e = point 0, distance + 0.02
+o = point 0, 0
+flat = point 0, distance
+rim_low = point aperture, distance
+rim = point aperture, distance + 0.001
+top = point 0, distance + thickness
+center = point 0, distance + thickness - radius
+bottom = line a, b
+edge = line b, c
+surface = line c, o
+axis_plate = line o, a
+side = line c, d
+sky = line d, e
+axis_above = line e, top
+curved = arc center, rim, top
+border = line rim_low, rim
+flat_side = line flat, rim_low
+axis_lens = line top, flat
+axis_below = line flat, o
+plate = domain bottom, edge, surface, axis_plate
+air = domain surface, side, sky, axis_above, curved, border, flat_side, axis_below
+glass = domain flat_side, border, curved, axis_lens
+
+[mesh]
+size = 0.002
+
+[mesh.curves]
+surface = 0.0004
+curved = 0.001
+
+[material.steel]
+domains = plate
+like = steel
+
+[material.air]
+domains = air
+refractive_index = 1
+
+[material.glass]
+domains = glass
+refractive_index = 1.52
+absorption = 5
+
+[heat]
+domains = plate
+initial = 293
+
+[heat.surface]
+convection = 10, 293
+
+[heat.bottom]
+convection = 10, 293
+
+[rays.sun]
+
+[rays.sun.sky]
+intensity = power*step(aperture - r, 0.0002)
+direction = 0, -1
+spread = 0.27                # the size of the sun, in degrees
+count = 500
+
+[results]
+sunlight = integral(sky): power*step(aperture - r, 0.0002)
+absorbed_in_plate = arriving(surface): sun
+# The last one is the root of the mean square of the distance from the axis
+second_moment = arriving(surface): sun*r^2
+spot = sqrt(second_moment/absorbed_in_plate)
+peak = max(plate): T
+
+[plot.light]
+title = Intensity in W/m^2
+color = sun
+tracks = sun
+domains = air, glass
+range = 0, 5e4
+
+[plot.plate]
+title = Temperature in K
+color = T

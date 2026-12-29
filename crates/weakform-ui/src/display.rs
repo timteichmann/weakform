@@ -557,9 +557,9 @@ impl Model {
         let Some(solved) = &self.solved else { return };
         let vectors = vectors(&solved.quantities, self.axes());
         let parts = self.parts();
-        let particles = parts
-            .iter()
-            .filter(|part| part.path.len() == 2 && part.path[0] == "particles");
+        let particles = parts.iter().filter(|part| {
+            part.path.len() == 2 && ["particles", "rays"].contains(&part.path[0].as_str())
+        });
         let particles: Vec<(String, String)> = particles
             .map(|part| (part.path[1].clone(), part.path[1].clone()))
             .collect();

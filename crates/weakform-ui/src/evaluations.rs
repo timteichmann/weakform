@@ -265,10 +265,12 @@ impl Model {
         unknowns.into_iter().next().unwrap_or(present.to_owned())
     }
 
-    /// The first kind of particles, if there is one.
+    /// The first particles or rays, if there are any.
     pub(crate) fn particle_name(&self) -> String {
         let parts = self.parts();
-        let mut parts = parts.iter().filter(|part| part.path[0] == "particles");
+        let mut parts = parts
+            .iter()
+            .filter(|part| ["particles", "rays"].contains(&part.path[0].as_str()));
         let name = parts.find_map(|part| part.path.get(1).cloned());
         name.unwrap_or_default()
     }

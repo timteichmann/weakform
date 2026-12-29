@@ -1035,6 +1035,7 @@ power = arriving(anode): electrons_energy
 | `magnetic_field = 0, 0, 0.1` | Three components in T, in place of the computed field |
 | `gravity = 0, -9.81` | With the buoyancy in a fluid |
 | `relativistic` | The mass grows at speeds close to that of light |
+| `pulse` | A function of the time `t` that multiplies all sources |
 | `longest_time` | Ends the tracks after this time in s. Required if particles are trapped |
 | `domains` | Where the particles are, everywhere by default |
 
@@ -1068,9 +1069,64 @@ boundary. Without `bounce`, particles end where they reach the outline of their 
 of flight `t`. Divided by `arriving(screen): beam`, this is a mean value.
 
 The density is a mean over the cells around each vertex, so that it needs several tracks in each
-of them. Particles require a stationary study, and they do not hit each other. If the current
+of them. In a study in time, streams are steady at each moment, which is right as long as fields
+change little during the time of flight. `pulse = sin(100*t)^2` in `[particles.NAME]` multiplies all
+sources by a function of the time `t`. Particles do not hit each other. If the current
 through a gap comes close to the largest possible one, the space charge needs a fine mesh at the
 source.
+
+### Light rays
+
+`[rays.NAME]` follows light whose waves are much shorter than anything in the model. For others there
+are [waves](#electromagnetic-waves). Light goes through the domains whose material has a
+`refractive_index`; all others absorb it at their surface. A beam that heats a filter:
+
+```
+[material.glass]
+refractive_index = 1.5
+absorption = 20
+conductivity = 1
+
+[heat]
+
+[rays.laser]
+
+[rays.laser.left]
+intensity = 1e6*exp(-(y/1e-3)^2)
+
+[results]
+passed = arriving(right): laser
+```
+
+| Property of materials | Meaning |
+|---|---|
+| `refractive_index` | Compared to vacuum; 1 for air. In a continuous formula of the position or of unknowns such as `T`, light bends |
+| `absorption` | Part of the power that is absorbed per length, in 1/m |
+
+At surfaces between two of these domains, light is divided into a refracted and a reflected part by
+the formulas of Fresnel for light without a polarization. At the outline, light leaves the model.
+
+| Entry of `[rays.NAME.PLACE]` | Meaning |
+|---|---|
+| `power` | In W, in total |
+| `intensity` | In W per area of the surface, or per volume of a domain, a formula of the position |
+| `position = 0, 0.01` | All light comes from this point. The name of the section is then free |
+| `direction = 1, 0` | At boundaries, away from them by default |
+| `spread = 5` | Largest angle to the direction in degrees |
+| `diffuse` | Light from a dull surface, in all directions |
+| `count = 200` | Number of rays |
+| `mirror = 0.95` | Reflects this part and absorbs the rest |
+| `coating = 0.01` | Reflects this part and lets the rest pass, instead of the formulas of Fresnel |
+| `absorbs` | Ends all light at this boundary |
+
+`NAME` is the intensity in W/m² as the sum over all directions, and `NAME_absorbed` the power that
+is absorbed per volume. Where `[heat]` is active, it heats materials, and so does the light that
+mirrors and other bodies absorb. `arriving(screen): laser` is the power that arrives in W, also
+with a formula of the position, the time of flight `t` and the direction `laser_kx`, ... as for
+[particles](#particles). `pulse` and studies in time are also the same. Plots with
+`tracks = laser` leave out reflections with less than a tenth of the power.
+
+There is no interference, and intensities at a focus are limited by the size of cells.
 
 ### Electrolytes and electrodes
 
@@ -2138,7 +2194,7 @@ Entries of `[results]` are printed at the end.
 | `at(0.1, 0.2): T` | Value at a point |
 | `reaction(left): T` | What a prescribed value supplies: heat, force, current |
 | `reaction(anode): current` | Current through contacts of a `[semiconductor]` |
-| `arriving(screen): beam` | Number of [particles](#particles) that arrive per second |
+| `arriving(screen): beam` | Number of [particles](#particles) that arrive per second, or power of [light](#light-rays) |
 | `force(magnet): x` | Force of magnetic and static electric fields on domains |
 | `port(output): decibel` | The wave that leaves through a port, see [waves](#electromagnetic-waves) |
 | `far_field(max): decibel` | Radiation far from an antenna, see [waves](#electromagnetic-waves) |
@@ -2184,7 +2240,7 @@ axial symmetry, integrals and reactions are those of the full circumference.
 | `extremes` | Marks the places of the smallest and the largest value |
 | `arrows = vx, vy` | Arrows for a vector, in three dimensions on the visible surface |
 | `streamlines = vx, vy` | Lines that follow a vector, at about equal distances |
-| `tracks = beam` | The ways of [particles](#particles) of this name |
+| `tracks = beam` | The ways of [particles](#particles) or [light](#light-rays) of this name |
 | `density = 2` | Twice as many arrows and streamlines along each axis |
 | `wireframe` | Only the edges of the shape, so that lines inside of bodies are visible |
 | `deformation = 50` | Exaggerates the displacement by a factor, or by `auto`: a round factor that makes it visible, 1 if it is large. The title shows the factor. Domains without a displacement follow the solids next to them, only in the picture |

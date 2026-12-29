@@ -40,7 +40,9 @@ mod porous;
 mod port;
 mod pulses;
 mod radiation;
+mod rays;
 mod refinement;
+mod release;
 mod remeshing;
 mod remote;
 mod results;
@@ -55,6 +57,7 @@ mod species;
 mod state;
 mod stop;
 mod streamlines;
+mod streams;
 mod suggestions;
 mod time_scale;
 mod waves;
@@ -85,7 +88,6 @@ use needs::inactive_couplings;
 pub use needs::{InactiveCoupling, Need};
 pub use optimization::{BestParameters, Optimization, read_optimization};
 use overlaps::check_overlaps;
-use particles::{Particles, solve_with_particles};
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
 pub use plot::{
     Cut, Cutaway, DENSITIES, Display, NO_BOUNDARY, draw_mesh, mesh_scene, shared_mesh_scene,
@@ -98,6 +100,7 @@ use results::{Known, Quantity, read_results};
 pub use setup::parameter_values;
 use setup::{Check, ContactCheck, Setup, axis_names, check_name, read_parameters};
 use stop::{Stop, Watch, read_stop};
+use streams::{Stream, begin_streams, solve_with_streams};
 use suggestions::FlowChoice;
 pub use suggestions::Suggestion;
 use weakform_mesh::Mesh;
@@ -128,7 +131,7 @@ pub struct Simulation {
     /// Whether a stationary solution can be approached step by step.
     can_approach: bool,
     has_path: bool,
-    particles: Vec<Arc<Particles>>,
+    streams: Vec<Arc<Stream>>,
     outputs: Vec<Output>,
     results: Vec<Quantity>,
     plots: Vec<Plot>,
@@ -455,7 +458,7 @@ impl Simulation {
             mesh_volume: setup.mesh_volume.take(),
             can_approach: setup.can_approach,
             has_path: setup.has_path,
-            particles: std::mem::take(&mut setup.particles),
+            streams: std::mem::take(&mut setup.streams),
             results,
             plots,
             quantities: Quantities::new(&setup),
@@ -1057,19 +1060,7 @@ impl Simulation {
                 state
             }
         };
-        let report = if self.particles.is_empty() {
-            self.solve_stages(problem, &mut state, is_new, progress)?
-        } else {
-            let mut report = Report::default();
-            solve_with_particles(problem, &self.particles, &mut state, |state, is_first| {
-                let is_new = is_new && is_first;
-                let own = self.solve_stages(problem, state, is_new, progress)?;
-                report.newton_iterations += own.newton_iterations;
-                report.fluctuation = own.fluctuation;
-                Ok(())
-            })?;
-            report
-        };
+        let report = self.solve_at_rest(problem, &mut state, is_new, progress)?;
         if let Kind::Around(frequency) = self.kind {
             let oscillation = self.problem.solve_harmonic_around(&state, frequency);
             let oscillation = oscillation.map_err(failed)?;
@@ -1105,7 +1096,29 @@ impl Simulation {
         Ok((solutions.collect(), report))
     }
 
-    /// Finds the stationary state. `is_new` is whether the state consists of initial values.
+    /// Finds the stationary state together with streams of particles and light.
+    fn solve_at_rest(
+        &self,
+        problem: &Problem,
+        state: &mut State,
+        is_new: bool,
+        progress: &mut dyn FnMut(usize, f64),
+    ) -> Result<Report, ModelError> {
+        if self.streams.is_empty() {
+            return self.solve_stages(problem, state, is_new, progress);
+        }
+        let mut report = Report::default();
+        solve_with_streams(problem, &self.streams, state, |state, is_first| {
+            let is_new = is_new && is_first;
+            let own = self.solve_stages(problem, state, is_new, progress)?;
+            report.newton_iterations += own.newton_iterations;
+            report.fluctuation = own.fluctuation;
+            Ok(())
+        })?;
+        Ok(report)
+    }
+
+    /// Finds the stationary state of the equations. `is_new` is whether the state consists of initial values.
     fn solve_stages(
         &self,
         problem: &Problem,
@@ -1188,7 +1201,9 @@ impl Simulation {
         let mut state = self.initial_state()?;
         if self.starts_at_rest {
             self.move_mesh(&self.problem, &mut state);
-            self.solve_stages(&self.problem, &mut state, true, &mut |_, _| ())?;
+            self.solve_at_rest(&self.problem, &mut state, true, &mut |_, _| ())?;
+        } else {
+            begin_streams(&self.problem, &self.streams, &mut state)?;
         }
         let mut recorder = Recorder::new(self);
         recorder.record(self, &state)?;

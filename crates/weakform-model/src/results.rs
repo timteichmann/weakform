@@ -14,9 +14,9 @@ use weakform_symbolic::{Expr, Symbol, sum};
 use crate::document::Entry;
 use crate::far_field::{FarField, FarValue};
 use crate::formula::{constant, parse, split_list};
-use crate::particles::Particles;
 use crate::port::{Port, PortValue};
 use crate::setup::{Setup, is_name, unknown};
+use crate::streams::Stream;
 use crate::{ModelError, failed};
 
 /// Polynomials up to this degree are integrated exactly.
@@ -36,7 +36,7 @@ enum Operation {
     /// What enters a semiconductor through some contacts, and the other ones.
     Current(Box<Passage>, Vec<BoundaryId>, Vec<BoundaryId>),
     /// The sum of a formula over the particles that arrive at boundaries per time.
-    Arriving(Arc<Particles>, Vec<BoundaryId>, Expr),
+    Arriving(Arc<Stream>, Vec<BoundaryId>, Expr),
     /// The wave that leaves through a port, and the power that enters through all of them.
     Port(Box<Port>, PortValue, f64),
     /// The waves far away, in a direction or where they are strongest.
@@ -377,7 +377,7 @@ fn read_arriving(
     boundaries: Vec<BoundaryId>,
     formula: &str,
 ) -> Result<Operation, ModelError> {
-    for (particles, (name, own)) in setup.particles.iter().zip(&setup.particle_names) {
+    for (particles, (name, own)) in setup.streams.iter().zip(&setup.particle_names) {
         let is_part = |c: char| c.is_alphanumeric() || c == '_';
         let mut words = formula.split(|c| !is_part(c));
         if !words.any(|word| word == name || own.iter().any(|(own, _)| own == word)) {

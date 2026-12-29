@@ -191,6 +191,8 @@ electron_lifetime | Electron lifetime | n s
 hole_lifetime | Hole lifetime | n s
 radiative_recombination | Radiative recombination coefficient | n m³/s
 auger_recombination | Auger coefficients | c m⁶/s: Electrons Holes
+refractive_index | Refractive index | n
+absorption | Absorption coefficient of light | n 1/m
 ionic_conductivity | Ionic conductivity | n S/m
 transference_number | Transference number (cations) | n
 thermodynamic_factor | Thermodynamic factor | n | 1
@@ -488,6 +490,7 @@ magnetic_field | Magnetic flux density | v T | | Default: computed field
 gravity | Gravity | given v m/s² | | With buoyancy in fluids
 relativistic | Relativistic motion | sw
 longest_time | Maximum time | given n s | | For trapped particles
+pulse | Time factor of all sources | n | 1 | Function of t
 [particles.*@b]
 rate | Release rate | given n 1/s | | Particles per time
 flux | Release flux | n 1/(m²·s)
@@ -509,6 +512,27 @@ velocity | Velocity | v m/s | 0
 temperature | Temperature of the source | given n K | | Thermal velocities
 spread | Beam divergence, half angle | given n ° | 0
 count | Tracks | given n | 200
+[rays.*] Light Rays | physics | form
+domains | Domains | domains | | Default: with refractive index
+pulse | Time factor of all sources | n | 1 | Function of t
+[rays.*@b]
+power | Source power | given n W
+intensity | Emitted intensity | n W/m²
+position | Source point | v m | | Instead of the boundary
+direction | Direction | v | | Default: normal
+spread | Beam divergence, half angle | given n ° | 0
+diffuse | Diffuse source | sw
+count | Rays | given n | 200
+mirror | Mirror reflectivity | n | | Rest absorbed
+coating | Coating reflectivity | n | | Rest transmitted; default: Fresnel
+absorbs | Absorbing surface | sw
+[rays.*@d]
+power | Source power | given n W
+intensity | Source power density | n W/m³
+position | Source point | v m | | Instead of the domain
+direction | Direction | v
+spread | Beam divergence, half angle | given n ° | 0
+count | Rays | given n | 200
 [electrolyte] Electrolyte | physics | form
 domains | Domains | domains | all
 initial | Initial salt concentration | given n mol/m³ | | Empty: uniform concentration
@@ -736,7 +760,7 @@ grid @surface | Coordinate grid | sw
 extremes @surface | Mark extremes | sw
 arrows @surface | Vector arrows | qs | | Vector components
 streamlines @surface | Streamlines | qs | | Vector components
-tracks @surface | Particle tracks | text | | Names of particles
+tracks @surface | Particle tracks | text | | Names of particles or rays
 density @surface | Arrow, line density | n | 1 | 0.1 to 5
 wireframe @surface | Wireframe | sw
 deformation | Deformation scale | n | | Factor or "auto"

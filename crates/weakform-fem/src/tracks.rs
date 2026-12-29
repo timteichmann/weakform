@@ -10,7 +10,7 @@ use weakform_kernels::map;
 use weakform_mesh::{BoundaryId, DomainId, Point};
 use weakform_symbolic::{Expr, Graph, Program, Symbol};
 
-use crate::assembly::{Layout, Side};
+use crate::assembly::{Layout, Side, facet_normal};
 use crate::basis::Tables;
 use crate::problem::{Coordinates, Region};
 use crate::{Error, Field, Problem, State};
@@ -66,6 +66,15 @@ pub enum Event {
     Ends,
     /// It stays on its side with new unknowns, formulas of the old ones and the outward normal.
     Returns(Vec<Expr>),
+    /// One part of it passes and another one stays on its side, like light at a lens. An
+    /// unknown says how large they are. Formulas may contain fields on the other side.
+    Divides {
+        ahead: Vec<Expr>,
+        back: Vec<Expr>,
+        share: usize,
+        /// A part that is smaller goes with the other one.
+        smallest: f64,
+    },
 }
 
 /// The laws by which points move.
@@ -84,7 +93,9 @@ pub struct Motion {
     /// What a point leaves behind per time.
     pub deposits: Vec<Expr>,
     /// Points end at all other boundaries around the domains, and pass those inside.
-    pub events: Vec<(BoundaryId, Event)>,
+    ///
+    /// An event may only concern points that come from one domain.
+    pub events: Vec<(BoundaryId, Option<DomainId>, Event)>,
     /// Relative errors of each step.
     pub tolerance: f64,
     /// Time after which points end.
@@ -94,6 +105,7 @@ pub struct Motion {
 /// Where a point begins.
 #[derive(Clone, Debug)]
 pub struct Start {
+    pub time: f64,
     pub cell: usize,
     pub position: Point,
     pub unknowns: Vec<f64>,
@@ -164,8 +176,8 @@ struct Follower<'a> {
     law: Law,
     limits: Law,
     deposits: Law,
-    /// New unknowns after an event.
-    events: HashMap<BoundaryId, Law>,
+    /// New unknowns after each of the events, unless points end there.
+    events: Vec<Option<Law>>,
     boundaries: HashMap<(usize, usize), BoundaryId>,
     axes: usize,
 }
@@ -205,6 +217,44 @@ impl Problem {
         places.iter().map(place).collect()
     }
 
+    /// The values of formulas at points in given cells.
+    pub fn evaluate_in_cells(
+        &self,
+        state: &State,
+        exprs: &[Expr],
+        places: &[(usize, Point)],
+    ) -> Result<Vec<Vec<f64>>, Error> {
+        let nothing = Motion {
+            domains: Vec::new(),
+            velocity: Vec::new(),
+            rates: Vec::new(),
+            speeds: 0,
+            limits: Vec::new(),
+            deposits: Vec::new(),
+            events: Vec::new(),
+            tolerance: 0.0,
+            longest: 0.0,
+        };
+        let follower = Follower {
+            problem: self,
+            motion: &nothing,
+            state,
+            layout: self.layout(),
+            law: Law::new(self, exprs, Region::Volume)?,
+            limits: Law::new(self, &[], Region::Volume)?,
+            deposits: Law::new(self, &[], Region::Volume)?,
+            events: Vec::new(),
+            boundaries: HashMap::new(),
+            axes: self.mesh().axes(),
+        };
+        let mut memory = Memory::default();
+        let value = |&(cell, point): &(usize, Point)| {
+            let mut side = self.side(cell);
+            follower.evaluate(&follower.law, (&mut side, None), (0.0, &point), &mut memory)
+        };
+        Ok(places.iter().map(value).collect())
+    }
+
     /// Follows points through the fields of a state. Also returns what they leave behind per
     /// time in the surroundings of each vertex, one list for each of the deposits.
     pub fn follow(
@@ -221,14 +271,19 @@ impl Problem {
             .chain(&motion.rates)
             .cloned()
             .collect();
-        let mut events = HashMap::new();
-        for (boundary, event) in &motion.events {
-            if let Event::Returns(unknowns) = event {
-                events.insert(
-                    *boundary,
-                    Law::new(self, unknowns, Region::Boundary(*boundary))?,
-                );
-            }
+        let mut events = Vec::new();
+        for (boundary, domain, event) in &motion.events {
+            let region = match domain {
+                Some(domain) => Region::Side(*boundary, *domain),
+                None => Region::Boundary(*boundary),
+            };
+            let unknowns = match event {
+                Event::Ends => None,
+                Event::Returns(unknowns) => Some(unknowns.clone()),
+                Event::Divides { ahead, back, .. } => Some([&ahead[..], back].concat()),
+            };
+            let law = unknowns.map(|unknowns| Law::new(self, &unknowns, region));
+            events.push(law.transpose()?);
         }
         let facets = self.mesh().boundary_facets().iter();
         let sides = facets.flat_map(|facet| {
@@ -247,10 +302,17 @@ impl Problem {
             boundaries: sides.collect(),
             axes,
         };
-        let results = map(starts.len(), |index| follower.follow(&starts[index]));
+        let results = map(starts.len(), |index| {
+            let mut waiting = vec![starts[index].clone()];
+            let mut results = Vec::new();
+            while let Some(start) = waiting.pop() {
+                results.push(follower.follow(&start, &mut waiting));
+            }
+            results
+        });
         let mut left = vec![vec![0.0; self.mesh().vertices().len()]; motion.deposits.len()];
         let mut tracks = Vec::with_capacity(results.len());
-        for (track, deposits) in results {
+        for (track, deposits) in results.into_iter().flatten() {
             for (vertex, amounts) in deposits {
                 for (sum, amount) in left.iter_mut().zip(amounts) {
                     sum[vertex] += track.weight * amount;
@@ -328,6 +390,17 @@ impl Follower<'_> {
         (time, values): (f64, &[f64]),
         memory: &mut Memory,
     ) -> Vec<f64> {
+        self.evaluate_with(law, (side, facet, None), (time, values), memory)
+    }
+
+    /// The same with the cell on the other side of the facet.
+    fn evaluate_with(
+        &self,
+        law: &Law,
+        (side, facet, neighbor): (&mut Side, Option<usize>, Option<&mut Side>),
+        (time, values): (f64, &[f64]),
+        memory: &mut Memory,
+    ) -> Vec<f64> {
         let mut results = vec![0.0; law.count];
         if law.count == 0 {
             return results;
@@ -344,13 +417,20 @@ impl Follower<'_> {
             .problem
             .location(&side.shape, place, position, normal, &geometry);
         if let Some(facet) = facet {
-            location.normal = self.problem.mesh().facet_normal(side.cell, facet).0;
+            location.normal = facet_normal(&geometry, &tables, facet).0;
         }
+        let neighbor = neighbor.map(|neighbor| {
+            let reference = neighbor.shape.unmap(position);
+            let tables = Tables::reference(dimension, reference);
+            let (_, geometry) = neighbor.shape.at(reference, &tables);
+            neighbor.tables = geometry.physical_tables(&tables);
+            &*neighbor
+        });
         self.problem.gather_inputs(
             &law.program,
             &self.layout,
             &location,
-            (side, None),
+            (side, neighbor),
             self.state,
             &mut memory.inputs,
         );
@@ -406,7 +486,8 @@ impl Follower<'_> {
         }
     }
 
-    fn follow(&self, start: &Start) -> (Track, Vec<(usize, Vec<f64>)>) {
+    /// Follows a point until it ends. Parts that go other ways are added to those that wait.
+    fn follow(&self, start: &Start, waiting: &mut Vec<Start>) -> (Track, Vec<(usize, Vec<f64>)>) {
         /// Steps after which a point is lost.
         const LARGEST_COUNT: usize = 200_000;
         /// Cells in a row that a point only touches, after which it is moved a little.
@@ -415,11 +496,12 @@ impl Follower<'_> {
         let mut side = self.problem.side(start.cell);
         let mut values: Values = start.position[..self.axes].to_vec();
         values.extend_from_slice(&start.unknowns);
-        let mut time = 0.0;
+        let mut time = start.time;
         let mut length: Option<f64> = None;
         let mut touched = 0;
         let mut deposits: HashMap<usize, Vec<f64>> = HashMap::new();
         let mut returns = Vec::new();
+        let mut others = Vec::new();
         let mut moments = vec![self.moment(time, &side, &values)];
         let mut end = End::Time;
         let speed = |slope: &Values| {
@@ -450,7 +532,7 @@ impl Follower<'_> {
                 match self.cross(
                     (&mut side, facet),
                     (time, &mut values),
-                    &mut returns,
+                    (&mut returns, &mut others),
                     &mut memory,
                 ) {
                     None => {}
@@ -534,6 +616,10 @@ impl Follower<'_> {
                 break;
             }
         }
+        waiting.extend(others.into_iter().map(|other| Start {
+            weight: start.weight,
+            ..other
+        }));
         let track = Track {
             moments,
             end,
@@ -596,7 +682,7 @@ impl Follower<'_> {
         &self,
         (side, facet): (&mut Side, usize),
         (time, values): (f64, &mut Values),
-        returns: &mut Vec<Return>,
+        (returns, others): (&mut Vec<Return>, &mut Vec<Start>),
         memory: &mut Memory,
     ) -> Option<End> {
         let mesh = self.problem.mesh();
@@ -604,9 +690,45 @@ impl Follower<'_> {
         let next = mesh.neighbor(side.cell, facet);
         let next = next.filter(|&next| self.motion.domains.contains(&mesh.cell_domain(next)));
         if let Some(boundary) = boundary {
-            if let Some(law) = self.events.get(&boundary) {
+            let own = mesh.cell_domain(side.cell);
+            let mut events = self.motion.events.iter();
+            let event = events.position(|(known, domain, _)| {
+                *known == boundary && domain.is_none_or(|domain| domain == own)
+            });
+            let law = event.and_then(|event| self.events[event].as_ref());
+            if let Some((event, law)) = event.zip(law) {
                 let before = values[self.axes..].to_vec();
-                let after = self.evaluate(law, (side, Some(facet)), (time, values), memory);
+                let mut other = next.map(|next| self.problem.side(next));
+                let place = (&mut *side, Some(facet), other.as_mut());
+                let mut after = self.evaluate_with(law, place, (time, values), memory);
+                if let (
+                    Event::Divides {
+                        share, smallest, ..
+                    },
+                    Some(next),
+                ) = (&self.motion.events[event].2, next)
+                {
+                    let mut back = after.split_off(before.len());
+                    let parts = [after[*share], back[*share]];
+                    if parts[0].min(parts[1]) >= *smallest {
+                        others.push(Start {
+                            time,
+                            cell: side.cell,
+                            position: self.point(values),
+                            unknowns: back,
+                            weight: 0.0,
+                        });
+                    } else if parts[1] > parts[0] {
+                        back[*share] += parts[0];
+                        values[self.axes..].copy_from_slice(&back);
+                        return None;
+                    } else {
+                        after[*share] += parts[1];
+                    }
+                    values[self.axes..].copy_from_slice(&after);
+                    *side = self.problem.side(next);
+                    return None;
+                }
                 values[self.axes..].copy_from_slice(&after);
                 let place = self.facet_number(side.cell, facet);
                 returns.push(Return {
@@ -617,8 +739,7 @@ impl Follower<'_> {
                 });
                 return None;
             }
-            let ends = self.motion.events.iter().any(|(own, _)| *own == boundary);
-            if ends || next.is_none() && !self.is_axis(values, side) {
+            if event.is_some() || next.is_none() && !self.is_axis(values, side) {
                 return Some(End::Boundary(
                     Some(boundary),
                     self.facet_number(side.cell, facet),
