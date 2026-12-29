@@ -708,7 +708,7 @@ mod tests {
             let (i, j) = ((k + 1) % 3, (k + 2) % 3);
             let curl = field.derivative(j, i) - field.derivative(i, j);
             let inside = problem
-                .evaluate_at(state, &[curl.clone()], &[point])
+                .evaluate_at(state, std::slice::from_ref(&curl), &[point])
                 .unwrap();
             match &inside[0] {
                 Some(values) => values[0],

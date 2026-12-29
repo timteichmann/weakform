@@ -343,7 +343,8 @@ mod tests {
         let dipole = |[x, y, z]: Point| z / (x * x + y * y + z * z).powf(1.5);
         let turned = |[r, z, _]: Point| dipole([r, 0.0, z]);
         let moved = |[x, y, z]: Point| dipole([x - 1.0, y - 1.0, z - 1.0]);
-        let cases: [(Problem, &dyn Fn(Point) -> f64, Point, f64); 3] = [
+        type Formula<'a> = &'a dyn Fn(Point) -> f64;
+        let cases: [(Problem, Formula, Point, f64); 3] = [
             (plane, &formula, [2.0, 1.0, 0.0], 1e-4),
             (space, &moved, [1.5, 2.0, 4.0], 1e-2),
             (ring, &turned, [0.0, 2.0, 0.0], 1e-4),
