@@ -8,7 +8,7 @@
 frequency = 200
 
 [geometry]
-shapes = coil, plate, gap, air
+shapes = coil, plate, line_a, line_b, gap, air
 
 [shape.slab]
 box = 0, 0, 0, 0.294, 0.294, 0.019
@@ -66,10 +66,18 @@ union = inner_x, inner_y, inner_c0, inner_c1, inner_c2, inner_c3
 difference = outer, inner
 size = 30e-3
 
-# Finer cells between coil and plate, where the results are taken.
+# Finer cells along the two lines, where the results are taken.
+[shape.line_a]
+box = -0.01, 0.067, 0.029, 0.298, 0.077, 0.039
+size = 8e-3
+
+[shape.line_b]
+box = -0.01, 0.139, 0.029, 0.298, 0.149, 0.039
+size = 8e-3
+
 [shape.gap]
 box = -0.01, 0.06, 0.024, 0.298, 0.156, 0.044
-size = 9e-3
+size = 20e-3
 
 [shape.air]
 box = -1.353, -1.353, -0.3, 1.647, 1.647, 0.449
@@ -94,7 +102,7 @@ electrical_conductivity = 3.526e7
 domains = coil
 
 [material.air]
-domains = gap, air
+domains = line_a, line_b, gap, air
 
 [magnetic]
 frequency = frequency

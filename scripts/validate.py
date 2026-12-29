@@ -65,11 +65,13 @@ CASES = {
         {},
         {"values": {"reattachment": (6.26, 0.1 / 6.26)}},
     ),
-    # Limits of several programs for fine meshes, website of ref. NasaTurbulence2026.
+    # Limits of several programs for fine meshes, website of ref. NasaTurbulence2026. Their lift of
+    # 1.091 is that at Mach 0.15, here without the effect of the speed by the rule of Prandtl and
+    # Glauert.
     "airfoil": (
         "validation/airfoil.model",
         {"degrees": 10},
-        {"values": {"lift": (1.0910, 0.02), "drag": (0.01227, 0.05)}},
+        {"values": {"lift": (1.0787, 0.01), "drag": (0.01227, 0.03)}},
     ),
     # The same at Mach 0.15, for which the values on the website are.
     "airfoil_in_gas": (
@@ -99,11 +101,12 @@ CASES = {
         {"mach_number": 5, "wall": 5.45, "first": 5e-6, "layers": 43},
         {"points": ("supersonic_plate.csv", "mach_5", "re_theta", "friction", 0.01)},
     ),
-    # Measurements in the descriptions of ref. Compumag2026.
+    # Measurements in the descriptions of ref. Compumag2026. Those at 200 Hz are 3° late everywhere,
+    # which makes up half of the difference.
     "plate_with_hole_50": (
         "validation/plate_with_hole.model",
         {"frequency": 50},
-        {"measured": ("plate_with_hole_50.csv", 0.05)},
+        {"measured": ("plate_with_hole_50.csv", 0.03)},
     ),
     "plate_with_hole_200": (
         "validation/plate_with_hole.model",
