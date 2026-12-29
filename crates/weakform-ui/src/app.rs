@@ -167,6 +167,8 @@ pub(crate) struct Model {
     pub mesh: Option<Box<MeshView>>,
     /// The mesh of the present solution if it is another one.
     pub(crate) refined: Option<Box<MeshView>>,
+    /// The outcome whose mesh was asked for last.
+    meshed: usize,
     /// Names that formulas could use when the model had no mistakes.
     pub known: Vec<String>,
     pub problem: Option<Problem>,
@@ -277,6 +279,7 @@ impl App {
             changed: None,
             mesh: None,
             refined: None,
+            meshed: 0,
             known: Vec::new(),
             problem: None,
             check_start: None,
@@ -781,6 +784,10 @@ impl Model {
                 Message::Refined(number, view) => {
                     let text = self.editor.text();
                     if number == self.task && has_same_solution(&self.solving_text, &text) {
+                        let mut view = view;
+                        if let Some(old) = self.refined.as_ref().or(self.mesh.as_ref()) {
+                            view.show_shared(old.is_shared);
+                        }
                         self.refined = Some(view);
                         self.number += 1;
                     }
@@ -894,6 +901,7 @@ impl Model {
             true => last,
             false => 0,
         };
+        self.meshed = last;
         self.solved_text.clone_from(&self.solving_text);
         if !solved.quantities.contains(&self.quantity) {
             self.quantity = solved.quantities.first().cloned().unwrap_or_default();
@@ -1848,6 +1856,7 @@ impl Model {
         self.advance();
         let has_choice = |solved: &Solved| match self.tab {
             Tab::Plot(_) => solved.outcomes.len() > 1,
+            Tab::Mesh => solved.has_meshes && self.refined.is_some(),
             Tab::Quantity => true,
             _ => false,
         };
@@ -1877,6 +1886,7 @@ impl Model {
             let text = format!("Refined mesh: {} elements{error}", mesh.cells);
             ui.short_label(&text, row, ui.theme.soft);
         }
+        self.request_mesh();
         self.request();
         let look = match self.tab {
             Tab::Mesh => Some(self.mesh_look),
@@ -2124,6 +2134,9 @@ impl Model {
         match self.tab {
             Tab::Quantity if is_oscillating => (PHASES, true),
             Tab::Quantity | Tab::Plot(_) => (solved.outcomes.len(), false),
+            Tab::Mesh if solved.has_meshes && self.refined.is_some() => {
+                (solved.outcomes.len(), false)
+            }
             _ => (0, false),
         }
     }
@@ -2206,6 +2219,16 @@ impl Model {
                 self.phase = None;
                 self.choose_outcome((part * (count - 1) as f64).round() as usize);
             }
+        }
+    }
+
+    /// Asks for the mesh of the outcome if another one is shown.
+    fn request_mesh(&mut self) {
+        let has_meshes = self.solved.as_ref().is_some_and(|s| s.has_meshes);
+        let is_possible = has_meshes && self.refined.is_some() && !self.is_solving();
+        if self.tab == Tab::Mesh && is_possible && self.meshed != self.outcome {
+            self.meshed = self.outcome;
+            self.worker.show_mesh(self.outcome);
         }
     }
 
@@ -2868,6 +2891,68 @@ mod tests {
         assert!(user.app.model.playing.is_none());
         assert_eq!(user.app.model.outcome, outcome);
         assert!(!user.app.is_busy());
+    }
+
+    #[test]
+    fn solutions_on_changing_meshes_follow_each_other() {
+        let mut user = plate();
+        user.app.model.edit(|draft| {
+            draft.set("material.solid", "conductivity", Some("0.01"));
+            draft.set("material.solid", "heat_capacity", Some("1"));
+            draft.set("material.solid", "density", Some("1"));
+            draft.set("heat", "initial", Some("300"));
+            draft.set("study", "end", Some("0.5"));
+            draft.add_section("refinement");
+            draft.set("refinement", "tolerance", Some("0.1"));
+            draft.add_section("graph.a");
+            draft.set("graph.a", "results", Some("hottest"));
+            draft.set("results", "hottest", Some("max: T"));
+            draft.set("results", "mean", Some("average: T"));
+        });
+        user.app.frame([], SIZE, 1.0);
+        wait(&mut user.app, |app| app.model.check_start.is_none());
+        user.key(Key::Function(5));
+        wait(&mut user.app, |app| app.model.solved.is_some());
+        let solved = user.app.model.solved.as_ref().unwrap();
+        let count = solved.outcomes.len();
+        assert!(count > 3 && solved.has_meshes, "{count}");
+        assert_eq!(solved.histories.len(), 1);
+
+        user.app.model.tab = Tab::Mesh;
+        let mut cells = Vec::new();
+        for outcome in 0..count {
+            user.app.model.choose_outcome(outcome);
+            let number = user.app.model.number;
+            user.app.frame([], SIZE, 1.0);
+            // The last solution is the only one whose mesh may already be there.
+            if outcome + 1 < count {
+                wait(&mut user.app, |app| app.model.number > number);
+            }
+            cells.push(user.app.model.refined.as_ref().unwrap().cells);
+        }
+        assert!(cells.iter().any(|other| *other != cells[0]), "{cells:?}");
+
+        // Every state has a picture, also after other results were asked for.
+        for is_new in [false, true] {
+            if is_new {
+                user.app
+                    .model
+                    .edit(|draft| draft.set("results", "coldest", Some("min: T")));
+                let has_new = |app: &App| {
+                    let solved = app.model.solved.as_ref();
+                    solved.is_some_and(|s| s.outcomes[0].results.len() == 3)
+                };
+                wait(&mut user.app, has_new);
+            }
+            user.app.model.tab = Tab::Quantity;
+            for outcome in [0, count / 2, count - 1] {
+                user.app.model.choose_outcome(outcome);
+                user.app.frame([], SIZE, 1.0);
+                wait(&mut user.app, |app| !app.is_busy());
+                assert!(!user.app.model.is_outdated());
+                assert!(user.app.model.complaint.is_none());
+            }
+        }
     }
 
     #[test]

@@ -458,6 +458,7 @@ impl RunCommand {
                         last_message = Instant::now();
                     }
                 }
+                Progress::Replaced(_) => {}
                 Progress::Step { number, change } => {
                     if last_message.elapsed().as_secs() >= 5 {
                         println!("Step {number}: change {:.2} %", 100.0 * change);

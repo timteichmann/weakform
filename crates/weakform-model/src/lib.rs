@@ -166,16 +166,16 @@ struct Source {
 }
 
 /// What a simulation reports while it runs.
-#[derive(Clone, Copy)]
 pub enum Progress<'a> {
     /// A time step ended.
     Time {
         time: f64,
-        /// The state at that time, unless the mesh changes.
-        state: Option<&'a State>,
+        state: &'a State,
         /// The present mesh if it changes.
         mesh: Option<&'a Mesh>,
     },
+    /// The mesh changed. The states since the last change belong to this simulation.
+    Replaced(Box<Simulation>),
     /// A step towards a stationary solution ended.
     Step {
         number: usize,
@@ -504,6 +504,13 @@ impl Simulation {
         Ok(other)
     }
 
+    /// Continues results that depend on all times before, from an earlier mesh.
+    pub fn continue_results(&mut self, before: &Simulation) {
+        for (new, old) in self.results.iter_mut().zip(&before.results) {
+            new.remember(old);
+        }
+    }
+
     /// Names of the coordinates.
     pub fn axes(&self) -> &'static [&'static str] {
         axis_names(self.problem().coordinates() == Coordinates::Axisymmetric)
@@ -680,7 +687,7 @@ impl Simulation {
             return self.run_transient(&options, |state| {
                 progress(Progress::Time {
                     time: state.time,
-                    state: Some(state),
+                    state,
                     mesh: None,
                 });
             });

@@ -292,7 +292,7 @@ impl Simulation {
                 steps_on_mesh += 1;
                 progress(Progress::Time {
                     time: state.time,
-                    state: None,
+                    state,
                     mesh: Some(self.problem.mesh()),
                 });
                 recorder.record(self, state)?;
@@ -339,10 +339,10 @@ impl Simulation {
                     .settle(&mut evolution, options)
                     .map_err(failed)?;
             }
-            for (new, old) in next.results.iter_mut().zip(&self.results) {
-                new.remember(old);
-            }
-            *self = next;
+            next.continue_results(self);
+            let mut former = std::mem::replace(self, next);
+            former.problem.forget_matrix();
+            progress(Progress::Replaced(Box::new(former)));
             parts = plan.parts;
             steps_on_mesh = 0;
             meshes += 1;

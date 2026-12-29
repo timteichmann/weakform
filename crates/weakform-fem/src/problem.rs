@@ -402,6 +402,11 @@ impl Problem {
         Problem::with_coordinates(mesh, Coordinates::Cartesian)
     }
 
+    /// Frees memory that only helps to solve the equations again.
+    pub fn forget_matrix(&mut self) {
+        self.analysis = Mutex::default();
+    }
+
     /// Lets the cells of a domain also belong to another one at the same place, so that
     /// expressions for that one are valid in them.
     ///

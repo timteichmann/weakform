@@ -100,6 +100,8 @@ pub struct Solved {
     pub quantities: Vec<String>,
     /// The boundaries of the quantities that are only known there.
     pub places: HashMap<String, Vec<String>>,
+    /// Whether the outcomes have different meshes.
+    pub has_meshes: bool,
     pub can_deform: bool,
     /// Whether nothing stays in its place while solids move.
     pub moves_everywhere: bool,
@@ -154,6 +156,8 @@ enum Task {
         signal: &'static AtomicBool,
     },
     Show(Wish),
+    /// Shows the mesh of an outcome of a solution with a number.
+    Mesh(u64, usize),
     /// Evaluates other results of the last solution.
     Evaluate(Source),
 }
@@ -235,6 +239,13 @@ impl Worker {
                         let picture = picture.flatten().map(Box::new);
                         report(Message::Shown(wish, picture));
                     }
+                    Task::Mesh(number, outcome) => {
+                        let Some(kept) = &state else { continue };
+                        let view = guarded(|| Box::new(kept.mesh_of(outcome)));
+                        if let Ok(view) = view {
+                            report(Message::Refined(number, view));
+                        }
+                    }
                     Task::Evaluate(source) => {
                         let Some(kept) = &mut state else { continue };
                         let solved = guarded(|| kept.change_results(&source.text).ok());
@@ -276,6 +287,11 @@ impl Worker {
 
     pub fn show(&self, wish: Wish) {
         let _ = self.tasks.send(Task::Show(wish));
+    }
+
+    /// Asks for the mesh of an outcome of the last solution.
+    pub fn show_mesh(&self, outcome: usize) {
+        let _ = self.tasks.send(Task::Mesh(self.count, outcome));
     }
 
     /// Evaluates the last solution for another text with the same physics.
@@ -488,9 +504,43 @@ fn check(source: Source, meshes: &Meshes) -> Message {
 struct Case {
     simulation: Simulation,
     value: Option<f64>,
-    /// States before the end of a study in time.
-    steps: Vec<State>,
+    /// States before the end of a study in time, with the numbers of their meshes.
+    steps: Vec<(State, usize)>,
+    /// The model on earlier meshes, as far as there are states. All others belong to
+    /// `simulation`.
+    former: Vec<Option<Simulation>>,
     solutions: Vec<Solution>,
+}
+
+impl Case {
+    /// The model with the mesh of a number.
+    fn on(&self, mesh: usize) -> &Simulation {
+        let former = self.former.get(mesh).and_then(Option::as_ref);
+        former.unwrap_or(&self.simulation)
+    }
+
+    /// The model with the mesh of an outcome.
+    fn at(&self, index: usize) -> &Simulation {
+        let step = self.steps.get(index);
+        step.map_or(&self.simulation, |(_, mesh)| self.on(*mesh))
+    }
+
+    /// The same model on all meshes, with the results that another text asks for.
+    fn with_text(&self, text: &str) -> Result<(Simulation, Vec<Option<Simulation>>), ModelError> {
+        let mut former: Vec<Option<Simulation>> = Vec::new();
+        let renew = |old: &Simulation, former: &[Option<Simulation>]| {
+            let mut new = old.with_text(text)?;
+            if let Some(before) = former.iter().flatten().next_back() {
+                new.continue_results(before);
+            }
+            Ok::<_, ModelError>(new)
+        };
+        for old in &self.former {
+            let new = old.as_ref().map(|old| renew(old, &former)).transpose()?;
+            former.push(new);
+        }
+        Ok((renew(&self.simulation, &former)?, former))
+    }
 }
 
 /// Solved models, for what is requested later.
@@ -511,7 +561,7 @@ impl Kept {
         let (case, index) = self.states[wish.outcome];
         let case = &self.cases[case];
         let (state, moment) = match index.checked_sub(case.steps.len()) {
-            None => (&case.steps[index], None),
+            None => (&case.steps[index].0, None),
             Some(index) => {
                 let solution = &case.solutions[index];
                 let part = |phase: usize| TAU * phase as f64 / PHASES as f64;
@@ -519,7 +569,7 @@ impl Kept {
                 (&solution.state, moment)
             }
         };
-        let simulation = &case.simulation;
+        let simulation = case.at(index);
         let display = Display {
             name: &wish.quantity,
             is_deformed: wish.is_deformed,
@@ -532,16 +582,20 @@ impl Kept {
         simulation.picture_at(display, state, moment.as_ref().unwrap_or(state))
     }
 
+    fn mesh_of(&self, outcome: usize) -> MeshView {
+        let (case, index) = self.states[outcome];
+        let simulation = self.cases[case].at(index);
+        MeshView::new(simulation.problem().mesh(), simulation.axes())
+    }
+
     /// Evaluates the results that another text asks for.
     fn change_results(&mut self, text: &str) -> Result<Solved, ModelError> {
-        let new = self
-            .cases
-            .iter()
-            .map(|case| case.simulation.with_text(text));
+        let new = self.cases.iter().map(|case| case.with_text(text));
         let mut simulations = new.collect::<Result<Vec<_>, _>>()?;
         let mut exchange = |cases: &mut Vec<Case>| {
             for (case, simulation) in cases.iter_mut().zip(&mut simulations) {
-                std::mem::swap(&mut case.simulation, simulation);
+                std::mem::swap(&mut case.simulation, &mut simulation.0);
+                std::mem::swap(&mut case.former, &mut simulation.1);
             }
         };
         exchange(&mut self.cases);
@@ -562,20 +616,23 @@ impl Kept {
                 value,
                 steps,
                 solutions,
+                ..
             } = case;
             match *value {
                 Some(value) => history.add(value, &plain_results(simulation, solutions)?),
                 None if steps.is_empty() => {}
                 None => {
-                    let ends = solutions.iter().map(|solution| &solution.state);
-                    for state in steps.iter().chain(ends) {
+                    for (state, mesh) in steps {
+                        history.add(state.time, &case.on(*mesh).results(state)?);
+                    }
+                    for Solution { state, .. } in solutions {
                         history.add(state.time, &simulation.results(state)?);
                     }
                 }
             }
             let mut mode = 0;
             let count = steps.len();
-            let steps = steps.iter().map(|state| (state, None, None, false));
+            let steps = steps.iter().map(|(state, _)| (state, None, None, false));
             let ends = solutions.iter().map(|solution| {
                 let oscillation = solution.oscillation.as_ref();
                 let is_oscillating = solution.is_oscillating();
@@ -593,6 +650,7 @@ impl Kept {
             for (position, (state, oscillation, kind, is_oscillating)) in
                 steps.chain(ends).enumerate()
             {
+                let simulation = case.at(position);
                 let mut results: Vec<(String, String)> = match oscillation {
                     Some(oscillation) => {
                         let results = simulation.oscillating_results(oscillation)?;
@@ -635,6 +693,7 @@ impl Kept {
             histories: simulation.history_pictures(&history, axis),
             quantities: simulation.quantities(),
             places: simulation.quantity_places(),
+            has_meshes: self.cases.iter().any(|case| !case.former.is_empty()),
             can_deform: simulation.can_deform(),
             moves_everywhere: simulation.moves_everywhere(),
             seconds: self.seconds,
@@ -671,7 +730,10 @@ const MOST_STATES: usize = 60;
 /// States at different times, of which every second one is dropped if there are too many.
 #[derive(Default)]
 struct Film {
-    states: Vec<State>,
+    /// The states with the numbers of their meshes.
+    states: Vec<(State, usize)>,
+    /// The model on earlier meshes, unless no state is left there.
+    former: Vec<Option<Simulation>>,
     /// One of how many steps is kept.
     interval: usize,
     count: usize,
@@ -688,12 +750,22 @@ impl Film {
                     index % 2 == 1
                 });
                 self.interval *= 2;
+                for (mesh, former) in self.former.iter_mut().enumerate() {
+                    former.take_if(|_| self.states.iter().all(|(_, own)| *own != mesh));
+                }
             }
             if self.count.is_multiple_of(self.interval) {
-                self.states.push(state.clone());
+                self.states.push((state.clone(), self.former.len()));
             }
         }
         self.count += 1;
+    }
+
+    /// The states that follow have another mesh.
+    fn change_mesh(&mut self, former: Simulation) {
+        let mesh = self.former.len();
+        let is_used = self.states.iter().any(|(_, own)| *own == mesh);
+        self.former.push(is_used.then_some(former));
     }
 }
 
@@ -857,7 +929,8 @@ fn solve(
         };
         let (solutions, _) = simulation.run(previous.as_ref(), |progress| match progress {
             Progress::Time { time, state, mesh } => {
-                if let Some(state) = state {
+                // Of a sweep, only the end of each solution is shown.
+                if value.is_none() {
                     film.add(state);
                 }
                 if let Some(mesh) = mesh.filter(|_| last_mesh.elapsed() > PAUSE) {
@@ -869,6 +942,7 @@ fn solve(
                     last_report = Instant::now();
                 }
             }
+            Progress::Replaced(former) => film.change_mesh(*former),
             Progress::Step { number, change } => {
                 if last_report.elapsed().as_millis() > 200 {
                     write(format!("Step {number}: change {:.2} %", 100.0 * change));
@@ -888,15 +962,15 @@ fn solve(
             .last()
             .filter(|solution| !solution.is_mode())
             .map(|solution| solution.state.clone());
-        // The last state of a film is the solution as well. Of a sweep, only the end of each
-        // solution is shown.
+        // The last state of a film is the solution as well.
         let is_new = |state: &State| solutions.iter().all(|s| s.state.time != state.time);
         let mut steps = film.states;
-        steps.retain(|state| value.is_none() && is_new(state));
+        steps.retain(|(state, _)| is_new(state));
         kept.cases.push(Case {
             simulation,
             value,
             steps,
+            former: film.former,
             solutions,
         });
     }

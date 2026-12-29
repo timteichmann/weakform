@@ -390,7 +390,7 @@ error is above the `tolerance`, which is needed then, are repeated on a better m
 no effect. Errors are relative to the largest size of a field so far. A field that only
 begins to develop, such as the velocity of a fluid at rest, may demand many cells for
 this reason; its `typical_size` prevents this. The files of an `interval` have different
-meshes. This is not possible for magnetic fields in three-dimensional space.
+meshes, and the interface shows each time on its own mesh. This is not possible for magnetic fields in three-dimensional space.
 
 ## Materials
 
