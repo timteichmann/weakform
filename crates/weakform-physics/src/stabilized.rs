@@ -10,6 +10,7 @@ use weakform_symbolic::{Expr, sum};
 
 use crate::flow::{add_incompressible_flow, own_transport};
 use crate::operators::divergence;
+use crate::volumes::TINY;
 
 /// Found by own experiments for meshes of triangles and tetrahedra, together with the size of
 /// the metric.
@@ -18,6 +19,8 @@ const DIFFUSION: f64 = 9.0;
 /// How long transport and diffusion take to pass a cell, divided by `capacity`.
 pub(crate) struct Passing {
     pub time: Expr,
+    /// The same for a flow in the direction in which the cell is thinnest.
+    shortest_time: Expr,
     /// One divided by the same without the length of the time steps, on the way to a
     /// stationary solution with the values at the beginning of a step.
     speed: Expr,
@@ -40,10 +43,11 @@ impl Passing {
         let along = sum(pairs
             .clone()
             .map(|(i, j)| &velocity[i] * cell_metric(i, j) * &velocity[j]));
+        let across = squared(velocity) * sum((0..problem.dimension()).map(|i| cell_metric(i, i)));
         let size = sum(pairs.map(|(i, j)| cell_metric(i, j).pow(2.0)));
-        let transport = capacity.pow(2.0) * along;
         let diffusion = DIFFUSION * diffusivity.pow(2.0) * size;
-        let square = transport + diffusion;
+        let [square, largest] =
+            [along, across].map(|transport| capacity.pow(2.0) * transport + &diffusion);
         let speed = square.sqrt();
         // Short steps are only stable with their length. If nothing depends on time, there
         // are such steps only on the way to the solution, together with the delay.
@@ -54,7 +58,8 @@ impl Passing {
         };
         let step = (2.0 * inertia / time_step()).pow(2.0);
         Passing {
-            time: (square + step).pow(-0.5),
+            time: (square + &step).pow(-0.5),
+            shortest_time: (largest + step).pow(-0.5),
             speed,
         }
     }
@@ -67,6 +72,11 @@ impl Passing {
     pub fn delay(&self, rate: &Expr) -> Expr {
         approaching() * rate * &self.speed
     }
+}
+
+/// The square of the magnitude.
+fn squared(vector: &[Expr]) -> Expr {
+    sum(vector.iter().map(|component| component.pow(2.0)))
 }
 
 /// What keeps a linear velocity and pressure from oscillating.
@@ -111,11 +121,14 @@ impl Damping {
 
     /// Adds the terms for a flow without forces.
     pub fn add_flow(&self, problem: &mut Problem, region: Region) {
+        /// More takes energy from a flow around a bend, while no less fluid is lost. Found for
+        /// a cylinder with flat cells and a channel with a narrow place.
+        const RESISTANCE: f64 = 0.1;
         let excess = self.excess(problem);
         self.add(problem, region, &excess);
-        // Without this, too much fluid is lost where the flow is fast.
+        // Without this, fluid can be lost where the flow is fast.
         let size = sum((0..problem.dimension()).map(|i| cell_metric(i, i)));
-        let loss = divergence(problem, self.velocity) / (size * &self.passing.time);
+        let loss = RESISTANCE * divergence(problem, self.velocity) / (size * &self.passing.time);
         for i in 0..problem.dimension() {
             problem.add_term(region, self.velocity.derivative_slot(i, i), loss.clone());
         }
@@ -161,9 +174,20 @@ impl Damping {
     }
 
     /// Adds the damping that belongs to a part of the balance of momentum.
+    ///
+    /// The error along the flow acts for as long as the flow stays in a cell. That across it
+    /// only acts for the time to pass the cell where it is thinnest. Otherwise, fluid would leak
+    /// through flat cells along bent walls, and take energy from the flow around them.
     fn add(&self, problem: &mut Problem, region: Region, excess: &[Expr]) {
+        let Passing {
+            time,
+            shortest_time,
+            ..
+        } = &self.passing;
+        let work = sum(self.along.iter().zip(excess).map(|(u, excess)| u * excess));
+        let forward = (time - shortest_time) * work / (squared(&self.along) + TINY);
         for (i, excess) in excess.iter().enumerate() {
-            let change = &self.passing.time * excess;
+            let change = shortest_time * excess + &forward * &self.along[i];
             for (axis, along) in self.along.iter().enumerate() {
                 let slot = self.velocity.derivative_slot(i, axis);
                 problem.add_term(region, slot, &self.density * along * &change);

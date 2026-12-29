@@ -5710,6 +5710,63 @@ fn slow_gas_flows_around_a_cylinder_without_loss() {
 }
 
 #[test]
+fn linear_elements_lose_little_energy_around_a_bend() {
+    // The front of a cylinder up to 60°, outside of a thin layer at the wall. Quadratic elements
+    // give a drag of 0.0040 on fine meshes, and no energy is lost beyond the layer. The flat
+    // cells at the wall must not leak.
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        o = point 0, 0
+        a = point -20, 0
+        b = point -1, 0
+        c = point -0.5, 0.86602540378443865
+        f = point -10, 17.320508075688773
+        front = line a, b
+        nose = arc o, c, b
+        exit = line c, f
+        far = arc o, f, a
+        air = domain front, nose, exit, far
+        [mesh]
+        size = 3
+        growth = 0.2
+        [mesh.curves]
+        nose = 0.1
+        [mesh.layers]
+        boundaries = nose
+        first = 1e-4
+        growth = 1.35
+        count = 24
+        [material.air]
+        density = 1
+        viscosity = 1e-5
+        [flow]
+        order = 1
+        [flow.far]
+        boundaries = far
+        velocity = 1 - (x^2 - y^2)/(x^2 + y^2)^2, -2*x*y/(x^2 + y^2)^2
+        [flow.out]
+        boundaries = exit
+        pressure = (1 - (1 - (x^2 - y^2)/(x^2 + y^2)^2)^2 - (2*x*y/(x^2 + y^2)^2)^2)/2
+        [flow.wall]
+        boundaries = nose
+        wall
+        [flow.symmetry]
+        boundaries = front
+        velocity = free, 0
+        [results]
+        drag = integral(nose): 2*p*nx
+        loss = integral: abs(2*p + vx^2 + vy^2 - 1)*step(2 - sqrt(x^2 + y^2), 1e-6)*step(sqrt(x^2 + y^2) - 1.03, 1e-6)
+        ",
+    );
+    let drag = find(&results, "drag");
+    assert!((drag - 0.004).abs() < 0.002, "{drag}");
+    let loss = find(&results, "loss");
+    assert!(loss < 0.002, "{loss}");
+}
+
+#[test]
 fn volumes_capture_shocks_in_front_of_blunt_bodies() {
     // The pressure at the nose is the highest one, for which the formula of Rayleigh is exact.
     let results = solve(
