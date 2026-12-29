@@ -597,6 +597,16 @@ inflow | Normal inflow | n
 flux | Flux | v
 source | Source | n
 storage | Storage coefficient | n
+[state.*] State Variable | physics | form
+value | Value | n
+rate | Rate | n
+initial | Initial value | given n | 0
+domains | Domains | domains | all
+order | Element order | one: 0 1 | 1
+typical_size | Solution scale | given n
+[state.*@d]
+value | Value | n
+rate | Rate | n
 [global.*] Global ODE | physics | form
 source | Source | n | !0
 storage | Storage coefficient | n | 1

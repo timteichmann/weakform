@@ -1,0 +1,71 @@
+# A bar of a conductive ceramic composite is pulled until it cracks at a weak spot. The material
+# remembers the largest strain that it ever had. The crack also cuts off a current through the
+# bar, so that the current tells how far the material is damaged.
+
+[parameters]
+stiffness = 20e9
+first = 1e-4        # strain at which the damage begins
+last = 0.0125       # strain at which nothing holds any more
+width = 1e-3        # length over which the strain is averaged
+
+[geometry]
+rectangle = 0, 0, 0.1, 0.01
+
+[mesh]
+divisions = 80, 2
+
+[functions]
+# The part of the stiffness that is lost after a largest strain of k.
+lost(k) = min(1 - first/max(k, first)*max(1 - (k - first)/(last - first), 0), 0.999)
+# The middle is weaker by a tenth.
+weak(x) = 0.1*step(0.005 - abs(x - 0.05), 0.0005)
+
+[material.composite]
+youngs_modulus = stiffness*(1 - lost(memory))*(1 - weak(x))
+poisson_ratio = 0
+electrical_conductivity = 100*(1 - lost(memory))
+
+[solid]
+out_of_plane = stress
+
+[solid.x_min]
+displacement = 0, free
+
+[solid.y_min]
+displacement = free, 0
+
+[solid.x_max]
+displacement = 5e-5*t, free
+
+[electric]
+kind = currents
+
+[electric.x_min]
+potential = 0
+
+[electric.x_max]
+potential = 1
+
+# Averages the strain, so that the width of the crack does not depend on the mesh.
+[equation.mean_strain]
+flux = -width^2*mean_strain_x, -width^2*mean_strain_y
+source = max(exx, 0) - mean_strain
+
+[state.memory]
+value = max(memory_old, mean_strain)
+
+[study]
+end = 1
+step = 0.02
+
+[results]
+force = reaction(x_max): ux
+current = reaction(x_max): V
+
+[graph.crack]
+title = Force in N per m
+results = force
+
+[plot.crack_memory]
+title = Largest strain so far
+color = memory

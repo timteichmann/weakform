@@ -22,6 +22,7 @@ Early development. Implemented so far:
   - Piezoelectric sensors, actuators and resonators
   - Metals that yield and harden, and the stresses that remain afterwards
   - Creep of hot parts and relaxation of plastics
+  - Materials with a memory whose laws are formulas of the user, such as damage and hysteresis
   - Contact with friction, press fits and gaps, with sliding and rolling over any distance
   - Induction heating
   - Electrostatics, electric currents and Joule heating, with electrodes in circuits

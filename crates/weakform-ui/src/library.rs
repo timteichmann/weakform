@@ -313,6 +313,7 @@ impl Model {
         for (names, remark) in [
             (self.keys("fields"), "Field variable"),
             (part_names("equation"), "PDE unknown"),
+            (part_names("state"), "State variable"),
             (part_names("global"), "ODE unknown"),
         ] {
             own.extend(names.iter().map(|name| Row::new(name, remark)));

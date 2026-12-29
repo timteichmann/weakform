@@ -231,7 +231,7 @@ pub fn section_icon(root: &str) -> (Icon, usize) {
         "magnetic" | "coil" => (Icon::Magnet, 2),
         "sound" => (Icon::Sound, 2),
         "porous" | "species" | "electrolyte" | "electrode" | "reaction" => (Icon::Drops, 2),
-        "equation" | "global" => (Icon::Function, 2),
+        "equation" | "state" | "global" => (Icon::Function, 2),
         "coupling" => (Icon::Link, 2),
         "study" | "sweep" | "optimization" => (Icon::Clock, 3),
         "results" | "graph" | "fields" | "output" => (Icon::Chart, 3),

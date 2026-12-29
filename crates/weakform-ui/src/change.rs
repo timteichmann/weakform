@@ -289,6 +289,12 @@ impl Draft {
                     }
                 }
             }
+            "state" if depth == 1 => {
+                for end in ["", "_old"] {
+                    let [old, new] = [&old, &name].map(|name| format!("{name}{end}"));
+                    self.replace_names(Scope::Formula, &old, &new);
+                }
+            }
             "equation" | "global" if depth == 1 => {
                 self.replace_names(Scope::Formula, &old, &name);
                 for axis in ["x", "y", "z", "r"] {

@@ -1507,6 +1507,33 @@ all physics. A section `[equation.NAME.BOUNDARY]` prescribes the `value` or the
 `flux`, `source` and `storage`. Sources add up; `flux` and `storage` are given either there or
 for all domains.
 
+### Materials with a memory
+
+`[state.NAME]` adds a value that the material remembers at each place, such as damage, hardening
+or the state of a magnet. Nothing passes from one place to the next, and the value may jump
+between cells. All properties of materials and all other formulas can use it by its name.
+
+| Entry | Meaning |
+|---|---|
+| `value = max(NAME_old, T)` | The value at the end of each step in time. `NAME_old` is that at its beginning |
+| `rate = -NAME/20` | Its change per time, instead of `value` |
+| `initial` | Value at the beginning, 0 by default |
+| `domains` | Where it exists |
+| `order` | `1` for values that are linear in each cell (default), or `0` for one value per cell |
+| `typical_size` | Size below which values count as zero |
+
+`[state.NAME.DOMAIN]` gives another `value` or `rate` in a domain. `rate` and `NAME_old` need a
+study with an `end`. The law may contain every unknown, also the value itself, and is solved
+together with everything that depends on it.
+
+For such laws, `[solid]` defines the strains `exx`, `eyy`, `exy`, ..., or `err`, `ezz`, `erz` and
+`ett` around the axis. They are those of small displacements and contain thermal expansion.
+
+A material that loses its strength tears in a single row of cells, whatever their size, unless
+its damage follows from a strain that is averaged over some length. `examples/crack.model`
+does this with an equation of its own. Where a part tears all at once, there is no solution at
+rest, and the study may take very long or fail there.
+
 ### Global unknowns
 
 `[global.NAME]` adds a single number that changes in time and follows

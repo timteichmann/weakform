@@ -13275,3 +13275,67 @@ fn values_at_points_in_thin_layers_are_exact() {
     );
     check(&results, "near", 0.7075, 1e-5);
 }
+
+#[test]
+fn materials_remember() {
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 2, 1
+        [mesh]
+        divisions = 2, 1
+        [material.m]
+        youngs_modulus = 100*(1 - damage)
+        poisson_ratio = 0
+        [solid]
+        out_of_plane = stress
+        [solid.x_min]
+        displacement = 0, free
+        [solid.x_max]
+        displacement = 2*(0.02*t - 0.03*max(t - 1, 0)), free
+        [solid.y_min]
+        displacement = free, 0
+        [state.damage]
+        value = max(damage_old, 0.5*(1 - exp(-exx/0.01)))
+        [state.decay]
+        rate = -decay/2
+        initial = 1
+        [state.play]
+        value = max(min(play_old, 3*sin(2*pi*t) + 1), 3*sin(2*pi*t) - 1)
+        [study]
+        end = 1.5
+        step = 0.025
+        [results]
+        force = reaction(x_max): ux
+        damage = max: damage
+        decay = average: decay
+        play = average: play
+        ",
+    );
+    // The largest strain was 0.02, and that at the end is 0.015.
+    let damage = 0.5 * (1.0 - f64::exp(-2.0));
+    check(&results, "damage", damage, 1e-6);
+    check(&results, "force", 1.5 * (1.0 - damage), 1e-6);
+    check(&results, "decay", f64::exp(-0.75), 1e-3);
+    // A backlash of one on each side of a value that returns from 3 to 0.
+    check(&results, "play", 1.0, 1e-6);
+}
+
+#[test]
+fn cracks_do_not_depend_on_the_mesh() {
+    let text = include_str!("../../../examples/crack.model");
+    let text = &text[..text.find("[graph.crack]").unwrap()];
+    let results = [80, 160].map(|count| {
+        let divisions = format!("divisions = {count}, 1");
+        solve(&text.replace("divisions = 80, 2", &divisions))
+    });
+    for name in ["force", "current"] {
+        let [coarse, fine] = [0, 1].map(|i| find(&results[i], name));
+        assert!(
+            (coarse / fine - 1.0).abs() < 0.01,
+            "{name}: {coarse} {fine}"
+        );
+    }
+    // The bar would carry 2 MPa everywhere without its weak spot, and tears before the end.
+    assert!(find(&results[0], "force") < 0.5 * 0.9 * 2e4);
+}

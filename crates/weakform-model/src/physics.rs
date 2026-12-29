@@ -42,6 +42,7 @@ use crate::rotation::create_joints;
 use crate::setup::{Check, MainField, Setup, Target, components, magnitude};
 use crate::shell::{ActiveShell, add_shell, check_surface, create_shell, define_surface_normal};
 use crate::species::{Drift, add_species, create_species};
+use crate::state::{add_states, create_states, define_strains};
 use crate::waves::{add_waves, create_waves};
 
 /// Changes of the velocity of a fluid that enters, compared to the velocity.
@@ -299,6 +300,7 @@ pub(crate) fn add_physics(
         for (i, axis) in setup.axes().iter().enumerate() {
             setup.define_unknown(&format!("u{axis}"), solid.field, i)?;
         }
+        define_strains(setup, solid.field);
     }
     let plate = create_plate(setup)?;
     let mut shell = create_shell(setup, solid.as_ref())?;
@@ -348,6 +350,7 @@ pub(crate) fn add_physics(
     let electrolyte = create_electrolyte(setup, study)?;
     setup.own("electrolyte");
     let equations = create_equations(setup)?;
+    let states = create_states(setup, study)?;
     let globals = create_globals(setup)?;
     if let Some(magnetic) = &mut magnetic {
         let fields: Vec<Field> = magnetic.parts.iter().map(|p| p.potential.field).collect();
@@ -657,6 +660,7 @@ pub(crate) fn add_physics(
         add_phases(setup, phases, flow, &mut initial)?;
     }
     add_equations(setup, &equations, has_rates, &mut initial)?;
+    add_states(setup, &states, study, &mut initial)?;
     if let Some(solid) = &solid {
         add_forces_of_fields(setup, solid)?;
     }
