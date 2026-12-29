@@ -13212,8 +13212,11 @@ fn stresses_contain_the_losses_of_a_material() {
         [results]
         stress = at(0.5, 0.05): sxx
         end = at(1, 0.05): ux
+        support = reaction(x_min): ux
         ",
     );
+    check_close(results[2].1[1], 0.5, 1e-6);
+    check_close(results[2].1[2], (-4.0_f64).atan2(-3.0), 1e-6);
     let [stress, end] = [0, 1].map(|index| results[index].1);
     check_close(stress[1], 5.0, 1e-9);
     check_close(stress[2], 4.0_f64.atan2(3.0), 1e-9);
@@ -13221,6 +13224,34 @@ fn stresses_contain_the_losses_of_a_material() {
     let modulus = [1.0 + size * angle.cos(), size * angle.sin()];
     check_close(end[1], 5e-6 / modulus[0].hypot(modulus[1]), 1e-9);
     check_close(end[2], stress[2] - modulus[1].atan2(modulus[0]), 1e-9);
+}
+
+#[test]
+fn reactions_contain_inertia() {
+    // A bar that is far from resonance moves as a whole with its support.
+    let results = oscillate(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 0.1
+        [mesh]
+        divisions = 4, 1
+        [material.m]
+        youngs_modulus = 1e11
+        poisson_ratio = 0
+        density = 1000
+        [solid]
+        inertia
+        [solid.x_min]
+        displacement = 1e-3, 0
+        [study]
+        frequency = 2
+        [results]
+        support = reaction(x_min): ux
+        ",
+    );
+    // The mass times the acceleration
+    check_close(results[0].1[1], 100.0 * (2.0 * TAU).powi(2) * 1e-3, 1e-6);
+    check_close(results[0].1[2].abs(), PI, 1e-6);
 }
 
 #[test]

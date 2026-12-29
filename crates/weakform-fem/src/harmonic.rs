@@ -299,6 +299,24 @@ impl Problem {
         Ok(problems)
     }
 
+    /// The problem with the equations of complex amplitudes as they are at a moment of an
+    /// oscillation, or `None` if there are none.
+    pub(crate) fn at_a_moment(&self) -> Result<Option<Problem>, Error> {
+        let mut terms = self.terms.iter();
+        if !terms.any(|term| term.coefficient.contains(Symbol::ImaginaryUnit)) {
+            return Ok(None);
+        }
+        let terms = self.terms.iter().map(|term| {
+            Ok(Term {
+                coefficient: momentary(&term.coefficient)?,
+                ..term.clone()
+            })
+        });
+        let mut problem = self.with_equations(terms.collect::<Result<_, Error>>()?, Vec::new());
+        problem.exteriors.clone_from(&self.exteriors);
+        Ok(Some(problem))
+    }
+
     /// Solves linear equations whose sources oscillate with the same frequency.
     ///
     /// Sources, prescribed values and material properties are complex numbers,

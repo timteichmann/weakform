@@ -1563,9 +1563,17 @@ impl Problem {
     ) -> Result<f64, Error> {
         assert!(component < field.components());
         self.prepare_exteriors()?;
-        let kernels = self.compile_kernels(false)?;
         self.update_distant_sources(state, 1e-3)?;
-        let residual = self.assemble(&kernels, state, &self.no_rates(), None);
+        let residual = match self.at_a_moment()? {
+            Some(problem) => {
+                let kernels = problem.compile_kernels(false)?;
+                problem.assemble(&kernels, state, &self.no_rates(), None)
+            }
+            None => {
+                let kernels = self.compile_kernels(false)?;
+                self.assemble(&kernels, state, &self.no_rates(), None)
+            }
+        };
         let data = self.data(field);
         Ok(self
             .boundary_nodes(data, boundary)
