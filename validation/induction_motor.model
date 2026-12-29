@@ -7,7 +7,7 @@ speed = 200              # rad/s
 current = 2045.175*sqrt(2)
 frequency = 60
 periods = 5
-steps = 80               # in each period
+steps = 160              # in each period
 
 [geometry]
 

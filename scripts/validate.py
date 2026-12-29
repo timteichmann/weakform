@@ -156,10 +156,10 @@ CASES = {
                 "periodic": (
                     1 / 60,
                     {
-                        "torque": ("mean", torque, 0.02),
-                        "voltage": ("rms", voltage, 0.02),
-                        "rotor_loss": ("mean", rotor_loss, 0.02),
-                        "steel_loss": ("mean", steel_loss, 0.02),
+                        "torque": ("mean", torque, 0.01),
+                        "voltage": ("rms", voltage, 0.01),
+                        "rotor_loss": ("mean", rotor_loss, 0.01),
+                        "steel_loss": ("mean", steel_loss, 0.01),
                     },
                 )
             },
