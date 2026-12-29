@@ -9,6 +9,7 @@ use crate::app::{Model, Tab};
 use crate::controls::{Entry, Ui, id};
 use crate::display::group;
 use crate::forms::{LINE, MARGIN, inner, plain};
+use crate::icons::Icon;
 use crate::list::Row;
 use crate::paint::Rect;
 use crate::popup::Popup;
@@ -97,14 +98,75 @@ impl Model {
         self.complaint = None;
     }
 
+    /// Whether single domains can be hidden in the present tab.
+    pub(crate) fn can_hide(&self) -> bool {
+        let is_shape = self.visible_mesh().is_some_and(|mesh| mesh.dimension > 1);
+        is_shape && matches!(self.tab, Tab::Mesh | Tab::Quantity)
+    }
+
+    /// Whether something is cut away of which single domains can be excluded.
+    pub(crate) fn is_open(&self) -> bool {
+        let is_cut = self.display.cutaway.cut.is_some() && self.body().is_some();
+        is_cut || self.is_revolved() && !self.is_closed()
+    }
+
+    pub(crate) fn is_hidden(&self, domain: &str) -> bool {
+        self.can_hide()
+            && self
+                .display
+                .cutaway
+                .hidden
+                .iter()
+                .any(|name| name == domain)
+    }
+
+    /// The buttons at the end of the row of a domain in the list.
+    pub(crate) fn domain_buttons(&mut self, ui: &mut Ui, row: &mut Rect, domain: &str) {
+        if !self.can_hide() || domain.is_empty() {
+            return;
+        }
+        let is_over = ui.is_over(*row);
+        let mut button = |ui: &mut Ui, icon, hint: &str, is_possible| {
+            let place = row.take_right(24.0);
+            let middle = place.middle();
+            let place = Rect::new(middle[0] - 11.0, middle[1] - 11.0, 22.0, 22.0);
+            ui.tool_button(id(("domain", hint, domain)), place, icon, hint, is_possible)
+        };
+        let is_hidden = self.is_hidden(domain);
+        if is_hidden || is_over {
+            let names = self.visible_mesh().map_or(&[][..], |mesh| &mesh.domains);
+            let shown = names.iter().filter(|name| !self.is_hidden(name));
+            // Something has to remain.
+            let (icon, hint, is_possible) = match is_hidden {
+                true => (Icon::Hidden, "Show Domain", true),
+                false => (Icon::Eye, "Hide Domain", shown.count() > 1),
+            };
+            if button(ui, icon, hint, is_possible) {
+                toggle(&mut self.display.cutaway.hidden, domain);
+                self.complaint = None;
+            }
+        }
+        let is_whole = self.display.cutaway.whole.iter().any(|name| name == domain);
+        if self.is_open() && !is_hidden && (is_whole || is_over) {
+            let (icon, hint) = match is_whole {
+                true => (Icon::Cube, "Include in Cut"),
+                false => (Icon::Clip, "Exclude from Cut"),
+            };
+            if button(ui, icon, hint, true) {
+                toggle(&mut self.display.cutaway.whole, domain);
+                self.complaint = None;
+            }
+        }
+    }
+
     /// Asks for the mesh as it has to be visible.
     pub(crate) fn request_cutaway(&mut self) {
-        let wanted = self.display.cutaway;
+        let wanted = &self.display.cutaway;
         self.worker.set_cutaway(wanted);
         if self.tab != Tab::Mesh || self.is_cutting {
             return;
         }
-        if let Some(mesh) = self.visible_mesh().filter(|mesh| mesh.cutaway != wanted) {
+        if let Some(mesh) = self.visible_mesh().filter(|mesh| mesh.cutaway != *wanted) {
             self.worker.cut(mesh);
             self.is_cutting = true;
         }
@@ -266,6 +328,14 @@ impl Model {
             self.display.cutaway.cut = Some(cut);
             self.complaint = None;
         }
+    }
+}
+
+/// Adds a name, or removes it if it is there.
+fn toggle(names: &mut Vec<String>, name: &str) {
+    match names.iter().position(|known| known == name) {
+        Some(index) => drop(names.remove(index)),
+        None => names.push(name.to_owned()),
     }
 }
 

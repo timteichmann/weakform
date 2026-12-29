@@ -192,7 +192,7 @@ impl Model {
             quantity: self.quantity.clone(),
             is_deformed: self.display.is_deformed,
             deformation: self.display.deformation,
-            cutaway: self.display.cutaway,
+            cutaway: self.display.cutaway.clone(),
             arrows: self.display.arrows.clone(),
             streamlines: self.display.streamlines.clone(),
             density: self.display.density,
@@ -686,8 +686,24 @@ impl Model {
                 add("deformation", factor.map_or("auto".to_owned(), number));
             }
         }
+        let known = self.visible_mesh().map_or(&[][..], |mesh| &mesh.domains);
+        let mut add_domains = |key: &'static str, names: &[String]| {
+            let names = names.iter().filter(|name| known.contains(name));
+            let names: Vec<&str> = names.map(String::as_str).collect();
+            if !names.is_empty() {
+                add(key, names.join(", "));
+            }
+        };
+        if self.mesh_dimension() > 1 && selection.is_none() && places.is_empty() {
+            add_domains("hide", &self.display.cutaway.hidden);
+        }
+        if self.is_open() {
+            add_domains("whole", &self.display.cutaway.whole);
+        }
         if let Some((axes, _)) = self.body() {
-            let Cutaway { cut, revolution } = self.display.cutaway;
+            let Cutaway {
+                cut, revolution, ..
+            } = self.display.cutaway;
             if let Some(angle) = revolution.filter(|_| self.can_revolve()) {
                 add("revolve", number(angle));
             }

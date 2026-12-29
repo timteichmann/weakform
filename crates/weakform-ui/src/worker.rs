@@ -83,7 +83,7 @@ struct Scenes {
 impl Scenes {
     fn new(mesh: &Mesh, axes: &[&str], cutaway: Cutaway) -> Self {
         Scenes {
-            scene: mesh_scene(mesh, "", axes, cutaway),
+            scene: mesh_scene(mesh, "", axes, cutaway.clone()),
             shared: shared_mesh_scene(mesh, axes, cutaway),
         }
     }
@@ -232,7 +232,10 @@ impl Worker {
         let cutaway = Arc::new(Mutex::new(Cutaway::default()));
         let present = {
             let cutaway = cutaway.clone();
-            move || *cutaway.lock().unwrap_or_else(PoisonError::into_inner)
+            move || {
+                let cutaway = cutaway.lock().unwrap_or_else(PoisonError::into_inner);
+                cutaway.clone()
+            }
         };
         let send = move |sender: &Sender<Message>, message: Message| {
             // Without a receiver, the program is about to end.
@@ -243,7 +246,7 @@ impl Worker {
         let drawer = (sender.clone(), send.clone());
         std::thread::spawn(move || {
             while let Ok((mesh, axes, cutaway)) = wanted.recv() {
-                let scenes = guarded(|| Scenes::new(&mesh, axes, cutaway)).ok();
+                let scenes = guarded(|| Scenes::new(&mesh, axes, cutaway.clone())).ok();
                 let redrawn = Redrawn {
                     mesh,
                     cutaway,
@@ -339,14 +342,17 @@ impl Worker {
     }
 
     /// Decides what is cut away in the pictures of meshes from now on.
-    pub fn set_cutaway(&self, cutaway: Cutaway) {
+    pub fn set_cutaway(&self, cutaway: &Cutaway) {
         let mut known = self.cutaway.lock().unwrap_or_else(PoisonError::into_inner);
-        *known = cutaway;
+        if *known != *cutaway {
+            known.clone_from(cutaway);
+        }
     }
 
     /// Asks for another picture of a mesh with what is cut away now.
     pub fn cut(&self, view: &MeshView) {
-        let cutaway = *self.cutaway.lock().unwrap_or_else(PoisonError::into_inner);
+        let cutaway = self.cutaway.lock().unwrap_or_else(PoisonError::into_inner);
+        let cutaway = cutaway.clone();
         let _ = self.orders.send((view.mesh.clone(), view.axes, cutaway));
     }
 
@@ -416,7 +422,7 @@ fn limits(mesh: &Mesh) -> [[f64; 3]; 2] {
 
 impl MeshView {
     fn new(mesh: Mesh, axes: &'static [&'static str], cutaway: Cutaway) -> Self {
-        let Scenes { scene, shared } = Scenes::new(&mesh, axes, cutaway);
+        let Scenes { scene, shared } = Scenes::new(&mesh, axes, cutaway.clone());
         MeshView {
             scene,
             boundaries: known_names(mesh.boundary_names()),
@@ -693,7 +699,7 @@ impl Kept {
             name: &wish.quantity,
             is_deformed: wish.is_deformed,
             deformation: wish.deformation,
-            cutaway: wish.cutaway,
+            cutaway: wish.cutaway.clone(),
             arrows: wish.arrows.as_deref(),
             streamlines: wish.streamlines.as_deref(),
             density: wish.density,

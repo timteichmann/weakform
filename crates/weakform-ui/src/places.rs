@@ -178,6 +178,20 @@ impl Model {
                 self.places.owner = None;
             }
         }
+        let has_hidden = self.can_hide() && !self.display.cutaway.hidden.is_empty();
+        if place == Place::Domain && has_hidden {
+            let button = row.take_right(ROW).inset(3.0);
+            if ui.tool_button(
+                id("all domains"),
+                button,
+                Icon::Eye,
+                "Show All Domains",
+                true,
+            ) {
+                self.display.cutaway.hidden.clear();
+                self.complaint = None;
+            }
+        }
         let is_folded = &mut self.places.is_folded[place as usize];
         let response = ui.touch(id(("fold", place as usize)), row);
         if response.is_clicked {
@@ -213,12 +227,17 @@ impl Model {
         // Domains also lead to their boundaries.
         let is_possible = wanted.is_none() || can_choose || item.place == Place::Domain;
         let is_picked = wanted.is_none() && self.picked.contains(item);
-        let response = ui.touch(id(("place", item.place as usize, index)), row);
         let ground = Rect {
             top: row.top + 1.0,
             bottom: row.bottom - 1.0,
             ..row
         };
+        // The buttons take part of the row, below which its ground is drawn first.
+        let mut rest = row;
+        if item.place == Place::Domain && wanted.is_none() && ui.is_over(row) {
+            rest.take_right(if self.is_open() { 48.0 } else { 24.0 });
+        }
+        let response = ui.touch(id(("place", item.place as usize, index)), rest);
         if is_picked {
             ui.paint.fill_round(ground, CORNER, theme.selected);
         } else if response.is_hovered || is_marked || self.places.seen.as_ref() == Some(item) {
@@ -236,6 +255,9 @@ impl Model {
             if is_possible {
                 ui.memory.pointer = Pointer::Hand;
             }
+        }
+        if item.place == Place::Domain && wanted.is_none() {
+            self.domain_buttons(ui, &mut row, &item.name);
         }
         row.take_left(8.0);
         if can_choose {
@@ -261,7 +283,8 @@ impl Model {
             "" => "Unnamed",
             name => name,
         };
-        let color = match is_possible && !item.name.is_empty() {
+        let is_hidden = item.place == Place::Domain && self.is_hidden(&item.name);
+        let color = match is_possible && !item.name.is_empty() && !is_hidden {
             true => theme.ink,
             false => theme.faint,
         };

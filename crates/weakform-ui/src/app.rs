@@ -3576,6 +3576,65 @@ mod tests {
     }
 
     #[test]
+    fn domains_are_hidden_and_excluded_from_cuts_in_the_list() {
+        let mut user = blocks();
+        let row = |user: &User, name: &str| {
+            let texts = user.app.texts().iter();
+            let mut found = texts.filter(|(text, at)| text == name && at[0] > 790.0);
+            found.next().unwrap_or_else(|| panic!("no {name}")).1
+        };
+        // The buttons are there while the pointer is on the row.
+        let press = |user: &mut User, name: &str, button: &str| {
+            let place = row(user, name);
+            user.send([Event::Moved(place)]);
+            user.click(button);
+        };
+        let is_drawn = |app: &App| {
+            let mesh = app.model.visible_mesh();
+            mesh.is_some_and(|mesh| mesh.cutaway == app.model.display.cutaway)
+        };
+        let parts = |user: &User| {
+            let scene = &user.app.model.visible_mesh().unwrap().scene;
+            let mut parts: Vec<u32> = scene.triangles.iter().map(|t| t.part).collect();
+            parts.sort_unstable();
+            parts.dedup();
+            let names = parts.iter().map(|&i| scene.part_names[i as usize].clone());
+            names.collect::<Vec<_>>().join(", ")
+        };
+        assert_eq!(parts(&user), "air");
+        press(&mut user, "air", "Hide Domain");
+        wait(&mut user.app, is_drawn);
+        assert_eq!(parts(&user), "core, core_ring");
+        // Nothing was picked by that.
+        assert!(user.app.model.picked.is_empty());
+        press(&mut user, "core", "Hide Domain");
+        wait(&mut user.app, is_drawn);
+        // The last one remains.
+        let place = row(&user, "core_ring");
+        user.send([Event::Moved(place)]);
+        assert!(!has_text(&user, "Hide Domain"));
+        user.click("Show All Domains");
+        user.click("Clip Plane");
+        press(&mut user, "core", "Exclude from Cut");
+        press(&mut user, "core_ring", "Hide Domain");
+        wait(&mut user.app, is_drawn);
+        assert_eq!(parts(&user), "core, air");
+
+        solve(&mut user);
+        user.click("Add as Field Plot");
+        let text = user.text();
+        assert!(
+            text.contains("\nhide = core_ring\nwhole = core\ncut = y, 0.5"),
+            "{text}"
+        );
+        wait(&mut user.app, |app| {
+            app.model.checked == app.model.editor.text()
+        });
+        wait(&mut user.app, |app| app.model.check_start.is_none());
+        assert_eq!(user.app.model.problem, None);
+    }
+
+    #[test]
     fn picked_places_are_evaluated_on_the_spot() {
         let mut user = blocks();
         solve(&mut user);

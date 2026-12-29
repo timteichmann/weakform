@@ -2016,6 +2016,8 @@ axial symmetry, integrals and reactions are those of the full circumference.
 | `revolve = 270` | Shows an axisymmetric model as a body in space with the coordinates `x`, `y` and `z`, revolved by an angle in degrees up to 360 |
 | `view = -35, 25` | Angles in degrees around the axis `z` and above the horizon, in three dimensions or with `revolve` |
 | `cut = x, 0.1` | Removes what is in front of the plane `x = 0.1`, or what is behind it with `x, 0.1, flipped`, in three dimensions or with `revolve` |
+| `whole = core` | Domains of which `cut` and `revolve` remove nothing |
+| `hide = air` | Does not show these domains, so that what they surround is visible |
 | `size = 1200, 800` | In pixels |
 
 `[graph.NAME]` draws up to eight curves as an image `NAME.png`:

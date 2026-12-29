@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use weakform_mesh::{BoundaryId, DomainId, Mesh, Point};
+use weakform_mesh::{BoundaryFacet, BoundaryId, DomainId, Mesh, Point};
 use weakform_render::{InnerFace, Side};
 
 use super::{
@@ -26,7 +26,7 @@ const LINE_STEP: f64 = 45.0;
 /// A triangle in the plane of the model.
 type Piece = ([Sample; 3], [Side; 3]);
 
-fn is_full(angle: f64) -> bool {
+pub(super) fn is_full(angle: f64) -> bool {
     angle >= *ANGLES.end()
 }
 
@@ -193,6 +193,8 @@ impl Plot {
         surface: &mut Surface,
     ) {
         let mesh = nodes.mesh;
+        let is_whole = self.is_whole(domain);
+        let angle = if is_whole { *ANGLES.end() } else { angle };
         let thin = 1e-9 * radius(mesh);
         let (parts, pieces_per_side) = match cells_of(mesh, domain).count() {
             0..5_000 => (2, 4),
@@ -202,7 +204,7 @@ impl Plot {
         let pieces = pieces(nodes, domain, pieces_per_side);
         self.add_outside(nodes, domain, (angle, thin, parts), surface);
 
-        let height = self.height();
+        let height = self.height(Some(domain));
         if !is_full(angle) {
             // The ends of a half are in the same plane, and a section through the axis may
             // continue an end.
@@ -228,7 +230,7 @@ impl Plot {
                 }
             }
         }
-        if let Some(cut) = self.cut {
+        if let Some(cut) = self.cut.filter(|_| !is_whole) {
             let mut add = |corners: [Sample; 3], sides: [Side; 3]| {
                 surface.add(corners, sides, (NO_BOUNDARY, domain));
             };
@@ -262,8 +264,7 @@ impl Plot {
         for cell in cells_of(mesh, domain) {
             for side in 0..3 {
                 let neighbor = mesh.neighbor(cell, side);
-                let is_hidden =
-                    neighbor.is_some_and(|other| self.domains.contains(&mesh.cell_domain(other)));
+                let is_hidden = neighbor.is_some_and(|other| self.is_covered(mesh, cell, other));
                 let is_within = neighbor.is_some_and(|other| mesh.cell_domain(other) == domain);
                 let face = faces.get(&(cell, side)).copied();
                 if is_within && face.is_none() {
@@ -283,7 +284,7 @@ impl Plot {
                 lines.push((line, face, is_visible, is_inner.then_some(own)));
             }
         }
-        let height = self.height();
+        let height = self.height(Some(domain));
         for ([start, middle, end], face, is_visible, inner) in lines {
             let tag = face.map_or(NO_BOUNDARY, |face| face.0 as u32);
             let nodes_of_line = [start, end, middle];
@@ -374,14 +375,21 @@ impl Plot {
         boundary: BoundaryId,
         angle: f64,
     ) -> Option<Point> {
-        let point = middle(mesh, boundary, &|_| true)?;
+        let is_shown = |facet: &BoundaryFacet, _| self.shown_beside(mesh, facet).next().is_some();
+        let is_beside_whole = |facet: &BoundaryFacet, _| {
+            let mut domains = self.shown_beside(mesh, facet);
+            domains.any(|domain| self.is_whole(domain))
+        };
+        let whole = middle(mesh, boundary, &is_beside_whole);
+        let point = whole.or_else(|| middle(mesh, boundary, &is_shown))?;
         if point[0].abs() <= 1e-9 * radius(mesh) {
             return None;
         }
+        let angle = whole.map_or(angle, |_| *ANGLES.end());
         let steps = (angle / LINE_STEP).ceil() as usize;
         let places = (0..=steps).map(|step| START + angle * step as f64 / steps as f64);
         let mut points = places.map(|degrees| turned_point(point, degrees));
-        points.find(|point| !self.hides(*point))
+        points.find(|point| whole.is_some() || !self.hides(*point))
     }
 }
 
@@ -444,6 +452,7 @@ mod tests {
             let cutaway = Cutaway {
                 cut,
                 revolution: Some(angle),
+                ..Cutaway::default()
             };
             let scene = mesh_scene(&mesh, "", &["r", "z"], cutaway);
             let flat = scene.triangles.iter().filter(|t| t.tag == NO_BOUNDARY);

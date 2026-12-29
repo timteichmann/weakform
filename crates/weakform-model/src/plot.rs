@@ -5,7 +5,9 @@ mod revolved;
 use std::collections::HashMap;
 
 use weakform_fem::{Coordinates, Problem, Region, State, Turn};
-use weakform_mesh::{BoundaryId, DomainId, EDGE_VERTICES, Mesh, Point, facet_vertices};
+use weakform_mesh::{
+    BoundaryFacet, BoundaryId, DomainId, EDGE_VERTICES, Mesh, Point, facet_vertices,
+};
 use weakform_render::{
     Arrow, Coloring, Curves, Image, InnerFace, Look, Map, Picture, Scene, Series, Side, Style,
     Triangle, View,
@@ -39,6 +41,15 @@ const DEFAULT_VIEW: View = View::Angles {
     above: 25.0,
 };
 
+/// The domains with some names, also those that a gas has at the same places.
+fn named_domains(mesh: &Mesh, meshes: &GasMesh, names: &[String]) -> Vec<DomainId> {
+    let domains = (0..mesh.domain_names().len()).map(DomainId);
+    let name = |domain: DomainId| &mesh.domain_names()[meshes.original(domain).0];
+    domains
+        .filter(|domain| names.contains(name(*domain)))
+        .collect()
+}
+
 /// A plane that hides everything on one side of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cut {
@@ -49,13 +60,17 @@ pub struct Cut {
 }
 
 /// Which body is shown of a model, and which part of it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cutaway {
     /// Only for bodies.
     pub cut: Option<Cut>,
     /// The angle in degrees by which a plane model with an axis is revolved around it. Without
     /// one, the plane is shown.
     pub revolution: Option<f64>,
+    /// The names of domains that are not shown.
+    pub hidden: Vec<String>,
+    /// The names of domains that remain whole where others are cut away.
+    pub whole: Vec<String>,
 }
 
 impl Cutaway {
@@ -69,12 +84,13 @@ impl Cutaway {
         Cutaway {
             cut: self.cut.filter(|_| is_body),
             revolution,
+            ..self
         }
     }
 }
 
 /// What to show of a solution besides the plots that a model asks for.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Display<'a> {
     /// The name of a quantity.
     pub name: &'a str,
@@ -114,6 +130,10 @@ pub(crate) struct Plot {
     /// Whether the size of displacements means something, unlike for modes.
     has_amplitude: bool,
     domains: Vec<DomainId>,
+    /// Domains that are not among them because they were hidden.
+    hidden: Vec<DomainId>,
+    /// Those of which nothing is cut away.
+    whole: Vec<DomainId>,
     /// If there are any, nothing else is shown.
     faces: Vec<Face>,
     look: Look,
@@ -274,6 +294,25 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         }
         None => None,
     };
+    let everywhere = |entry: &Entry| -> Result<Vec<DomainId>, ModelError> {
+        let mut domains = setup.domain_list(entry)?;
+        domains.extend(setup.gas_mesh.copies(&domains));
+        Ok(domains)
+    };
+    let whole = match section.get("whole") {
+        Some(entry) if cut.is_none() && revolution.is_none() => {
+            return Err(entry.error("\"cut\" or \"revolve\" required"));
+        }
+        Some(entry) => everywhere(entry)?,
+        None => Vec::new(),
+    };
+    let hidden = match section.get("hide") {
+        Some(entry) if section.get("boundaries").is_some() => {
+            return Err(entry.error("Not compatible with \"boundaries\""));
+        }
+        Some(entry) => everywhere(entry)?,
+        None => Vec::new(),
+    };
     let view = match section.get("view") {
         Some(entry) => {
             only_of_bodies(entry)?;
@@ -302,6 +341,7 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
             domains.retain(is_known);
         }
     }
+    domains.retain(|domain| !hidden.contains(domain));
     let domains = domains.into_iter();
     let domains = domains.map(|domain| meshes.best(&setup.problem, domain, &shown));
     Ok(Plot {
@@ -317,6 +357,8 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         deformation,
         has_amplitude: true,
         domains: domains.collect(),
+        hidden,
+        whole,
         faces,
         look,
         cut,
@@ -803,6 +845,7 @@ impl Plot {
             Some(angle) => self.revolved_lines(&lines, angle),
             None => lines,
         };
+        self.drop_hidden(mesh, &mut borders);
         let mut scene = self.scene(surface, (arrows, 0.9 * spacing), lines, mesh);
         scene.exaggeration = self.exaggeration(factor);
         scene.borders = borders;
@@ -1021,8 +1064,7 @@ impl Plot {
             for facet in 0..4 {
                 let neighbor = mesh.neighbor(cell, facet);
                 // Contacts with other parts are inside of the model.
-                let is_hidden =
-                    neighbor.is_some_and(|other| self.domains.contains(&mesh.cell_domain(other)));
+                let is_hidden = neighbor.is_some_and(|other| self.is_covered(mesh, cell, other));
                 let is_within = neighbor.is_some_and(|other| mesh.cell_domain(other) == domain);
                 let is_face = !is_within || faces.contains_key(&(cell, facet));
                 // Both sides are the same face.
@@ -1047,7 +1089,7 @@ impl Plot {
             boundary.map_or(NO_BOUNDARY, |boundary| boundary.0 as u32)
         };
         self.add_facets(nodes, visible, &meeting, &tag, surface);
-        if let Some(height) = self.height() {
+        if let Some(height) = self.height(Some(domain)) {
             let mut add = |corners: [Sample; 3], sides: [Side; 3]| {
                 surface.add(corners, sides, (NO_BOUNDARY, domain));
             };
@@ -1080,14 +1122,56 @@ impl Plot {
                 parts,
             });
         };
-        match self.height() {
+        match self.height(Some(mesh.cell_domain(cell))) {
             Some(height) => clip(corners, [Side::Hidden; 3], &height, &mut add),
             None => add(corners, [Side::Hidden; 3]),
         }
     }
 
-    /// The distance from the plane of the cut, which is positive for what is hidden.
-    fn height(&self) -> Option<impl Fn(&Sample) -> f64 + use<>> {
+    /// Whether nothing is cut away of a domain although something is of others.
+    fn is_whole(&self, domain: DomainId) -> bool {
+        let is_open = self
+            .revolution
+            .is_some_and(|angle| !revolved::is_full(angle));
+        (self.cut.is_some() || is_open) && self.whole.contains(&domain)
+    }
+
+    /// Whether another cell hides the face that it shares with a cell.
+    fn is_covered(&self, mesh: &Mesh, cell: usize, other: usize) -> bool {
+        let [own, other] = [cell, other].map(|cell| mesh.cell_domain(cell));
+        self.domains.contains(&other) && (!self.is_whole(own) || self.is_whole(other))
+    }
+
+    /// The domains of the cells next to a face that are not hidden.
+    fn shown_beside<'a>(
+        &'a self,
+        mesh: &'a Mesh,
+        facet: &'a BoundaryFacet,
+    ) -> impl Iterator<Item = DomainId> + 'a {
+        let domains = mesh
+            .facet_sides(facet)
+            .map(|(cell, _)| mesh.cell_domain(cell));
+        domains.filter(|domain| !self.hidden.contains(domain))
+    }
+
+    /// Removes the lines of [`boundary_lines`] that are only next to hidden domains.
+    fn drop_hidden(&self, mesh: &Mesh, borders: &mut Vec<(u32, [Point; 2])>) {
+        if self.hidden.is_empty() || borders.is_empty() {
+            return;
+        }
+        let facets = mesh.boundary_facets();
+        let lines_of_facet = borders.len() / facets.len();
+        let mut index = 0;
+        borders.retain(|_| {
+            let facet = &facets[index / lines_of_facet];
+            index += 1;
+            self.shown_beside(mesh, facet).next().is_some()
+        });
+    }
+
+    /// The distance from the plane of the cut, which is positive for what is hidden. There is
+    /// none for domains that remain whole.
+    fn height(&self, domain: Option<DomainId>) -> Option<impl Fn(&Sample) -> f64 + use<>> {
         // The viewer sees the plane of the cut from the front.
         let towards_viewer = |axis: usize| match self.view {
             View::Plane => 1.0,
@@ -1097,7 +1181,8 @@ impl Plot {
                 [sin * level, -cos * level, rise][axis]
             }
         };
-        self.cut.map(|cut| {
+        let is_cut = domain.is_none_or(|domain| !self.is_whole(domain));
+        self.cut.filter(|_| is_cut).map(|cut| {
             let Cut { axis, position, .. } = cut;
             let side = if cut.is_flipped { -1.0 } else { 1.0 };
             let sign = side * f64::signum(towards_viewer(axis));
@@ -1113,7 +1198,8 @@ impl Plot {
             value: 0.0,
             vector: [0.0; 3],
         };
-        self.height().is_some_and(|height| height(&sample) > 0.0)
+        self.height(None)
+            .is_some_and(|height| height(&sample) > 0.0)
     }
 
     /// Draws facets, given by a cell, the number in it and their edges.
@@ -1126,10 +1212,10 @@ impl Plot {
         surface: &mut Surface,
     ) {
         let mesh = nodes.mesh;
-        let height = self.height();
         let parts = if visible.len() > 20_000 { 1 } else { 2 };
         for (cell, facet, edges) in visible {
             let tag = tag(cell, facet);
+            let height = self.height(Some(mesh.cell_domain(cell)));
             let mut add = |corners: [Sample; 3], sides: [Side; 3]| {
                 surface.add(corners, sides, (tag, mesh.cell_domain(cell)));
             };
@@ -1208,7 +1294,13 @@ fn scene_of(
 ) -> Scene {
     /// With more faces, their names would cover the picture.
     const MOST_LABELS: usize = 60;
-    let Cutaway { cut, revolution } = cutaway.suited(mesh, axes.first() == Some(&"r"));
+    let Cutaway {
+        cut,
+        revolution,
+        hidden,
+        whole,
+    } = cutaway.suited(mesh, axes.first() == Some(&"r"));
+    let [hidden, whole] = [hidden, whole].map(|names| named_domains(mesh, meshes, &names));
     let is_body = mesh.axes() == 3 || revolution.is_some();
     let names = if is_body { &BODY_AXES } else { axes };
     let domains = (0..mesh.domain_names().len()).map(DomainId);
@@ -1221,7 +1313,11 @@ fn scene_of(
         density: 1.0,
         deformation: None,
         has_amplitude: true,
-        domains: domains.filter(|&domain| is_visible(domain)).collect(),
+        domains: domains
+            .filter(|domain| is_visible(*domain) && !hidden.contains(domain))
+            .collect(),
+        hidden,
+        whole,
         faces: Vec::new(),
         look: Look {
             has_mesh: true,
@@ -1260,13 +1356,22 @@ fn scene_of(
             let boundary = BoundaryId(index);
             let position = match revolution {
                 Some(angle) => plot.revolved_middle(mesh, boundary, angle),
-                None => middle(mesh, boundary, &|point| !plot.hides(point)),
+                None => middle(mesh, boundary, &|facet, point| {
+                    let mut beside = plot.shown_beside(mesh, facet).peekable();
+                    beside.peek().is_some()
+                        && (!plot.hides(point) || beside.any(|domain| plot.is_whole(domain)))
+                }),
             };
             if let Some(position) = position {
                 labels.push((position, name.clone()));
             }
         }
     }
+    let mut borders = match revolution {
+        Some(_) => Vec::new(),
+        None => boundary_lines(mesh),
+    };
+    plot.drop_hidden(mesh, &mut borders);
     let mut scene = Scene {
         title: plot.title,
         triangles: surface.triangles,
@@ -1276,10 +1381,7 @@ fn scene_of(
         tag_names: mesh.boundary_names().to_vec(),
         part_names: mesh.domain_names().to_vec(),
         inner: surface.inner,
-        borders: match revolution {
-            Some(_) => Vec::new(),
-            None => boundary_lines(mesh),
-        },
+        borders,
         labels,
         look: plot.look,
         size: plot.size,
@@ -1376,19 +1478,23 @@ fn move_borders(nodes: &Nodes<'_>, domain: DomainId, borders: &mut [(u32, [Point
 }
 
 /// A visible point on a boundary close to its middle.
-fn middle(mesh: &Mesh, boundary: BoundaryId, is_visible: &dyn Fn(Point) -> bool) -> Option<Point> {
+fn middle(
+    mesh: &Mesh,
+    boundary: BoundaryId,
+    is_visible: &dyn Fn(&BoundaryFacet, Point) -> bool,
+) -> Option<Point> {
     let facets = mesh.boundary_facets().iter();
     let centers: Vec<Point> = facets
         .filter(|facet| facet.boundary == boundary)
-        .map(|facet| {
+        .filter_map(|facet| {
             let vertices = mesh.cell_vertices(facet.cell);
             let corners = facet_vertices(mesh.dimension(), facet.facet);
-            std::array::from_fn(|axis| {
+            let center = std::array::from_fn(|axis| {
                 let values = corners.iter().map(|&i| mesh.vertices()[vertices[i]][axis]);
                 values.sum::<f64>() / corners.len() as f64
-            })
+            });
+            is_visible(facet, center).then_some(center)
         })
-        .filter(|center: &Point| is_visible(*center))
         .collect();
     let mean: Point = std::array::from_fn(|axis| {
         centers.iter().map(|center| center[axis]).sum::<f64>() / centers.len() as f64
@@ -1777,7 +1883,14 @@ impl Quantities {
             axes.map(component).collect()
         };
         let is_axisymmetric = problem.coordinates() == Coordinates::Axisymmetric;
-        let Cutaway { cut, revolution } = cutaway.suited(mesh, is_axisymmetric);
+        let Cutaway {
+            cut,
+            revolution,
+            hidden,
+            whole,
+        } = cutaway.suited(mesh, is_axisymmetric);
+        let [hidden, whole] = [hidden, whole].map(|names| named_domains(mesh, &meshes, &names));
+        domains.retain(|domain| !hidden.contains(domain));
         let is_body = mesh.axes() == 3 || revolution.is_some();
         Ok(Some(Plot {
             file: String::new(),
@@ -1789,6 +1902,8 @@ impl Quantities {
             deformation: displacement.map(|displacement| (displacement, deformation)),
             has_amplitude: true,
             domains,
+            hidden,
+            whole,
             faces,
             look: Look::default(),
             cut,
@@ -1890,5 +2005,106 @@ mod tests {
                 assert_eq!(outlines, usize::from(position == 0.25));
             }
         }
+    }
+
+    /// The area of what is visible of a domain.
+    fn visible(scene: &Scene, part: u32) -> f64 {
+        let triangles = scene.triangles.iter().filter(|t| t.part == part);
+        let areas = triangles.map(|triangle| {
+            area(&triangle.corners.map(|position| Sample {
+                origin: position,
+                position,
+                value: 0.0,
+                vector: [0.0; 3],
+            }))
+        });
+        areas.sum()
+    }
+
+    #[test]
+    fn domains_are_hidden_or_remain_whole() {
+        // The inner domain of a box is what is next to the axis z, or a cylinder there.
+        let is_core = |x: f64, z: f64| x < 1.0 && (1.0..2.0).contains(&z);
+        let names = || ["air", "core"].map(str::to_owned).to_vec();
+        let split = |mesh: Mesh| {
+            let middle = |cell: usize| {
+                let points = mesh.cell_points(cell);
+                let count = mesh.dimension() + 1;
+                let mean = |axis: usize| {
+                    let sum: f64 = points[..count].iter().map(|p| p[axis]).sum();
+                    sum / count as f64
+                };
+                is_core(mean(0), mean(mesh.dimension() - 1))
+            };
+            let domains = (0..mesh.cell_count()).map(|cell| usize::from(middle(cell)));
+            let domains: Vec<usize> = domains.collect();
+            mesh.with_domains(names(), &domains)
+        };
+        let cut = Some(Cut {
+            axis: 1,
+            position: 0.5,
+            is_flipped: false,
+        });
+        let core = || vec!["core".to_owned()];
+        let body = split(weakform_mesh::box_mesh([2.0, 1.0, 3.0], [4, 2, 6]));
+        let draw = |cutaway: Cutaway| mesh_scene(&body, "", &BODY_AXES, cutaway);
+        let near = |found: f64, expected: f64| {
+            assert!((found - expected).abs() < 1e-9, "{found}, not {expected}");
+        };
+        // The core reaches from one side of the box to the other, and touches a third one.
+        let whole = draw(Cutaway::default());
+        near(visible(&whole, 1), 3.0);
+        let halves = draw(Cutaway {
+            cut,
+            ..Cutaway::default()
+        });
+        near(visible(&halves, 1), 0.5 + 1.0 + 1.0);
+        // Front and back, top and bottom, and the ends, of which one is without the core
+        near(visible(&halves, 0), 2.0 * 5.0 + 2.0 * 1.0 + 1.0 + 1.5);
+        // All its faces are there, and those of the other one are as before.
+        let kept = draw(Cutaway {
+            cut,
+            whole: core(),
+            ..Cutaway::default()
+        });
+        near(visible(&kept, 1), 6.0);
+        near(visible(&kept, 0), visible(&halves, 0));
+        // Without a cut, this changes nothing.
+        let same = draw(Cutaway {
+            whole: core(),
+            ..Cutaway::default()
+        });
+        near(visible(&same, 1), 3.0);
+        // Where the other one is not shown, the faces in between are visible.
+        let hidden = |name: &str, revolution: Option<f64>| Cutaway {
+            hidden: vec![name.to_owned()],
+            revolution,
+            ..Cutaway::default()
+        };
+        let alone = draw(hidden("air", None));
+        near(visible(&alone, 0), 0.0);
+        near(visible(&alone, 1), 6.0);
+        near(visible(&draw(hidden("core", None)), 0), 22.0 - 3.0 + 3.0);
+
+        let plane = split(weakform_mesh::rectangle_mesh([0.0; 2], [2.0, 3.0], [4, 6]));
+        let draw = |cutaway: Cutaway| mesh_scene(&plane, "", &["r", "z"], cutaway);
+        let full = visible(&draw(hidden("air", Some(360.0))), 1);
+        let kept = draw(Cutaway {
+            revolution: Some(90.0),
+            whole: core(),
+            ..Cutaway::default()
+        });
+        near(visible(&kept, 1), full);
+        // A cylinder with the radius and the height 1
+        assert!((full / (4.0 * std::f64::consts::PI) - 1.0).abs() < 2e-3);
+        // In the plane, lines that are only next to what is hidden cannot be picked.
+        let lines = |cutaway| draw(cutaway).borders.len();
+        assert!(lines(hidden("air", None)) < lines(Cutaway::default()));
+        // Nothing at all can be drawn as well.
+        let nothing = draw(Cutaway {
+            hidden: names(),
+            ..Cutaway::default()
+        });
+        assert!(nothing.triangles.is_empty() && nothing.draw().pixels.len() > 1);
     }
 }

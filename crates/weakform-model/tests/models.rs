@@ -12236,6 +12236,11 @@ fn plane_models_with_an_axis_are_shown_as_bodies() {
             "revolve = 90\ncut = r, 0",
             "Axis and position",
         ),
+        (
+            "axisymmetric",
+            "whole = all",
+            "\"cut\" or \"revolve\" required",
+        ),
     ] {
         let mut text = model(axis, plot);
         if axis.is_empty() {
@@ -12418,7 +12423,10 @@ fn a_mode_moves_in_both_directions() {
     };
     let height = |phase: f64| {
         let state = mode.at_phase(phase);
-        match simulation.picture_at(display, &mode.state, &state).unwrap() {
+        match simulation
+            .picture_at(display.clone(), &mode.state, &state)
+            .unwrap()
+        {
             Picture::Scene(scene) => {
                 let corners = scene.triangles.iter().flat_map(|t| t.corners);
                 corners.map(|corner| corner[1]).sum::<f64>() / scene.triangles.len() as f64

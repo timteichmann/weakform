@@ -682,6 +682,8 @@ mesh | Mesh edges | sw
 revolve @axisymmetric | 3D revolution | n ° | | 1 to 360
 view @body | Camera | c °: Azimuth Elevation
 cut @body | Clip plane | text | | Axis, position[, flipped]
+whole @body | Uncut domains | domains
+hide | Hidden domains | domains
 file | Image file | text | NAME.png
 size | Image size | c px: Width Height | 1600, 1100
 [graph.*] Graph | results | form

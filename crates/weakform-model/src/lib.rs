@@ -1267,11 +1267,12 @@ impl Simulation {
         typical: &State,
         state: &State,
     ) -> Result<Picture, ModelError> {
+        let name = display.name;
         let mut plot = self
             .quantities
             .plot(display, &self.problem, typical)
             .map_err(failed)?
-            .ok_or_else(|| ModelError::general(format!("Unknown quantity \"{}\"", display.name)))?;
+            .ok_or_else(|| ModelError::general(format!("Unknown quantity \"{name}\"")))?;
         if matches!(self.kind, Kind::Modes(_) | Kind::Buckling(_)) {
             plot.without_amplitude();
         }
