@@ -363,6 +363,8 @@ pub struct Problem {
     pub(crate) coordinates: Coordinates,
     pub(crate) fields: Vec<FieldData>,
     pub(crate) terms: Vec<Term>,
+    /// The element for what materials remember.
+    pub(crate) samples: Element,
     /// The terms of all equations if these are only a part of them.
     given_terms: Vec<Term>,
     pub(crate) constraints: Vec<Constraint>,
@@ -439,6 +441,7 @@ impl Problem {
             coordinates,
             fields: Vec::new(),
             terms: Vec::new(),
+            samples: Element::CornerSamples,
             given_terms: Vec::new(),
             constraints: Vec::new(),
             distant: Vec::new(),
@@ -654,6 +657,7 @@ impl Problem {
             coordinates: self.coordinates,
             fields: fields.cloned().collect(),
             terms: terms.collect(),
+            samples: self.samples,
             given_terms: Vec::new(),
             constraints: Vec::new(),
             distant: Vec::new(),
@@ -1261,10 +1265,8 @@ impl Problem {
 
     /// Whether a field may have different values on both sides of a facet between cells.
     pub fn may_jump(&self, field: FieldId) -> bool {
-        matches!(
-            self.fields[field.0].element,
-            Element::Constant | Element::DiscontinuousLinear | Element::Facet
-        )
+        let element = self.fields[field.0].element;
+        element.is_cellwise() || element == Element::Facet
     }
 
     /// Whether the unknowns of a field belong to edges, along which it is continuous.
@@ -1488,6 +1490,7 @@ impl Problem {
             coordinates: self.coordinates,
             fields: self.fields.clone(),
             terms,
+            samples: self.samples,
             given_terms: self.all_terms().cloned().collect(),
             constraints,
             distant: Vec::new(),

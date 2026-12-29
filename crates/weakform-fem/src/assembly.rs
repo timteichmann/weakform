@@ -15,6 +15,7 @@ use crate::batch::{GROUP, Worker};
 use crate::control::ControlVolumes;
 use crate::meeting::Meetings;
 use crate::problem::{Coordinates, FieldData, Term};
+use crate::samples::Spread;
 use crate::{Error, Field, Problem, Region, State, quadrature};
 
 /// How far quantities on the axis of symmetry are evaluated beside it, compared to the cell.
@@ -41,6 +42,8 @@ pub(crate) struct Kernel {
     pub exchanges: Vec<(Slot, Program)>,
     /// Whether the Jacobian is the same for all values of the fields.
     pub is_linear: bool,
+    /// Whether the terms are integrated at the points of [`Element::Samples`].
+    pub is_sampled: bool,
     /// The degree as a polynomial of the time, if it is one.
     pub time_degree: Option<u32>,
     /// Set if the region consists of control volumes or of the faces between them.
@@ -56,7 +59,10 @@ pub(crate) struct Kernel {
 impl Kernel {
     /// The quadrature points, which are found when they are needed for the first time.
     pub fn rules(&self, problem: &Problem) -> &Rules {
-        let find = || problem.assembly_rules(self.region);
+        let find = || match self.is_sampled {
+            true => problem.sampled_rules(self.region),
+            false => problem.assembly_rules(self.region),
+        };
         self.rules.get_or_init(find)
     }
 
@@ -166,6 +172,7 @@ impl Geometry {
             linear: self.physical(&reference.linear),
             quadratic: self.physical(&reference.quadratic),
             facet: reference.facet,
+            sample: reference.sample,
         }
     }
 }
@@ -350,12 +357,13 @@ impl Shape {
 }
 
 /// A cell with everything needed to evaluate fields in it.
+#[derive(Clone)]
 pub(crate) struct Side {
     pub cell: usize,
     pub shape: Shape,
     /// Degrees of freedom of all fields.
     pub dofs: Vec<usize>,
-    tables: Tables,
+    pub tables: Tables,
 }
 
 impl Side {
@@ -622,6 +630,7 @@ impl Problem {
                 linear: [[0.0; MAX_NODES]; 4],
                 quadratic: [[0.0; MAX_NODES]; 4],
                 facet: None,
+                sample: None,
             },
         }
     }
@@ -670,7 +679,7 @@ impl Problem {
     }
 
     /// Gathers the values of the program's symbols at a point.
-    fn gather_inputs(
+    pub(crate) fn gather_inputs(
         &self,
         program: &Program,
         layout: &Layout,
@@ -788,20 +797,29 @@ impl Problem {
         with_jacobian: bool,
         is_trial: &dyn Fn(usize) -> bool,
     ) -> Result<Vec<Kernel>, Error> {
-        let mut regions: Vec<Region> = Vec::new();
-        for term in &self.terms {
-            if !regions.contains(&term.region) {
-                regions.push(term.region);
+        let is_sampled: Vec<bool> = self
+            .terms
+            .iter()
+            .map(|term| self.is_sampled(term))
+            .collect();
+        let mut parts: Vec<(Region, bool)> = Vec::new();
+        for (term, &is_sampled) in self.terms.iter().zip(&is_sampled) {
+            let part = (term.region, is_sampled);
+            if !parts.contains(&part) {
+                parts.push(part);
             }
         }
         let workers: Arc<Mutex<Vec<Worker>>> = Arc::default();
-        regions
+        parts
             .into_iter()
-            .map(|region| {
+            .map(|part| {
+                let region = part.0;
                 let mut graph = Graph::default();
                 let mut tests: Vec<Slot> = Vec::new();
                 let mut sums: Vec<Expr> = Vec::new();
-                for term in self.terms.iter().filter(|term| term.region == region) {
+                let terms = self.terms.iter().zip(&is_sampled);
+                let terms = terms.filter(|(term, is_sampled)| (term.region, **is_sampled) == part);
+                for (term, _) in terms {
                     match tests.iter().position(|&test| test == term.test) {
                         Some(index) => sums[index] = &sums[index] + &term.coefficient,
                         None => {
@@ -885,6 +903,7 @@ impl Problem {
                     jacobian,
                     ahead,
                     is_linear,
+                    is_sampled: part.1,
                     time_degree: graph.degree(&outputs, Symbol::Time),
                     volumes,
                     rules: OnceLock::new(),
@@ -1201,8 +1220,12 @@ impl Problem {
         reference
     }
 
-    /// The quadrature points for integrals of polynomials of a degree.
-    fn rules_for_integrals(&self, region: Region, degree: usize) -> Rules {
+    /// The quadrature points for integrals of polynomials of a degree. Results with values of
+    /// materials are only known at the points of these.
+    fn rules_for_integrals(&self, region: Region, program: &Program, degree: usize) -> Rules {
+        if region.is_cells() && self.uses_samples(program) {
+            return self.sampled_rules(region);
+        }
         // The circumference is linear.
         let around = usize::from(self.coordinates == Coordinates::Axisymmetric);
         let curved = 2 * degree + self.mesh.dimension();
@@ -1362,7 +1385,7 @@ impl Problem {
     }
 
     /// Describes a point in a cell or on one of its facets.
-    fn location(
+    pub(crate) fn location(
         &self,
         shape: &Shape,
         (cell, facet): (usize, Option<usize>),
@@ -1570,6 +1593,7 @@ impl Problem {
         let program = self.compile_single(expr, region)?;
         let layout = self.layout();
         let rules = self.rules(region, degree, degree);
+        let spread = Spread::new(self, &program);
         let piece = Piece {
             cell,
             facet: Some(facet),
@@ -1584,9 +1608,16 @@ impl Problem {
             &mut self.side(cell),
             &mut None,
             |_, location, side, neighbor| {
+                let mut value = [0.0];
+                if let Some(spread) = &spread {
+                    let normal = Some(location.normal);
+                    let samples = spread.samples((&program, &layout), state, side, &piece, normal);
+                    spread.at(side.tables.linear[0], &samples, &mut value);
+                    values.push(value[0]);
+                    return;
+                }
                 let sides = (side, neighbor);
                 self.gather_inputs(&program, &layout, location, sides, state, &mut inputs);
-                let mut value = [0.0];
                 program.evaluate(&inputs, &mut registers, &mut value);
                 values.push(value[0]);
             },
@@ -1618,7 +1649,10 @@ impl Problem {
         cells: &[u32],
         measure: impl Fn(&Side, Point) -> [f64; 6] + Sync,
     ) -> Vec<[f64; 6]> {
-        let rules = self.assembly_rules(Region::Volume);
+        let rules = match self.uses_samples(program) {
+            true => self.sampled_rules(Region::Volume),
+            false => self.assembly_rules(Region::Volume),
+        };
         let points = self.points((program, 3), &rules, state, false);
         let parts = map(cells.len().div_ceil(PART), |index| {
             let piece = |&cell: &u32| Piece {
@@ -1651,7 +1685,10 @@ impl Problem {
         degree: usize,
     ) -> Result<Vec<(usize, f64)>, Error> {
         let program = self.compile_single(integrand, region)?;
-        let rules = self.rules_for_integrals(region, degree);
+        let rules = self.rules_for_integrals(region, &program, degree);
+        if matches!(region, Region::Boundary(_) | Region::Side(..)) && self.uses_samples(&program) {
+            return Ok(self.sampled_integrals(state, region, &program, &rules));
+        }
         let pieces = self.pieces(region, uses_neighbors(&program), Some((state, &rules)));
         let points = self.points((&program, 1), &rules, state, region.is_on_boundary());
         let parts = map(pieces.len().div_ceil(PART), |index| {
@@ -1691,7 +1728,7 @@ impl Problem {
         let program = graph.compile(&outputs);
         self.check_symbols(&program, region)?;
         let layout = self.layout();
-        let rules = self.rules_for_integrals(region, degree);
+        let rules = self.rules_for_integrals(region, &program, degree);
         let mut is_touched = vec![false; self.mesh.vertices().len()];
         for facet in self.mesh.boundary_facets() {
             if surface.contains(&facet.boundary) {
@@ -1759,7 +1796,7 @@ impl Problem {
         let program = graph.compile(&outputs);
         self.check_symbols(&program, region)?;
         let layout = self.layout();
-        let points = self.rules_for_integrals(region, degree);
+        let points = self.rules_for_integrals(region, &program, degree);
         let is_inside = |cell: usize| domains.contains(&self.mesh.cell_domain(cell));
         let mut is_touched = vec![false; self.mesh.vertices().len()];
         for cell in (0..self.mesh.cell_count()).filter(|&cell| is_inside(cell)) {
@@ -1873,19 +1910,35 @@ impl Problem {
                 (point, Tables::reference(dimension, point))
             })
             .collect();
+        let spread = Spread::new(self, &program);
         let compute = |pieces: &[Piece]| -> Vec<f64> {
             let mut results = Vec::with_capacity(pieces.len() * points.len() * exprs.len());
             let mut values = vec![0.0; exprs.len()];
             let (mut inputs, mut registers) = (Vec::new(), Vec::new());
             for piece in pieces {
                 let mut side = self.side(piece.cell);
+                let in_cell = spread.as_ref().filter(|_| piece.facet.is_none());
+                let in_cell = in_cell
+                    .map(|spread| spread.samples((&program, &layout), state, &side, piece, None));
                 for local in locals(piece) {
                     let (point, tables) = &points[local];
+                    if let (Some(spread), Some(samples)) = (&spread, &in_cell) {
+                        spread.at(tables.linear[0], samples, &mut values);
+                        results.extend_from_slice(&values);
+                        continue;
+                    }
                     let (position, geometry) = side.shape.at(*point, tables);
                     let normal = match piece.facet {
                         None => side.shape.normal(&geometry),
                         Some(facet) => facet_normal(&geometry, tables, facet).0,
                     };
+                    if let Some(spread) = &spread {
+                        let known = (&program, &layout);
+                        let samples = spread.samples(known, state, &side, piece, Some(normal));
+                        spread.at(tables.linear[0], &samples, &mut values);
+                        results.extend_from_slice(&values);
+                        continue;
+                    }
                     let place = (piece.cell, piece.facet);
                     let location = self.location(&side.shape, place, position, normal, &geometry);
                     side.tables = geometry.physical_tables(tables);
@@ -1964,6 +2017,8 @@ impl Problem {
         let programs = exprs.iter();
         let programs = programs.map(|expr| self.compile_single(expr, Region::Volume));
         let programs: Vec<Program> = programs.collect::<Result<_, _>>()?;
+        let spreads = programs.iter().map(|program| Spread::new(self, program));
+        let spreads: Vec<Option<Spread>> = spreads.collect();
         let dimension = self.mesh.dimension();
         let layout = self.layout();
         let (mut inputs, mut registers) = (Vec::new(), Vec::new());
@@ -1992,7 +2047,20 @@ impl Problem {
             let position = if is_on_axis { shifted } else { position };
             let location = self.location(&side.shape, (cell, None), position, normal, &geometry);
             let mut values = Vec::new();
-            for program in &programs {
+            for (program, spread) in programs.iter().zip(&spreads) {
+                if let Some(spread) = spread {
+                    let piece = Piece {
+                        cell,
+                        facet: None,
+                        neighbor: None,
+                        touch: None,
+                    };
+                    let samples = spread.samples((program, &layout), state, &side, &piece, None);
+                    let mut value = [0.0];
+                    spread.at(tables.linear[0], &samples, &mut value);
+                    values.push(value[0]);
+                    continue;
+                }
                 let sides = (&side, None);
                 self.gather_inputs(program, &layout, &location, sides, state, &mut inputs);
                 let mut value = [0.0];

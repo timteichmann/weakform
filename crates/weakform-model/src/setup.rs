@@ -389,6 +389,9 @@ impl<'a> Setup<'a> {
         } else {
             Problem::new(mesh)
         };
+        if document.subsections("state").next().is_some() {
+            problem.use_all_points();
+        }
         gas_mesh.declare(&mut problem);
         for name in axis_names(axisymmetric.is_some())
             .iter()

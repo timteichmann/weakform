@@ -607,7 +607,7 @@ value | Value | n
 rate | Rate | n
 initial | Initial value | given n | 0
 domains | Domains | domains | all
-order | Element order | one: 0 1 | 1
+values | Stored values | one: points cell | points
 typical_size | Solution scale | given n
 [state.*@d]
 value | Value | n

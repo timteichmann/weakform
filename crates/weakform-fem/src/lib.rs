@@ -27,6 +27,7 @@ mod overlap;
 mod problem;
 mod quadrature;
 mod refine;
+mod samples;
 mod signals;
 mod solve;
 mod stages;

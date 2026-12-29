@@ -41,7 +41,7 @@ fn add_strain(problem: &mut Problem, displacement: Field, name: &str) -> Field {
 
 fn strain_element(problem: &Problem, displacement: Field) -> Element {
     match problem.element(displacement) {
-        Element::Quadratic => Element::DiscontinuousLinear,
+        Element::Quadratic => problem.sample_element(),
         _ => Element::Constant,
     }
 }

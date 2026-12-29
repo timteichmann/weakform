@@ -10,7 +10,6 @@ use weakform_kernels::map;
 use weakform_linalg::{Condensation, Condensed, CsrMatrix, Phase, invert, norm, timed};
 
 use crate::assembly::{Kernel, Piece, Residual};
-use crate::basis::Element;
 use crate::problem::Constraint;
 use crate::solve::RateFormula;
 use crate::{Error, Problem, Region, State};
@@ -55,10 +54,8 @@ impl Problem {
             .fields
             .iter()
             .map(|field| {
-                matches!(
-                    field.element,
-                    Element::Constant | Element::DiscontinuousLinear
-                ) && field.united.is_empty()
+                field.element.is_cellwise()
+                    && field.united.is_empty()
                     && field.copies.is_empty()
                     && field.facets.is_none()
                     && field.beyond.is_empty()
@@ -317,7 +314,7 @@ mod tests {
     use weakform_symbolic::Expr;
 
     use super::*;
-    use crate::SolveOptions;
+    use crate::{Element, SolveOptions};
 
     /// `-div(grad u - p) = 1` with `p + p^3 = u_x` in each cell, or `p = 0` in others.
     #[test]

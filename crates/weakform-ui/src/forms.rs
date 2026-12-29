@@ -103,6 +103,8 @@ pub(crate) fn readable(word: &str) -> String {
         ("butler_volmer", "Butler-Volmer"),
         ("out_of_plane", "Out-of-plane"),
         ("in_plane", "In-plane"),
+        ("points", "Integration points"),
+        ("cell", "Constant per cell"),
         ("0", "Constant (0)"),
         ("1", "Linear (1)"),
         ("2", "Quadratic (2)"),

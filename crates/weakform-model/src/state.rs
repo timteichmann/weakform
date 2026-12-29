@@ -48,12 +48,12 @@ pub(crate) fn create_states<'a>(
             return Err(ModelError::new(section.line, message));
         }
         let element = match section
-            .get("order")
+            .get("values")
             .map(|entry| (entry, entry.value.as_str()))
         {
-            None | Some((_, "1")) => Element::DiscontinuousLinear,
-            Some((_, "0")) => Element::Constant,
-            Some((entry, _)) => return Err(entry.error("Valid values: 0, 1")),
+            None | Some((_, "points")) => Element::Samples,
+            Some((_, "cell")) => Element::Constant,
+            Some((entry, _)) => return Err(entry.error("Valid values: points, cell")),
         };
         let domains = setup.active_domains(section)?;
         let field = setup.problem.add_field(name, 1, element);

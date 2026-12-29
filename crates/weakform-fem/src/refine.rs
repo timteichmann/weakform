@@ -6,6 +6,7 @@ use weakform_symbolic::{Expr, Part, sum};
 
 use crate::basis::{MAX_FUNCTIONS, Tables};
 use crate::problem::FieldData;
+use crate::samples::{Samples, limited};
 use crate::{Element, Error, Field, Problem, Region, State, cell_size};
 
 /// Integrands are products of derivatives, which are at most linear.
@@ -294,9 +295,7 @@ impl Problem {
         (new, old): (&Refinement, &Refinement),
         children: &[Vec<usize>],
     ) {
-        let is_projected =
-            |element: Element| matches!(element, Element::Constant | Element::DiscontinuousLinear);
-        if !self.fields.iter().any(|field| is_projected(field.element)) {
+        if !self.fields.iter().any(|field| field.element.is_cellwise()) {
             return;
         }
         let dimension = self.mesh.dimension();
@@ -338,12 +337,14 @@ impl Problem {
             for (field, source) in self.fields.iter().zip(&other.fields) {
                 let domain = self.mesh.cell_domain(cell);
                 let is_active = field.domains.as_ref().is_none_or(|d| d.contains(&domain));
-                if !is_projected(field.element) || !is_active {
+                if !field.element.is_cellwise() || !is_active {
                     continue;
                 }
                 // Integrals of the products with the functions of both cells, relative to
                 // the volume of the new one.
                 let is_constant = field.element == Element::Constant;
+                let is_sampled = field.element.is_sampled();
+                let samples = is_sampled.then(|| Samples::of(field.element, dimension));
                 let functions = if is_constant { 1 } else { count };
                 let factor = 1.0 / (count * (count + 1)) as f64;
                 let mut products: Vec<(usize, [[f64; 4]; 4])> = Vec::new();
@@ -378,13 +379,24 @@ impl Problem {
                     ] {
                         for k in 0..field.stride {
                             let mut moments = [0.0; 4];
+                            let mut known = Vec::new();
                             for (part, product) in &products {
                                 others.clear();
                                 other.cell_dofs(source, *part, &mut others);
+                                let mut values = [0.0; 4];
+                                if let Some(samples) = samples {
+                                    let all = others.iter().skip(k).step_by(source.stride);
+                                    let first = known.len();
+                                    known.extend(all.map(|&dof| from[dof]));
+                                    values = samples.corners(&known[first..]);
+                                } else {
+                                    for (j, value) in values[..functions].iter_mut().enumerate() {
+                                        *value = from[others[j * source.stride + k]];
+                                    }
+                                }
                                 for (moment, row) in moments.iter_mut().zip(product) {
-                                    *moment += (0..functions)
-                                        .map(|j| row[j] * from[others[j * source.stride + k]])
-                                        .sum::<f64>();
+                                    *moment +=
+                                        row.iter().zip(&values).map(|(a, b)| a * b).sum::<f64>();
                                 }
                             }
                             if is_constant {
@@ -393,9 +405,19 @@ impl Problem {
                             }
                             // The inverse of the mass matrix is known.
                             let sum: f64 = moments.iter().sum();
-                            for (i, moment) in moments[..count].iter().enumerate() {
-                                to[own[i * field.stride + k]] =
-                                    (moment - sum / (count + 1) as f64) / factor;
+                            for moment in &mut moments[..count] {
+                                *moment = (*moment - sum / (count + 1) as f64) / factor;
+                            }
+                            if let Some(samples) = samples {
+                                for (i, &place) in samples.points().iter().enumerate() {
+                                    let shares = weights(place, dimension);
+                                    let value = shares.iter().zip(&moments).map(|(a, b)| a * b);
+                                    to[own[i * field.stride + k]] = limited(value.sum(), &known);
+                                }
+                                continue;
+                            }
+                            for (i, value) in moments[..count].iter().enumerate() {
+                                to[own[i * field.stride + k]] = *value;
                             }
                         }
                     }
@@ -461,6 +483,9 @@ impl Problem {
                             let center = 1.0 / (dimension as f64 + 1.0);
                             std::array::from_fn(|axis| if axis < dimension { center } else { 0.0 })
                         }
+                        element if element.is_sampled() => {
+                            Samples::of(element, dimension).points()[local]
+                        }
                         _ => nodes[local],
                     };
                     let (source, place) = locate(cell, node);
@@ -475,6 +500,20 @@ impl Problem {
                         );
                     for k in 0..new.stride {
                         let target = own[local * new.stride + k];
+                        if new.element.is_sampled() {
+                            // Materials keep the range of what they remember.
+                            let samples = Samples::of(new.element, dimension);
+                            let value = |all: &[f64]| {
+                                let values = others.iter().skip(k).step_by(old.stride);
+                                let values: Vec<f64> = values.map(|&dof| all[dof]).collect();
+                                samples.at(dimension, place, &values)
+                            };
+                            for (state, result) in states.iter().zip(&mut results) {
+                                result.values[target] = value(&state.values);
+                                result.rates[target] = value(&state.rates);
+                            }
+                            continue;
+                        }
                         let value = |values: &[f64]| {
                             let terms = functions.iter().take(count).enumerate();
                             terms

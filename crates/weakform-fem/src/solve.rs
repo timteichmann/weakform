@@ -1590,24 +1590,18 @@ impl Problem {
 
     /// Whether all unknowns belong to single cells.
     fn is_discontinuous(&self) -> bool {
-        let is_discontinuous =
-            |element| matches!(element, Element::Constant | Element::DiscontinuousLinear);
         self.solved_fields().all(|field| {
-            is_discontinuous(field.element) && field.united.is_empty() && field.copies.is_empty()
+            field.element.is_cellwise() && field.united.is_empty() && field.copies.is_empty()
         })
     }
 
     /// Whether a discontinuous field is carried through the facets between cells, such as
     /// the density of a gas, instead of depending only on other fields in the same cell.
     fn is_carried(&self, field: &FieldData) -> bool {
-        let is_discontinuous = matches!(
-            field.element,
-            Element::Constant | Element::DiscontinuousLinear
-        );
         let is_tested = |term: &Term| {
             term.region.is_inner() && std::ptr::eq(&self.fields[term.test.field.0], field)
         };
-        is_discontinuous
+        field.element.is_cellwise()
             && field.united.is_empty()
             && field.copies.is_empty()
             && self.terms.iter().any(is_tested)
@@ -1822,9 +1816,7 @@ impl Problem {
         // Fluxes through a discontinuous cell can cancel on the diagonal, such as those of
         // mass at an outlet. The other entries of the row show its true size, because
         // the parts of such a field have values of a similar size.
-        let is_discontinuous =
-            |element: Element| matches!(element, Element::Constant | Element::DiscontinuousLinear);
-        for field in self.fields.iter().filter(|f| is_discontinuous(f.element)) {
+        for field in self.fields.iter().filter(|f| f.element.is_cellwise()) {
             let range = self.dof_range(field);
             for row in range.clone() {
                 let (columns, values) = matrix.row(row);

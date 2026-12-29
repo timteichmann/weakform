@@ -390,7 +390,7 @@ impl Problem {
         let with_matrix = matrix.is_some();
         let plans = map(parts.len(), |index| {
             let plan = self.plan(parts[index].0, state, rate_factors, with_matrix);
-            let cells = CellPlan::new(&plan);
+            let cells = CellPlan::new(&plan, self.mesh.dimension());
             (plan, cells)
         });
         // Many kernels have few pieces, so that threads work on several of them at a time.
@@ -798,6 +798,14 @@ fn add_bases(
         let (map, cell) = maps[side].expect("checked when the program was compiled");
         let mut values = [0.0; MAX_FUNCTIONS];
         let reference = match basis.element {
+            Element::Samples | Element::CornerSamples => {
+                if basis.axis.is_none() {
+                    let dimension = problem.mesh.dimension();
+                    values = map.tables.samples(basis.element, dimension);
+                }
+                results.push(values);
+                continue;
+            }
             Element::Linear | Element::DiscontinuousLinear => &map.tables.linear,
             Element::Quadratic => &map.tables.quadratic,
             Element::Constant | Element::Uniform => {

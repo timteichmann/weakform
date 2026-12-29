@@ -1,3 +1,4 @@
+use crate::samples::{Samples, sample_count, shares};
 use weakform_mesh::{EDGE_VERTICES, FACE_VERTICES, Mesh, Point, facet_vertices};
 use weakform_symbolic::Part;
 
@@ -17,6 +18,13 @@ pub enum Element {
     Facet,
     /// Linear in each cell without continuity between cells.
     DiscontinuousLinear,
+    /// Values at the points where the terms with the field are integrated. For what a material
+    /// remembers: a law holds at each point on its own, so that the values stay in its range.
+    /// Anywhere else, they are weighted means of those closest to the corners.
+    Samples,
+    /// The same with only one point near each corner, as usual for plastic strains. A problem
+    /// has either these or [`Element::Samples`].
+    CornerSamples,
     /// Vector field with continuous tangential components, as needed for
     /// electric and magnetic fields; one value per edge.
     Edge,
@@ -43,6 +51,7 @@ enum Carrier {
     /// The mesh as a whole.
     Mesh,
     CellVertices,
+    CellPoints,
     CellFacets,
     Edges,
     EdgesAndFaces,
@@ -56,7 +65,8 @@ impl Element {
             Element::Constant => Carrier::Cells,
             Element::Uniform => Carrier::Mesh,
             Element::Facet => Carrier::CellFacets,
-            Element::DiscontinuousLinear => Carrier::CellVertices,
+            Element::DiscontinuousLinear | Element::CornerSamples => Carrier::CellVertices,
+            Element::Samples => Carrier::CellPoints,
             Element::Edge => Carrier::Edges,
             Element::QuadraticEdge => Carrier::EdgesAndFaces,
         }
@@ -65,6 +75,16 @@ impl Element {
     /// Whether values are attached to points of the mesh shared between cells.
     pub(crate) fn is_nodal(self) -> bool {
         matches!(self, Element::Linear | Element::Quadratic)
+    }
+
+    /// Whether all values belong to the inside of single cells.
+    pub(crate) fn is_cellwise(self) -> bool {
+        matches!(self, Element::Constant | Element::DiscontinuousLinear) || self.is_sampled()
+    }
+
+    /// Whether values belong to the points of integration.
+    pub(crate) fn is_sampled(self) -> bool {
+        matches!(self, Element::Samples | Element::CornerSamples)
     }
 
     /// Whether there is a single value for the whole mesh.
@@ -92,6 +112,7 @@ impl Element {
             Carrier::Vertices | Carrier::CellVertices | Carrier::CellFacets => vertices,
             Carrier::VerticesAndEdges => vertices + edges,
             Carrier::Cells | Carrier::Mesh => 1,
+            Carrier::CellPoints => sample_count(dimension),
             Carrier::Edges => edges,
             Carrier::EdgesAndFaces => 2 * (edges + face_count(dimension)),
         }
@@ -103,6 +124,7 @@ impl Element {
             Carrier::Vertices => mesh.vertices().len(),
             Carrier::VerticesAndEdges => mesh.vertices().len() + mesh.edges().len(),
             Carrier::Cells => mesh.cell_count(),
+            Carrier::CellPoints => mesh.cell_count() * sample_count(mesh.dimension()),
             Carrier::Mesh => 1,
             Carrier::CellVertices | Carrier::CellFacets => {
                 mesh.cell_count() * (mesh.dimension() + 1)
@@ -123,6 +145,7 @@ impl Element {
             Carrier::Cells => cell,
             Carrier::Mesh => 0,
             Carrier::CellVertices | Carrier::CellFacets => cell * vertices + local,
+            Carrier::CellPoints => cell * sample_count(mesh.dimension()) + local,
             Carrier::Edges => mesh.cell_edges(cell)[local],
             // First all edges, then all edges again, then pairs for the triangles.
             Carrier::EdgesAndFaces => {
@@ -182,7 +205,9 @@ impl Element {
                 nodes
             }
             Carrier::CellFacets => vec![facet],
-            Carrier::Cells | Carrier::Mesh | Carrier::CellVertices => Vec::new(),
+            Carrier::Cells | Carrier::Mesh | Carrier::CellVertices | Carrier::CellPoints => {
+                Vec::new()
+            }
         }
     }
 
@@ -195,7 +220,17 @@ impl Element {
             })
         };
         let corners = mesh.dimension() + 1;
+        if self.is_sampled() {
+            let points = Samples::of(self, mesh.dimension()).points();
+            let vertices = mesh.cell_vertices(node / points.len());
+            let shares = shares(mesh.dimension(), points[node % points.len()]);
+            return std::array::from_fn(|i| {
+                let parts = vertices.iter().zip(shares);
+                parts.map(|(&v, share)| share * mesh.vertices()[v][i]).sum()
+            });
+        }
         match self.carrier() {
+            Carrier::CellPoints => unreachable!("see above"),
             Carrier::Vertices => mesh.vertices()[node],
             Carrier::VerticesAndEdges => match node.checked_sub(mesh.vertices().len()) {
                 None => mesh.vertices()[node],
@@ -232,6 +267,8 @@ pub(crate) struct Tables {
     pub quadratic: Table,
     /// The facet of the cell on which the point lies, if that matters.
     pub facet: Option<usize>,
+    /// The value of [`Element::Samples`] that belongs to this point.
+    pub sample: Option<usize>,
 }
 
 impl Tables {
@@ -268,7 +305,23 @@ impl Tables {
             linear,
             quadratic,
             facet: None,
+            sample: None,
         }
+    }
+
+    /// The functions of elements with values at points: one at its own, and those of the corners
+    /// elsewhere.
+    pub fn samples(&self, element: Element, dimension: usize) -> [f64; MAX_FUNCTIONS] {
+        let mut values = [0.0; MAX_FUNCTIONS];
+        if let Some(sample) = self.sample {
+            values[sample] = 1.0;
+            return values;
+        }
+        let nearest = Samples::of(element, dimension).nearest.iter();
+        for (&sample, share) in nearest.zip(self.linear[0]) {
+            values[sample] = share;
+        }
+        values
     }
 
     /// The functions that are one on a facet of the cell and zero on the others.
@@ -296,6 +349,10 @@ impl Tables {
             Part::Ahead | Part::AheadRate => unreachable!("only between control volumes"),
         };
         match element {
+            Element::Samples | Element::CornerSamples => match row {
+                0 => self.samples(element, vertices.len() - 1),
+                _ => [0.0; MAX_FUNCTIONS],
+            },
             Element::Linear | Element::DiscontinuousLinear => extended(&self.linear[row]),
             Element::Quadratic => extended(&self.quadratic[row]),
             Element::Constant | Element::Uniform => {

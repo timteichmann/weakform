@@ -86,12 +86,17 @@ struct Tabulated {
 }
 
 impl Tabulated {
-    fn new(points: &[ReferencePoint], elements: &[Element]) -> Self {
+    fn new(points: &[ReferencePoint], elements: &[Element], dimension: usize) -> Self {
         let tables = points.iter().flat_map(|point| {
             elements.iter().map(|element| {
                 let mut table = [[0.0; WIDTH]; PARTS];
                 let source = match element {
                     Element::Linear | Element::DiscontinuousLinear => &point.tables.linear,
+                    Element::Samples | Element::CornerSamples => {
+                        let functions = point.tables.samples(*element, dimension);
+                        table[0].copy_from_slice(&functions[..WIDTH]);
+                        return table;
+                    }
                     Element::Quadratic => &point.tables.quadratic,
                     Element::Facet => return table,
                     _ => {
@@ -125,14 +130,12 @@ pub(crate) struct CellBuffers {
 }
 
 impl CellPlan {
-    /// Returns `None` if basis functions depend on more than their position.
-    pub fn new(plan: &Plan) -> Option<Self> {
+    /// Returns `None` if basis functions depend on more than their position, or are too many.
+    pub fn new(plan: &Plan, dimension: usize) -> Option<Self> {
         if !plan.kernel.region.is_cells()
-            || plan
-                .points
-                .bases
-                .iter()
-                .any(|b| b.neighbor || b.element.is_edge())
+            || plan.points.bases.iter().any(|b| {
+                b.neighbor || b.element.is_edge() || b.element.local_count(dimension) > WIDTH
+            })
         {
             return None;
         }
@@ -220,7 +223,7 @@ impl CellPlan {
                 });
             }
         }
-        let straight = Tabulated::new(&plan.points.rules.straight[0], &elements);
+        let straight = Tabulated::new(&plan.points.rules.straight[0], &elements, dimension);
         let curved = plan
             .points
             .rules
@@ -230,7 +233,7 @@ impl CellPlan {
         let mut result = CellPlan {
             elements: elements.len(),
             products: Vec::new(),
-            curved: Tabulated::new(curved, &elements),
+            curved: Tabulated::new(curved, &elements, dimension),
             straight,
             sources,
             inputs,

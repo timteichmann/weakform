@@ -1557,8 +1557,11 @@ between cells. All properties of materials and all other formulas can use it by 
 | `rate = -NAME/20` | Its change per time, instead of `value` |
 | `initial` | Value at the beginning, 0 by default |
 | `domains` | Where it exists |
-| `order` | `1` for values that are linear in each cell (default), or `0` for one value per cell |
+| `values` | `points` for values at the points of integration in each cell, 7 in a triangle and 14 in a tetrahedron (default), or `cell` for one value per cell |
 | `typical_size` | Size below which values count as zero |
+
+The law holds at each of these points, so that the values never leave its range. Elsewhere, such
+as in plots, they are continued within the range of the cell.
 
 `[state.NAME.DOMAIN]` gives the `value` or `rate` in a domain, instead of one for all domains.
 `rate` and `NAME_old` need a

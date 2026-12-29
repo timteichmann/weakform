@@ -13483,11 +13483,63 @@ fn materials_remember() {
     check(&results, "play", 1.0, 1e-6);
 }
 
+/// A law between 0 and 1 gives no other values, whatever happens within a cell, also after
+/// a change of the mesh.
+#[test]
+fn materials_stay_in_the_range_of_their_law() {
+    for (geometry, mesh, place, refinement, values) in [
+        ("interval = 0, 1", "divisions = 10", "", "", "points"),
+        ("interval = 0, 1", "divisions = 20", "", "", "cell"),
+        (
+            "rectangle = 0, 0, 1, 0.2",
+            "divisions = 10, 2",
+            ", 0.1",
+            "[refinement]\nsteps = 2\ntolerance = 0.2",
+            "points",
+        ),
+        (
+            "box = 0, 0, 0, 1, 0.2, 0.2",
+            "divisions = 10, 2, 2",
+            ", 0.1, 0.1",
+            "",
+            "points",
+        ),
+    ] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            {geometry}
+            [mesh]
+            {mesh}
+            [material.solid]
+            conductivity = 1e-3*(1 + burnt)
+            density = 1
+            heat_capacity = 1
+            [heat]
+            source = 10*exp(-((x - 0.3 - 0.4*t)/0.05)^2)
+            [state.burnt]
+            value = max(burnt_old, step(T - 0.4, 0.02))
+            values = {values}
+            [study]
+            end = 1
+            {refinement}
+            [results]
+            low = min: burnt
+            high = max: burnt
+            before = at(0.05{place}): burnt
+            behind = at(0.5{place}): burnt"
+        ));
+        assert!(find(&results, "low") > -1e-9, "{results:?}");
+        assert!(find(&results, "high") < 1.0 + 1e-9, "{results:?}");
+        assert!(find(&results, "before") < 0.01 && find(&results, "behind") > 0.99);
+    }
+}
+
 #[test]
 fn cracks_do_not_depend_on_the_mesh() {
     let text = include_str!("../../../examples/crack.model");
     let text = &text[..text.find("[graph.crack]").unwrap()];
-    let results = [80, 160].map(|count| {
+    let results = [160, 320].map(|count| {
         let divisions = format!("divisions = {count}, 1");
         solve(&text.replace("divisions = 80, 2", &divisions))
     });

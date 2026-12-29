@@ -483,6 +483,10 @@ pub struct Program {
 
 impl Program {
     /// The symbols whose values [`Program::evaluate`] expects, in order.
+    pub fn output_count(&self) -> usize {
+        self.outputs.len()
+    }
+
     pub fn symbols(&self) -> &[Symbol] {
         &self.symbols
     }

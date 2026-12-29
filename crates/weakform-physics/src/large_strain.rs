@@ -53,7 +53,7 @@ impl Deformation {
     pub fn of_sheet(problem: &mut Problem, displacement: Field) -> Self {
         let count = 3 - problem.dimension();
         let element = match problem.element(displacement) {
-            Element::Quadratic => Element::DiscontinuousLinear,
+            Element::Quadratic => problem.sample_element(),
             _ => Element::Constant,
         };
         let thickening = problem.add_field("thickening", count, element);

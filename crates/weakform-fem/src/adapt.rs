@@ -6,7 +6,7 @@ use weakform_geometry::vector::{Point, add, cross, dot, scale, sub};
 use weakform_mesh::{DomainId, Locator, Metric, count_cells, metric_of_cell};
 use weakform_symbolic::Expr;
 
-use crate::{Element, Error, Field, Problem, Region, State};
+use crate::{Error, Field, Problem, Region, State};
 
 /// Cells are not longer than this, relative to their thickness.
 const LONGEST: f64 = 30.0;
@@ -209,10 +209,7 @@ impl Problem {
     /// vertices, as matrices with positive eigenvalues.
     fn curvatures(&self, state: &State, field: Field) -> Result<Option<Vec<Metric>>, Error> {
         let data = &self.fields[field.id().0];
-        let is_cellwise = matches!(
-            data.element,
-            Element::Constant | Element::DiscontinuousLinear
-        );
+        let is_cellwise = data.element.is_cellwise();
         if !is_cellwise && !data.element.is_nodal() {
             return Ok(None);
         }
