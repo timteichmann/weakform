@@ -92,7 +92,7 @@ const RULES: [Rule; 20] = [
         "sound",
         &["pressure"],
         &["velocity", "open", "impedance"],
-        &["open", "impedance"],
+        &["open", "impedance", "exterior"],
     ),
     rule("flow", &["wall", "velocity"], &["pressure", "force"], &[]),
     // Walls are at rest around the axis unless something else is given with them.

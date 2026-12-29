@@ -554,6 +554,9 @@ pressure | Pressure | given n Pa
 velocity | Normal velocity | n m/s | | Positive: inward
 open | Absorbing boundary | sw
 impedance | Acoustic impedance | n Pa·s/m
+exterior | Unbounded exterior | sw
+incoming | Incident plane wave | given n Pa | | Unbounded exterior; phase from the origin
+direction | Direction of incidence | given v
 [species] Species Transport | physics | form
 names | Species | text | !c
 domains | Domains | domains | all

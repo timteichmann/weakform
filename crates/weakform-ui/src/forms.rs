@@ -655,8 +655,15 @@ impl Model {
             self.assign(section, "port", "TE10".to_owned(), true);
         }
         // A wave only enters where waves can also leave.
-        if key == "incoming" && is_free("open") && is_free("impedance") {
-            self.assign(section, "open", String::new(), true);
+        if key == "incoming" {
+            let exits: &[&str] = if section.starts_with("sound.") {
+                &["exterior"]
+            } else {
+                &["open", "impedance"]
+            };
+            if exits.iter().all(|key| is_free(key)) {
+                self.assign(section, exits[0], String::new(), true);
+            }
         }
         if is_free(key) {
             let value = setting.initial.unwrap_or("").to_owned();

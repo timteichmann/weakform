@@ -926,7 +926,11 @@ impl Operation {
             Operation::At(position, expr, places) => {
                 let exprs = std::slice::from_ref(expr);
                 let values = problem.evaluate_in(places.as_deref(), state, exprs, &[*position])?;
-                Ok(values[0].as_ref().map(|values| values[0]))
+                match (&values[0], places) {
+                    (Some(values), _) => Ok(Some(values[0])),
+                    (None, Some(_)) => Ok(None),
+                    (None, None) => problem.evaluate_outside(state, expr, *position),
+                }
             }
             Operation::Around(domains, flux, outer) => {
                 let around = problem.integrate_around(state, domains, flux, DEGREE)?;

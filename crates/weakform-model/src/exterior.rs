@@ -3,10 +3,12 @@
 
 use std::collections::HashSet;
 
-use weakform_fem::{BoundaryId, Exterior, Field, Horizon, Mirror, outer_slope};
+use weakform_fem::{
+    BoundaryId, Exterior, Field, Horizon, Mirror, OuterWaves, Region, imaginary_unit, outer_slope,
+};
 use weakform_mesh::{Mesh, facet_vertices};
 use weakform_physics::{Tensor, VACUUM_PERMEABILITY, VACUUM_PERMITTIVITY, field_stress};
-use weakform_symbolic::{Expr, sum};
+use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
@@ -27,6 +29,8 @@ pub(crate) enum Space {
     Equation,
     /// The entry is a switch.
     Magnetic,
+    /// The entry is a switch, and the material is that inside.
+    Sound,
 }
 
 /// The space around the model for the unknown of a physics.
@@ -39,6 +43,9 @@ pub(crate) struct Surroundings<'a> {
     facets: Vec<(usize, usize)>,
     /// The unknown, or its parts if it oscillates, with the fields for the derivatives outside.
     fields: Vec<(Field, Option<Field>)>,
+    waves: Option<OuterWaves>,
+    /// The direction in which a wave arrives.
+    direction: Option<Vec<f64>>,
 }
 
 /// Reads where the unknown of a physics continues outside of the model. `fields` are its parts
@@ -50,14 +57,18 @@ pub(crate) fn create_exterior<'a>(
     space: Space,
     study: StudyKind,
 ) -> Result<Option<Surroundings<'a>>, ModelError> {
-    if space == Space::Heat {
-        // Without the other entry, this one has no effect.
-        for section in setup.document.sections_below(&active.section.path) {
-            if let Some(entry) = section.get(DISTANT)
-                && section.get("exterior").is_none()
-            {
-                return Err(entry.error("\"exterior\" required"));
-            }
+    let dependent = match space {
+        Space::Heat => DISTANT,
+        Space::Sound => "incoming",
+        _ => "",
+    };
+    // Without the other entry, this one has no effect.
+    for section in setup.document.sections_below(&active.section.path) {
+        if !dependent.is_empty()
+            && let Some(entry) = section.get(dependent)
+            && section.get("exterior").is_none()
+        {
+            return Err(entry.error("\"exterior\" required"));
         }
     }
     let mut found: Option<(&Entry, [f64; 2])> = None;
@@ -89,6 +100,21 @@ pub(crate) fn create_exterior<'a>(
     if !setup.shapes.is_empty() {
         return Err(entry.error("Exterior not supported with moving mesh"));
     }
+    let (waves, direction) = match (space, study) {
+        (Space::Sound, StudyKind::Harmonic(frequency)) => {
+            let (waves, direction) = read_waves(setup, active, &ids, (entry, frequency))?;
+            (Some(waves), direction)
+        }
+        (Space::Sound, _) => {
+            return Err(entry.error("Exterior: study with \"frequency\" required"));
+        }
+        _ => (None, None),
+    };
+    let coefficient = match &waves {
+        Some((_, density)) => 1.0 / density,
+        None => coefficient,
+    };
+    let waves = waves.map(|(waves, _)| waves);
     let facets = facets(setup, active, &ids, entry)?;
     let has_forces = matches!(space, Space::Dielectric | Space::Magnetic) && needs_forces(setup);
     let fields = fields.iter().map(|&field| {
@@ -118,6 +144,8 @@ pub(crate) fn create_exterior<'a>(
         distant,
         fields: fields.collect(),
         facets,
+        waves,
+        direction,
     }))
 }
 
@@ -181,6 +209,13 @@ impl Surroundings<'_> {
             }
             _ => self.distant,
         };
+        if let Some(direction) = &self.direction {
+            let crosses = |mirror: &Mirror| mirror.is_opposite || direction[mirror.axis] != 0.0;
+            if mirrors.iter().any(crosses) {
+                let message = "Exterior: incoming wave not symmetric to the symmetry planes";
+                return Err(entry.error(message));
+            }
+        }
         for (field, slope) in self.fields {
             let exterior = Exterior {
                 field,
@@ -194,12 +229,96 @@ impl Surroundings<'_> {
                 distant,
                 is_vector: self.space == Space::Magnetic,
                 slope,
+                waves: self.waves.clone(),
             };
             let added = setup.problem.add_exterior(exterior);
             added.map_err(|message| entry.error(format!("Exterior: {message}")))?;
         }
         Ok(())
     }
+}
+
+/// The waves outside with the density there, and the direction in which one arrives. What enters
+/// with it becomes a term of the problem.
+#[allow(clippy::type_complexity)]
+fn read_waves(
+    setup: &mut Setup<'_>,
+    active: &Active<'_>,
+    ids: &[BoundaryId],
+    (entry, frequency): (&Entry, f64),
+) -> Result<((OuterWaves, f64), Option<Vec<f64>>), ModelError> {
+    let mut sides = Vec::new();
+    let mut found: Option<[f64; 2]> = None;
+    for &id in ids {
+        for &domain in &active.domains {
+            if !touches(setup, id, domain) {
+                continue;
+            }
+            sides.push(Region::Side(id, domain));
+            let density = constant(&setup.property(domain, "density")?);
+            let speed = constant(&setup.property(domain, "sound_speed")?);
+            let (Some(density), Some(speed)) = (density, speed) else {
+                return Err(entry.error("Exterior: constant density and sound speed required"));
+            };
+            if found.is_some_and(|other| other != [density, speed]) {
+                return Err(entry.error("Exterior: single material required"));
+            }
+            found = Some([density, speed]);
+        }
+    }
+    let Some([density, speed]) = found else {
+        let message = format!("[{}] not active there", active.section.name());
+        return Err(entry.error(message));
+    };
+    let wavenumber = frequency / speed;
+    let mut waves = OuterWaves {
+        wavenumber,
+        incoming: None,
+    };
+    let mut incoming: Option<(Expr, Vec<f64>)> = None;
+    for section in setup.document.sections_below(&active.section.path) {
+        let Some(entry) = section.get("incoming") else {
+            if let Some(entry) = section.get("direction") {
+                return Err(entry.error("\"incoming\" required"));
+            }
+            continue;
+        };
+        if incoming.is_some() {
+            return Err(entry.error("Exterior: single incoming wave required"));
+        }
+        let dimension = setup.problem.dimension();
+        let direction = section.require("direction")?;
+        let values = direction.numbers(&setup.given, dimension)?;
+        let length = values.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if length == 0.0 {
+            return Err(direction.error("Vector ≠ 0 required"));
+        }
+        if setup.is_axisymmetric() && values[0] != 0.0 {
+            return Err(direction.error("Direction along the axis required"));
+        }
+        let values: Vec<f64> = values.iter().map(|x| x / length).collect();
+        let amplitude = entry.formula(&setup.given)?;
+        let parts = amplitude.complex_parts(&|_| None);
+        if !parts.is_some_and(|parts| parts.iter().all(|part| constant(part).is_some())) {
+            return Err(entry.error("Constant number required"));
+        }
+        let axes = values.iter().enumerate();
+        let way = sum(axes.map(|(axis, x)| *x * Expr::coordinate(axis)));
+        let wave = amplitude * (-wavenumber * imaginary_unit() * way).exp();
+        incoming = Some((wave, values));
+    }
+    let Some((wave, direction)) = incoming else {
+        return Ok(((waves, density), None));
+    };
+    let axes = 0..setup.problem.dimension();
+    let slope =
+        sum(axes.map(|axis| wave.derivative(Symbol::Coordinate(axis)) * Expr::normal(axis)));
+    for side in sides {
+        let test = active.field.value_slot(0);
+        setup.problem.add_term(side, test, -&slope / density);
+    }
+    waves.incoming = Some(wave);
+    Ok(((waves, density), Some(direction)))
 }
 
 /// The factor between the gradient and the flux, and the value far away.
@@ -214,6 +333,10 @@ fn read(
         Space::Magnetic => {
             entry.switch()?;
             [1.0 / VACUUM_PERMEABILITY, 0.0]
+        }
+        Space::Sound => {
+            entry.switch()?;
+            [1.0, 0.0]
         }
         Space::Dielectric => [VACUUM_PERMITTIVITY * entry.positive(&setup.given)?, 0.0],
         Space::Conductor | Space::Equation => [entry.positive(&setup.given)?, 0.0],

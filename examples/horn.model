@@ -1,0 +1,66 @@
+# A horn in the open air directs the sound of a small membrane forward, the more the higher
+# the frequency is. The air has a mesh only next to the horn and continues to infinity.
+
+[parameters]
+f = 2000
+c = 343
+length = 0.2
+throat = 0.012
+mouth = 0.1
+wall = 0.004
+
+[geometry]
+axisymmetric
+
+[sketch]
+a = point 0, 0
+b = point throat, 0
+d = point mouth, length
+e = point mouth + wall, length
+g = point throat + wall, 0
+h = point throat + wall, -0.02
+k = point 0, -0.02
+l = point 0, -0.04
+m = point 0.04, -0.04
+n = point mouth + 0.02, length - 0.02
+o = point mouth + 0.02, length + 0.02
+p = point 0, length + 0.02
+membrane = line a, b
+horn = line b, d, e, g, h, k
+back_axis = line k, l
+surroundings = line l, m, n, o, p
+front_axis = line p, a
+air = domain membrane, horn, back_axis, surroundings, front_axis
+
+[mesh]
+size = 0.01
+
+[material.air]
+density = 1.2
+sound_speed = c
+
+[sound]
+
+[sound.membrane]
+velocity = 0.01
+
+[sound.surroundings]
+exterior
+
+[study]
+frequency = f
+
+[sweep]
+f = 250, 500, 1000, 2000, 4000
+
+[results]
+in_front = at(0, 2): p
+beside = at(2, 0): p
+power = integral(membrane): Iz
+
+[output]
+table = horn.csv
+
+[plot.sound]
+title = Sound pressure in Pa
+color = p

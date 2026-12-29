@@ -12,7 +12,7 @@ use crate::Error;
 use crate::basis::Element;
 use crate::distant::PreparedSource;
 use crate::division::Division;
-use crate::exterior::PreparedExterior;
+use crate::exterior::ExteriorPart;
 use crate::meeting::Meeting;
 
 /// Part of the mesh over which a term is integrated.
@@ -354,6 +354,11 @@ pub struct State {
 }
 
 impl State {
+    /// The phase of an oscillation at the time of the state.
+    pub(crate) fn phase(&self) -> f64 {
+        self.angular_frequency * self.time
+    }
+
     /// The same with all values and their rates multiplied by a factor.
     pub fn scaled(&self, factor: f64) -> State {
         let scale = |values: &[f64]| values.iter().map(|value| factor * value).collect();
@@ -383,7 +388,7 @@ pub struct Problem {
     given_terms: Vec<Term>,
     pub(crate) constraints: Vec<Constraint>,
     pub(crate) distant: Vec<PreparedSource>,
-    pub(crate) exteriors: Vec<Arc<PreparedExterior>>,
+    pub(crate) exteriors: Vec<ExteriorPart>,
     pub(crate) meetings: Vec<Meeting>,
     pub(crate) extra_degree: Option<usize>,
     /// The shapes of facets on which fields live, by cell and facet.
@@ -1708,12 +1713,12 @@ pub fn cell_metric(row: usize, column: usize) -> Expr {
 }
 
 /// A compiled function of position and time only.
-struct PointFunction {
+pub(crate) struct PointFunction {
     program: Program,
 }
 
 impl PointFunction {
-    fn new(expr: &Expr) -> Result<Self, Error> {
+    pub fn new(expr: &Expr) -> Result<Self, Error> {
         let mut graph = Graph::default();
         let root = graph.insert(expr);
         let program = graph.compile(&[root]);
@@ -1727,7 +1732,13 @@ impl PointFunction {
         Ok(PointFunction { program })
     }
 
-    fn evaluate(&self, position: Point, time: f64) -> f64 {
+    /// The real and the imaginary part of a complex function.
+    pub fn parts(expr: &Expr) -> Result<[Self; 2], Error> {
+        let [real, imaginary] = crate::harmonic::parts_of(expr)?;
+        Ok([Self::new(&real)?, Self::new(&imaginary)?])
+    }
+
+    pub fn evaluate(&self, position: Point, time: f64) -> f64 {
         let inputs: Vec<f64> = self
             .program
             .symbols()

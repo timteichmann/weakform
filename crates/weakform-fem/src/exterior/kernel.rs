@@ -121,15 +121,15 @@ fn mutual(m: f64, [first, second]: [f64; 2]) -> f64 {
 }
 
 /// Integrals over the angle between two points on rings.
-struct Around {
+pub(super) struct Around {
     /// Of the inverse distance times powers of the cosine.
-    potentials: [f64; 3],
+    pub potentials: [f64; 3],
     /// Of the inverse third power of the distance times powers of the cosine.
     cubes: [f64; 3],
 }
 
 impl Around {
-    fn new([r, z, _]: Point, [s, w, _]: Point) -> Self {
+    pub fn new([r, z, _]: Point, [s, w, _]: Point) -> Self {
         /// Below this, points are far away compared to the smaller ring.
         const SMALL: f64 = 1e-5;
         let nearest = (r - s).powi(2) + (z - w).powi(2);
@@ -159,7 +159,7 @@ impl Around {
     }
 
     /// The derivative of the potential times a power of the cosine.
-    fn dipole(&self, x: &Place, y: &Place, power: usize) -> f64 {
+    pub fn dipole(&self, x: &Place, y: &Place, power: usize) -> f64 {
         let ([r, z, _], [s, w, _]) = (x.point, y.point);
         let [cube, next] = [self.cubes[power], self.cubes[power + 1]];
         -(y.normal[0] * (s * cube - r * next) + y.normal[1] * (w - z) * cube)

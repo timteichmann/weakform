@@ -318,7 +318,7 @@ mod tests {
                     assert!((function(*corner) - value).abs() < 1e-12);
                     // Outside of the points, values stay in their range.
                     let limited = samples.at(dimension, *corner, &values);
-                    let found = values.iter().any(|value| *value == limited);
+                    let found = values.contains(&limited);
                     assert!(found || (limited - value).abs() < 1e-12);
                 }
                 // A place among them, and one of them with another function.

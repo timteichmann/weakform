@@ -66,7 +66,8 @@ Early development. Implemented so far:
 - Finite elements, and finite volumes for gases, liquids and the heat and substances they
   carry. They are chosen automatically for fast gases and suggested for liquids where they
   are likely to be better
-- Boundary elements for the space without end around magnets, electrodes and hot bodies, which
+- Boundary elements for the space without end around magnets, electrodes, hot bodies and sources
+  of sound, which
   needs no mesh
 - Newton's method with a direct sparse solver and preconditioned GMRES
 - Time integration with steps that adapt to the error

@@ -32,7 +32,7 @@ macro_rules! example {
 }
 
 /// Examples in the order of their physics.
-const EXAMPLES: [Example; 37] = [
+const EXAMPLES: [Example; 38] = [
     example!(
         "cantilever",
         "solid",
@@ -178,6 +178,7 @@ const EXAMPLES: [Example; 37] = [
         "Waveguide, heat transfer"
     ),
     example!("muffler", "sound", "Muffler", "Transmission loss"),
+    example!("horn", "sound", "Horn", "Directivity, unbounded exterior"),
     example!("crack", "state", "Cracking Bar", "User-defined damage law"),
     example!(
         "pattern",

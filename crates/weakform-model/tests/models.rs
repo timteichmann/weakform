@@ -1749,6 +1749,121 @@ fn fields_continue_outside() {
     check(&results, "capacitance", exact, 1e-3);
 }
 
+/// Compares with complex amplitudes, relative to their size.
+fn check_waves(results: &[(String, [f64; 3])], exact: &[[f64; 2]], tolerance: f64) {
+    assert_eq!(results.len(), exact.len());
+    for ((name, [_, amplitude, phase]), exact) in results.iter().zip(exact) {
+        let found = [amplitude * phase.cos(), amplitude * phase.sin()];
+        println!("{name}: {found:?} instead of {exact:?}");
+        let error = (found[0] - exact[0]).hypot(found[1] - exact[1]);
+        assert!(error < tolerance * exact[0].hypot(exact[1]), "{name}");
+    }
+}
+
+/// A ball that breathes. A closed ball of air with the size of the outer surface would resonate
+/// at this frequency.
+#[test]
+fn sound_leaves_a_breathing_ball() {
+    let results = oscillate(
+        "
+        [parameters]
+        rho = 1.2
+        c = 340
+        [geometry]
+        axisymmetric
+        [sketch]
+        o = point 0, 0
+        a = point 0, -1
+        b = point 0, -0.5
+        d = point 0, 0.5
+        e = point 0, 1
+        inner = arc o, b, d
+        outer = arc o, a, e
+        lower = line a, b
+        upper = line d, e
+        air = domain lower, inner, upper, outer
+        [mesh]
+        size = 0.08
+        [material.air]
+        density = rho
+        sound_speed = c
+        [sound]
+        [sound.inner]
+        velocity = 1/(rho*c)
+        [sound.outer]
+        exterior
+        [study]
+        frequency = c/2
+        [results]
+        surface = average(inner): p
+        near = at(1.2, 1.6): p
+        far = at(0, -20): p
+        power = integral(outer): Ir*nr + Iz*nz",
+    );
+    // The pressure falls as `exp(-ikr)/r`, and its slope at the ball gives the velocity.
+    let (k, a) = (PI, 0.5);
+    let size = 1.0 + (k * a) * (k * a);
+    let exact = |r: f64| {
+        let [re, im] = [k * a * k * a / size * a / r, k * a / size * a / r];
+        let (sin, cos) = (-k * (r - a)).sin_cos();
+        [re * cos - im * sin, re * sin + im * cos]
+    };
+    check_waves(&results[..3], &[exact(a), exact(2.0), exact(20.0)], 1e-3);
+    let power = 0.5 * (k * a * k * a / size) / (1.2 * 340.0) * 4.0 * PI * a * a;
+    check_close(results[3].1[0], power, 2e-3);
+}
+
+/// A hard cylinder in a plane wave. The values are the series of
+/// `i^-n (J(kr) - J'(ka)/H'(ka) H(kr)) cos(n phi)`.
+#[test]
+fn sound_is_scattered_by_a_cylinder() {
+    let results = oscillate(
+        "
+        [geometry]
+        [sketch]
+        o = point 0, 0
+        a = point 1, 0
+        b = point 0.5, 0
+        d = point -0.5, 0
+        e = point -1, 0
+        inner = arc o, b, d
+        outer = arc o, a, e
+        right = line b, a
+        left = line e, d
+        air = domain right, outer, left, inner
+        [mesh]
+        size = 0.08
+        [material.air]
+        density = 1.2
+        sound_speed = 340
+        [sound]
+        [sound.outer]
+        exterior
+        incoming = 2*i
+        direction = 3, 0
+        [study]
+        frequency = 340/pi
+        [results]
+        front = at(-0.5, 0): p/2
+        back = at(0.5, 0): p/2
+        before = at(-2, 0.5): p/2
+        behind = at(1.5, -1): p/2
+        power = integral(outer): Ix*nx + Iy*ny",
+    );
+    let exact = [
+        [0.606_960_7, 1.595_529_0],
+        [-0.353_337_1, -0.814_885_1],
+        [-0.711_822_2, -1.108_817_8],
+        [-0.792_164_1, -0.000_517_7],
+    ];
+    let exact = exact.map(|[re, im]| [-im, re]);
+    check_waves(&results[..4], &exact, 1e-3);
+    // As much leaves as arrives, compared with the power that meets the cylinder.
+    let power = 0.5 * 2.0 * 2.0 / (1.2 * 340.0);
+    println!("{} of {power}", results[4].1[0]);
+    assert!(results[4].1[0].abs() < 1e-3 * power);
+}
+
 /// Conditions that the space around a model cannot have.
 #[test]
 fn wrong_exteriors_are_refused() {
@@ -1766,6 +1881,13 @@ fn wrong_exteriors_are_refused() {
     };
     let plane = "rectangle = 0, 0, 1, 1";
     let all = "boundaries = x_min, x_max, y_min, y_max";
+    let sound = |boundaries: &str, entries: &str, study: &str| {
+        let physics = format!(
+            "density = 1\nsound_speed = 1\n[sound]\n[sound.a]\nboundaries = {boundaries}
+            {entries}\n[study]\n{study}"
+        );
+        model(plane, &physics)
+    };
     for (text, expected) in [
         (
             model("interval = 0, 1", "[heat]\n[heat.x_max]\nexterior = 1"),
@@ -1788,6 +1910,26 @@ fn wrong_exteriors_are_refused() {
         (
             model(plane, "[heat]\n[heat.x_max]\ndistant_temperature = 3"),
             "\"exterior\" required",
+        ),
+        (
+            sound("x_min, x_max, y_min, y_max", "exterior", "end = 1"),
+            "\"frequency\" required",
+        ),
+        (
+            sound("x_max", "exterior\nopen", "frequency = 1"),
+            "Not compatible with \"open\"",
+        ),
+        (
+            sound("x_max", "incoming = 1\ndirection = 1, 0", "frequency = 1"),
+            "\"exterior\" required",
+        ),
+        (
+            sound(
+                "x_min, x_max, y_max",
+                "exterior\nincoming = 1\ndirection = 0, 1",
+                "frequency = 1",
+            ),
+            "not symmetric",
         ),
     ] {
         let error = Simulation::new(&text, Path::new(""), &[]).err().unwrap();

@@ -1279,6 +1279,12 @@ time, of modes or with a frequency.
 | `velocity` | boundary | Velocity of a vibrating wall towards the inside |
 | `open` | boundary | Waves leave without reflection, except from materials with an `electrical_conductivity` |
 | `impedance` | boundary | Pressure divided by velocity of an absorbing wall |
+| `exterior` | boundary | The same fluid continues without end, with a `frequency` |
+| `incoming = 1` | with `exterior` | Pressure of a plane wave that arrives from there, possibly complex |
+| `direction = 1, 0` | with `incoming` | Direction in which it travels, along the axis with `axisymmetric` |
+
+With a `frequency`, `Ix`, ... is the sound intensity, and `integral(BOUNDARY): Ix*nx + Iy*ny`
+the power that passes a boundary, as mean value.
 
 Other boundaries are hard walls. A solid with `inertia` and the sound at its
 surface act on each other.
@@ -1531,6 +1537,7 @@ exterior
 | `exterior = 1` in `[electric.BOUNDARY]` | Relative permittivity for `static`, conductivity for `currents` |
 | `exterior = 0.5` in `[heat.BOUNDARY]` | Thermal conductivity, for stationary studies |
 | `distant_temperature = 293` | Temperature far away, needed with `[heat]` except in a plane |
+| `exterior` in `[sound.BOUNDARY]` | The fluid inside, for studies with a `frequency` |
 | `exterior = 1` in `[equation.NAME.BOUNDARY]` | Factor `k` of the flux `-k*grad(NAME)` |
 
 - All outer boundaries of all bodies in this space need the entry, with the same value. The
@@ -1540,11 +1547,16 @@ exterior
 - Boundaries where the space ends are symmetry planes and must be perpendicular to an axis. Their
   own condition, or none, holds for the whole plane.
 - `force(BODY)`, `torque(BODY)` and `field_forces` include the space outside.
+- `at(x, y): p` gives a result at any place outside as well, such as the sound pressure in some
+  distance. Places closer to the surface than the size of its cells are not possible.
+- Sound leaves without reflection at every frequency. `p` is the whole pressure, also with an
+  `incoming` wave, whose phase is that at the origin.
 - Each part of the surface acts on all others, so the memory grows with the square of their number.
   Quadratic elements in space reach the limit with about 2,400 triangles, linear ones with
   about four times as many.
 
-`examples/magnets.model` calculates the force between two magnets.
+`examples/magnets.model` calculates the force between two magnets, and
+`examples/horn.model` the sound of a horn in the open air.
 
 ### Materials with a memory
 

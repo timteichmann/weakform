@@ -4,9 +4,12 @@
 //! over it. What leaves through the surface is a linear function of the potential there, which
 //! takes the place of a condition for it.
 
+mod bessel;
 mod kernel;
+mod outside;
 mod pairs;
 mod panel;
+mod waves;
 
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -18,9 +21,10 @@ use weakform_mesh::{EDGE_VERTICES, Point, facet_vertices};
 use weakform_symbolic::{Expr, sum};
 
 use crate::assembly::Residual;
+use crate::problem::PointFunction;
 use crate::{Coordinates, Element, Error, Field, Problem, State};
 use kernel::Kernel;
-use pairs::{Ball, Rules};
+use pairs::{Ball, Block, Rules};
 use panel::{Panel, Place};
 
 /// Largest size of the dense matrix, which needs 1.2 GB.
@@ -64,6 +68,18 @@ pub struct Exterior {
     /// A field that gets the derivative of the potential along the normal, see
     /// [`Problem::add_outer_slope`].
     pub slope: Option<Field>,
+    /// For waves of a single frequency in problems for [`Problem::solve_harmonic`].
+    pub waves: Option<OuterWaves>,
+}
+
+/// Waves outside, which are the solution of `Δu + k² u = 0`, and leave the surface.
+#[derive(Clone, Debug)]
+pub struct OuterWaves {
+    /// The wavenumber `k`, in radians per length.
+    pub wavenumber: f64,
+    /// A wave that arrives from outside, as a complex function of the position. What enters
+    /// with it through the surface has to be a term of the problem.
+    pub incoming: Option<Expr>,
 }
 
 pub(crate) struct PreparedExterior {
@@ -79,6 +95,66 @@ pub(crate) struct PreparedExterior {
     slope: Option<(Field, Vec<(usize, usize)>)>,
     coefficient: f64,
     distant: f64,
+    wavenumber: Option<f64>,
+    /// Real and imaginary part of the incoming wave at the nodes.
+    incoming: Option<[Vec<f64>; 2]>,
+    /// The same as functions of the position.
+    wave: Option<[PointFunction; 2]>,
+}
+
+/// The real or the imaginary part of an exterior.
+#[derive(Clone)]
+pub(crate) struct ExteriorPart {
+    whole: Arc<PreparedExterior>,
+    part: usize,
+}
+
+impl std::ops::Deref for ExteriorPart {
+    type Target = PreparedExterior;
+
+    fn deref(&self) -> &PreparedExterior {
+        &self.whole
+    }
+}
+
+impl ExteriorPart {
+    pub fn imaginary(&self) -> Self {
+        ExteriorPart {
+            whole: self.whole.clone(),
+            part: 1,
+        }
+    }
+
+    /// What leaves for the values of the unknowns in a state.
+    fn leaving(&self, state: &State, dofs: &[usize]) -> Vec<f64> {
+        let factors = self.factors().expect("it was computed for the matrix");
+        let mut sum = vec![0.0; dofs.len()];
+        let mut add = |part: usize, values: &[f64]| {
+            // Without waves, there is no imaginary part.
+            let rows = factors.leaving[part].chunks_exact(dofs.len());
+            for (sum, row) in sum.iter_mut().zip(rows) {
+                *sum += dot(row, values);
+            }
+        };
+        let values = dofs.iter().map(|&dof| state.values[dof] - self.distant);
+        add(self.part, &values.collect::<Vec<f64>>());
+        if state.angular_frequency != 0.0 {
+            // At a moment of an oscillation
+            let later = |&dof: &usize| state.rates[dof] / state.angular_frequency;
+            add(1, &dofs.iter().map(later).collect::<Vec<f64>>());
+        }
+        if let Some([real, imaginary]) = &self.incoming {
+            // The product with the wave, of which one part counts
+            let phase = state.phase() - self.part as f64 * PI / 2.0;
+            let (sin, cos) = phase.sin_cos();
+            let pairs = || real.iter().zip(imaginary);
+            let now = pairs().map(|(a, b)| b * sin - a * cos);
+            add(0, &now.collect::<Vec<f64>>());
+            let later = pairs().map(|(a, b)| a * sin + b * cos);
+            add(1, &later.collect::<Vec<f64>>());
+        }
+        sum
+    }
 }
 
 impl PreparedExterior {
@@ -91,16 +167,22 @@ impl PreparedExterior {
     }
 
     fn factors(&self) -> Option<&Factors> {
-        let compute = || self.surface.operator(self.horizon, self.slope.is_some());
+        let compute = || match self.wavenumber {
+            Some(wavenumber) => self.surface.wave_operator(wavenumber, self.slope.is_some()),
+            None => self.surface.operator(self.horizon, self.slope.is_some()),
+        };
         self.factors.get_or_init(compute).as_ref()
     }
 }
 
+/// Real and imaginary parts, of which the latter are empty without waves.
 struct Factors {
-    leaving: Vec<f64>,
+    leaving: [Vec<f64>; 2],
     /// For each function of the flux, the derivative along the normal for a potential at each
     /// node, if that is needed.
-    slopes: Vec<f64>,
+    slopes: [Vec<f64>; 2],
+    /// The constant far away in a plane for a potential at each node, if it is not zero.
+    constant: Vec<f64>,
 }
 
 /// The surface with its images.
@@ -180,10 +262,11 @@ impl Surface {
                 let mut own = vec![0.0; (fluxes + traces) * size];
                 let (single, steep) = own.split_at_mut(fluxes * size);
                 for (column, source) in sources.iter().enumerate() {
-                    let block = rules.integrate(
-                        self.kernel,
+                    let mut block = Block::new(self.kernel, source);
+                    rules.integrate(
                         [(&self.panels[row], &places[row]), (source, &places[column])],
                         [&balls[row], &balls[column]],
+                        &mut block,
                     );
                     let place = column % self.panels.len() * fluxes;
                     for (k, line) in single.chunks_exact_mut(size).enumerate() {
@@ -227,17 +310,20 @@ impl Surface {
         }
         self.balance(&mut matrix, size);
         let scale = scale(&mut matrix, size, flux_count, first);
-        let [mut factors, mut slopes] = match has_slopes {
+        let [mut factors, mut slopes] = match has_slopes || is_closed {
             true => symmetric_elimination(matrix, size, first)?,
             false => [symmetric_schur_complement(matrix, size, first)?, Vec::new()],
         };
         let count = self.unknown_count;
-        slopes.truncate(flux_count * count);
         for (line, own) in slopes.chunks_exact_mut(count).zip(&scale) {
             for (value, other) in line.iter_mut().zip(&scale[first..]) {
                 *value *= -own / other;
             }
         }
+        let constant = match is_closed {
+            true => slopes.split_off(flux_count * count),
+            false => Vec::new(),
+        };
         for row in 0..count {
             for column in row..count {
                 let value = -factors[row * count + column];
@@ -247,8 +333,9 @@ impl Surface {
             }
         }
         Some(Factors {
-            leaving: factors,
-            slopes,
+            leaving: [factors, Vec::new()],
+            slopes: [slopes, Vec::new()],
+            constant,
         })
     }
 
@@ -408,7 +495,11 @@ impl Problem {
             return Err("No outer boundary".to_owned());
         }
         let flux_count = panels.len() * panels[0].flux_count();
-        let size = nodes.len() + flux_count;
+        let size = match exterior.waves {
+            // Complex numbers and an additional unknown
+            Some(_) => (2 * nodes.len() + flux_count) * 7 / 5,
+            None => nodes.len() + flux_count,
+        };
         if size > MOST_UNKNOWNS {
             let most = panels.len() * MOST_UNKNOWNS / size;
             let message = format!(
@@ -427,7 +518,19 @@ impl Problem {
         let surface = Surface::new(kernel, panels, &exterior.mirrors);
         let surface = surface
             .map_err(|[x, y, z]| format!("Surface not closed at ({x:.3e}, {y:.3e}, {z:.3e})"))?;
-        self.exteriors.push(Arc::new(PreparedExterior {
+        let wavenumber = exterior.waves.as_ref().map(|waves| waves.wavenumber);
+        let wave = exterior.waves.and_then(|waves| waves.incoming);
+        let wave = wave.map(|wave| PointFunction::parts(&wave)).transpose();
+        let wave = wave.map_err(|error| error.to_string())?;
+        let incoming = wave.as_ref().map(|parts| {
+            parts.each_ref().map(|part| {
+                let positions = nodes
+                    .iter()
+                    .map(|&n| self.node_position(self.data(field), n));
+                positions.map(|x| part.evaluate(x, 0.0)).collect()
+            })
+        });
+        let whole = Arc::new(PreparedExterior {
             field,
             nodes,
             surface,
@@ -436,7 +539,11 @@ impl Problem {
             slope: exterior.slope.map(|slope| (slope, exterior.facets)),
             coefficient: exterior.coefficient,
             distant: exterior.distant,
-        }));
+            wavenumber,
+            incoming,
+            wave,
+        });
+        self.exteriors.push(ExteriorPart { whole, part: 0 });
         Ok(())
     }
 
@@ -492,16 +599,15 @@ impl Problem {
             let data = self.data(exterior.field);
             let nodes = exterior.nodes.iter();
             let dofs: Vec<usize> = nodes.map(|node| data.offset + node * data.stride).collect();
-            let values = dofs.iter().map(|&dof| state.values[dof] - exterior.distant);
-            let values: Vec<f64> = values.collect();
+            let leaving = exterior.leaving(state, &dofs);
+            for (&dof, value) in dofs.iter().zip(leaving) {
+                let part = exterior.coefficient * value;
+                residual.values[dof] += part;
+                residual.magnitudes[dof] += part.abs();
+            }
             let factors = exterior.factors().expect("it was computed for the matrix");
-            let rows = factors.leaving.chunks_exact(dofs.len());
+            let rows = factors.leaving[exterior.part].chunks_exact(dofs.len());
             for (&dof, row) in dofs.iter().zip(rows) {
-                for (factor, value) in row.iter().zip(&values) {
-                    let part = exterior.coefficient * factor * value;
-                    residual.values[dof] += part;
-                    residual.magnitudes[dof] += part.abs();
-                }
                 let Some(matrix) = matrix.as_deref_mut() else {
                     continue;
                 };
@@ -540,7 +646,7 @@ impl Problem {
             let nodes = exterior.nodes.iter();
             let known = nodes.map(|node| values[data.offset + node * data.stride]);
             let known: Vec<f64> = known.map(|value| value - exterior.distant).collect();
-            let rows = factors.slopes.chunks_exact(known.len());
+            let rows = factors.slopes[0].chunks_exact(known.len());
             let slopes: Vec<f64> = rows.map(|row| dot(row, &known)).collect();
             let panels = &exterior.surface.panels;
             let data = self.data(*slope);
@@ -569,7 +675,7 @@ mod tests {
     use weakform_mesh::{Mesh, box_mesh, rectangle_mesh};
 
     /// A disc or a ball with a radius of one, from a square or a cube, with bent edges.
-    fn round(mesh: &Mesh, middle: Point) -> Mesh {
+    pub(super) fn round(mesh: &Mesh, middle: Point) -> Mesh {
         mesh.mapped(|point| {
             let way: Point = std::array::from_fn(|i| point[i] - middle[i]);
             let largest = way.iter().fold(0.0f64, |a, b| a.max(b.abs()));
@@ -579,12 +685,12 @@ mod tests {
         })
     }
 
-    fn outside(problem: &Problem) -> Vec<(usize, usize)> {
+    pub(super) fn outside(problem: &Problem) -> Vec<(usize, usize)> {
         let facets = problem.mesh().boundary_facets().iter();
         facets.map(|facet| (facet.cell, facet.facet)).collect()
     }
 
-    fn exterior(field: Field, facets: Vec<(usize, usize)>) -> Exterior {
+    pub(super) fn exterior(field: Field, facets: Vec<(usize, usize)>) -> Exterior {
         Exterior {
             field,
             facets,
@@ -594,6 +700,7 @@ mod tests {
             distant: 0.0,
             is_vector: false,
             slope: None,
+            waves: None,
         }
     }
 
@@ -604,10 +711,7 @@ mod tests {
         let nodes = exterior.nodes.iter();
         let values = nodes.map(|&node| value(element.node_position(problem.mesh(), node)));
         let values: Vec<f64> = values.collect();
-        let rows = exterior
-            .factors()
-            .unwrap()
-            .leaving
+        let rows = exterior.factors().unwrap().leaving[0]
             .chunks_exact(values.len())
             .zip(&values);
         rows.map(|(row, value)| value * dot(row, &values)).sum()

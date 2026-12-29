@@ -666,6 +666,7 @@ pub(crate) fn add_physics(
     let open = open_physics(
         (heat.as_ref(), electric.as_ref()),
         magnetic.as_ref(),
+        sound.as_ref(),
         &equations,
     );
     for (active, fields, space) in open {
@@ -744,6 +745,7 @@ pub(crate) fn add_physics(
 fn open_physics<'s, 'a>(
     (heat, electric): (Option<&'s Active<'a>>, Option<&'s Electric<'a>>),
     magnetic: Option<&'s Magnetic<'a>>,
+    sound: Option<&'s Active<'a>>,
     equations: &'s [Active<'a>],
 ) -> Vec<(&'s Active<'a>, Vec<Field>, Space)> {
     let mut all = Vec::new();
@@ -764,6 +766,7 @@ fn open_physics<'s, 'a>(
             Space::Magnetic,
         )
     }));
+    all.extend(sound.map(|sound| (sound, vec![sound.field], Space::Sound)));
     let equations = equations.iter();
     all.extend(equations.map(|equation| (equation, vec![equation.field], Space::Equation)));
     all
@@ -2396,6 +2399,7 @@ fn add_sound_waves(
         let message = "[sound] requires a study with \"end\", \"modes\" or \"frequency\"";
         return Err(ModelError::new(sound.section.line, message));
     };
+    let mut densities = Vec::new();
     for &domain in &sound.domains {
         let density = setup.property(domain, "density")?;
         let speed = setup.property(domain, "sound_speed")?;
@@ -2408,6 +2412,23 @@ fn add_sound_waves(
             &density,
             &speed,
         );
+        densities.push((domain, density));
+    }
+    if let StudyKind::Harmonic(frequency) = study {
+        // The product of the pressure and the velocity at the same moment. The velocity is
+        // `i` times the gradient by the density and the angular frequency.
+        let density = setup.piecewise(&densities);
+        let axes = 0..setup.problem.dimension();
+        let intensity = axes.map(|axis| {
+            let later = pressure.derivative_rate(0, axis) / frequency;
+            pressure.value(0) * later / (frequency * &density)
+        });
+        let intensity: Vec<Expr> = intensity.collect();
+        for (axis, value) in setup.axes().iter().zip(&intensity) {
+            let name = format!("I{axis}");
+            setup.names.entry(name).or_insert_with(|| value.clone());
+        }
+        setup.output("sound_intensity", intensity);
     }
     read_initial(setup, sound, initial)?;
     let mut contacts = Vec::new();
@@ -2458,6 +2479,12 @@ fn add_sound_waves(
                 add_sound_source(&mut setup.problem, region, pressure, &acceleration);
             }
         }
+        let kinds = ["open", "impedance", "exterior"].map(|key| section.peek(key));
+        let mut kinds = kinds.into_iter().flatten();
+        if let (Some(first), Some(second)) = (kinds.next(), kinds.next()) {
+            let message = format!("Not compatible with \"{}\"", first.key);
+            return Err(second.error(message));
+        }
         let open = section.get("open");
         if let Some(entry) = open.or(section.get("impedance")) {
             any = true;
@@ -2486,8 +2513,11 @@ fn add_sound_waves(
                 }
             }
         }
+        any |= ["exterior", "incoming"]
+            .iter()
+            .any(|key| section.peek(key).is_some());
         if !any {
-            let known = "pressure, velocity, open and impedance";
+            let known = "pressure, velocity, open, impedance and exterior";
             return Err(no_condition(section, known));
         }
     }

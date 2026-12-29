@@ -91,8 +91,13 @@ impl<T: Real> Left<T> {
 
 impl<T: Real> Right<T> {
     /// `values` has rows at a distance of `stride`, which start with `columns` values.
+    pub fn new(values: &[T], stride: usize, columns: usize, parallel: bool) -> Self {
+        Self::with_level(level(), None, values, (stride, columns), parallel)
+    }
+
+    /// The same for values that are multiplied by the inverse of `lower` first.
     ///
-    /// They are multiplied by the inverse of `lower` first. This square matrix also has
+    /// This square matrix also has
     /// rows at a distance of `stride`, whose diagonal and upper part are not used, as if
     /// the diagonal was one. If `parallel` is set, several threads do this.
     pub fn solved(

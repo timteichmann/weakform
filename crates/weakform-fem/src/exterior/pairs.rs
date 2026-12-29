@@ -4,9 +4,18 @@ use super::kernel::{Kernel, Values};
 use super::panel::{FLUXES, Panel, Place, Shares, TRACES, dot};
 use crate::quadrature::{gauss_points, simplex};
 
+/// Integrals over two panels.
+pub(super) trait Sum {
+    /// Adds the values for a point on each panel.
+    fn add(&mut self, x: &Place, y: &Place);
+}
+
 /// The part of the operators for two panels: rows belong to the first one.
 #[derive(Clone, Copy)]
 pub(super) struct Block {
+    kernel: Kernel,
+    /// Numbers of functions of the trace and of the flux.
+    counts: (usize, usize),
     /// The potential of charges on the second panel.
     pub single: [[f64; FLUXES]; FLUXES],
     /// The potential of dipoles there.
@@ -85,31 +94,25 @@ impl Rules {
     /// Integrates over a pair, given the points of both panels for a large distance.
     pub fn integrate(
         &self,
-        kernel: Kernel,
         [x, y]: [(&Panel, &[Place]); 2],
         [center_x, center_y]: [&Ball; 2],
-    ) -> Block {
-        let mut block = Block {
-            single: [[0.0; FLUXES]; FLUXES],
-            double: [[0.0; TRACES]; FLUXES],
-            steep: [[0.0; TRACES]; TRACES],
-        };
-        let counts = (x.0.unknowns.len(), x.0.flux_count());
+        block: &mut impl Sum,
+    ) {
         let gap = center_x.gap(center_y);
         if gap > FAR {
             for x in x.1 {
                 for y in y.1 {
-                    block.add(kernel, x, y, counts);
+                    block.add(x, y);
                 }
             }
-            return block;
+            return;
         }
         let (x, y) = (x.0, y.0);
         let common = x.corners.iter().filter(|c| y.corners.contains(c)).count();
         if common == 0 {
             let whole = whole(x.is_line());
-            self.divide(kernel, [(x, whole), (y, whole)], counts, 0, &mut block);
-            return block;
+            self.divide([(x, whole), (y, whole)], 0, block);
+            return;
         }
         // Common corners come first, in the same order.
         let order = |own: &Panel, other: &Panel| -> [usize; 3] {
@@ -133,20 +136,12 @@ impl Rules {
         for &([first, second], weight) in &self.touching[common] {
             let mut first = place(x, orders[0], first);
             first.weight *= weight;
-            block.add(kernel, &first, &place(y, orders[1], second), counts);
+            block.add(&first, &place(y, orders[1], second));
         }
-        block
     }
 
     /// Integrates over parts of panels that do not touch.
-    fn divide(
-        &self,
-        kernel: Kernel,
-        parts: [(&Panel, [Shares; 3]); 2],
-        counts: (usize, usize),
-        depth: usize,
-        block: &mut Block,
-    ) {
+    fn divide(&self, parts: [(&Panel, [Shares; 3]); 2], depth: usize, block: &mut impl Sum) {
         let balls = parts.map(|(panel, part)| Ball::of_part(panel, part));
         let gap = balls[0].gap(&balls[1]);
         if gap > NEAR || depth == DEEPEST {
@@ -160,7 +155,7 @@ impl Rules {
             });
             for x in &x {
                 for y in &y {
-                    block.add(kernel, x, y, counts);
+                    block.add(x, y);
                 }
             }
             return;
@@ -170,13 +165,27 @@ impl Rules {
         for part in halves(panel.is_line(), part) {
             let mut parts = parts;
             parts[larger] = (panel, part);
-            self.divide(kernel, parts, counts, depth + 1, block);
+            self.divide(parts, depth + 1, block);
         }
     }
 }
 
 impl Block {
-    fn add(&mut self, kernel: Kernel, x: &Place, y: &Place, (traces, fluxes): (usize, usize)) {
+    /// For pairs of panels like the given one.
+    pub fn new(kernel: Kernel, panel: &Panel) -> Self {
+        Block {
+            kernel,
+            counts: (panel.unknowns.len(), panel.flux_count()),
+            single: [[0.0; FLUXES]; FLUXES],
+            double: [[0.0; TRACES]; FLUXES],
+            steep: [[0.0; TRACES]; TRACES],
+        }
+    }
+}
+
+impl Sum for Block {
+    fn add(&mut self, x: &Place, y: &Place) {
+        let (kernel, (traces, fluxes)) = (self.kernel, self.counts);
         let values = kernel.at(x, y);
         let weight = x.weight * y.weight * kernel.weight(x, y);
         let (single, double) = (weight * values.potential, weight * values.dipole);
@@ -202,7 +211,9 @@ impl Block {
             }
         }
     }
+}
 
+impl Block {
     /// The flux of dipoles for a vector around the axis. The curl of its part along a fixed
     /// direction has a component around the axis and one along the surface.
     fn add_swirl(&mut self, weight: f64, values: &Values, places: [&Place; 2], traces: usize) {
@@ -261,6 +272,12 @@ impl Ball {
             center,
             radius: points.into_iter().map(distance).fold(0.0, f64::max),
         }
+    }
+
+    /// The distance of a point from the ball, and the diameter of the ball.
+    pub fn distance(&self, point: [f64; 3]) -> (f64, f64) {
+        let way = std::array::from_fn(|i| self.center[i] - point[i]);
+        (dot(way, way).sqrt() - self.radius, 2.0 * self.radius)
     }
 
     /// The distance between balls compared to the diameter of the larger one.

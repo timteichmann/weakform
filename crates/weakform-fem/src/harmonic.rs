@@ -9,6 +9,7 @@ use weakform_linalg::{
 use weakform_symbolic::{Expr, Graph, Part, Slot, Symbol, sum};
 
 use crate::assembly::Kernel;
+use crate::exterior::ExteriorPart;
 use crate::problem::Term;
 use crate::solve::System;
 use crate::{Error, Field, Problem, Region, State};
@@ -56,7 +57,7 @@ fn momentary_at(expr: &Expr, frequency: &Expr) -> Result<Expr, Error> {
 }
 
 /// The real and the imaginary part of an expression in which fields are real.
-fn parts_of(expr: &Expr) -> Result<[Expr; 2], Error> {
+pub(crate) fn parts_of(expr: &Expr) -> Result<[Expr; 2], Error> {
     if !expr.contains(Symbol::ImaginaryUnit) {
         return Ok([expr.clone(), 0.0.into()]);
     }
@@ -179,6 +180,15 @@ pub struct Oscillation {
 }
 
 impl Oscillation {
+    #[cfg(test)]
+    pub(crate) fn new(angular_frequency: f64, real: Vec<f64>, imaginary: Vec<f64>) -> Self {
+        Oscillation {
+            angular_frequency,
+            real,
+            imaginary,
+        }
+    }
+
     /// The state at the moment when the phase `ω t` has the given value.
     ///
     /// Products with [`imaginary_unit`] in expressions stand for their values a quarter of an
@@ -194,7 +204,7 @@ impl Oscillation {
         State {
             values: combine(cos, -sin),
             rates: combine(-self.angular_frequency * sin, -self.angular_frequency * cos),
-            time: 0.0,
+            time: phase / self.angular_frequency,
             time_step: 1.0,
             is_approaching: false,
             angular_frequency: self.angular_frequency,
@@ -293,9 +303,8 @@ impl Problem {
             self.with_equations(first, real),
             self.with_equations(second, imaginary),
         ];
-        // The space outside reacts at once.
         problems[0].exteriors.clone_from(&self.exteriors);
-        problems[1].exteriors.clear();
+        problems[1].exteriors = self.exteriors.iter().map(ExteriorPart::imaginary).collect();
         Ok(problems)
     }
 
