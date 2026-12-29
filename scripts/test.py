@@ -15,6 +15,9 @@ import sys
 import threading
 import time
 
+sys.dont_write_bytecode = True
+from prune import prune
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CACHE = ROOT / "target" / "tests.json"
 # Longest time for a test in seconds. Only a test that hangs should reach it.
@@ -94,7 +97,9 @@ def main():
     data = fingerprint(sorted(data))
     jobs, prints, skipped = [], {}, 0
     title = lambda job: f"{os.path.basename(job[1]).rsplit('-', 1)[0]} {job[2]}"
-    for directory, program in programs():
+    built = list(programs())
+    prune(used=[program for _, program in built])
+    for directory, program in built:
         prints[program] = fingerprint([pathlib.Path(program)]) + data
         listed = subprocess.run([program, "--list"], capture_output=True, text=True, check=True)
         names = [l[: -len(": test")] for l in listed.stdout.splitlines() if l.endswith(": test")]

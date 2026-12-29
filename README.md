@@ -135,6 +135,8 @@ solutions and checks convergence rates using manufactured solutions.
 `scripts/test.py` runs the same tests in much less time: each on one processor, many at
 once, and only those whose code or data has changed since they passed (`--all` runs every
 test, and names select some of them).
+It also deletes old builds from `target` with `scripts/prune.py`, which keeps the current
+build and the one before.
 
 `scripts/validate.py` solves larger models and compares them with published results. It
 takes more than half an hour, or a few minutes for a single case like `scripts/validate.py bubble`, and is
