@@ -32,7 +32,7 @@ macro_rules! example {
 }
 
 /// Examples in the order of their physics.
-const EXAMPLES: [Example; 42] = [
+const EXAMPLES: [Example; 43] = [
     example!(
         "cantilever",
         "solid",
@@ -109,6 +109,12 @@ const EXAMPLES: [Example; 42] = [
     example!("wing", "flow", "Airfoil", "Turbulence, boundary layers"),
     example!("stirrer", "flow", "Rotating Lid", "Axisymmetric swirl flow"),
     example!("bubble", "flow", "Rising Bubble", "Two-phase flow"),
+    example!(
+        "boiling",
+        "phases",
+        "Film Boiling",
+        "Evaporation, heat transfer"
+    ),
     example!(
         "thermocouple",
         "flow",

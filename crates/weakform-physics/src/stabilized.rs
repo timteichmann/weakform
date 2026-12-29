@@ -97,13 +97,13 @@ pub(crate) struct Damping {
 }
 
 impl Damping {
-    /// `motion` is the velocity of the mesh, or empty if it does not move.
+    /// `motion` is the velocity of the mesh, or empty if it does not move. `is_transient` and
+    /// `depends_on_steps` are whether the flow and the damping change with the time steps.
     pub fn new(
         problem: &Problem,
         (velocity, pressure, motion): (Field, Field, &[Expr]),
-        density: &Expr,
-        viscosity: &Expr,
-        is_transient: bool,
+        (density, viscosity): (&Expr, &Expr),
+        (is_transient, depends_on_steps): (bool, bool),
     ) -> Self {
         let components = (0..problem.dimension()).map(|i| velocity.value(i));
         let components: Vec<Expr> = components.collect();
@@ -112,7 +112,7 @@ impl Damping {
             velocity,
             pressure,
             density: density.clone(),
-            passing: Passing::new(problem, &along, density, viscosity, is_transient),
+            passing: Passing::new(problem, &along, density, viscosity, depends_on_steps),
             along,
             motion: motion.to_vec(),
             is_transient,
@@ -121,14 +121,24 @@ impl Damping {
 
     /// Adds the terms for a flow without forces.
     pub fn add_flow(&self, problem: &mut Problem, region: Region) {
-        /// More takes energy from a flow around a bend, while no less fluid is lost. Found for
-        /// a cylinder with flat cells and a channel with a narrow place.
-        const RESISTANCE: f64 = 0.1;
         let excess = self.excess(problem);
         self.add(problem, region, &excess);
         // Without this, fluid can be lost where the flow is fast.
+        self.resist(problem, region, &divergence(problem, self.velocity));
+    }
+
+    /// Adds what the flow has to grow, as volume per volume and time.
+    pub fn add_growth(&self, problem: &mut Problem, region: Region, growth: &Expr) {
+        self.resist(problem, region, &-growth);
+    }
+
+    /// Resists a wrong divergence of the velocity.
+    fn resist(&self, problem: &mut Problem, region: Region, divergence: &Expr) {
+        /// More takes energy from a flow around a bend, while no less fluid is lost. Found for
+        /// a cylinder with flat cells and a channel with a narrow place.
+        const RESISTANCE: f64 = 0.1;
         let size = sum((0..problem.dimension()).map(|i| cell_metric(i, i)));
-        let loss = RESISTANCE * divergence(problem, self.velocity) / (size * &self.passing.time);
+        let loss = RESISTANCE * divergence / (size * &self.passing.time);
         for i in 0..problem.dimension() {
             problem.add_term(region, self.velocity.derivative_slot(i, i), loss.clone());
         }
@@ -207,23 +217,59 @@ pub struct LinearFlow {
 }
 
 impl LinearFlow {
+    /// Adds what the flow has to grow besides the term in the balance of mass.
+    pub(crate) fn add_growth(&self, problem: &mut Problem, region: Region, growth: &Expr) {
+        self.damping.add_growth(problem, region, growth);
+    }
+
     /// Adds the flow. Forces per volume must be added with [`LinearFlow::add_force`].
     ///
     /// `is_transient` is whether the flow changes in time. `motion` is the velocity of the
     /// mesh, or empty if it does not move. [`crate::MovingDomains`] takes care of the rest.
     pub fn add(
         problem: &mut Problem,
-        (region, motion): (Region, &[Expr]),
+        place: (Region, &[Expr]),
         velocity: Field,
         pressure: Field,
         density: &Expr,
         viscosity: &Expr,
         is_transient: bool,
     ) -> Self {
+        let (fields, factors) = ((velocity, pressure), (density, viscosity));
+        Self::create(
+            problem,
+            place,
+            fields,
+            factors,
+            (is_transient, is_transient),
+        )
+    }
+
+    /// Adds a flow that changes in time and will grow somewhere.
+    ///
+    /// Its elements cannot follow what grows from point to point. If the damping depended on
+    /// the length of the time steps, every change of it would let the velocity jump, and the
+    /// steps would become far too short.
+    pub fn add_growing(
+        problem: &mut Problem,
+        place: (Region, &[Expr]),
+        fields: (Field, Field),
+        factors: (&Expr, &Expr),
+    ) -> Self {
+        Self::create(problem, place, fields, factors, (true, false))
+    }
+
+    fn create(
+        problem: &mut Problem,
+        (region, motion): (Region, &[Expr]),
+        (velocity, pressure): (Field, Field),
+        (density, viscosity): (&Expr, &Expr),
+        steps: (bool, bool),
+    ) -> Self {
         let place = (velocity, pressure, motion);
         let flow = LinearFlow {
             velocity,
-            damping: Damping::new(problem, place, density, viscosity, is_transient),
+            damping: Damping::new(problem, place, (density, viscosity), steps),
         };
         add_incompressible_flow(problem, region, velocity, pressure, density, viscosity);
         flow.damping.add_flow(problem, region);

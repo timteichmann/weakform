@@ -39,7 +39,8 @@ Early development. Implemented so far:
   - Incompressible flow, also turning around an axis, carrying heat and moving solids
   - Regions that change their shape: valves, pumps, electrostatic switches
   - Turbulence with three models, with wall functions or resolved down to the wall
-  - Two fluids with surface tension: drops, bubbles and contact angles
+  - Two fluids with surface tension: drops, bubbles and contact angles,
+    boiling, evaporation and condensation
   - Flow through porous materials and settling ground
   - Diffusion, transport and reactions of substances, also of ions
   - Equations written by the user, for fields and for single numbers such as those of

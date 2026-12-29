@@ -1,0 +1,73 @@
+# Film boiling: a plate is so hot that a film of vapor separates it from the liquid. The
+# vapor collects below the heavy liquid and rises in bubbles, at a distance that surface
+# tension and weight determine. Where the film is thin, the plate is cooled best.
+#
+# The model is one half of this distance. The properties are those of an artificial fluid
+# close to its critical point, for which vapor and liquid differ less than in water.
+
+[parameters]
+excess = 5                                      # temperature of the plate above boiling, K
+distance = 2*pi*sqrt(3*0.1/(9.81*(200 - 5)))    # between two bubbles, m
+cells = 32
+
+[geometry]
+rectangle = 0, 0, distance/2, distance
+
+[mesh]
+divisions = cells, 2*cells
+
+[material.fluid]
+density = 200 - 195*phase
+viscosity = 0.1 - 0.095*phase
+conductivity = 40 - 39*phase
+heat_capacity = 400 - 200*phase
+
+[phases]
+surface_tension = 0.1
+thickness = 1.6*distance/2/cells
+speed = 0.2
+distance = distance/16*(1.5 + cos(2*pi*x/distance)) - y
+boiling_temperature = 373
+evaporation_heat = 1e4
+
+[flow]
+order = 1
+gravity = 0, -9.81
+
+[flow.plate]
+boundaries = y_min
+wall
+
+[flow.sides]
+boundaries = x_min, x_max
+velocity = 0, free
+
+[flow.top]
+boundaries = y_max
+pressure = 0
+
+[heat]
+initial = 373
+
+[heat.plate]
+boundaries = y_min
+temperature = 373 + excess
+
+[study]
+end = 0.32
+tolerance = 5e-3
+
+[results]
+vapor = integral: phase
+evaporated = integral: evaporation
+heat_transfer = average(y_min): qy/excess
+
+[output]
+table = boiling.csv
+
+[plot.phase]
+color = phase
+arrows = vx, vy
+
+[plot.temperature]
+color = T

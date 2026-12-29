@@ -65,6 +65,7 @@ Files without a directory are in that of the row above.
 | Heat capacities of gases that depend on the temperature | `caloric.rs` | energy from a table, temperature by a fixed number of Newton iterations within the formulas; waves at openings with the capacities at one temperature | `heat_capacities_of_gases_vary` |
 | Moving meshes | `moving.rs` | strength for small cells; strength that grows without limit as cells are squeezed | `a_mesh_makes_way_for_a_flap`, `a_moving_mesh_does_not_disturb_wind`, `beam_behind_cylinder_matches_benchmark` |
 | Two fluids | `phase_field.rs` | mobility, cells per thickness | `surface_tension_compresses_drops`, `drops_meet_walls_at_an_angle` |
+| Evaporation, boiling, condensation | `phase_field.rs`, `weakform-model/src/phases.rs` | weight that confines it to the middle of the interface, flux with which the interface keeps its shape, conductance of the interface; damping of linear flow without the length of the steps | `a_film_of_vapor_grows`, `a_bubble_grows` (exact), `a_liquid_dries`, `light_vapor_leaves_the_liquid_behind`, `evaporation_and_condensation_conserve_the_mass` |
 | Flow through and along porous solids | `porous.rs` | coefficient of 1 at the surface | `loaded_soil_settles_while_water_leaves` |
 | Large strains and rubber | `large_strain.rs`, `rubber.rs` | terms of the exponential | `stretched_rubber`, `rubber_stretches_without_a_change_of_volume` |
 | Plasticity, creep and relaxation | `plasticity.rs`, `large_strain.rs` | six terms of the logarithm | `tube_yields_from_the_inside`, `metal_yields_far` |

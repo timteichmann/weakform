@@ -1,7 +1,7 @@
 //! Names and units of the quantities that formulas can use.
 
 /// Quantities with one name.
-const SINGLE: [(&str, &str, &str); 47] = [
+const SINGLE: [(&str, &str, &str); 48] = [
     ("T", "Temperature", "K"),
     ("T_gas", "Gas temperature", "K"),
     ("melted", "Melt fraction", "1"),
@@ -41,6 +41,7 @@ const SINGLE: [(&str, &str, &str); 47] = [
     ("omega_t", "Specific dissipation rate", "1/s"),
     ("epsilon_t", "Turbulent dissipation rate", "m²/s³"),
     ("phase", "Phase fraction", "1"),
+    ("evaporation", "Evaporation rate", "kg/(m³·s)"),
     ("rho", "Density", "kg/m³"),
     ("mach", "Mach number", "1"),
     ("c", "Concentration", "mol/m³"),

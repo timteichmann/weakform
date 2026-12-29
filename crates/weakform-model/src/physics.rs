@@ -33,7 +33,7 @@ use crate::moving_mesh::{add_moving_mesh, convert_names, create_moving_mesh};
 use crate::particles::{Feelings, add_particles, create_particles};
 use crate::periodic::periodic_pairs;
 use crate::periodic::{add_periodic_boundaries, total_area};
-use crate::phases::{add_phases, create_phases};
+use crate::phases::{Partners, add_phases, create_phases, evaporates};
 use crate::plate::{add_plate, create_plate};
 use crate::plot::extent;
 use crate::porous::{add_porous, balanced_density, biot_coefficient, create_porous, without_pores};
@@ -714,8 +714,12 @@ fn add_equations_of_all(
     }
     setup.reads_for("phases");
     if let Some(phases) = &phases {
-        let flow = flow.as_ref().map(|flow| &flow.velocity);
-        add_phases(setup, phases, flow, &mut initial)?;
+        let partners = Partners {
+            flow: flow.as_ref().map(|flow| (&flow.velocity, flow.pressure)),
+            heat: heat.as_ref(),
+            species: species.as_ref(),
+        };
+        add_phases(setup, phases, &partners, &mut initial)?;
     }
     setup.reads_for("");
     add_equations(setup, &equations, has_rates, &mut initial)?;
@@ -3626,9 +3630,13 @@ fn add_flow(
             entry.switch()?;
         }
         let linear = (is_linear && volumes.is_none()).then(|| {
+            let place = (region, &mesh_motion[..]);
+            if evaporates(setup.document) {
+                return LinearFlow::add_growing(problem, place, fields, (&density, &total));
+            }
             LinearFlow::add(
                 problem,
-                (region, &mesh_motion),
+                place,
                 fields.0,
                 fields.1,
                 &density,

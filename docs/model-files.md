@@ -1641,6 +1641,11 @@ fluids move, and drops and bubbles can merge and break up. Needs a study in time
 | `distance` | `[phases]` | Initial distance from the interface, positive in the first fluid |
 | `initial` | `[phases]` | Initial value of `phase`, instead of `distance` |
 | `source` | `[phases]` | Rate at which the second fluid turns into the first one |
+| `boiling_temperature` | `[phases]` | The liquid boils where its surface is hotter, and the vapor condenses where it is colder. Needs `[heat]` |
+| `saturation` | `[phases]` | Concentration of the vapor at the surface of the liquid, which evaporates into a gas |
+| `vapor`, `molar_mass` | `[phases]` | Name of the vapor in `[species]` and its mass per amount |
+| `evaporation` | `[phases]` | Mass that evaporates per area of the surface and time, as a formula instead of the laws above |
+| `evaporation_heat` | `[phases]` | Heat that this takes per mass |
 | `contact_angle` | boundary | Angle in degrees at which the interface meets a wall, measured in the first fluid, 90 by default |
 | `phase` | boundary | Prescribed value, for an inlet |
 
@@ -1656,6 +1661,39 @@ dissolve and feed large ones. The amount of each fluid remains the same.
 
 `surface_tension` may depend on `T` or on a concentration. The flow is then also
 pulled along the interface.
+
+With `boiling_temperature`, `saturation` or `evaporation`, one fluid turns into the other.
+The lighter one is the vapor, so that the `density` must differ. The flow makes room for the
+vapor, which needs an opening, and `[heat]` supplies what the change takes:
+
+```
+[phases]
+boiling_temperature = 373.15
+evaporation_heat = 2.257e6
+```
+
+A drop that dries in air needs the vapor as a substance, whose concentration at the surface
+follows from the vapor pressure. Its `diffusivity` should be far smaller in the liquid:
+
+```
+[phases]
+saturation = vapor_pressure(T)/(8.314*T)
+vapor = steam
+molar_mass = 0.018
+evaporation_heat = 2.45e6
+
+[species]
+names = steam
+```
+
+`evaporation` is available in results and plots, there as mass per volume and time.
+Its integral is the whole mass per time. Layers in which the temperature or the concentration
+changes should be several times thicker than the interface. With `[flow]`, `speed` should
+not be much smaller than the velocity of the vapor at the surface, or the interface becomes
+blurred. Small drops that dry slowly hardly need `[flow]`. Without it, `speed` can be that at
+which the surface retreats, such as `1e-5`, so that the drop does not dissolve otherwise.
+With `method = volumes` and a vapor that is hundreds of times lighter, three cells per
+`thickness` allow far longer time steps than two.
 
 ### Flow through pores
 

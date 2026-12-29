@@ -73,7 +73,12 @@ impl VolumeFlow {
         let flow = VolumeFlow {
             domain,
             velocity,
-            damping: Damping::new(problem, place, density, viscosity, is_transient),
+            damping: Damping::new(
+                problem,
+                place,
+                (density, viscosity),
+                (is_transient, is_transient),
+            ),
             motion: motion.to_vec(),
             is_transient,
             flux: through(&along),
@@ -101,6 +106,11 @@ impl VolumeFlow {
     /// Adds a force per volume.
     pub fn add_force(&self, problem: &mut Problem, region: Region, force: &[Expr]) {
         self.damping.add_force(problem, region, force);
+    }
+
+    /// Adds what the flow has to grow besides the term in the balance of mass.
+    pub(crate) fn add_growth(&self, problem: &mut Problem, region: Region, growth: &Expr) {
+        self.damping.add_growth(problem, region, growth);
     }
 
     /// Keeps a linear field that this flow carries along from oscillating, like

@@ -86,7 +86,7 @@ pub use operators::{
     Tensor, add_flux, add_source, add_storage, add_tensor_flux, divergence, gradient, small_strain,
     trace,
 };
-pub use phase_field::PhaseField;
+pub use phase_field::{GrowingFlow, PhaseField};
 pub use plasticity::{Plasticity, Relaxation, stress_without};
 pub use plate::{Plate, PlateForces, PlateStiffness};
 pub use porous::{add_consolidation, add_porous_flow, add_seepage_contact, seepage_velocity};

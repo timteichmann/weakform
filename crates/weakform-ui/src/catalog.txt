@@ -409,6 +409,12 @@ speed | Characteristic velocity | given n m/s | !0.1
 distance | Initial interface distance | given n m | !0.01 - x | Positive in fluid 1
 initial | Initial phase fraction | given n
 source | Phase source | n 1/s
+boiling_temperature | Boiling temperature | n K | | Requires heat transfer
+saturation | Saturation concentration | n mol/m³ | | At interface; requires vapor
+vapor | Vapor species | text
+molar_mass | Molar mass of vapor | given n kg/mol
+evaporation | Evaporation rate | n kg/(m²·s) | | Replaces temperature and saturation
+evaporation_heat | Heat of evaporation | n J/kg
 order | Element order | one: 1 2 | 2
 [phases@b]
 contact_angle | Contact angle | given n ° | 90
