@@ -478,6 +478,9 @@ impl Problem {
         const LOST_ATTEMPTS: usize = 2;
         /// Length of the steps in which it does so. Longer ones would skip changes.
         const FLUCTUATING_STEP: f64 = 100.0;
+        /// Changes in such a step below which nothing fluctuates any more. The mean would still
+        /// contain the way to the solution.
+        const SETTLED_CHANGE: f64 = 1e-3;
         let mut coarse = SolveOptions {
             tolerance: options.tolerance.max(1e-6),
             max_iterations: options.max_iterations.min(12),
@@ -513,6 +516,7 @@ impl Problem {
         let mut steps_without_progress = 0;
         let mut lost_attempts = 0;
         let mut mean: Option<Mean> = None;
+        let mut settled_change = SETTLED_CHANGE;
         let dynamic = self.dynamic_fields(true);
         let mut delays = Delays::default();
         // What the last step had led to if it was improved then.
@@ -588,6 +592,13 @@ impl Problem {
                 next.rates.fill(0.0);
                 next.is_approaching = false;
                 *state = next;
+                if change <= settled_change {
+                    settled_change *= NEXT_CHANGE;
+                    match self.attempt(state, options, patience, &mut report) {
+                        Ok(()) => return Ok(report),
+                        Err(error) => last_error = Some(error),
+                    }
+                }
                 step = (2.0 * step).min(FLUCTUATING_STEP).min(largest_step);
                 if let Some(fluctuation) = mean.add(self, &dynamic, state) {
                     report.fluctuation = Some(fluctuation);
@@ -651,32 +662,8 @@ impl Problem {
             };
             step = step.min(largest_step);
             if is_close {
-                let mut last = state.clone();
-                let options = SolveOptions {
-                    patience: Some(patience),
-                    // It may take as long as the steps so far.
-                    most_linear_iterations: match report.linear_iterations {
-                        0 => usize::MAX,
-                        count => count,
-                    },
-                    // Exact linear systems can take as long as dozens of steps.
-                    linear: GmresOptions {
-                        max_iterations: options
-                            .linear
-                            .max_iterations
-                            .min(patience.saturating_mul(LARGEST_ITERATION_COUNT)),
-                        ..options.linear
-                    },
-                    ..*options
-                };
-                match self.solve(&mut last, &options) {
-                    Ok(outcome) => {
-                        *state = last;
-                        report.newton_iterations += outcome.newton_iterations;
-                        report.linear_iterations += outcome.linear_iterations;
-                        report.residual = outcome.residual;
-                        return Ok(report);
-                    }
+                match self.attempt(state, options, patience, &mut report) {
+                    Ok(()) => return Ok(report),
                     Err(error) => last_error = Some(error),
                 }
                 patience = patience.saturating_mul(2);
@@ -692,6 +679,43 @@ impl Problem {
             field: String::new(),
             residual: f64::INFINITY,
         }))
+    }
+
+    /// Tries to find the stationary solution from a state that should be close to it, which
+    /// stays as it is otherwise.
+    fn attempt(
+        &self,
+        state: &mut State,
+        options: &SolveOptions,
+        patience: usize,
+        report: &mut SolveReport,
+    ) -> Result<(), Error> {
+        /// Iterations for a linear system in the first attempt.
+        const LEAST_ITERATION_COUNT: usize = 150;
+        let options = SolveOptions {
+            patience: Some(patience),
+            // It may take as long as the steps so far.
+            most_linear_iterations: match report.linear_iterations {
+                0 => usize::MAX,
+                count => count,
+            },
+            // Exact linear systems can take as long as dozens of steps.
+            linear: GmresOptions {
+                max_iterations: options
+                    .linear
+                    .max_iterations
+                    .min(patience.saturating_mul(LEAST_ITERATION_COUNT)),
+                ..options.linear
+            },
+            ..*options
+        };
+        let mut last = state.clone();
+        let outcome = self.solve(&mut last, &options)?;
+        *state = last;
+        report.newton_iterations += outcome.newton_iterations;
+        report.linear_iterations += outcome.linear_iterations;
+        report.residual = outcome.residual;
+        Ok(())
     }
 
     /// The sizes to which errors are relative at the start.
@@ -996,6 +1020,28 @@ mod tests {
         let (more, error) = solve(100.0, &times);
         assert!(more.len() > times.len() && error.abs() < 1e-2, "{error}");
         assert!(times.iter().all(|time| more.contains(time)));
+    }
+
+    #[test]
+    fn a_solution_that_settles_late_is_no_mean() {
+        // Long steps go around the solution, and Newton's method only finds it from nearby.
+        let mut problem = Problem::new(interval_mesh(0.0, 1.0, 400));
+        let field = problem.add_field("value", 1, Element::Linear);
+        let distance = delayed(&field.value(0)) - 3.0;
+        let square = distance.pow(2.0);
+        let is_near = (4.0 * (1.0 - &square)).max(&0.0.into()).min(&1.0.into());
+        let next = 3.0 - is_near * &distance * (1.0 + 1.9 * (20.0 * square).cos());
+        let sum = field.rate(0) + 0.01 * (field.value(0) - next);
+        problem.add_term(Region::Volume, field.value_slot(0), sum);
+        let mut state = problem.zero_state();
+        problem.set_values(&mut state, field, 0, |_, [x, ..]| 3.0 + (500.0 * x).sin());
+        let options = SolveOptions {
+            max_iterations: 3,
+            ..SolveOptions::default()
+        };
+        let report = problem.solve_gradually(&mut state, &options, &mut |_, _| ());
+        assert_eq!(report.unwrap().fluctuation, None);
+        assert!(state.values.iter().all(|value| (value - 3.0).abs() < 1e-6));
     }
 
     #[test]
