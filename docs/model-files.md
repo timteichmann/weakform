@@ -1186,6 +1186,12 @@ Materials may have a `relative_permittivity`, a `relative_permeability`, a
 `loss_tangent` and an `electrical_conductivity`. With a `frequency` in `[study]`, the first two
 may also be complex, with a negative imaginary part for losses: `relative_permeability = 4 - 0.5*i`.
 
+`order = 3` in `[waves]` suits fields that travel over many wavelengths, in three dimensions
+and with `polarization = in_plane`. Errors fall with the cube of the size of the cells, which are
+twice as large by default. A long waveguide then needs a fifth of the unknowns for the same accuracy.
+At sharp edges, where the field is not smooth, and at round walls, which cells only follow
+with quadratic functions, the advantage is smaller. Pulses in time have at most order 2.
+
 | Entry | Where | Meaning |
 |---|---|---|
 | `conductor` | boundary | Metal without losses |

@@ -12,7 +12,7 @@ Files without a directory are in that of the row above.
 | Method | Code | Implementation | Checked by |
 |---|---|---|---|
 | Weak forms and basis functions on simplices, orders 1 and 2 | `weakform-fem/src/basis.rs`, `assembly.rs` | which products are computed once | `monomials_are_integrated_exactly`, `space_converges_with_quadratic_elements`, `manufactured.rs` |
-| Edge elements | `basis.rs` | - | `edge_functions_have_unit_circulation`, `edge_elements_converge` |
+| Edge elements, orders 1 to 3 | `basis.rs` | functions of the third order: gradients and products with those of the first one, chosen independent; twice the size of cells with the third order | `edge_functions_have_unit_circulation`, `edge_functions_represent_polynomials`, `cubic_edge_functions_fit_together`, `edge_elements_converge`, `electromagnetic_wave_propagates`, `waves_of_third_order_keep_their_phase` |
 | Quadrature | `quadrature.rs` | degree | `monomials_are_integrated_exactly` |
 | Exact derivatives of all equations | `weakform-symbolic/src/graph.rs` | - | `derivatives_match_finite_differences` |
 | Interpolation in tables | `weakform-symbolic/src/table.rs` | - | `curves_are_smooth_and_do_not_overshoot` |

@@ -108,6 +108,7 @@ pub(crate) fn readable(word: &str) -> String {
         ("0", "Constant (0)"),
         ("1", "Linear (1)"),
         ("2", "Quadratic (2)"),
+        ("3", "Cubic (3)"),
     ];
     if let Some((_, title)) = known.iter().find(|(name, _)| *name == word) {
         return (*title).to_owned();

@@ -1829,17 +1829,13 @@ impl Problem {
             }
         }
         // Gradients have no curl. Without other terms, all that is left on their
-        // diagonal are rounding errors, compared to the other function of the edge.
+        // diagonal are rounding errors, compared to the first function of the edge
+        // or triangle.
         let mut is_rounded = vec![false; size];
-        let edges = self.mesh.edges().len();
-        for field in self
-            .fields
-            .iter()
-            .filter(|f| f.element == Element::QuadraticEdge)
-        {
-            for first in field.offset..field.offset + edges {
-                let second = first + edges;
-                is_rounded[second] = diagonal[second] <= ROUNDED_DIAGONAL * diagonal[first];
+        for field in &self.fields {
+            for [node, other] in field.element.gradients(&self.mesh) {
+                let [row, other] = [node, other].map(|node| field.offset + node);
+                is_rounded[row] = diagonal[row] <= ROUNDED_DIAGONAL * diagonal[other];
             }
         }
         let mut scale = vec![1.0; size];

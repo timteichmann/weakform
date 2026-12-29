@@ -652,7 +652,13 @@ impl<'a> Reader<'a> {
             let frequency = frequency.or_else(|| self.entry("waves", "frequency"))?;
             let index = property("relative_permittivity").unwrap_or(1.0)
                 * property("relative_permeability").unwrap_or(1.0);
-            Some(SPEED_OF_LIGHT / (frequency * index.abs().sqrt()))
+            // With the third order, cells of twice the size are as accurate.
+            let is_cubic = self
+                .physics("waves", domain)
+                .and_then(|waves| peek(waves, "order"))
+                .is_some_and(|order| order.value == "3");
+            let factor = if is_cubic { 2.0 } else { 1.0 };
+            Some(factor * SPEED_OF_LIGHT / (frequency * index.abs().sqrt()))
         });
         let sound = self
             .physics("sound", domain)
@@ -684,6 +690,10 @@ mod tests {
         let ceilings = demands.domains.iter().map(|(domain, _)| domain.ceiling);
         assert_eq!(ceilings.collect::<Vec<_>>(), [0.2, 0.1]);
         assert_eq!(demands.ceiling(), 0.1);
+        let cubic = text.replace("[waves]", "[waves]\norder = 3");
+        let cubic = Document::parse(&cubic).unwrap();
+        let demands = Demands::new(&cubic, &Names::new(), &names, 2, Accuracy::default());
+        assert_eq!(demands.ceiling(), 0.2);
         // No accuracy has fewer cells for each wave than are asked for.
         let coarse = Accuracy {
             level: Level::Coarse,

@@ -2,9 +2,7 @@
 
 use std::sync::Arc;
 
-use weakform_fem::{
-    Adaptation, Coordinates, Element, Error, ErrorEstimate, Goal, Problem, Region, State,
-};
+use weakform_fem::{Adaptation, Coordinates, Error, ErrorEstimate, Goal, Problem, Region, State};
 use weakform_mesh::{DomainId, Mesh};
 use weakform_symbolic::Expr;
 
@@ -217,11 +215,10 @@ pub(crate) fn read_goal(
         return Err(entry.error(message));
     }
     let problem = &setup.problem;
-    let is_edge = |element| matches!(element, Element::Edge | Element::QuadraticEdge);
     if problem
         .fields()
         .into_iter()
-        .any(|field| is_edge(problem.element(field)))
+        .any(|field| problem.element(field).is_edge())
     {
         let message = "Whole field not supported with 3D magnetic fields or waves; operation such as \"max: ...\" required";
         return Err(entry.error(message));

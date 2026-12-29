@@ -369,4 +369,7 @@ fn electromagnetic_wave_propagates() {
     let [coarse, fine] = [2, 4].map(|n| wave_error(Element::QuadraticEdge, n));
     println!("second order: {coarse} {fine}");
     assert!(fine < 0.01 && fine < coarse / 3.4);
+    let [coarse, fine] = [2, 4].map(|n| wave_error(Element::CubicEdge, n));
+    println!("third order: {coarse} {fine}");
+    assert!(fine < 0.001 && fine < coarse / 6.8);
 }

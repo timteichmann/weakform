@@ -4691,29 +4691,38 @@ fn waves_in_a_coaxial_cable() {
 
 #[test]
 fn resonances_of_a_closed_box() {
-    let text = "
+    // The third order needs far fewer cells.
+    for (order, divisions, tolerance) in [(2, "6, 4, 5", 1e-3), (3, "3, 2, 3", 1e-3)] {
+        let text = format!(
+            "
         [geometry]
         box = 0, 0, 0, 0.3, 0.2, 0.25
         [mesh]
-        divisions = 6, 4, 5
+        divisions = {divisions}
         [material.air]
         [waves]
+        order = {order}
         [waves.walls]
         boundaries = x_min, x_max, y_min, y_max, z_min, z_max
         conductor
         [study]
         modes = 3
         near_frequency = 8e8
-        ";
-    let mut simulation =
-        Simulation::new(text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
-    let (solutions, _) = simulation.run(None, |_| ()).unwrap();
-    let expected = [(0.3, 0.25), (0.3, 0.2), (0.2, 0.25)]
-        .map(|(a, b): (f64, f64)| SPEED_OF_LIGHT / 2.0 * a.recip().hypot(b.recip()));
-    assert_eq!(solutions.len(), 3);
-    for (solution, expected) in solutions.iter().zip(expected) {
-        let frequency = solution.frequency.unwrap();
-        assert!((frequency / expected - 1.0).abs() < 1e-3, "{frequency}");
+        "
+        );
+        let mut simulation =
+            Simulation::new(&text, Path::new(""), &[]).unwrap_or_else(|e| panic!("{e}"));
+        let (solutions, _) = simulation.run(None, |_| ()).unwrap();
+        let expected = [(0.3, 0.25), (0.3, 0.2), (0.2, 0.25)]
+            .map(|(a, b): (f64, f64)| SPEED_OF_LIGHT / 2.0 * a.recip().hypot(b.recip()));
+        assert_eq!(solutions.len(), 3);
+        for (solution, expected) in solutions.iter().zip(expected) {
+            let frequency = solution.frequency.unwrap();
+            assert!(
+                (frequency / expected - 1.0).abs() < tolerance,
+                "{frequency}"
+            );
+        }
     }
 }
 
@@ -9258,8 +9267,9 @@ fn a_gas_repeats_itself() {
 
 #[test]
 fn a_wave_of_any_polarization_passes_a_periodic_pane() {
-    let results = oscillate(&format!(
-        "
+    for (order, size) in [(2, 0.1), (3, 0.15)] {
+        let results = oscillate(&format!(
+            "
         [parameters]
         side = 0.3
         [geometry]
@@ -9274,13 +9284,14 @@ fn a_wave_of_any_polarization_passes_a_periodic_pane() {
         thickness = 0.2
         names = air_above
         [mesh]
-        size = 0.1
+        size = {size}
         [material.air]
         domains = air_below, air_above
         [material.glass]
         domains = glass
         relative_permittivity = 4
         [waves]
+        order = {order}
         [waves.below_bottom]
         open
         incoming = 0.6, 0.8, 0
@@ -9292,11 +9303,12 @@ fn a_wave_of_any_polarization_passes_a_periodic_pane() {
         x = average(above_top): Ex
         y = average(above_top): Ey
         "
-    ));
-    let transmission = 1.0 / (1.0 + 9.0 / 16.0 * (0.6 * PI).sin().powi(2));
-    for (result, part) in results.iter().zip([0.6, 0.8]) {
-        let ratio = result.1[1] / (part * transmission.sqrt());
-        assert!((ratio - 1.0).abs() < 1e-3, "{result:?}");
+        ));
+        let transmission = 1.0 / (1.0 + 9.0 / 16.0 * (0.6 * PI).sin().powi(2));
+        for (result, part) in results.iter().zip([0.6, 0.8]) {
+            let ratio = result.1[1] / (part * transmission.sqrt());
+            assert!((ratio - 1.0).abs() < 1e-3, "{result:?}");
+        }
     }
 }
 
@@ -14066,4 +14078,42 @@ fn the_time_of_a_flow_follows_its_scale() {
     };
     assert!(error("1 - 2*t").contains("Value > 0 required"));
     assert!(error("1 + x").contains("Function of t only"));
+}
+
+#[test]
+fn waves_of_third_order_keep_their_phase() {
+    // A waveguide with a length of seven waves. The third order has half of the unknowns.
+    let model = |order: usize, divisions: &str| {
+        let results = oscillate(&format!(
+            "
+            [geometry]
+            box = 0, 0, 0, 1.2, 0.0864, 0.0432
+            [mesh]
+            divisions = {divisions}
+            [material.air]
+            [waves]
+            order = {order}
+            [waves.walls]
+            boundaries = y_min, y_max, z_min, z_max
+            conductor
+            [waves.x_min]
+            port = TE10
+            power = 1
+            [waves.x_max]
+            port = TE10
+            [study]
+            frequency = 2.45e9
+            [results]
+            field = average(x_max): Ez
+            "
+        ));
+        let [_, _, phase] = results[0].1;
+        let number = TAU * 2.45e9 / SPEED_OF_LIGHT;
+        let number = (number.powi(2) - (PI / 0.0864).powi(2)).sqrt();
+        let error = (phase + number * 1.2).rem_euclid(PI);
+        error.min(PI - error)
+    };
+    let [second, third] = [model(2, "60, 4, 2"), model(3, "36, 2, 1")];
+    println!("{second} {third}");
+    assert!(third < 0.02 && third < second);
 }

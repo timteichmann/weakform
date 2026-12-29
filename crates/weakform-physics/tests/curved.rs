@@ -171,9 +171,15 @@ fn identities_hold_on_curved_cells() {
 fn resonance_of_a_round_cavity() {
     // The lowest three modes have the same frequency, with k r = 2.743707.
     let radius = 0.01;
-    let errors = [true, false].map(|curved| {
-        let mut problem = Problem::new(ball(0.6, curved));
-        let e = problem.add_field("electric_field", 3, Element::QuadraticEdge);
+    let cases = [
+        (Element::QuadraticEdge, 0.6, true),
+        (Element::QuadraticEdge, 0.6, false),
+        // Its error is that of the shape of the cells.
+        (Element::CubicEdge, 0.45, true),
+    ];
+    let errors = cases.map(|(element, size, curved)| {
+        let mut problem = Problem::new(ball(size, curved));
+        let e = problem.add_field("electric_field", 3, element);
         add_magnetic_field(&mut problem, Region::Volume, e, &curl(e));
         add_mass(&mut problem, Region::Volume, e, &1.0.into());
         for name in problem.mesh().boundary_names().to_vec() {
@@ -198,7 +204,7 @@ fn resonance_of_a_round_cavity() {
         errors.map(f64::abs).fold(0.0, f64::max)
     });
     assert!(
-        errors[0] < 4e-3 && errors[1] > 5.0 * errors[0],
+        errors[0] < 4e-3 && errors[1] > 5.0 * errors[0] && errors[2] < 1e-3,
         "{errors:?}"
     );
 }

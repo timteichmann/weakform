@@ -121,8 +121,24 @@ pub(crate) fn read_shape(setup: &Setup<'_>, section: &Section) -> Result<Shape, 
         None => false,
     };
     let is_vector = dimension == 3 || in_plane;
-    let element = read_element(section, Element::Quadratic)?;
+    // Waves over long distances need a higher order most.
+    let is_cubic = section.get("order").is_some_and(|entry| entry.value == "3");
+    if is_cubic {
+        if !is_vector {
+            let entry = section.get("order").expect("it is known");
+            return Err(entry.error("3 requires a 3D model or \"polarization = in_plane\""));
+        }
+        if setup.is_transient && section.get("frequency").is_none() {
+            let entry = section.get("order").expect("it is known");
+            return Err(entry.error("3 requires a \"frequency\""));
+        }
+    }
+    let element = match is_cubic {
+        true => Element::CubicEdge,
+        false => read_element(section, Element::Quadratic)?,
+    };
     let element = match element {
+        Element::CubicEdge => element,
         _ if !is_vector => element,
         Element::Linear => Element::Edge,
         _ => Element::QuadraticEdge,

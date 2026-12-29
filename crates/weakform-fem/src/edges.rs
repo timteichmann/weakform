@@ -94,7 +94,9 @@ impl Problem {
         &self,
         field: &FieldData,
     ) -> impl Iterator<Item = (usize, Vec<(usize, f64)>)> {
-        let is_quadratic = field.element == Element::QuadraticEdge;
+        // Functions of a higher order do not contribute to linear ones.
+        let element = field.element;
+        let is_quadratic = element != Element::Edge;
         let mesh = &self.mesh;
         let edges = mesh.edges().len();
         let classes = self.vertex_classes(field);
@@ -135,7 +137,10 @@ impl Problem {
                     let place = 3 * classes[corner];
                     (0..3).map(move |axis| (place + axis, values[corner][axis][index]))
                 });
-                (first + 2 * (edges + face) + index, entries.collect())
+                (
+                    first + element.triangle_node(mesh, face, index),
+                    entries.collect(),
+                )
             })
         });
         on_edges.chain(on_faces)

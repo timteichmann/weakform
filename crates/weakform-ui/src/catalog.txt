@@ -522,7 +522,7 @@ domains | Domains | domains | all
 frequency | Frequency | given n Hz | !1e9
 polarization @2 | 2D polarization | one: out_of_plane in_plane | out_of_plane
 initial | Initial electric field | given n V/m
-order | Element order | one: 1 2 | 2
+order | Element order | one: 1 2 3 | 2 | 3: vector field at given frequency; elements twice as large
 typical_size | Electric field scale | given n V/m
 [waves@b]
 conductor | Perfect electric conductor | sw

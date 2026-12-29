@@ -819,7 +819,7 @@ fn add_bases(
                 results.push(map.tables.on_facet(basis.axis.is_none()));
                 continue;
             }
-            Element::Edge | Element::QuadraticEdge => {
+            Element::Edge | Element::QuadraticEdge | Element::CubicEdge => {
                 let tables =
                     physical[side].get_or_insert_with(|| map.geometry.physical_tables(map.tables));
                 let part = basis.axis.map_or(Part::Value, Part::Derivative);
@@ -864,7 +864,8 @@ fn accumulate(
             for block in &coupling.blocks {
                 let target = &mut matrix[block.offset..][..rows * columns];
                 for (test, trials) in &block.parts {
-                    let mut sum = [0.0; MAX_FUNCTIONS];
+                    let mut sums = [0.0; padded(MAX_FUNCTIONS)];
+                    let sum = &mut sums[..columns];
                     let mut is_zero = true;
                     for trial in trials {
                         let coefficient = weight * trial.factor * outputs.get(trial.output);
@@ -880,7 +881,7 @@ fn accumulate(
                     }
                     let tests = &bases[*test][..rows];
                     for (row, test) in target.chunks_exact_mut(columns).zip(tests) {
-                        for (target, value) in row.iter_mut().zip(&sum) {
+                        for (target, value) in row.iter_mut().zip(&*sum) {
                             *target += test * value;
                         }
                     }

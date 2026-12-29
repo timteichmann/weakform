@@ -63,9 +63,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use weakform_fem::{
-    Coordinates, Decision, DomainId, EigenOptions, Element, Error, Field, LinearSolver,
-    Oscillation, Output, Problem, Region, SolveOptions, SolveReport, State, TransientOptions,
-    write_vtu,
+    Coordinates, Decision, DomainId, EigenOptions, Error, Field, LinearSolver, Oscillation, Output,
+    Problem, Region, SolveOptions, SolveReport, State, TransientOptions, write_vtu,
 };
 
 pub use couplings::Coupling;
@@ -396,9 +395,8 @@ impl Simulation {
             None => None,
             Some(section) => {
                 let problem = &setup.problem;
-                let is_edge = |element| matches!(element, Element::Edge | Element::QuadraticEdge);
                 let mut fields = problem.fields().into_iter();
-                if is_transient && fields.any(|field| is_edge(problem.element(field))) {
+                if is_transient && fields.any(|field| problem.element(field).is_edge()) {
                     let message = "[refinement] not supported for 3D magnetic fields in time-dependent studies";
                     return Err(ModelError::new(section.line, message));
                 }
