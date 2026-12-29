@@ -33,15 +33,16 @@ OUTPUT = ROOT / "target" / "validation"
 # ends that are the places and the values, and the largest relative difference.
 CASES = {
     # Case FSI3 of ref. Turek2006, finest results of method 3 in table 3 of ref. Turek2010.
+    # The forces swing by 27.92 and 157.7 with method 1 there. Takes about an hour.
     "flutter": (
         "examples/flutter.model",
-        {"coarseness": 0.7},
+        {"coarseness": 0.4},
         {
             "oscillations": {
-                "tip_x": ((-2.88e-3, 2.72e-3, 10.93), (0.05, 0.05, 0.02)),
-                "tip_y": ((1.47e-3, 34.99e-3, 5.46), (None, 0.05, 0.02)),
-                "drag": ((460.5, 27.74, 10.93), (0.02, 0.05, 0.02)),
-                "lift": ((2.50, 153.9, 5.46), (None, 0.05, 0.02)),
+                "tip_x": ((-2.88e-3, 2.72e-3, 10.93), (0.01, 0.01, 0.01)),
+                "tip_y": ((1.47e-3, 34.99e-3, 5.46), (None, 0.01, 0.01)),
+                "drag": ((460.5, 27.74, 10.93), (0.01, 0.02, 0.01)),
+                "lift": ((2.50, 153.9, 5.46), (None, 0.02, 0.01)),
             },
         },
     ),

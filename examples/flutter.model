@@ -80,12 +80,13 @@ step = time_step
 [results]
 tip_x = at(0.599999, 0.2): ux
 tip_y = at(0.599999, 0.2): uy
-drag_of_cylinder = integral(cylinder): friction_x + p*nx
+# The balance of the liquid at the cylinder is more accurate than its pressure and friction.
+support_x = reaction(cylinder): vx
 drag_of_flap = integral(surface, liquid): friction_x + p*nx
-drag = drag_of_cylinder + drag_of_flap
-lift_of_cylinder = integral(cylinder): friction_y + p*ny
+drag = drag_of_flap - support_x
+support_y = reaction(cylinder): vy
 lift_of_flap = integral(surface, liquid): friction_y + p*ny
-lift = lift_of_cylinder + lift_of_flap
+lift = lift_of_flap - support_y
 
 [output]
 table = flutter.csv
