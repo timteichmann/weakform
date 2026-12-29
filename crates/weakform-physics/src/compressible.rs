@@ -140,17 +140,22 @@ struct VolumeState {
 }
 
 impl VolumeState {
-    /// The change of the pressure over the distance to the other volume in any direction,
-    /// compared to the pressure.
+    /// The change of the pressure over the size of the volume along the gradient, compared to
+    /// the pressure.
+    ///
+    /// Over the length of thin cells, the slightest gradient across them would look like a
+    /// shock.
     fn jump(&self) -> Expr {
         /// Avoids a root without a slope.
         const TINY: f64 = 1e-12;
-        let slopes = self
-            .gradient
-            .iter()
-            .map(|slope| slope / &self.state.pressure);
-        let square = sum(slopes.map(|slope| (cell_size() * slope).pow(2.0)));
-        (square + TINY).sqrt()
+        let squares = inverse_metric(self.gradient.len());
+        let rows = squares.iter().zip(&self.gradient);
+        let square = sum(rows.map(|(row, slope)| {
+            let along = row.iter().zip(&self.gradient);
+            slope * sum(along.map(|(square, slope)| square * slope))
+        }));
+        // Edges have a length of two by this metric.
+        (4.0 * square / self.state.pressure.pow(2.0) + TINY).sqrt()
     }
 }
 
@@ -1138,6 +1143,9 @@ pub fn add_compressible_flow(problem: &mut Problem, place: &GasRegions, flow: Fi
     }
     if place.has_volumes() {
         place.facets.iter().for_each(|&faces| {
+            if let Region::VolumeFaces(domain) = faces {
+                problem.divide_layers_into_blocks(domain);
+            }
             add_ring_pressure(problem, faces, (flow, gas));
         });
     } else if problem.coordinates() == Coordinates::Axisymmetric {
@@ -1741,9 +1749,27 @@ pub fn add_no_slip_wall(
 ///
 /// Its determinant is that of a cube with the [`cell_size`].
 fn squared_sizes(dimension: usize) -> Vec<Vec<Expr>> {
-    // The inverse of the metric by its cofactors, which are cyclic in three dimensions.
+    let inverse = inverse_metric(dimension);
+    let determinant = sum((0..dimension).map(|j| cell_metric(0, j) * cofactor(dimension, 0, j)));
+    let scale = cell_size().pow(2.0) * determinant.pow(1.0 / dimension as f64);
+    let rows = inverse.iter();
+    rows.map(|row| row.iter().map(|x| x * &scale).collect())
+        .collect()
+}
+
+/// The inverse of the metric, which holds the square of half the size along each direction.
+fn inverse_metric(dimension: usize) -> Vec<Vec<Expr>> {
+    let determinant = sum((0..dimension).map(|j| cell_metric(0, j) * cofactor(dimension, 0, j)));
+    let entry = |i: usize, j: usize| cofactor(dimension, i, j) / &determinant;
+    (0..dimension)
+        .map(|i| (0..dimension).map(|j| entry(i, j)).collect())
+        .collect()
+}
+
+/// A cofactor of the metric. They are cyclic in three dimensions.
+fn cofactor(dimension: usize, i: usize, j: usize) -> Expr {
     let metric = |i: usize, j: usize| cell_metric(i % 3, j % 3);
-    let cofactor = |i: usize, j: usize| match dimension {
+    match dimension {
         1 => 1.0.into(),
         2 if i == j => cell_metric(1 - i, 1 - i),
         2 => -cell_metric(i, j),
@@ -1751,10 +1777,5 @@ fn squared_sizes(dimension: usize) -> Vec<Vec<Expr>> {
             metric(i + 1, j + 1) * metric(i + 2, j + 2)
                 - metric(i + 1, j + 2) * metric(i + 2, j + 1)
         }
-    };
-    let determinant = sum((0..dimension).map(|j| cell_metric(0, j) * cofactor(0, j)));
-    let scale = cell_size().pow(2.0) * determinant.pow(1.0 / dimension as f64 - 1.0);
-    (0..dimension)
-        .map(|i| (0..dimension).map(|j| cofactor(i, j) * &scale).collect())
-        .collect()
+    }
 }

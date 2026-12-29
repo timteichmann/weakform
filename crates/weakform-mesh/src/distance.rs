@@ -36,17 +36,17 @@ const LEAF_SIZE: usize = 4;
 impl NearestFacet {
     /// Returns `None` if the boundaries are empty.
     pub fn new(mesh: &Mesh, boundaries: &[BoundaryId]) -> Option<Self> {
-        let dimension = mesh.dimension();
         let selected = mesh.boundary_facets().iter();
-        let facets: Vec<Facet> = selected
-            .filter(|facet| boundaries.contains(&facet.boundary))
-            .flat_map(|facet| {
-                let vertices = mesh.cell_vertices(facet.cell);
-                let position = |local: usize| mesh.vertices()[vertices[local]];
-                let corner = position(facet_vertices(dimension, facet.facet)[0]);
-                let (normal, _) = mesh.facet_normal(facet.cell, facet.facet);
-                let height = dot(sub(corner, position(facet.facet)), normal).abs();
-                let pieces = mesh.flat_pieces(facet.cell, facet.facet).into_iter();
+        let selected = selected.filter(|facet| boundaries.contains(&facet.boundary));
+        Self::among(mesh, selected.map(|facet| (facet.cell, facet.facet)))
+    }
+
+    /// The same for some facets, each given by a cell and its place in it.
+    pub fn among(mesh: &Mesh, facets: impl Iterator<Item = (usize, usize)>) -> Option<Self> {
+        let facets: Vec<Facet> = facets
+            .flat_map(|(cell, facet)| {
+                let height = mesh.height_above(cell, facet);
+                let pieces = mesh.flat_pieces(cell, facet).into_iter();
                 pieces.map(move |corners| Facet { corners, height })
             })
             .collect();
@@ -128,6 +128,17 @@ impl NearestFacet {
         norm(std::array::from_fn(|i| {
             (low[i] - position[i]).max(position[i] - high[i]).max(0.0)
         }))
+    }
+}
+
+impl Mesh {
+    /// The height of a cell above one of its facets.
+    pub fn height_above(&self, cell: usize, facet: usize) -> f64 {
+        let vertices = self.cell_vertices(cell);
+        let position = |local: usize| self.vertices()[vertices[local]];
+        let corner = position(facet_vertices(self.dimension(), facet)[0]);
+        let (normal, _) = self.facet_normal(cell, facet);
+        dot(sub(corner, position(facet)), normal).abs()
     }
 }
 

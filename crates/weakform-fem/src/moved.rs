@@ -7,15 +7,14 @@
 
 use std::f64::consts::TAU;
 
-use weakform_mesh::{EDGE_VERTICES, Point, facet_vertices};
+use weakform_geometry::vector::cross;
+use weakform_mesh::{Point, facet_vertices};
 use weakform_symbolic::Slot;
 
 use crate::assembly::{Geometry, volume_and_slopes};
+use crate::division::{Division, Weights, share};
 use crate::problem::{Coordinates, FieldData};
 use crate::{Problem, State};
-
-/// Weights of the corners of a cell for the mean over part of it.
-type Weights = [f64; 4];
 
 /// A face or a volume, or a part of it.
 #[derive(Clone, Copy, Default)]
@@ -47,6 +46,7 @@ pub(crate) struct MovedCell {
     pub rates: [Point; 4],
     volume: f64,
     slopes: [Point; 4],
+    division: Division,
 }
 
 fn dot(a: Point, b: Point) -> f64 {
@@ -58,6 +58,12 @@ fn mean(weights: &Weights, values: &[Point; 4]) -> Point {
 }
 
 impl MovedCell {
+    /// A cell in the mesh as it is.
+    pub fn unmoved(problem: &Problem, cell: usize) -> Self {
+        MovedCell::at(problem, cell, problem.mesh.cell_points(cell), [[0.0; 3]; 4])
+    }
+
+    /// A cell whose vertices are displaced by a field.
     pub fn new(problem: &Problem, displacement: &FieldData, cell: usize, state: &State) -> Self {
         let dimension = problem.mesh.dimension();
         let mut places = problem.mesh.cell_points(cell);
@@ -70,6 +76,11 @@ impl MovedCell {
                 rates[corner][axis] = state.rates[first + axis];
             }
         }
+        MovedCell::at(problem, cell, places, rates)
+    }
+
+    fn at(problem: &Problem, cell: usize, places: [Point; 4], rates: [Point; 4]) -> Self {
+        let dimension = problem.mesh.dimension();
         let (volume, slopes) = volume_and_slopes(&Geometry::new(places), dimension);
         MovedCell {
             corners: dimension + 1,
@@ -78,50 +89,47 @@ impl MovedCell {
             rates,
             volume,
             slopes,
+            division: problem.division(cell),
         }
     }
 
-    /// Equal weights for some corners.
-    fn middle(&self, corners: &[usize]) -> Weights {
-        let mut weights = [0.0; 4];
-        for &corner in corners {
-            weights[corner] = 1.0 / corners.len() as f64;
-        }
-        weights
-    }
-
-    fn whole(&self) -> Weights {
-        self.middle(&[0, 1, 2, 3][..self.corners])
-    }
-
-    /// A flat part with corners at the given places, the first and the last of which belong to
-    /// both triangles that form it.
-    fn part(&self, area: Point, places: &[Weights]) -> Moved {
-        let (first, last) = (&places[0], &places[places.len() - 1]);
-        if self.is_axisymmetric {
-            let [near, far] = [first, last].map(|place| {
-                let radius = TAU * mean(place, &self.places)[0];
-                (radius, dot(mean(place, &self.rates), area))
+    /// The vector between two places. Differences between corners keep it exact in small
+    /// cells far from the origin.
+    fn between(&self, from: &Weights, to: &Weights) -> Point {
+        std::array::from_fn(|i| {
+            let parts = (1..self.corners).map(|corner| {
+                let offset = self.places[corner][i] - self.places[0][i];
+                (to[corner] - from[corner]) * offset
             });
-            let circumference = (near.0 + far.0) / 2.0;
+            parts.sum()
+        })
+    }
+
+    /// A part of a face with a given area, as a triangle or by the ends of a line. The normal
+    /// points in the direction of the area.
+    fn part(&self, area: Point, places: &[Weights; 3]) -> Moved {
+        if self.corners == 4 {
+            let rate = |i: usize| places.iter().map(|place| mean(place, &self.rates)[i]).sum();
+            let sum: Point = std::array::from_fn(rate);
             return Moved {
-                area: area.map(|x| x * circumference),
-                amount: (near.0 * near.1 + far.0 * far.1) / 3.0
-                    + (near.0 * far.1 + far.0 * near.1) / 6.0,
+                area,
+                amount: dot(sum, area) / 3.0,
                 growth: 0.0,
             };
         }
-        // The ends count twice in space, where the part consists of two equal triangles.
-        let inner = &places[1..places.len().max(2) - 1];
-        let ends = if inner.is_empty() { 1.0 } else { 2.0 };
-        let total = 2.0 * ends + inner.len() as f64;
-        let weights = std::array::from_fn(|corner| {
-            let inner: f64 = inner.iter().map(|place| place[corner]).sum();
-            (ends * (first[corner] + last[corner]) + inner) / total
+        let ends = [&places[0], &places[1]].map(|place| {
+            let radius = match self.is_axisymmetric {
+                true => TAU * mean(place, &self.places)[0],
+                false => 1.0,
+            };
+            (radius, dot(mean(place, &self.rates), area))
         });
+        let [near, far] = ends;
+        let circumference = (near.0 + far.0) / 2.0;
         Moved {
-            area,
-            amount: dot(mean(&weights, &self.rates), area),
+            area: area.map(|x| x * circumference),
+            amount: (near.0 * near.1 + far.0 * far.1) / 3.0
+                + (near.0 * far.1 + far.0 * near.1) / 6.0,
             growth: 0.0,
         }
     }
@@ -129,31 +137,31 @@ impl MovedCell {
     /// The part of the face between two volumes that is inside of the cell, with the normal
     /// from the first to the second one.
     pub fn face(&self, edge: usize) -> Moved {
-        let [a, b] = EDGE_VERTICES[edge];
-        let share = self.volume / self.corners as f64;
-        let area = std::array::from_fn(|i| share * (self.slopes[b][i] - self.slopes[a][i]));
-        let mut places = vec![self.middle(&[a, b])];
-        if self.corners == 4 {
-            let others = (0..4).filter(|&corner| corner != a && corner != b);
-            places.extend(others.map(|corner| self.middle(&[a, b, corner])));
+        let mut total = Moved::default();
+        for places in self.division.face(edge) {
+            let along = self.between(&places[0], &places[1]);
+            let area = match self.corners {
+                4 => {
+                    let normal = cross(along, self.between(&places[0], &places[2]));
+                    normal.map(|x| x / 2.0)
+                }
+                3 => [along[1], -along[0], 0.0],
+                _ => [1.0, 0.0, 0.0],
+            };
+            total.add(&self.part(area, &places), 1.0);
         }
-        places.push(self.whole());
-        self.part(area, &places)
+        total
     }
 
     /// The part of a volume inside of the cell.
     pub fn share(&self, corner: usize) -> Moved {
-        let share = self.volume / self.corners as f64;
+        let (share, center) = self.division.share(corner);
+        let share = share * self.volume;
         let slopes = self.slopes[..self.corners].iter().zip(&self.rates);
         let growth = share * slopes.map(|(slope, rate)| dot(*slope, *rate)).sum::<f64>();
         let (mut circumference, mut widening) = (1.0, 0.0);
         if self.is_axisymmetric {
-            // As for the initial volumes.
-            let near = 5.0 / 12.0;
-            let whole = self.whole();
-            let around = |values: &[Point; 4]| {
-                TAU * (near * values[corner][0] + (1.0 - near) * mean(&whole, values)[0])
-            };
+            let around = |values: &[Point; 4]| TAU * mean(&center, values)[0];
             (circumference, widening) = (around(&self.places), around(&self.rates));
         }
         Moved {
@@ -168,14 +176,17 @@ impl MovedCell {
         let own = facet_vertices(self.corners - 1, facet);
         let opposite = (0..self.corners).find(|corner| !own.contains(corner));
         let opposite = opposite.expect("a cell has more corners than its facets");
-        let area = self.slopes[opposite].map(|x| -self.volume * x);
-        let mut places = vec![self.middle(&[corner])];
-        if own.len() == 3 {
-            let others = own.iter().filter(|&&other| other != corner);
-            places.extend(others.map(|&other| self.middle(&[corner, other])));
+        let whole = -self.volume * (self.corners - 1) as f64;
+        let mut total = Moved::default();
+        for places in self.division.part_of_side(facet, corner) {
+            let share = match self.corners {
+                4 => share(&places),
+                _ => 1.0 / (self.corners - 1) as f64,
+            };
+            let area = self.slopes[opposite].map(|x| whole * share * x);
+            total.add(&self.part(area, &places), 1.0);
         }
-        places.push(self.middle(own));
-        self.part(area, &places)
+        total
     }
 }
 

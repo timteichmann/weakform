@@ -11,6 +11,7 @@ use weakform_symbolic::{Expr, FieldId, Graph, Part, Program, Slot, Symbol};
 use crate::Error;
 use crate::basis::Element;
 use crate::distant::PreparedSource;
+use crate::division::Division;
 use crate::meeting::Meeting;
 
 /// Part of the mesh over which a term is integrated.
@@ -354,6 +355,8 @@ pub struct Problem {
     pub(crate) cell_tree: Arc<OnceLock<CellTree>>,
     /// Domains whose cells also count as those of another one at the same place.
     copies: Vec<[DomainId; 2]>,
+    /// Domains whose cells are divided as [`Problem::divide_layers_into_blocks`] says.
+    blocky: Vec<DomainId>,
     pub(crate) coordinates: Coordinates,
     pub(crate) fields: Vec<FieldData>,
     pub(crate) terms: Vec<Term>,
@@ -380,6 +383,25 @@ impl Problem {
     /// This concerns [`Symbol::Domain`], not regions.
     pub fn add_copy(&mut self, domain: DomainId, original: DomainId) {
         self.copies.push([domain, original]);
+    }
+
+    /// Lets control volumes in layers of flat cells be blocks, where they would otherwise
+    /// contain an equal part of each cell.
+    ///
+    /// Hardly anything then flows between volumes that are only neighbors by a diagonal. Terms
+    /// with [`Problem::exchange`] are only balances with equal parts.
+    pub fn divide_layers_into_blocks(&mut self, domain: DomainId) {
+        if !self.blocky.contains(&domain) {
+            self.blocky.push(domain);
+        }
+    }
+
+    /// How a cell is divided between the control volumes around its corners.
+    pub(crate) fn division(&self, cell: usize) -> Division {
+        match self.blocky.contains(&self.mesh.cell_domain(cell)) {
+            true => Division::of_layers(&self.mesh, cell),
+            false => Division::equal(self.mesh.dimension()),
+        }
     }
 
     /// Whether what is in a domain also counts as in the one with an index.
@@ -409,6 +431,7 @@ impl Problem {
             mesh,
             cell_tree: Arc::default(),
             copies: Vec::new(),
+            blocky: Vec::new(),
             coordinates,
             fields: Vec::new(),
             terms: Vec::new(),
@@ -597,6 +620,7 @@ impl Problem {
             mesh: self.mesh.clone(),
             cell_tree: self.cell_tree.clone(),
             copies: self.copies.clone(),
+            blocky: self.blocky.clone(),
             coordinates: self.coordinates,
             fields: fields.cloned().collect(),
             terms: terms.collect(),
@@ -1425,6 +1449,7 @@ impl Problem {
             mesh: self.mesh.clone(),
             cell_tree: self.cell_tree.clone(),
             copies: self.copies.clone(),
+            blocky: self.blocky.clone(),
             coordinates: self.coordinates,
             fields: self.fields.clone(),
             terms,

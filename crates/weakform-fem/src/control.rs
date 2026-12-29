@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use weakform_kernels::{for_each_chunk, map, thread_count, vectorized};
 use weakform_linalg::CsrMatrix;
-use weakform_mesh::{DomainId, EDGE_VERTICES, Point};
+use weakform_mesh::{DomainId, EDGE_VERTICES, Mesh, Metric, NearestFacet, Point};
 use weakform_symbolic::{LANES, Lanes, Part, Program, Slot, Symbol};
 
 use crate::assembly::{Kernel, Remote, Shape, Side};
@@ -28,10 +28,20 @@ struct Face {
     /// The way to the center of the neighbor. Where a mesh repeats itself, this is a copy
     /// next to the volume.
     offset: Point,
+    /// The ways along which the gradients in the volume and in the neighbor tell the change
+    /// between them, see [`ControlVolumes::follow_layers`].
+    ways: [Point; 2],
     /// The normal times the area.
     area: Point,
     /// What the difference of the values contributes to the gradient.
     slope: Point,
+}
+
+impl Face {
+    /// The area, which is never zero.
+    fn size(&self) -> f64 {
+        length(self.area).max(f64::MIN_POSITIVE)
+    }
 }
 
 /// Control volumes with the connections between them.
@@ -80,8 +90,10 @@ impl ControlVolumes {
         let mut parts: Vec<([u32; 2], Point, Point, Point, Origin)> = Vec::new();
         for (place, cell) in cells.enumerate() {
             let shape = Shape::new(mesh, cell);
-            let (volume, slopes) = shape.volume_and_slopes();
+            let (_, slopes) = shape.volume_and_slopes();
             let metric = shape.metric();
+            let divided = MovedCell::unmoved(problem, cell);
+            let shares: Vec<f64> = (0..corners).map(|i| divided.share(i).amount).collect();
             let mut members = [0; 4];
             for (corner, member) in members[..corners].iter_mut().enumerate() {
                 let position = mesh.vertices()[mesh.cell_vertices(cell)[corner]];
@@ -99,8 +111,7 @@ impl ControlVolumes {
                     volumes.metrics.push([[0.0; 3]; 3]);
                     (volumes.sizes.len() - 1) as u32
                 });
-                // The distance from the axis at the center of the part of the volume.
-                let share = volume / corners as f64 * problem.part_circumference(cell, &[corner]);
+                let share = shares[corner];
                 volumes.sizes[*member as usize] += share;
                 let total = volumes.metrics[*member as usize].iter_mut().flatten();
                 for (total, value) in total.zip(metric.iter().flatten()) {
@@ -112,13 +123,9 @@ impl ControlVolumes {
                 if a.max(b) >= corners {
                     continue;
                 }
-                let factor = volume / corners as f64 * problem.part_circumference(cell, &[a, b]);
-                let area = std::array::from_fn(|i| factor * (slopes[b][i] - slopes[a][i]));
+                let area = divided.face(edge).area;
                 let [first, second] = [a, b].map(|corner| members[corner]);
                 let along = |corner: usize, factor: f64| slopes[corner].map(|x| x * factor);
-                let shares = [a, b].map(|corner| {
-                    volume / corners as f64 * problem.part_circumference(cell, &[corner])
-                });
                 let ends = [a, b].map(|corner| mesh.vertices()[mesh.cell_vertices(cell)[corner]]);
                 let offset: Point = std::array::from_fn(|i| ends[1][i] - ends[0][i]);
                 let back = |vector: Point| vector.map(|x| -x);
@@ -127,14 +134,14 @@ impl ControlVolumes {
                     [first, second],
                     offset,
                     area,
-                    along(b, shares[0]),
+                    along(b, shares[a]),
                     origin(0),
                 ));
                 parts.push((
                     [second, first],
                     back(offset),
                     back(area),
-                    along(a, shares[1]),
+                    along(a, shares[b]),
                     origin(1),
                 ));
             }
@@ -166,6 +173,7 @@ impl ControlVolumes {
                 volumes.faces.push(Face {
                     neighbor: pair[1],
                     offset,
+                    ways: [offset; 2],
                     area: [0.0; 3],
                     slope: [0.0; 3],
                 });
@@ -180,7 +188,82 @@ impl ControlVolumes {
         for i in 1..volumes.starts.len() {
             volumes.starts[i] += volumes.starts[i - 1];
         }
+        volumes.follow_layers(mesh);
         volumes
+    }
+
+    /// Makes the ways between volumes follow layers of flat cells along curved walls.
+    ///
+    /// The straight way between two volumes of such a layer leaves it, often by many times its
+    /// thickness. According to the steep gradient across the layer, everything would change
+    /// a lot on this way, although it is the same at both ends. How far they are apart across
+    /// the layer is told by their distances from the wall instead. A quantity that only depends on
+    /// the distance then changes as much as it should. Nothing is different where the wall is
+    /// plane.
+    fn follow_layers(&mut self, mesh: &Mesh) {
+        /// Ratio of length and thickness above which cells begin to form layers.
+        const FLAT: f64 = 4.0;
+        /// Least cosine of the angle between the directions across the cells and away from
+        /// the wall.
+        const ALIGNED: f64 = 0.9;
+        if mesh.dimension() < 2 {
+            return;
+        }
+        let domain = |cell: usize| mesh.cell_domain(cell);
+        let cells = self.cells.iter().map(|&cell| cell as usize);
+        let facets = cells.flat_map(|cell| (0..=mesh.dimension()).map(move |i| (cell, i)));
+        let walls = facets.filter(|&(cell, facet)| {
+            let neighbor = mesh.neighbor(cell, facet);
+            let is_outside = neighbor.is_none_or(|other| domain(other) != domain(cell));
+            is_outside && {
+                let size = mesh.facet_measure(cell, facet);
+                let size = size.powf(1.0 / (mesh.dimension() - 1) as f64);
+                FLAT * mesh.height_above(cell, facet) < size
+            }
+        });
+        let Some(nearest) = NearestFacet::among(mesh, walls) else {
+            return;
+        };
+        let distances = map(self.count(), |volume| nearest.find(self.centers[volume]).0);
+        let change =
+            |volume: usize, face: &Face| distances[face.neighbor as usize] - distances[volume];
+        // The way for which the distance grows by one, if there are layers at all.
+        let directions = map(self.count(), |volume| {
+            let mut slope = [0.0; 3];
+            let mut spread = [[0.0; 3]; 3];
+            for face in &self.faces[self.faces(volume)] {
+                let square = along(face.offset, face.offset);
+                let change = change(volume, face);
+                for i in 0..3 {
+                    slope[i] += change * face.slope[i];
+                    for j in 0..3 {
+                        // Diagonals of flat cells hardly count.
+                        spread[i][j] += face.offset[i] * face.offset[j] / (square * square);
+                    }
+                }
+            }
+            let mut parts = Metric::from_matrix(spread).eigen();
+            parts.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let [(largest, normal), (second, _), _] = parts;
+            let size = length(slope);
+            if size < 0.5 || along(slope, normal).abs() < ALIGNED * size {
+                return (slope, [0.0; 3]);
+            }
+            let share = (1.0 - FLAT * FLAT * second / largest).max(0.0);
+            (slope, slope.map(|x| share * x / (size * size)))
+        });
+        for volume in 0..self.count() {
+            for index in self.faces(volume) {
+                let face = &self.faces[index];
+                let change = change(volume, face);
+                let ways = [volume, face.neighbor as usize].map(|side| {
+                    let (slope, direction) = directions[side];
+                    let excess = change - along(slope, face.offset);
+                    std::array::from_fn(|i| face.offset[i] + excess * direction[i])
+                });
+                self.faces[index].ways = ways;
+            }
+        }
     }
 
     fn count(&self) -> usize {
@@ -272,24 +355,6 @@ struct Entry {
 }
 
 impl Problem {
-    /// The circumference at the middle of the part of a cell that is next to some of its
-    /// corners, or 1 without an axis.
-    fn part_circumference(&self, cell: usize, near: &[usize]) -> f64 {
-        if self.coordinates == Coordinates::Cartesian {
-            return 1.0;
-        }
-        let vertices = self.mesh.cell_vertices(cell);
-        let radius = |corner: usize| self.mesh.vertices()[vertices[corner]][0];
-        let mean = |corners: &[usize]| {
-            corners.iter().map(|&corner| radius(corner)).sum::<f64>() / corners.len() as f64
-        };
-        let all: Vec<usize> = (0..vertices.len()).collect();
-        // Volumes consist of quadrilaterals and faces of lines, both between the middle
-        // of the cell and the corners or edges.
-        let share = if near.len() == 1 { 5.0 / 12.0 } else { 0.5 };
-        std::f64::consts::TAU * (share * mean(near) + (1.0 - share) * mean(&all))
-    }
-
     /// The volumes for balances of the fields in `tests`, which refer to those in `slots`.
     pub(crate) fn control_volumes(
         &self,
@@ -411,7 +476,7 @@ impl Problem {
                 }
             }
             for (total, face) in totals.iter_mut().zip(&volumes.faces) {
-                *total /= length(face.area).max(f64::MIN_POSITIVE);
+                *total /= face.size();
             }
             totals
         };
@@ -692,9 +757,10 @@ impl Remote for Extrapolation {
                     let row = &mut rows[volumes.unknown(volume, field) + component];
                     let (field, component) = trial.field;
                     let column = |volume| (volumes.unknown(volume, field) + component) as u32;
+                    let way = face.ways[usize::from(trial.is_other)];
                     let mut own = 0.0;
                     for next in &volumes.faces[volumes.faces(side)] {
-                        let entry = value * along(next.slope, face.offset);
+                        let entry = value * along(next.slope, way);
                         row.push((column(next.neighbor as usize), entry));
                         own -= entry;
                     }
@@ -727,10 +793,10 @@ impl Remote for Extrapolation {
             for (volume, sums) in range.zip(sums.chunks_exact_mut(tests)) {
                 for index in volumes.faces(volume) {
                     let other = volumes.faces[index].neighbor as usize;
-                    let offset = volumes.faces[index].offset;
+                    let ways = volumes.faces[index].ways;
                     for (ahead, &(gradient, is_other)) in ahead.iter_mut().zip(&slopes) {
                         let side = if is_other { other } else { volume };
-                        *ahead = along(gradients[gradient][side], offset);
+                        *ahead = along(gradients[gradient][side], ways[usize::from(is_other)]);
                     }
                     let values = &self.values[index * places.len()..][..places.len()];
                     for ((trial, &place), value) in self.trials.iter().zip(&places).zip(values) {
@@ -832,7 +898,7 @@ impl Balance<'_> {
             let sums = &mut part.own[place * own_entries.len()..][..own_entries.len()];
             for index in own {
                 let weight = if has_faces {
-                    length(volumes.faces[index].area)
+                    volumes.faces[index].size()
                 } else {
                     volumes.sizes[volume]
                 };
@@ -870,7 +936,7 @@ impl Balance<'_> {
     ) {
         let volumes = self.volumes;
         let other = face.map_or(volume, |face| face.neighbor as usize);
-        let area = face.map_or(1.0, |face| length(face.area));
+        let area = face.map_or(1.0, Face::size);
         let center = volumes.centers[volume];
         let offset = face.map_or([0.0; 3], |face| face.offset);
         vectorized(|| {
@@ -916,7 +982,8 @@ impl Balance<'_> {
                         source[volumes.unknown(side(is_other), place) + component]
                     }
                     Input::Ahead(index, is_other) => {
-                        along(self.gradients[index][side(is_other)], offset)
+                        let way = face.map_or([0.0; 3], |face| face.ways[usize::from(is_other)]);
+                        along(self.gradients[index][side(is_other)], way)
                     }
                     Input::Slope(index, axis, is_other) => {
                         self.gradients[index][side(is_other)][axis]

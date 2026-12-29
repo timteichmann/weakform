@@ -1292,13 +1292,19 @@ impl Problem {
             let positions = points.iter().map(|p| shape.straight.map(p.position)[0]);
             positions.sum::<f64>() / points.len() as f64
         });
-        for point in points {
+        // Vertices have equal shares of a line, but not always of a triangle.
+        let division = (rules.is_at_vertices && dimension == 3).then(|| self.division(piece.cell));
+        for (place, point) in points.iter().enumerate() {
             let Mapped {
                 position,
                 geometry,
                 normal,
-                weight,
+                mut weight,
             } = self.map_point(shape, piece.facet, point, middle);
+            if let Some((division, facet)) = division.as_ref().zip(piece.facet) {
+                let corner = facet_vertices(dimension, facet)[place];
+                weight *= dimension as f64 * division.share_of_side(facet, corner);
+            }
             let place = (piece.cell, piece.facet);
             let mut location = self.location(shape, place, position, normal, &geometry);
             location.cell_size = cell_size;

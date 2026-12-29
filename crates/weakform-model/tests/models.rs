@@ -5603,6 +5603,61 @@ fn turbulence_slows_a_supersonic_gas_at_a_cold_plate() {
 }
 
 #[test]
+fn slow_gas_follows_a_bent_wall() {
+    // The cells at the wall are up to four thousand times longer than high. The slightest
+    // change along them must not count as one across, nor pass for a shock.
+    let model = "
+        [parameters]
+        bend = BEND
+        [geometry]
+        [sketch]
+        a = point 0, 0
+        b = point 0.5, 0
+        c = point 1, bend
+        d = point 1, 0.5
+        e = point 0, 0.5
+        front = line a, b
+        back = line b, c
+        outlet = line c, d
+        far = line d, e, a
+        air = domain front, back, outlet, far
+        [mesh]
+        size = 0.1
+        [mesh.curves]
+        front = 0.04
+        back = 0.04
+        [mesh.layers]
+        boundaries = front, back
+        first = 1e-5
+        count = 25
+        growth = 1.4
+        [material.air]
+        viscosity = 2e-7
+        conductivity = 9.7e-7
+        [gas]
+        turbulent
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1.4, 0.2, 0, 1
+        [gas.far]
+        state = 1.4, 0.2, 0, 1
+        [gas.outlet]
+        state = 1.4, 0.2, 0, 1
+        [gas.wall]
+        boundaries = front, back
+        wall = insulated
+        [results]
+        front = average(front): friction_x/(0.7*0.2^2)
+        back = average(back): friction_x/(0.7*0.2^2)
+        hottest = max: 1.4*T
+        ";
+    let [flat, bent] = ["0", "0.02"].map(|bend| solve(&model.replace("BEND", bend)));
+    check(&bent, "back", find(&flat, "back"), 0.05);
+    // Friction heats an insulated wall by at most 0.8 %.
+    assert!(find(&bent, "hottest") < 1.02);
+}
+
+#[test]
 fn volumes_capture_shocks_in_front_of_blunt_bodies() {
     // The pressure at the nose is the highest one, for which the formula of Rayleigh is exact.
     let results = solve(
@@ -11008,16 +11063,17 @@ fn a_wall_between_two_fluids_bends() {
 #[test]
 fn a_wall_between_two_gases_compresses_one() {
     // The gases resist like springs, as their mass and entropy remain.
+    // Half of the wall is modeled.
     let results = solve(
         "
         [geometry]
         shapes = below, above
         [shape.below]
-        box = 0, 0, 0, 1, 0.2, 0.2
+        box = 0, 0, 0, 0.5, 0.2, 0.2
         [shape.above]
-        box = 0, 0, 0.2, 1, 0.2, 0.3
+        box = 0, 0, 0.2, 0.5, 0.2, 0.3
         [mesh]
-        size = 0.15
+        size = 0.1
         [material.gas]
         [gas]
         initial = 1.2, 0, 0, 0, 1e5 + 100*step(0.2 - z, 1e-3)
@@ -11036,8 +11092,11 @@ fn a_wall_between_two_gases_compresses_one() {
         youngs_modulus = 1e8
         poisson_ratio = 0
         [shell.ends]
-        boundaries = below_x_min, below_x_max
+        boundaries = below_x_min
         clamped
+        [shell.middle]
+        boundaries = below_x_max
+        symmetry = x
         [shell.sides]
         boundaries = below_y_min, below_y_max
         symmetry = y
