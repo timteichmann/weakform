@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use weakform_fem::{
     Amplitude, Coordinates, Element, Error, Field, Measure, Problem, Region, State, approaching,
@@ -29,6 +30,7 @@ use crate::global::{add_globals, create_globals};
 use crate::inelastic::{Inelastic, Law, create_inelastic};
 use crate::mixture::add_mixture;
 use crate::moving_mesh::{add_moving_mesh, convert_names, create_moving_mesh};
+use crate::particles::{Feelings, add_particles, create_particles};
 use crate::periodic::periodic_pairs;
 use crate::periodic::{add_periodic_boundaries, total_area};
 use crate::phases::{add_phases, create_phases};
@@ -383,6 +385,7 @@ fn add_equations_of_all(
     setup.reads_for("");
     let equations = create_equations(setup)?;
     let states = create_states(setup, study)?;
+    let particles = create_particles(setup)?;
     let globals = create_globals(setup)?;
     if let Some(magnetic) = &mut magnetic {
         let fields: Vec<Field> = magnetic.parts.iter().map(|p| p.potential.field).collect();
@@ -430,6 +433,7 @@ fn add_equations_of_all(
             .extend(remotes.iter().flat_map(Remote::fields));
     }
     let has_others = magnetic.is_some() || waves.is_some() || pulses.is_some() || gas.is_some();
+    let has_others = has_others || !particles.is_empty();
     if setup.unknowns.is_empty() && !has_others {
         return Err(ModelError::general("No physics defined"));
     }
@@ -727,6 +731,28 @@ fn add_equations_of_all(
     setup.reads_for("solid");
     if let Some(solid) = &solid {
         add_forces_of_fields(setup, solid)?;
+    }
+    if let Some(first) = particles.first() {
+        if !matches!(study, StudyKind::Stationary) {
+            let message = "Particles require a stationary study";
+            return Err(ModelError::new(first.section.line, message));
+        }
+        let of_carriers = semiconductor.as_ref().map(|active| &active.potential);
+        let others = Feelings {
+            potential: electric
+                .as_ref()
+                .map(|electric| &electric.potential)
+                .or(of_carriers),
+            fluids: MovingConductors {
+                gas: gas.as_ref(),
+                flow: flow.as_ref().map(|flow| &flow.velocity),
+            },
+            heat: heat.as_ref(),
+        };
+        for active in &particles {
+            let added = add_particles(setup, active, &others)?;
+            setup.particles.push(Arc::new(added));
+        }
     }
     add_streamlines(setup);
     setup.shapes.convert_terms(&mut setup.problem, first_term);
@@ -2674,14 +2700,15 @@ struct Current {
 }
 
 /// Fluids in which currents may flow.
-struct MovingConductors<'a> {
+#[derive(Clone, Copy)]
+pub(crate) struct MovingConductors<'a> {
     gas: Option<&'a GasFlow<'a>>,
     flow: Option<&'a Active<'a>>,
 }
 
 impl MovingConductors<'_> {
     /// The velocity in a domain along the axes of the model.
-    fn velocity(&self, domain: DomainId) -> Option<Vec<Expr>> {
+    pub fn velocity(&self, domain: DomainId) -> Option<Vec<Expr>> {
         if let Some(gas) = self.gas.filter(|gas| gas.active.domains.contains(&domain)) {
             return Some(gas.gas.primitive(gas.seen).1);
         }
@@ -2689,7 +2716,12 @@ impl MovingConductors<'_> {
         flow.map(|flow| velocity_of(flow.field))
     }
 
-    fn add_force(&self, setup: &mut Setup<'_>, domain: DomainId, force: &[Expr]) {
+    pub fn is_gas(&self, domain: DomainId) -> bool {
+        self.gas
+            .is_some_and(|gas| gas.active.domains.contains(&domain))
+    }
+
+    pub fn add_force(&self, setup: &mut Setup<'_>, domain: DomainId, force: &[Expr]) {
         let region = Region::Domain(domain);
         if let Some(gas) = self.gas.filter(|gas| gas.active.domains.contains(&domain)) {
             let region = Region::Domain(setup.gas_mesh.copy(domain));

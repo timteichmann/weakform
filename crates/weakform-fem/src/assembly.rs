@@ -146,7 +146,7 @@ impl Geometry {
         std::array::from_fn(|i| (0..3).map(|d| self.columns[d][i] * reference[d]).sum())
     }
 
-    fn unmap(&self, position: Point) -> Point {
+    pub(crate) fn unmap(&self, position: Point) -> Point {
         let offset = std::array::from_fn(|i| position[i] - self.origin[i]);
         self.inverse.map(|row| dot(row, offset))
     }
@@ -344,7 +344,7 @@ impl Shape {
     ///
     /// Very far outside of curved cells the result is that of the straight cell. Sides of thin
     /// cells at round walls may be bent by many times their height.
-    fn unmap(&self, position: Point) -> Point {
+    pub(crate) fn unmap(&self, position: Point) -> Point {
         let start = self.straight.unmap(position);
         let far = |point: Point| point.iter().any(|x| !(-100.0..=100.0).contains(x));
         if self.bends.is_none() || far(start) {
@@ -722,6 +722,8 @@ impl Problem {
             Symbol::ImaginaryUnit => unreachable!("has no value"),
             Symbol::Disturbance => 0.0,
             Symbol::LoadShare => 1.0,
+            // Whoever follows points sets it.
+            Symbol::Own(_) => f64::NAN,
             Symbol::TimeStep => state.time_step,
             Symbol::Approach => f64::from(u8::from(state.is_approaching)),
             Symbol::Domain(index) => {
@@ -759,7 +761,7 @@ impl Problem {
     }
 
     /// Checks that all symbols of a program are defined in a region.
-    fn check_symbols(&self, program: &Program, region: Region) -> Result<(), Error> {
+    pub(crate) fn check_symbols(&self, program: &Program, region: Region) -> Result<(), Error> {
         let on_facet = region.is_facets();
         let has_neighbors = !uses_neighbors(program) || self.has_neighbors(region);
         for symbol in program.symbols() {
@@ -1600,9 +1602,14 @@ impl Problem {
             .sum())
     }
 
+    /// What is compiled for an expression at some moment.
+    pub(crate) fn prepared(&self, expr: &Expr, region: Region) -> Result<Expr, Error> {
+        momentary(&region.resolve(expr))
+    }
+
     fn compile_single(&self, expr: &Expr, region: Region) -> Result<Program, Error> {
         let mut graph = Graph::default();
-        let root = graph.insert(&momentary(&region.resolve(expr))?);
+        let root = graph.insert(&self.prepared(expr, region)?);
         let program = graph.compile(&[root]);
         self.check_symbols(&program, region)?;
         Ok(program)

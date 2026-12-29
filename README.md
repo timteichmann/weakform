@@ -29,6 +29,7 @@ Early development. Implemented so far:
   - Thermocouples and Peltier coolers
   - Electrodes and electrolytes: lithium-ion cells, plating and corrosion
   - Semiconductors: diodes, transistors and solar cells, also while they become warm
+  - Beams of electrons and ions with their own field, drops and dust in flows
   - Magnetic fields and eddy currents
   - Forces and torques of electric and magnetic fields, also on deformable solids
   - Microwaves, antennas and light, with ports of waveguides, radiation patterns,

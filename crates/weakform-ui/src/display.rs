@@ -50,8 +50,18 @@ pub struct Display {
     /// The vectors for arrows and for streamlines.
     pub arrows: Option<String>,
     pub streamlines: Option<String>,
+    /// The particles whose tracks are shown.
+    pub tracks: Option<String>,
     /// How many times as many of them there are along each axis as usual.
     pub density: Option<f64>,
+}
+
+impl Display {
+    /// Whether there are arrows or lines, whose number can be chosen.
+    fn has_vectors(&self) -> bool {
+        let shown = [&self.arrows, &self.streamlines, &self.tracks];
+        shown.into_iter().any(Option::is_some)
+    }
 }
 
 /// The most triangles in all pictures that are kept.
@@ -195,6 +205,7 @@ impl Model {
             cutaway: self.display.cutaway.clone(),
             arrows: self.display.arrows.clone(),
             streamlines: self.display.streamlines.clone(),
+            tracks: self.display.tracks.clone(),
             density: self.display.density,
             phase: self.phase,
         }
@@ -545,15 +556,26 @@ impl Model {
         type Part = fn(&mut Display) -> &mut Option<String>;
         let Some(solved) = &self.solved else { return };
         let vectors = vectors(&solved.quantities, self.axes());
-        if vectors.is_empty() {
+        let parts = self.parts();
+        let particles = parts
+            .iter()
+            .filter(|part| part.path.len() == 2 && part.path[0] == "particles");
+        let particles: Vec<(String, String)> = particles
+            .map(|part| (part.path[1].clone(), part.path[1].clone()))
+            .collect();
+        if vectors.is_empty() && particles.is_empty() {
             return;
         }
         group(ui, rows, "Vectors");
-        let parts: [(&str, Part); 2] = [
-            ("Arrows", |display| &mut display.arrows),
-            ("Streamlines", |display| &mut display.streamlines),
+        let parts: [(&str, Part, _); 3] = [
+            ("Arrows", |display| &mut display.arrows, &vectors),
+            ("Streamlines", |display| &mut display.streamlines, &vectors),
+            ("Particle tracks", |display| &mut display.tracks, &particles),
         ];
-        for (label, part) in parts {
+        for (label, part, vectors) in parts {
+            if vectors.is_empty() {
+                continue;
+            }
             let row = rows.take_top(LINE);
             let field = self.labelled(ui, row, label);
             let chosen = part(&mut self.display).clone();
@@ -568,7 +590,7 @@ impl Model {
                 self.popup = Some(Popup::menu(rows.collect(), at, move |model, name| {
                     let name = Some(name.to_owned()).filter(|name| !name.is_empty());
                     // Lines in a body are behind its surface.
-                    if label == "Streamlines" && model.is_closed() {
+                    if label != "Arrows" && model.is_closed() {
                         model.display.look.is_wireframe = name.is_some();
                     }
                     *part(&mut model.display) = name;
@@ -579,7 +601,7 @@ impl Model {
     }
 
     fn density_row(&mut self, ui: &mut Ui, rows: &mut Rect) {
-        if self.display.arrows.is_none() && self.display.streamlines.is_none() {
+        if !self.display.has_vectors() {
             return;
         }
         let row = rows.take_top(LINE);
@@ -677,7 +699,10 @@ impl Model {
                     add(key, components.join(", "));
                 }
             }
-            let has_vectors = self.display.arrows.is_some() || self.display.streamlines.is_some();
+            if let Some(name) = &self.display.tracks {
+                add("tracks", name.clone());
+            }
+            let has_vectors = self.display.has_vectors();
             if let Some(density) = self.display.density.filter(|_| has_vectors) {
                 add("density", number(density));
             }

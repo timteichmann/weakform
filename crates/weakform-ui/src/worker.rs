@@ -161,6 +161,8 @@ pub struct Wish {
     /// The vectors for arrows and for streamlines.
     pub arrows: Option<String>,
     pub streamlines: Option<String>,
+    /// The particles whose tracks are shown.
+    pub tracks: Option<String>,
     pub density: Option<f64>,
     /// The moment of an oscillation, as the number of one of [`PHASES`].
     pub phase: Option<usize>,
@@ -702,6 +704,7 @@ impl Kept {
             cutaway: wish.cutaway.clone(),
             arrows: wish.arrows.as_deref(),
             streamlines: wish.streamlines.as_deref(),
+            tracks: wish.tracks.as_deref(),
             density: wish.density,
         };
         simulation.picture_at(display, state, moment.as_ref().unwrap_or(state))

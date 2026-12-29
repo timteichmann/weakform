@@ -1,0 +1,78 @@
+# Three tubes focus a beam of electrons with 5 keV on a screen, symmetric around the axis r = 0.
+# weakform run examples/lens.model
+
+[parameters]
+lens = -3600                 # voltage of the tube in the middle
+current = 1e-4
+energy = 5000                # in eV
+
+[geometry]
+axisymmetric
+
+[sketch]
+a = point 0, 0
+b = point 0.004, 0
+c = point 0.01, 0
+d = point 0.01, 0.03
+e = point 0.01, 0.032
+f = point 0.01, 0.048
+g = point 0.01, 0.05
+h = point 0.01, 0.09
+i = point 0, 0.09
+gun = line a, b
+plate = line b, c
+first = line c, d
+first_gap = line d, e
+middle = line e, f
+second_gap = line f, g
+last = line g, h
+screen = line h, i
+axis = line i, a
+vacuum = domain gun, plate, first, first_gap, middle, second_gap, last, screen, axis
+
+[mesh]
+size = 0.001
+
+[mesh.curves]
+axis = 0.0003
+
+[material.vacuum]
+relative_permittivity = 1
+
+[electric]
+kind = static
+
+[electric.ground]
+boundaries = gun, plate, first, last, screen
+potential = 0
+
+[electric.middle]
+potential = lens
+
+[particles.beam]
+mass = 9.1093837e-31
+charge = -1.602176634e-19
+
+[particles.beam.gun]
+current = current
+speed = sqrt(2*energy*1.602176634e-19/9.1093837e-31)
+
+[sweep]
+lens = -3000, -3300, -3600, -3900
+
+[results]
+electrons = arriving(screen): beam
+spot = arriving(screen): beam*r^2
+# Square root of the mean square of the distance from the axis
+radius = sqrt(spot/electrons)
+power = arriving(screen): beam_energy
+
+[plot.lens]
+title = Electric potential in V
+color = V
+tracks = beam
+density = 0.2
+size = 700, 900
+
+[graph.focus]
+results = radius

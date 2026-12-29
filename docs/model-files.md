@@ -999,6 +999,79 @@ that pairs still have when they recombine. A temperature gradient alone drives n
 tunneling and the confinement of electrons in very thin layers are not included. An example is
 `examples/transistor.model`.
 
+### Particles
+
+`[particles.NAME]` follows particles through the model: electrons and ions, drops, dust or bubbles.
+Each track stands for a steady stream. Electrons between two plates:
+
+```
+[electric]
+kind = static
+
+[electric.cathode]
+potential = 0
+
+[electric.anode]
+potential = 1000
+
+[particles.electrons]
+mass = 9.1093837e-31
+charge = -1.602176634e-19
+
+[particles.electrons.cathode]
+current = 1e-3
+temperature = 1200
+
+[results]
+current = arriving(anode): electrons*1.602176634e-19
+power = arriving(anode): electrons_energy
+```
+
+| Entry of `[particles.NAME]` | Meaning |
+|---|---|
+| `mass` | In kg, or `diameter` and `density` of spheres |
+| `charge` | In C, with its sign |
+| `force = 0, 1e-15` | Any force in N, a formula that may contain the velocity |
+| `magnetic_field = 0, 0, 0.1` | Three components in T, in place of the computed field |
+| `gravity = 0, -9.81` | With the buoyancy in a fluid |
+| `relativistic` | The mass grows at speeds close to that of light |
+| `longest_time` | Ends the tracks after this time in s. Required if particles are trapped |
+| `domains` | Where the particles are, everywhere by default |
+
+Charged particles feel the fields of `[electric]` and `[magnetic]`, and those with a `diameter` the
+drag of `[flow]` and `[gas]`, with a coefficient for spheres. All of this acts back: the
+charge of the particles on the electric field, the drag on the fluid, and the energy with which
+they hit a body heats it if `[heat]` is active there. The fields and the tracks are computed in
+turn until both agree.
+
+Sections below release particles from a boundary, a domain or a point, or tell what happens at a
+boundary. Without `bounce`, particles end where they reach the outline of their domains.
+
+| Entry of `[particles.NAME.PLACE]` | Meaning |
+|---|---|
+| `rate`, `current` | Particles per second or their current in A, in total |
+| `flux` | Particles per second and area or volume, a formula of the position |
+| `position = 0, 0.01` | Releases all at this point. The name of the section is then free |
+| `speed` | Away from the boundary, in m/s |
+| `velocity = 1e6, 0` | Instead of `speed`. Three components include the one out of the plane or around the axis |
+| `temperature` | Adds the velocities of a gas at this temperature in K, at boundaries those of the particles that leave a hot surface |
+| `spread = 5` | Largest angle to the mean direction in degrees; all directions within are equally frequent |
+| `count = 200` | Number of tracks |
+| `bounce = 1` | Particles return with this part of their normal speed, which may depend on the velocity |
+| `absorbs` | Ends the tracks at a boundary between domains |
+
+`NAME` is the number of particles per volume. Single particles have the velocity `NAME_vx`, ...
+(`NAME_vr`, `NAME_vz` and `NAME_vphi` with axial symmetry), `NAME_speed` and the kinetic energy
+`NAME_energy` in J. `force`, `bounce` and results can use them.
+`arriving(screen): beam` adds up all particles that end at a boundary per second, and
+`arriving(screen): beam*r^2` weights them with a formula of the position, the velocity and the time
+of flight `t`. Divided by `arriving(screen): beam`, this is a mean value.
+
+The density is a mean over the cells around each vertex, so that it needs several tracks in each
+of them. Particles require a stationary study, and they do not hit each other. If the current
+through a gap comes close to the largest possible one, the space charge needs a fine mesh at the
+source.
+
 ### Electrolytes and electrodes
 
 `[electrolyte]` describes currents of ions in batteries, plating baths and corroding parts,
@@ -2065,6 +2138,7 @@ Entries of `[results]` are printed at the end.
 | `at(0.1, 0.2): T` | Value at a point |
 | `reaction(left): T` | What a prescribed value supplies: heat, force, current |
 | `reaction(anode): current` | Current through contacts of a `[semiconductor]` |
+| `arriving(screen): beam` | Number of [particles](#particles) that arrive per second |
 | `force(magnet): x` | Force of magnetic and static electric fields on domains |
 | `port(output): decibel` | The wave that leaves through a port, see [waves](#electromagnetic-waves) |
 | `far_field(max): decibel` | Radiation far from an antenna, see [waves](#electromagnetic-waves) |
@@ -2110,6 +2184,7 @@ axial symmetry, integrals and reactions are those of the full circumference.
 | `extremes` | Marks the places of the smallest and the largest value |
 | `arrows = vx, vy` | Arrows for a vector, in three dimensions on the visible surface |
 | `streamlines = vx, vy` | Lines that follow a vector, at about equal distances |
+| `tracks = beam` | The ways of [particles](#particles) of this name |
 | `density = 2` | Twice as many arrows and streamlines along each axis |
 | `wireframe` | Only the edges of the shape, so that lines inside of bodies are visible |
 | `deformation = 50` | Exaggerates the displacement by a factor, or by `auto`: a round factor that makes it visible, 1 if it is large. The title shows the factor. Domains without a displacement follow the solids next to them, only in the picture |

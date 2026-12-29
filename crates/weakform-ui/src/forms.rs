@@ -56,13 +56,14 @@ impl Hint {
 }
 
 /// Operations of results with their titles.
-pub(crate) const OPERATIONS: [(&str, &str); 11] = [
+pub(crate) const OPERATIONS: [(&str, &str); 12] = [
     ("max", "Maximum"),
     ("min", "Minimum"),
     ("integral", "Integral"),
     ("average", "Average"),
     ("at", "Point Value"),
     ("reaction", "Reaction"),
+    ("arriving", "Arriving Particles"),
     ("force", "Field Force"),
     ("torque", "Field Torque"),
     ("port", "Port Output"),
@@ -1597,6 +1598,8 @@ impl Model {
                     }
                     (true, _) => model.force_axis(kind),
                     _ if kind == "reaction" => model.supplied_quantity(&formula),
+                    _ if kind == "arriving" => model.particle_name(),
+                    _ if old == "arriving" => model.main_quantity(),
                     (false, true) => model.main_quantity(),
                     _ if is_wave(&old) => model.main_quantity(),
                     _ if old.is_empty() || is_mean(&old) => model.main_quantity(),
@@ -1648,7 +1651,7 @@ impl Model {
         } else if !kind.is_empty() {
             let row = rows.take_top(LINE);
             let field = self.labelled(ui, row, "Selection");
-            let is_needed = matches!(kind.as_str(), "reaction" | "force" | "torque");
+            let is_needed = matches!(kind.as_str(), "reaction" | "arriving" | "force" | "torque");
             let entry = Entry {
                 placeholder: if is_needed { "None" } else { "All domains" },
                 is_wrong: is_wrong || is_needed && places.is_empty(),
@@ -1656,7 +1659,7 @@ impl Model {
             };
             let wanted = match kind.as_str() {
                 "force" | "torque" => Wanted::Places(Place::Domain),
-                "reaction" => Wanted::Places(Place::Boundary),
+                "reaction" | "arriving" => Wanted::Places(Place::Boundary),
                 _ => Wanted::AnyPlaces,
             };
             let control = id(("places", item.line));

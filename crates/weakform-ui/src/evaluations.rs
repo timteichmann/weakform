@@ -164,6 +164,7 @@ impl Model {
                 .any(|row| [&row.value] == picked.iter().collect::<Vec<_>>()[..]),
             "at" => marker.is_some(),
             "reaction" => place == Place::Boundary,
+            "arriving" => place == Place::Boundary && !self.particle_name().is_empty(),
             // Nothing turns around the axis of a model that is the same all around it.
             "torque" if self.is_axisymmetric() => false,
             "force" | "torque" => place == Place::Domain && has_fields,
@@ -174,6 +175,7 @@ impl Model {
         let rows = kinds.map(|(kind, title)| {
             let formula = match *kind {
                 "reaction" => self.supplied_quantity(&formula),
+                "arriving" => self.particle_name(),
                 "force" | "torque" => self.force_axis(kind),
                 "port" => "decibel".to_owned(),
                 _ => formula.clone(),
@@ -261,6 +263,14 @@ impl Model {
             return present.to_owned();
         }
         unknowns.into_iter().next().unwrap_or(present.to_owned())
+    }
+
+    /// The first kind of particles, if there is one.
+    pub(crate) fn particle_name(&self) -> String {
+        let parts = self.parts();
+        let mut parts = parts.iter().filter(|part| part.path[0] == "particles");
+        let name = parts.find_map(|part| part.path.get(1).cloned());
+        name.unwrap_or_default()
     }
 
     /// The direction of a force, or the axis of a torque.

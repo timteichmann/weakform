@@ -200,6 +200,7 @@ impl Problem {
             Symbol::ImaginaryUnit => unreachable!("has no value"),
             Symbol::Disturbance => Input::Constant(0.0),
             Symbol::LoadShare => Input::Constant(1.0),
+            Symbol::Own(_) => Input::Constant(f64::NAN),
             Symbol::TimeStep => Input::Constant(state.time_step),
             Symbol::Approach => Input::Constant(f64::from(u8::from(state.is_approaching))),
             Symbol::Domain(index) => Input::Domain(index, false),

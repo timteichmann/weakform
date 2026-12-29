@@ -431,7 +431,7 @@ struct Known {
 /// This is Anderson's acceleration of fixed point iterations: the combination of earlier states is
 /// found that would have the smallest next step if the equations were linear.
 #[derive(Default)]
-struct Mixing {
+pub struct Mixing {
     /// Changes of the state and of the step that followed. The latter are orthonormal.
     pairs: Vec<(Vec<f64>, Vec<f64>)>,
     /// The last step, and the change of the state that was made instead.
@@ -440,7 +440,7 @@ struct Mixing {
 
 impl Mixing {
     /// Replaces a step by a better one.
-    fn improve(&mut self, step: &mut [f64]) {
+    pub fn improve(&mut self, step: &mut [f64]) {
         /// Changes that depend on earlier ones up to this fraction say nothing new.
         const LEAST_NEW: f64 = 1e-6;
         let original = step.to_vec();

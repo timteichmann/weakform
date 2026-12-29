@@ -20,7 +20,7 @@ const ROOM_TEMPERATURE: f64 = 300.0;
 const STIFFNESS: f64 = 1e13;
 
 pub(crate) struct ActiveSemiconductor<'a> {
-    potential: Active<'a>,
+    pub potential: Active<'a>,
     /// Where there are electrons and holes, other than in insulators.
     domains: Vec<DomainId>,
     carriers: [Field; 2],

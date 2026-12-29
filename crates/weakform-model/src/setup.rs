@@ -19,6 +19,7 @@ use crate::formula::{Names, function_key, split_list};
 use crate::functions::{argument, define_functions};
 use crate::gas_mesh::{GasMesh, build_meshes, is_repeated};
 use crate::needs::Notes;
+use crate::particles::Particles;
 use crate::physics::{Streamlines, TurbulenceStart};
 use crate::port::Port;
 
@@ -254,6 +255,9 @@ pub(crate) struct Setup<'a> {
     pub current_supplies: Vec<(Field, BoundaryId, Region, Expr)>,
     /// Where the temperature of a wall differs from that of the fluid next to it.
     pub wall_layers: Vec<WallLayer>,
+    pub particles: Vec<Arc<Particles>>,
+    /// What belongs to a single particle, by the name of its kind.
+    pub particle_names: Vec<(String, Vec<(String, Expr)>)>,
     /// Boundaries of semiconductors with a voltage.
     pub terminals: Vec<BoundaryId>,
     /// The current between them.
@@ -490,6 +494,8 @@ impl<'a> Setup<'a> {
             current_supplies: Vec::new(),
             wall_layers: Vec::new(),
             sliding: Vec::new(),
+            particles: Vec::new(),
+            particle_names: Vec::new(),
             terminals: Vec::new(),
             passage: None,
             field_stresses: Vec::new(),

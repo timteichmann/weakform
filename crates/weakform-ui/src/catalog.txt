@@ -477,6 +477,38 @@ charge_density | Surface charge | n C/m²
 donors | Donor density | given n 1/m³
 acceptors | Acceptor density | given n 1/m³
 generation | Optical generation rate | n 1/(m³·s)
+[particles.*] Particles | physics | form
+domains | Domains | domains | all
+mass | Mass | given n kg | | Or diameter and density
+diameter | Diameter | given n m | | With drag in fluids
+density | Density | given n kg/m³
+charge | Charge | given n C | 0 | Space charge acts on the electric field
+force | Force | v N
+magnetic_field | Magnetic flux density | v T | | Default: computed field
+gravity | Gravity | given v m/s² | | With buoyancy in fluids
+relativistic | Relativistic motion | sw
+longest_time | Maximum time | given n s | | For trapped particles
+[particles.*@b]
+rate | Release rate | given n 1/s | | Particles per time
+flux | Release flux | n 1/(m²·s)
+current | Beam current | given n A
+position | Release point | v m | | Instead of the boundary
+speed | Normal speed | n m/s | 0
+velocity | Velocity | v m/s
+temperature | Temperature of the source | given n K | | Thermal velocities
+spread | Beam divergence, half angle | given n ° | 0
+count | Tracks | given n | 200
+bounce | Restitution coefficient | n | | 0 to 1; particles reflect
+absorbs | Internal boundary absorbs | sw
+[particles.*@d]
+rate | Release rate | given n 1/s | | Particles per time
+flux | Release rate density | n 1/(m³·s)
+current | Release current | given n A
+position | Release point | v m | | Instead of the domain
+velocity | Velocity | v m/s | 0
+temperature | Temperature of the source | given n K | | Thermal velocities
+spread | Beam divergence, half angle | given n ° | 0
+count | Tracks | given n | 200
 [electrolyte] Electrolyte | physics | form
 domains | Domains | domains | all
 initial | Initial salt concentration | given n mol/m³ | | Empty: uniform concentration
@@ -704,6 +736,7 @@ grid @surface | Coordinate grid | sw
 extremes @surface | Mark extremes | sw
 arrows @surface | Vector arrows | qs | | Vector components
 streamlines @surface | Streamlines | qs | | Vector components
+tracks @surface | Particle tracks | text | | Names of particles
 density @surface | Arrow, line density | n | 1 | 0.1 to 5
 wireframe @surface | Wireframe | sw
 deformation | Deformation scale | n | | Factor or "auto"

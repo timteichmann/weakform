@@ -211,6 +211,7 @@ impl Problem {
                 Symbol::AngularFrequency => state.angular_frequency,
                 Symbol::Disturbance => 0.0,
                 Symbol::LoadShare => 1.0,
+                Symbol::Own(_) => f64::NAN,
                 Symbol::Field(slot) => match self.slot_outside(state, slot, position)? {
                     Some(value) => value,
                     None => return Ok(None),

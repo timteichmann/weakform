@@ -295,6 +295,17 @@ impl Draft {
                     self.replace_names(Scope::Formula, &old, &new);
                 }
             }
+            "particles" if depth == 1 => {
+                for end in ["", "_vx", "_vy", "_vz", "_vr", "_vphi", "_speed", "_energy"] {
+                    let [old, new] = [&old, &name].map(|name| format!("{name}{end}"));
+                    self.replace_names(Scope::Formula, &old, &new);
+                }
+                for other in self.parts() {
+                    for item in other.items.iter().filter(|item| item.key == "tracks") {
+                        self.replace_value(item.line, &item.value, &old, &name);
+                    }
+                }
+            }
             "equation" | "global" if depth == 1 => {
                 self.replace_names(Scope::Formula, &old, &name);
                 for axis in ["x", "y", "z", "r"] {

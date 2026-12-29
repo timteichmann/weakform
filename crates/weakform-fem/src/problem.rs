@@ -356,6 +356,11 @@ pub struct State {
 }
 
 impl State {
+    /// Whether all values are the same as those of another state.
+    pub fn is_same(&self, other: &State) -> bool {
+        self.time == other.time && self.values == other.values && self.rates == other.rates
+    }
+
     /// The phase of an oscillation at the time of the state.
     pub(crate) fn phase(&self) -> f64 {
         self.angular_frequency * self.time

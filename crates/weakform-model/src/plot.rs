@@ -3,7 +3,9 @@
 mod revolved;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use weakform_fem::tracks::{Moment, Track};
 use weakform_fem::{Coordinates, Problem, Region, State, Turn};
 use weakform_mesh::{
     BoundaryFacet, BoundaryId, DomainId, EDGE_VERTICES, Mesh, Point, facet_vertices,
@@ -18,6 +20,7 @@ use crate::ModelError;
 use crate::document::{Entry, Section};
 use crate::formula::{Names, split_list};
 use crate::gas_mesh::{GasMesh, is_repeated};
+use crate::particles::Particles;
 use crate::results::regions;
 use crate::setup::Setup;
 use crate::shape::{
@@ -102,6 +105,8 @@ pub struct Display<'a> {
     /// and for streamlines.
     pub arrows: Option<&'a str>,
     pub streamlines: Option<&'a str>,
+    /// The name of particles whose ways are shown.
+    pub tracks: Option<&'a str>,
     /// How many times as many arrows and streamlines there are along each axis, unless it
     /// is one.
     pub density: Option<f64>,
@@ -123,6 +128,8 @@ pub(crate) struct Plot {
     arrows: Option<Vec<Expr>>,
     /// The vector that lines follow.
     streamlines: Option<Vec<Expr>>,
+    /// The particles whose ways are shown.
+    tracks: Vec<Arc<Particles>>,
     /// How many times as many arrows and lines there are along each axis.
     density: f64,
     /// The displacement and the factor that exaggerates it, if it is given.
@@ -219,6 +226,26 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
     };
     let arrows = vector("arrows")?;
     let streamlines = vector("streamlines")?;
+    let tracks = match section.get("tracks") {
+        Some(entry) => {
+            only_in(entry, &[2, 3])?;
+            if section.get("boundaries").is_some() {
+                return Err(entry.error("Not compatible with \"boundaries\""));
+            }
+            let find = |name: &str| {
+                let mut all = setup.particles.iter();
+                let found = all.find(|particles| particles.name == name);
+                found.cloned().ok_or_else(|| {
+                    let known = setup.particles.iter().map(|known| known.name.as_str());
+                    let known = known.collect::<Vec<_>>().join(", ");
+                    entry.error(format!("Unknown particles \"{name}\"; available: {known}"))
+                })
+            };
+            let names = split_list(&entry.value).into_iter();
+            names.map(find).collect::<Result<_, _>>()?
+        }
+        None => Vec::new(),
+    };
     let density = match section.get("density") {
         Some(entry) => {
             only_in(entry, &[2, 3])?;
@@ -353,6 +380,7 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         color: color_value,
         arrows,
         streamlines,
+        tracks,
         density,
         deformation,
         has_amplitude: true,
@@ -816,6 +844,8 @@ impl Plot {
             }
             if let Some(vector) = &self.streamlines {
                 nodes.vector = evaluate_all(domain, vector)?;
+            }
+            if self.streamlines.is_some() || !self.tracks.is_empty() {
                 parts.push((domain, nodes));
             }
         }
@@ -837,10 +867,15 @@ impl Plot {
                 style: Style::default(),
             }));
         }
-        let lines = match parts.is_empty() {
-            true => Vec::new(),
-            false => lines_along(mesh, &parts, self.density),
+        let mut lines = match self.streamlines.is_some() && !parts.is_empty() {
+            true => lines_along(mesh, &parts, self.density),
+            false => Vec::new(),
         };
+        for particles in &self.tracks {
+            let tracks = particles.tracks(problem, state);
+            let tracks = tracks.map_err(|error| weakform_fem::Error::Exchange(error.message))?;
+            lines.extend(lines_of(problem, &parts, &tracks, self.density));
+        }
         let lines = match self.revolution {
             Some(angle) => self.revolved_lines(&lines, angle),
             None => lines,
@@ -1310,6 +1345,7 @@ fn scene_of(
         color: 0.0.into(),
         arrows: None,
         streamlines: None,
+        tracks: Vec::new(),
         density: 1.0,
         deformation: None,
         has_amplitude: true,
@@ -1654,6 +1690,39 @@ fn lines_along(
     result
 }
 
+/// The ways of some of the particles, with the shown value at each point.
+fn lines_of(
+    problem: &Problem,
+    parts: &[(DomainId, Nodes<'_>)],
+    tracks: &[Track],
+    density: f64,
+) -> Vec<Vec<([f64; 3], f64)>> {
+    /// More lines would hide each other.
+    const COUNT: f64 = 30.0;
+    let mesh = problem.mesh();
+    let mut nodes = vec![None; mesh.domain_names().len()];
+    for (domain, own) in parts {
+        nodes[domain.0] = Some(own);
+    }
+    let parts = Parts { mesh, nodes };
+    let distance = (tracks.len() as f64 / (COUNT * density)).ceil().max(1.0) as usize;
+    let shown = |(moment, coordinates): (&Moment, Vec<f64>)| {
+        let sample = parts.sample(moment.cell, &coordinates)?;
+        Some((sample.position, sample.value))
+    };
+    let mut lines = Vec::new();
+    for track in tracks.iter().skip(distance / 2).step_by(distance) {
+        // Hidden domains interrupt them.
+        let places = track.moments.iter();
+        let places: Vec<_> = places.map(|now| (now.cell, now.position)).collect();
+        let coordinates = problem.coordinates_in(&places);
+        let points: Vec<_> = track.moments.iter().zip(coordinates).map(shown).collect();
+        let parts = points.split(Option::is_none).filter(|part| part.len() > 1);
+        lines.extend(parts.map(|part| part.iter().flatten().copied().collect()));
+    }
+    lines
+}
+
 /// The size of a mesh along each axis.
 pub(crate) fn extent(mesh: &Mesh) -> [f64; 3] {
     let vertices = mesh.vertices();
@@ -1752,6 +1821,7 @@ pub(crate) struct Quantities {
     of_shell: Vec<(String, Expr)>,
     shell_displacement: Option<Vec<Expr>>,
     axes: [String; 3],
+    particles: Vec<Arc<Particles>>,
 }
 
 impl Quantities {
@@ -1799,6 +1869,7 @@ impl Quantities {
             shell,
             of_shell,
             axes,
+            particles: setup.particles.clone(),
         }
     }
 
@@ -1824,6 +1895,7 @@ impl Quantities {
             cutaway,
             arrows,
             streamlines,
+            tracks,
             density,
         }: Display<'_>,
         problem: &Problem,
@@ -1898,6 +1970,15 @@ impl Quantities {
             color: color.clone(),
             arrows: vector(arrows).filter(|_| mesh.dimension() > 1),
             streamlines: vector(streamlines).filter(|_| mesh.dimension() > 1 && !mesh.is_surface()),
+            tracks: match tracks.filter(|_| mesh.dimension() > 1 && !is_of_shell) {
+                Some(name) => {
+                    let all = self.particles.iter();
+                    all.filter(|particles| particles.name == name)
+                        .cloned()
+                        .collect()
+                }
+                None => Vec::new(),
+            },
             density: density.unwrap_or(1.0),
             deformation: displacement.map(|displacement| (displacement, deformation)),
             has_amplitude: true,

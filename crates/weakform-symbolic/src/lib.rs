@@ -116,6 +116,8 @@ pub enum Symbol {
     Approach,
     /// The part of loads on a path along which they rise, or 1.
     LoadShare,
+    /// An unknown of a point that moves through the mesh. It has no value elsewhere.
+    Own(usize),
     /// 1 in the domain with this index and 0 elsewhere.
     Domain(usize),
     /// The same for the cell on the other side of a facet.

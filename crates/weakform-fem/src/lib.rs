@@ -34,6 +34,7 @@ mod signals;
 mod solve;
 mod stages;
 mod tangential;
+pub mod tracks;
 mod transient;
 mod turning;
 mod volume;
@@ -55,7 +56,7 @@ pub use problem::{
 };
 pub use quadrature::gauss_points;
 pub use refine::{ErrorEstimate, Measure};
-pub use solve::{LinearSolver, SolveOptions, SolveReport};
+pub use solve::{LinearSolver, Mixing, SolveOptions, SolveReport};
 pub use transient::{
     Decision, Evolution, TransientOptions, TransientReport, approaching, delayed, time, time_step,
 };

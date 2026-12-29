@@ -14,6 +14,7 @@ use weakform_symbolic::{Expr, Symbol, sum};
 use crate::document::Entry;
 use crate::far_field::{FarField, FarValue};
 use crate::formula::{constant, parse, split_list};
+use crate::particles::Particles;
 use crate::port::{Port, PortValue};
 use crate::setup::{Setup, is_name, unknown};
 use crate::{ModelError, failed};
@@ -34,6 +35,8 @@ enum Operation {
     Reaction(Vec<BoundaryId>, Field, usize, Vec<(Region, Expr)>),
     /// What enters a semiconductor through some contacts, and the other ones.
     Current(Box<Passage>, Vec<BoundaryId>, Vec<BoundaryId>),
+    /// The sum of a formula over the particles that arrive at boundaries per time.
+    Arriving(Arc<Particles>, Vec<BoundaryId>, Expr),
     /// The wave that leaves through a port, and the power that enters through all of them.
     Port(Box<Port>, PortValue, f64),
     /// The waves far away, in a direction or where they are strongest.
@@ -222,6 +225,14 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
     };
     let formula = formula.trim();
     let mesh = setup.problem.mesh();
+    if kind == "arriving" {
+        let boundaries = arguments.iter().map(|name| {
+            let id = mesh.boundary(name);
+            id.ok_or_else(|| entry.error(unknown("boundary", name, mesh.boundary_names())))
+        });
+        let boundaries = boundaries.collect::<Result<Vec<_>, _>>()?;
+        return read_arriving(setup, entry, boundaries, formula);
+    }
     if kind == "reaction" {
         let boundaries = arguments
             .iter()
@@ -352,10 +363,33 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             }
         }
         _ => {
-            let known = "max, min, integral, average, at, reaction, force, torque, port, far_field and mean";
+            let known = "max, min, integral, average, at, reaction, force, torque, port, far_field, arriving and mean";
             Err(entry.error(format!("Unknown operation \"{kind}\"; available: {known}")))
         }
     }
+}
+
+/// Reads a result such as `arriving(screen): electrons`, where the name of the particles stands
+/// for one of them.
+fn read_arriving(
+    setup: &Setup<'_>,
+    entry: &Entry,
+    boundaries: Vec<BoundaryId>,
+    formula: &str,
+) -> Result<Operation, ModelError> {
+    for (particles, (name, own)) in setup.particles.iter().zip(&setup.particle_names) {
+        let is_part = |c: char| c.is_alphanumeric() || c == '_';
+        let mut words = formula.split(|c| !is_part(c));
+        if !words.any(|word| word == name || own.iter().any(|(own, _)| own == word)) {
+            continue;
+        }
+        let mut names = setup.given.clone();
+        names.insert(name.clone(), 1.0.into());
+        names.extend(own.iter().cloned());
+        let formula = parse(formula, &names).map_err(|message| entry.error(message))?;
+        return Ok(Operation::Arriving(particles.clone(), boundaries, formula));
+    }
+    Err(entry.error("Name of particles required, e.g. \"arriving(screen): electrons\""))
 }
 
 /// Reads a result such as `port(output): decibel`.
@@ -947,6 +981,7 @@ impl Operation {
             | Operation::Average(parts, _) => parts.iter().any(|(_, expr)| is_rate(expr)),
             Operation::Around(_, flux, _) => flux.iter().any(is_rate),
             Operation::Current(..) => true,
+            Operation::Arriving(..) => false,
             Operation::Reaction(..) | Operation::Port(..) | Operation::FarField(..) => false,
         }
     }
@@ -972,6 +1007,7 @@ impl Operation {
                 ),
                 Operation::Around(..)
                 | Operation::Current(..)
+                | Operation::Arriving(..)
                 | Operation::Port(..)
                 | Operation::FarField(..) => None,
             };
@@ -1010,6 +1046,11 @@ impl Operation {
             Operation::Around(domains, flux, outer) => {
                 let around = problem.integrate_around(state, domains, flux, DEGREE)?;
                 Ok(Some(around + integrate(outer)?))
+            }
+            Operation::Arriving(particles, boundaries, formula) => {
+                let sum = particles.arriving(problem, state, boundaries, formula);
+                let failed = |error: ModelError| weakform_fem::Error::Exchange(error.to_string());
+                sum.map(Some).map_err(failed)
             }
             Operation::Current(passage, inside, others) => {
                 passage.evaluate(problem, state, inside, others).map(Some)

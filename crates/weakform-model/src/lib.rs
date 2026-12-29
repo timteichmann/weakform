@@ -30,6 +30,7 @@ mod moving_mesh;
 mod needs;
 mod optimization;
 mod overlaps;
+mod particles;
 mod periodic;
 mod phases;
 mod physics;
@@ -84,6 +85,7 @@ use needs::inactive_couplings;
 pub use needs::{InactiveCoupling, Need};
 pub use optimization::{BestParameters, Optimization, read_optimization};
 use overlaps::check_overlaps;
+use particles::{Particles, solve_with_particles};
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
 pub use plot::{
     Cut, Cutaway, DENSITIES, Display, NO_BOUNDARY, draw_mesh, mesh_scene, shared_mesh_scene,
@@ -126,6 +128,7 @@ pub struct Simulation {
     /// Whether a stationary solution can be approached step by step.
     can_approach: bool,
     has_path: bool,
+    particles: Vec<Arc<Particles>>,
     outputs: Vec<Output>,
     results: Vec<Quantity>,
     plots: Vec<Plot>,
@@ -452,6 +455,7 @@ impl Simulation {
             mesh_volume: setup.mesh_volume.take(),
             can_approach: setup.can_approach,
             has_path: setup.has_path,
+            particles: std::mem::take(&mut setup.particles),
             results,
             plots,
             quantities: Quantities::new(&setup),
@@ -1053,7 +1057,19 @@ impl Simulation {
                 state
             }
         };
-        let report = self.solve_stages(problem, &mut state, is_new, progress)?;
+        let report = if self.particles.is_empty() {
+            self.solve_stages(problem, &mut state, is_new, progress)?
+        } else {
+            let mut report = Report::default();
+            solve_with_particles(problem, &self.particles, &mut state, |state, is_first| {
+                let is_new = is_new && is_first;
+                let own = self.solve_stages(problem, state, is_new, progress)?;
+                report.newton_iterations += own.newton_iterations;
+                report.fluctuation = own.fluctuation;
+                Ok(())
+            })?;
+            report
+        };
         if let Kind::Around(frequency) = self.kind {
             let oscillation = self.problem.solve_harmonic_around(&state, frequency);
             let oscillation = oscillation.map_err(failed)?;
