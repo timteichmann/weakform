@@ -189,7 +189,7 @@ pub(crate) struct System {
     has_delay: bool,
     /// Whether the Jacobian leaves out how derivatives in control volumes depend on their
     /// neighbors.
-    leaves_out: bool,
+    pub leaves_out: bool,
     /// The Jacobian of a long step on that way, which guides iterations with `matrix`.
     guide: Option<Arc<CsrMatrix>>,
     /// What the matrix does not contain of the current Jacobian.

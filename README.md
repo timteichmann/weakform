@@ -11,7 +11,7 @@ Early development. Implemented so far:
 
 - Models in one, two and three dimensions and with axial symmetry
 - Physics that can be coupled freely, stationary, changing in time or oscillating
-  with a given frequency:
+  with a given frequency, also by small amounts around an operating point:
   - Heat conduction, convection and radiation, also between surfaces that see each other;
     melting and solidification
   - Linear elasticity, thermal expansion and vibrations with damping, on springs

@@ -26,6 +26,8 @@ pub enum Error {
     NotLinear,
     /// A formula has no value for complex numbers.
     ImaginaryUnit,
+    /// The derivatives of the equations are not known exactly.
+    Linearization,
     /// Distant sources have no value for the current shape, for the given reason.
     Exchange(String),
     /// Another thread asked for the end of the solution.
@@ -55,6 +57,10 @@ impl std::fmt::Display for Error {
             Error::Eigenvalues(message) => write!(f, "Eigenvalue solver failed: {message}"),
             Error::Stopped => write!(f, "Stopped"),
             Error::NotLinear => write!(f, "Linear equations required for frequency response"),
+            Error::Linearization => write!(
+                f,
+                "Operating point: exact derivatives not available with control volumes; \"method = elements\" required"
+            ),
             Error::ImaginaryUnit => write!(
                 f,
                 "Complex value not supported by max, min, sign, log, tables and fractional powers"

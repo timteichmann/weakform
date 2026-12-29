@@ -129,6 +129,11 @@ impl ExteriorPart {
         }
     }
 
+    /// Whether these are waves of a single frequency.
+    pub fn has_waves(&self) -> bool {
+        self.wavenumber.is_some()
+    }
+
     /// What leaves for the values of the unknowns in a state.
     fn leaving(&self, state: &State, dofs: &[usize]) -> Vec<f64> {
         let factors = self.factors().expect("it was computed for the matrix");

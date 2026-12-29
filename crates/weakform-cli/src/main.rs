@@ -353,12 +353,9 @@ impl RunCommand {
                 self.solve(&text, directory, &varied, previous.as_ref())?;
             let results = plain_results(&simulation, &solutions).map_err(|e| in_file(&e))?;
             history.add(value, &results);
-            // Modes are not states that another solution could start from.
             previous = solutions
-                .into_iter()
-                .next_back()
-                .filter(|solution| !solution.is_mode())
-                .map(|solution| solution.state);
+                .last()
+                .and_then(|solution| solution.start().cloned());
             last = Some(simulation);
         }
         if let Some(simulation) = last {

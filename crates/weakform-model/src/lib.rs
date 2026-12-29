@@ -212,6 +212,8 @@ enum Kind {
     Buckling(EigenOptions),
     /// Oscillations with an angular frequency.
     Harmonic(f64),
+    /// The same around the stationary state.
+    Around(f64),
 }
 
 impl Kind {
@@ -221,7 +223,7 @@ impl Kind {
             Kind::Transient(_) => StudyKind::Transient,
             Kind::Modes(_) => StudyKind::Modes,
             Kind::Buckling(_) => StudyKind::Buckling,
-            Kind::Harmonic(frequency) => StudyKind::Harmonic(frequency),
+            Kind::Harmonic(frequency) | Kind::Around(frequency) => StudyKind::Harmonic(frequency),
         }
     }
 }
@@ -255,6 +257,15 @@ impl Solution {
             Some(oscillation) => oscillation.at_phase(phase),
             None if self.is_mode() => self.state.scaled(phase.cos()),
             None => self.state.clone(),
+        }
+    }
+
+    /// The state that the solution of a similar model can start from.
+    pub fn start(&self) -> Option<&State> {
+        match &self.oscillation {
+            _ if self.is_mode() => None,
+            Some(oscillation) => oscillation.base(),
+            None => Some(&self.state),
         }
     }
 
@@ -373,6 +384,11 @@ impl Simulation {
             },
             None => false,
         };
+        if let Kind::Harmonic(frequency) = kind
+            && setup.has_operating_point
+        {
+            kind = Kind::Around(frequency);
+        }
         let initial = add_physics(&mut setup, kind.study())?;
         check_overlaps(&setup)?;
         if let Kind::Modes(options) | Kind::Buckling(options) = &mut kind {
@@ -860,7 +876,7 @@ impl Simulation {
             (Target::Quantity(quantity), [first, ..]) => Some(match &first.oscillation {
                 Some(oscillation) => quantity
                     .evaluate_oscillation(&self.problem, oscillation)?
-                    .plain(),
+                    .plain(oscillation),
                 None => quantity.evaluate(&self.problem, &first.state)?,
             }),
             _ => None,
@@ -936,11 +952,11 @@ impl Simulation {
     ///
     /// All other equations change suddenly along with the mesh, so that such a step would
     /// not get shorter by shortening the time that it takes.
-    fn move_mesh(&self, state: &mut State) {
+    fn move_mesh(&self, problem: &Problem, state: &mut State) {
         if let Some(field) = self.mesh_displacement {
             let mut moved = state.clone();
             // Where the shape depends on the solution, it is still unknown.
-            let only = self.problem.restricted_to(field);
+            let only = problem.restricted_to(field);
             if only.solve(&mut moved, &self.solver).is_ok() {
                 *state = moved;
             }
@@ -1012,12 +1028,18 @@ impl Simulation {
             };
             return Ok((vec![solution], Report::default()));
         }
+        // The equations of the state that has to be found first.
+        let at_rest = match self.kind {
+            Kind::Around(_) => Some(self.problem.operating_point().map_err(failed)?),
+            _ => None,
+        };
+        let problem = at_rest.as_ref().unwrap_or(&self.problem);
         let start = start.filter(|start| self.problem.fits(start));
         let is_new = start.is_none();
         let mut state = match start {
             None => {
                 let mut state = self.initial_state()?;
-                self.move_mesh(&mut state);
+                self.move_mesh(problem, &mut state);
                 state
             }
             Some(start) => {
@@ -1028,7 +1050,18 @@ impl Simulation {
                 state
             }
         };
-        let report = self.solve_stages(&mut state, is_new, progress)?;
+        let report = self.solve_stages(problem, &mut state, is_new, progress)?;
+        if let Kind::Around(frequency) = self.kind {
+            let oscillation = self.problem.solve_harmonic_around(&state, frequency);
+            let oscillation = oscillation.map_err(failed)?;
+            let solution = Solution {
+                state: oscillation.at_phase(0.0),
+                frequency: None,
+                load_factor: None,
+                oscillation: Some(oscillation),
+            };
+            return Ok((vec![solution], report));
+        }
         if let Kind::Buckling(options) = &self.kind {
             let modes = self.problem.solve_eigen(&state, options).map_err(failed)?;
             if modes.is_empty() {
@@ -1056,14 +1089,19 @@ impl Simulation {
     /// Finds the stationary state. `is_new` is whether the state consists of initial values.
     fn solve_stages(
         &self,
+        problem: &Problem,
         state: &mut State,
         is_new: bool,
         progress: &mut dyn FnMut(usize, f64),
     ) -> Result<Report, ModelError> {
+        if problem.term_count() == 0 {
+            // Everything vanishes at rest, such as sound.
+            return Ok(Report::default());
+        }
         let mut newton_iterations = 0;
         let mut fluctuation: Option<f64> = None;
-        let stages = self.problem.stages();
-        let all = stages.is_empty().then_some(&self.problem);
+        let stages = problem.stages();
+        let all = stages.is_empty().then_some(problem);
         for stage in stages.iter().chain(all) {
             let report = self.solve_stage(stage, state, is_new, progress);
             let report = report.map_err(|error| self.failed_at(error, state))?;
@@ -1123,8 +1161,8 @@ impl Simulation {
     ) -> Result<(Vec<Solution>, Report), ModelError> {
         let mut state = self.initial_state()?;
         if self.starts_at_rest {
-            self.move_mesh(&mut state);
-            self.solve_stages(&mut state, true, &mut |_, _| ())?;
+            self.move_mesh(&self.problem, &mut state);
+            self.solve_stages(&self.problem, &mut state, true, &mut |_, _| ())?;
         }
         let mut recorder = Recorder::new(self);
         recorder.record(self, &state)?;
@@ -1180,6 +1218,9 @@ impl Simulation {
             if let Some(path) = &self.output_file {
                 let stem = path.strip_suffix(".vtu").unwrap_or(path);
                 if let Some(oscillation) = &solution.oscillation {
+                    if let Some(base) = oscillation.base() {
+                        self.write_fields(&format!("{stem}_operating_point.vtu"), base)?;
+                    }
                     for (part, phase) in [("real", 0.0), ("imaginary", -FRAC_PI_2)] {
                         let state = oscillation.at_phase(phase);
                         self.write_fields(&format!("{stem}_{part}.vtu"), &state)?;
@@ -1576,7 +1617,7 @@ pub fn plain_results(
         let results = simulation.oscillating_results(oscillation)?;
         return Ok(results
             .into_iter()
-            .map(|(name, result)| (name, result.plain()))
+            .map(|(name, result)| (name, result.plain(oscillation)))
             .collect());
     }
     let is_mode = last.is_mode();

@@ -706,6 +706,7 @@ impl Problem {
             Symbol::Time => state.time,
             Symbol::AngularFrequency => state.angular_frequency,
             Symbol::ImaginaryUnit => unreachable!("has no value"),
+            Symbol::Disturbance => 0.0,
             Symbol::TimeStep => state.time_step,
             Symbol::Approach => f64::from(u8::from(state.is_approaching)),
             Symbol::Domain(index) => {

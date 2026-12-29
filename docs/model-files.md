@@ -1861,6 +1861,7 @@ Without `[study]`, or without `end`, the stationary state is computed.
 | `near_frequency` | Finds those closest to this frequency instead of the lowest |
 | `buckling` | Number of factors for the loads at which a structure buckles |
 | `frequency` | Everything oscillates with this frequency |
+| `operating_point` | With `frequency`: everything oscillates around the stationary state, see below |
 
 Errors of the steps add up, so accurate results in time need a small tolerance.
 Steps end at the peaks of everything that depends on nothing but `t`, such as a source that is
@@ -1887,6 +1888,30 @@ quantities contain. `i` may be used in products, quotients, sums, whole and half
 `exp`, `sin` and `cos`, and any power of a number, such as `(2*i)^0.3`. `abs` is the size of a
 complex number. Results have an amplitude and a phase; those that oscillate twice as fast, like a power,
 have a mean value. Files contain the real and the imaginary part.
+
+**Operating point:** with the switch `operating_point`, the stationary state is computed first, and
+then small oscillations around it. The function `oscillating` marks what oscillates, everything else
+belongs to the stationary state:
+
+```
+[electrode.negative]
+potential = 0.1 + oscillating(0.005)
+
+[study]
+frequency = 50
+operating_point
+```
+
+The equations may be nonlinear. Examples are the impedance of batteries and electrodes, sound in a gas
+that flows or in hot air, and vibrations of parts under tension, with large deformations, contacts or
+bolts. Results are proportional to the amplitudes, however large these are. `t` is not available. Mean
+values are those of the operating point. Only what vanishes there and is a product of oscillating
+quantities, such as the intensity of sound, has the mean value of the product. `[sweep]`, tables and
+goals use the amplitude. In files, the real and the imaginary part contain the operating point, which
+also has a file of its own with the ending `_operating_point.vtu`. Touching surfaces do not slip.
+`[flow]` and `[gas]` need `method = elements`. Particles in electrodes, plasticity and creep need a
+study in time. In other studies, `oscillating` is zero, and in a study with a `frequency` alone, it
+changes nothing.
 
 Natural frequencies are found for `[solid]`, also with piezoelectric materials,
 `[sound]` or `[waves]`, but not for

@@ -280,11 +280,10 @@ fn add_equations_of_all(
 ) -> Result<Vec<Initial>, ModelError> {
     let has_rates = study.has_rates();
     setup.is_transient = matches!(study, StudyKind::Transient);
-    if let StudyKind::Harmonic(_) = study {
+    if matches!(study, StudyKind::Harmonic(_)) && !setup.has_operating_point {
         for section in ["flow", "gas"] {
             if let Some(section) = setup.document.section(section) {
-                let message =
-                    "Flow not supported in frequency-domain studies; time-dependent study required";
+                let message = "Flow in frequency domain requires \"operating_point\" in [study]";
                 return Err(ModelError::new(section.line, message));
             }
         }
@@ -546,7 +545,7 @@ fn add_equations_of_all(
     let mut heating = Vec::new();
     if let Some(magnetic) = &magnetic {
         heating = add_magnetic(setup, magnetic, has_rates, &mut initial)?;
-        if matches!(study, StudyKind::Harmonic(_)) {
+        if matches!(study, StudyKind::Harmonic(_)) && !setup.has_operating_point {
             // Heat has no single frequency, as it depends on squares.
             heating.clear();
         }
@@ -848,8 +847,13 @@ fn check_gas<'a>(
     study: StudyKind,
 ) -> Result<(), ModelError> {
     let section = gas.active.section;
-    if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
-        let message = "[gas] requires a stationary or time-dependent study";
+    let is_possible = match study {
+        StudyKind::Stationary | StudyKind::Transient => true,
+        StudyKind::Harmonic(_) => setup.has_operating_point,
+        StudyKind::Modes | StudyKind::Buckling => false,
+    };
+    if !is_possible {
+        let message = "[gas] requires a stationary or time-dependent study, or \"operating_point\" with a frequency";
         return Err(ModelError::new(section.line, message));
     }
     for (name, other) in others {

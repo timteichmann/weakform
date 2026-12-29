@@ -131,11 +131,11 @@ impl Problem {
             weights,
             exchange: source.exchange.clone(),
         };
-        self.distant.push(PreparedSource {
+        self.distant.push(Arc::new(PreparedSource {
             source,
             facets,
             current: Mutex::new(Arc::new(current)),
-        });
+        }));
     }
 
     /// The areas of facets, given by a cell and the index of the facet, or of the rings
@@ -303,7 +303,7 @@ impl Problem {
         mut matrix: Option<&mut CsrMatrix>,
     ) {
         for prepared in &self.distant {
-            let PreparedSource { source, facets, .. } = prepared;
+            let PreparedSource { source, facets, .. } = &**prepared;
             let current = prepared.current();
             let Exchange { factors, constant } = &current.exchange;
             let count = facets.len();

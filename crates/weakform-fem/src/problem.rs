@@ -387,7 +387,7 @@ pub struct Problem {
     /// The terms of all equations if these are only a part of them.
     given_terms: Vec<Term>,
     pub(crate) constraints: Vec<Constraint>,
-    pub(crate) distant: Vec<PreparedSource>,
+    pub(crate) distant: Vec<Arc<PreparedSource>>,
     pub(crate) exteriors: Vec<ExteriorPart>,
     pub(crate) meetings: Vec<Meeting>,
     pub(crate) extra_degree: Option<usize>,

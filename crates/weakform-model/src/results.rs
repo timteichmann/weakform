@@ -601,11 +601,18 @@ pub enum OscillatingResult {
     },
 }
 
+/// Number of phases at which an oscillating result is evaluated.
+const MOMENTS: u32 = 8;
+
 impl OscillatingResult {
-    /// The mean value or, if that vanishes, the amplitude.
-    pub fn plain(self) -> f64 {
+    /// The mean value or, if that vanishes, the amplitude. Around an operating point, it is
+    /// the amplitude unless that vanishes.
+    pub fn plain(self, oscillation: &Oscillation) -> f64 {
         match self {
             OscillatingResult::Extreme(value) | OscillatingResult::Formula(value) => value,
+            OscillatingResult::Wave {
+                mean, amplitude, ..
+            } if oscillation.base().is_some() && amplitude > 1e-9 * mean.abs() => amplitude,
             OscillatingResult::Wave {
                 mean, amplitude, ..
             } if mean.abs() <= 1e-9 * amplitude => amplitude,
@@ -633,7 +640,7 @@ impl Quantity {
             Source::Formula(formula, parts) => {
                 let values = parts.iter().map(|part| {
                     let value = part.evaluate_oscillation(problem, oscillation)?;
-                    Ok(value.plain())
+                    Ok(value.plain(oscillation))
                 });
                 let values: Vec<f64> = values.collect::<Result<_, ModelError>>()?;
                 return Ok(OscillatingResult::Formula(combine(formula, &values, 0.0)));
@@ -659,7 +666,10 @@ impl Quantity {
             Operation::Smallest(..) => f64::min,
             _ => {
                 // Enough for polynomials up to degree 6 of oscillating quantities.
-                let values = values(8)?;
+                let values = match oscillation.base() {
+                    Some(base) => self.values_around(problem, base, oscillation, MOMENTS)?,
+                    None => values(MOMENTS)?,
+                };
                 let average = |weight: &dyn Fn(f64) -> f64| {
                     let products = values.iter().map(|&(phase, value)| weight(phase) * value);
                     products.sum::<f64>() / values.len() as f64
@@ -688,6 +698,53 @@ impl Quantity {
         let phase = values[place].0 + ahead * TAU / count as f64;
         let value = self.evaluate(problem, &oscillation.at_phase(phase))?;
         Ok(OscillatingResult::Extreme(pick(extreme, value)))
+    }
+
+    /// Values at the given even number of phases of small oscillations around an operating
+    /// point.
+    ///
+    /// Amplitudes as they are given may be too large for the equations. Therefore, the part
+    /// that is linear in them follows from much smaller ones. The quadratic part would only be
+    /// complete with that of the solution, unless the result is a product of what vanishes at
+    /// the operating point, such as the intensity of sound.
+    fn values_around(
+        &self,
+        problem: &Problem,
+        base: &State,
+        oscillation: &Oscillation,
+        count: u32,
+    ) -> Result<Vec<(f64, f64)>, ModelError> {
+        /// Relative size of what counts as zero.
+        const NOTHING: f64 = 1e-9;
+        let phase = |step: u32| TAU * f64::from(step) / f64::from(count);
+        let changes = |factor: f64, steady: f64| -> Result<Vec<f64>, ModelError> {
+            let some = oscillation.scaled(factor);
+            let changes = (0..count).map(|step| {
+                let value = self.evaluate(problem, &some.at_phase(phase(step)))?;
+                Ok(value - steady)
+            });
+            changes.collect()
+        };
+        let half = count as usize / 2;
+        // The part that changes its sign after half an oscillation.
+        let odd = |changes: &[f64]| -> Vec<f64> {
+            let pairs = (0..changes.len()).map(|i| [changes[i], changes[(i + half) % (2 * half)]]);
+            pairs.map(|[now, later]| (now - later) / 2.0).collect()
+        };
+        let largest = |values: &[f64]| values.iter().fold(0.0_f64, |a, b| a.max(b.abs()));
+        let steady = self.evaluate(problem, base)?;
+        let whole = changes(1.0, steady)?;
+        let size = largest(&whole);
+        let is_product = steady.abs().max(largest(&odd(&whole))) <= NOTHING * size;
+        let values = if is_product {
+            whole
+        } else {
+            let factor = oscillation.small_factor(problem);
+            let linear = odd(&changes(factor, steady)?);
+            linear.into_iter().map(|value| value / factor).collect()
+        };
+        let values = values.into_iter().map(|value| steady + value);
+        Ok((0..count).map(phase).zip(values).collect())
     }
 
     /// What the result depends on in the surroundings of a solution, with factors, if errors

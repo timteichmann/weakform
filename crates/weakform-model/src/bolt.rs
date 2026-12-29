@@ -47,8 +47,9 @@ pub(crate) fn create_bolts<'a>(
         if let Some(entry) = solid.section.get("large_deformation") {
             return Err(entry.error("Not compatible with [bolt]"));
         }
-        if matches!(study, StudyKind::Harmonic(_)) {
-            return failed("[bolt] not available for frequency-domain studies".to_owned());
+        if matches!(study, StudyKind::Harmonic(_)) && !setup.has_operating_point {
+            let message = "[bolt] in frequency domain requires \"operating_point\" in [study]";
+            return failed(message.to_owned());
         }
         let domains = match section.get("domains") {
             Some(entry) => setup.domain_list(entry)?,

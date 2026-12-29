@@ -10,13 +10,35 @@ use weakform_symbolic::{Expr, Graph, Part, Slot, Symbol, sum};
 
 use crate::assembly::Kernel;
 use crate::exterior::ExteriorPart;
-use crate::problem::Term;
+use crate::problem::{Constraint, Term};
 use crate::solve::System;
 use crate::{Error, Field, Problem, Region, State};
 
 /// The imaginary unit in the equations of oscillating quantities.
 pub fn imaginary_unit() -> Expr {
     Expr::imaginary_unit()
+}
+
+/// Marks what oscillates in equations that have an operating point, see
+/// [`Problem::solve_harmonic_around`].
+///
+/// The product of an amplitude with it belongs to the oscillation, everything else to the
+/// operating point.
+pub fn disturbance() -> Expr {
+    Expr::symbol(Symbol::Disturbance)
+}
+
+/// The value of an expression without any disturbance.
+fn undisturbed(expr: &Expr) -> Expr {
+    if !expr.contains(Symbol::Disturbance) {
+        return expr.clone();
+    }
+    expr.substitute(&|symbol| (symbol == Symbol::Disturbance).then(|| 0.0.into()))
+}
+
+/// How an expression changes with a small disturbance.
+fn disturbed(expr: &Expr) -> Expr {
+    undisturbed(&expr.derivative(Symbol::Disturbance))
 }
 
 /// The value of an expression at a moment of an oscillation.
@@ -171,12 +193,15 @@ impl Amplitude {
     }
 }
 
-/// Values that oscillate as the real part of `(real + i imaginary) exp(i ω t)`.
+/// Values that oscillate as the real part of `(real + i imaginary) exp(i ω t)`, possibly around
+/// others.
 #[derive(Clone, Debug)]
 pub struct Oscillation {
     pub angular_frequency: f64,
     real: Vec<f64>,
     imaginary: Vec<f64>,
+    /// The operating point if there is one.
+    base: Option<State>,
 }
 
 impl Oscillation {
@@ -186,7 +211,44 @@ impl Oscillation {
             angular_frequency,
             real,
             imaginary,
+            base: None,
         }
+    }
+
+    /// The state around which everything oscillates, if it is not zero.
+    pub fn base(&self) -> Option<&State> {
+        self.base.as_ref()
+    }
+
+    /// The same with smaller or larger amplitudes.
+    pub fn scaled(&self, factor: f64) -> Self {
+        let scale = |values: &[f64]| values.iter().map(|value| factor * value).collect();
+        Oscillation {
+            real: scale(&self.real),
+            imaginary: scale(&self.imaginary),
+            ..self.clone()
+        }
+    }
+
+    /// A factor for the amplitudes with which they are small compared to the operating point,
+    /// so that everything depends on them linearly.
+    pub fn small_factor(&self, problem: &Problem) -> f64 {
+        /// Curvature then has an effect in the order of the square of this.
+        const SMALL: f64 = 1e-4;
+        let Some(base) = &self.base else {
+            return 1.0;
+        };
+        let largest = |values: &[f64]| values.iter().fold(0.0_f64, |a, b| a.max(b.abs()));
+        let factors = problem.fields.iter().map(|field| {
+            let range = problem.dof_range(field);
+            let own =
+                largest(&self.real[range.clone()]).max(largest(&self.imaginary[range.clone()]));
+            match largest(&base.values[range]) {
+                size if size > 0.0 && own > 0.0 => SMALL * size / own,
+                _ => 1.0,
+            }
+        });
+        factors.fold(1.0, f64::min)
     }
 
     /// The state at the moment when the phase `ω t` has the given value.
@@ -201,8 +263,12 @@ impl Oscillation {
                 .map(|(real, imaginary)| a * real + b * imaginary)
                 .collect()
         };
+        let mut values = combine(cos, -sin);
+        if let Some(base) = &self.base {
+            add_scaled(&mut values, 1.0, &base.values);
+        }
         State {
-            values: combine(cos, -sin),
+            values,
             rates: combine(-self.angular_frequency * sin, -self.angular_frequency * cos),
             time: phase / self.angular_frequency,
             time_step: 1.0,
@@ -335,13 +401,119 @@ impl Problem {
             // Radiation grows with the fourth power of the temperature.
             return Err(Error::NotLinear);
         }
-        let problems = self.complex_equations()?;
+        self.oscillate(None, angular_frequency)
+    }
+
+    /// The equations of the state around which everything oscillates, for
+    /// [`Problem::solve_harmonic_around`].
+    ///
+    /// Nothing changes in time there, and what is multiplied with the imaginary unit vanishes:
+    /// inertia, and the losses that complex properties describe. Waves that leave to the
+    /// outside do not exist either.
+    pub fn operating_point(&self) -> Result<Problem, Error> {
+        let waves = self
+            .exteriors
+            .iter()
+            .filter(|exterior| exterior.has_waves());
+        let waves: Vec<_> = waves
+            .flat_map(|exterior| [Some(exterior.field()), exterior.slope_field()])
+            .flatten()
+            .map(Field::id)
+            .collect();
+        let mut terms = Vec::new();
+        for term in &self.terms {
+            let [coefficient, _] = parts_of(&undisturbed(&term.coefficient))?;
+            if !coefficient.is_zero() && !waves.contains(&term.test.field) {
+                terms.push(Term {
+                    coefficient,
+                    ..term.clone()
+                });
+            }
+        }
+        let mut constraints = self.constraints.clone();
+        for value in constraints.iter_mut().flat_map(Constraint::values_mut) {
+            *value = parts_of(&undisturbed(value))?[0].clone();
+        }
+        let mut problem = self.with_equations(terms, constraints);
+        problem.distant.clone_from(&self.distant);
+        Ok(problem)
+    }
+
+    /// Solves for small oscillations around an operating point, which is a solution of
+    /// [`Problem::operating_point`].
+    ///
+    /// Sources and prescribed values consist of a constant part and the product of a complex
+    /// amplitude with [`disturbance`]. The equations may be nonlinear, but the result is
+    /// proportional to the amplitudes.
+    pub fn solve_harmonic_around(
+        &self,
+        state: &State,
+        angular_frequency: f64,
+    ) -> Result<Oscillation, Error> {
+        let mut base = state.clone();
+        base.rates.fill(0.0);
+        base.is_approaching = false;
+        self.oscillate(Some(base), angular_frequency)
+    }
+
+    /// The equations of small changes, apart from their sources.
+    fn undisturbed(&self) -> Problem {
+        let terms = self.terms.iter().map(|term| Term {
+            coefficient: undisturbed(&term.coefficient),
+            ..term.clone()
+        });
+        let mut constraints = self.constraints.clone();
+        for value in constraints.iter_mut().flat_map(Constraint::values_mut) {
+            *value = disturbed(value);
+        }
+        let mut problem = self.with_equations(terms.collect(), constraints);
+        problem.exteriors.clone_from(&self.exteriors);
+        problem
+    }
+
+    /// The real and imaginary part of the sources of small changes.
+    fn disturbances(&self, base: &State) -> Result<Vec<Vec<f64>>, Error> {
+        let terms = self.terms.iter().map(|term| Term {
+            coefficient: disturbed(&term.coefficient),
+            ..term.clone()
+        });
+        let terms = terms.filter(|term| !term.coefficient.is_zero()).collect();
+        let mut sources = self.with_equations(terms, Vec::new());
+        // What arrives from outside is no part of the operating point.
+        sources.exteriors = Vec::new();
+        let mut outside = self.with_equations(Vec::new(), Vec::new());
+        let waves = self
+            .exteriors
+            .iter()
+            .filter(|exterior| exterior.has_waves());
+        outside.exteriors = waves.cloned().collect();
+        let mut result = vec![vec![0.0; self.dof_count()]; 2];
+        for (problem, state) in [(sources, base), (outside, &self.zero_state())] {
+            for (part, result) in problem.complex_equations()?.iter().zip(&mut result) {
+                part.prepare_exteriors()?;
+                let kernels = part.compile_kernels(false)?;
+                let own = part.assemble(&kernels, state, &self.no_rates(), None);
+                add_scaled(result, 1.0, &own.values);
+            }
+        }
+        Ok(result)
+    }
+
+    fn oscillate(&self, base: Option<State>, angular_frequency: f64) -> Result<Oscillation, Error> {
+        let problems = match &base {
+            Some(_) => self.undisturbed().complex_equations()?,
+            None => self.complex_equations()?,
+        };
+        let around = base.clone().unwrap_or_else(|| self.zero_state());
         // All entries of either part have a place in both matrices.
         let terms = problems.iter().flat_map(|problem| &problem.terms);
         let mut all = self.with_equations(terms.cloned().collect(), Vec::new());
         all.exteriors.clone_from(&self.exteriors);
         let mut system = System::new(&all)?;
-        system.fit(&all, &self.zero_state());
+        if base.is_some() && system.leaves_out {
+            return Err(Error::Linearization);
+        }
+        system.fit(&all, &around);
         let mut pattern = Arc::unwrap_or_clone(system.matrix);
         let size = self.dof_count();
         let mut fixed = Vec::new();
@@ -362,8 +534,7 @@ impl Problem {
             let mut assemble = |factor: f64| {
                 pattern.set_zero();
                 let factors = vec![factor; self.fields.len()];
-                let residual =
-                    problem.assemble(kernels, &self.zero_state(), &factors, Some(&mut pattern));
+                let residual = problem.assemble(kernels, &around, &factors, Some(&mut pattern));
                 (pattern.values().to_vec(), residual.values)
             };
             let (values, own_source) = assemble(0.0);
@@ -379,6 +550,20 @@ impl Problem {
             rates.push(own_rates);
             source.push(own_source);
         }
+        // Radiation between surfaces.
+        let mut remote = vec![Vec::new(); size];
+        if let Some(base) = &base {
+            source = self.disturbances(base)?;
+            pattern.set_zero();
+            let mut others = self.with_equations(Vec::new(), Vec::new());
+            others.exteriors = Vec::new();
+            others.distant.clone_from(&self.distant);
+            let rest = others.assemble(&[], base, &self.no_rates(), Some(&mut pattern));
+            add_scaled(&mut stiffness[0], 1.0, pattern.values());
+            for part in rest.remote {
+                part.add_entries(&mut remote);
+            }
+        }
         // They are the values times `i ω`.
         let mut real = pattern.clone();
         let mut imaginary = pattern.clone();
@@ -387,6 +572,16 @@ impl Problem {
         }
         for (index, value) in imaginary.values_mut().iter_mut().enumerate() {
             *value = stiffness[1][index] + rates[0][index];
+        }
+
+        let has_remote = remote.iter().any(|row| !row.is_empty());
+        if has_remote {
+            let mut places = remote.clone();
+            for (_, value) in places.iter_mut().flatten() {
+                *value = 0.0;
+            }
+            real = real.with_entries(remote);
+            imaginary = imaginary.with_entries(places);
         }
 
         for part in [&real, &imaginary] {
@@ -402,6 +597,7 @@ impl Problem {
         }
         let uses_grids = self.mesh.dimension() == 3
             && size > DIRECT_LIMIT
+            && !has_remote
             && self.solved_fields().all(|field| field.element.is_nodal());
         let mut damped = uses_grids.then(|| {
             let mut damping = imaginary.clone();
@@ -501,7 +697,11 @@ impl Problem {
             angular_frequency,
             real: part(0),
             imaginary: part(1),
+            base,
         };
+        if result.base.is_some() {
+            return Ok(result);
+        }
         // In a linear problem the matrices do not depend on the solution.
         for (problem, kernels) in problems.iter().zip(kernels) {
             let suspects: Vec<Kernel> = kernels.into_iter().filter(|k| !k.is_linear).collect();
@@ -552,6 +752,7 @@ mod tests {
             angular_frequency: 5.0,
             real: vec![3.0; count],
             imaginary: vec![4.0; count],
+            base: None,
         };
         // (2 + 0.5 i) (3 + 4 i) = 4 + 9.5 i, and its rate is that times 5 i
         let loss = 2.0 + 0.5 * imaginary_unit();

@@ -243,8 +243,9 @@ pub(crate) fn read_contact(
     } else {
         return Ok(false);
     };
-    if matches!(study, StudyKind::Harmonic(_)) {
-        return Err(entry.error("Not available for frequency-domain studies"));
+    let is_harmonic = matches!(study, StudyKind::Harmonic(_));
+    if is_harmonic && !setup.has_operating_point {
+        return Err(entry.error("Frequency-domain study: \"operating_point\" in [study] required"));
     }
     if matches!(study, StudyKind::Buckling) {
         // The turning of pressed surfaces would matter as well.
@@ -255,9 +256,9 @@ pub(crate) fn read_contact(
         Some(entry) => Some(entry.formula(&setup.given)?),
         None => None,
     };
-    let has_energy = matches!(study, StudyKind::Modes);
+    let has_energy = is_harmonic || matches!(study, StudyKind::Modes);
     if let Some(entry) = section.get("friction").filter(|_| has_energy) {
-        return Err(entry.error("Not available for modes"));
+        return Err(entry.error("Not available for modes or \"frequency\""));
     }
     setup
         .problem

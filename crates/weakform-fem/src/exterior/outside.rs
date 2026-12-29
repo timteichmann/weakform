@@ -209,6 +209,7 @@ impl Problem {
                 Symbol::Coordinate(axis) => position[axis],
                 Symbol::Time => state.time,
                 Symbol::AngularFrequency => state.angular_frequency,
+                Symbol::Disturbance => 0.0,
                 Symbol::Field(slot) => match self.slot_outside(state, slot, position)? {
                     Some(value) => value,
                     None => return Ok(None),

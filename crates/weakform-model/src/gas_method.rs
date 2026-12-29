@@ -56,6 +56,12 @@ pub(crate) fn choose_element(
             false => Element::DiscontinuousLinear,
         });
     }
+    if setup.has_operating_point {
+        // The derivatives of control volumes are only known roughly.
+        let text = "[gas]: linear elements (operating point)";
+        setup.method_notes.push(text.to_owned());
+        return Ok(Element::DiscontinuousLinear);
+    }
     let reason = if section.get("turbulent").is_some() {
         Some("turbulent flow")
     } else if is_mixture {

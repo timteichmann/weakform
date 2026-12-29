@@ -83,8 +83,13 @@ pub(crate) fn create_electrolyte<'a>(
             None => Ok(None),
         };
     };
-    if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
-        let message = "[electrolyte] requires a stationary or time-dependent study";
+    let is_possible = match study {
+        StudyKind::Stationary | StudyKind::Transient => true,
+        StudyKind::Harmonic(_) => setup.has_operating_point,
+        StudyKind::Modes | StudyKind::Buckling => false,
+    };
+    if !is_possible {
+        let message = "[electrolyte] requires a stationary or time-dependent study, or \"operating_point\" with a frequency";
         return Err(ModelError::new(section.line, message));
     }
     let element = read_element(section, Element::Quadratic)?;
@@ -323,7 +328,7 @@ pub(crate) fn add_electrolyte(
     if let Some(part) = &active.concentration {
         let entry = section.require("initial")?;
         let start = entry.formula(&setup.given)?;
-        if !has_rates && !is_prescribed {
+        if (!has_rates || setup.has_operating_point) && !is_prescribed {
             keep_amount(setup, part, &start)?;
         }
         initial.push((part.field, 0, start));

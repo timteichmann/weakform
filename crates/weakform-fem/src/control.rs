@@ -562,6 +562,7 @@ impl Problem {
                 Symbol::Time => Input::Constant(state.time),
                 Symbol::AngularFrequency => Input::Constant(state.angular_frequency),
                 Symbol::ImaginaryUnit => unreachable!("has no value"),
+                Symbol::Disturbance => Input::Constant(0.0),
                 Symbol::TimeStep => Input::Constant(state.time_step),
                 Symbol::Approach => Input::Constant(f64::from(u8::from(state.is_approaching))),
                 // All volumes belong to the same domain.

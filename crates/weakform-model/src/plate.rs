@@ -81,8 +81,9 @@ impl ActivePlate<'_> {
             return Ok(None);
         };
         entry.switch()?;
-        if matches!(study, StudyKind::Harmonic(_)) {
-            return Err(entry.error("Not available for frequency-domain studies"));
+        if matches!(study, StudyKind::Harmonic(_)) && !setup.has_operating_point {
+            let message = "Frequency-domain study: \"operating_point\" in [study] required";
+            return Err(entry.error(message));
         }
         let covered = solid.is_some_and(|solid| {
             let domains = self.deflection.domains.iter();

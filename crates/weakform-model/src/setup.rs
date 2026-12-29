@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use weakform_fem::{Element, Field, Measure, Problem, Region, imaginary_unit, time};
+use weakform_fem::{Element, Field, Measure, Problem, Region, disturbance, imaginary_unit, time};
 use weakform_mesh::{BoundaryId, DomainId, Mesh, Meshes};
 use weakform_physics::{LinearFlow, MovingDomains, Tensor, VolumeFlow, diagonal, turned};
 use weakform_symbolic::{Expr, Symbol, sum};
@@ -13,8 +13,8 @@ use crate::contact::SlidingContact;
 use crate::couplings::{Coupling, Owners};
 use crate::document::{Document, Entry, Section};
 use crate::far_field::FarField;
-use crate::formula::{Names, split_list};
-use crate::functions::define_functions;
+use crate::formula::{Names, function_key, split_list};
+use crate::functions::{argument, define_functions};
 use crate::gas_mesh::{GasMesh, build_meshes, is_repeated};
 use crate::needs::Notes;
 use crate::physics::{Streamlines, TurbulenceStart};
@@ -220,6 +220,8 @@ pub(crate) struct Setup<'a> {
     pub mesh_volume: Option<(Vec<DomainId>, Expr)>,
     /// Whether this is a study in time.
     pub is_transient: bool,
+    /// Whether everything oscillates around a stationary solution.
+    pub has_operating_point: bool,
     /// Whether the equations allow to approach a stationary solution step by step,
     /// see [`Problem::solve_gradually`].
     pub can_approach: bool,
@@ -263,6 +265,19 @@ pub(crate) fn axis_names(is_axisymmetric: bool) -> &'static [&'static str] {
     }
 }
 
+/// Whether everything oscillates around a stationary solution.
+pub(crate) fn has_operating_point(document: &Document) -> Result<bool, ModelError> {
+    let study = document.section("study");
+    let Some((study, entry)) = study.and_then(|s| s.get("operating_point").map(|e| (s, e))) else {
+        return Ok(false);
+    };
+    entry.switch()?;
+    if study.get("frequency").is_none() {
+        return Err(entry.error("\"frequency\" required"));
+    }
+    Ok(true)
+}
+
 /// The names that may be used where nothing else is known: axes, time and parameters.
 pub(crate) fn read_parameters(
     document: &Document,
@@ -270,12 +285,22 @@ pub(crate) fn read_parameters(
 ) -> Result<Names, ModelError> {
     let mut given = Names::new();
     let study = document.section("study");
-    if study.is_some_and(|study| study.get("frequency").is_some()) {
+    let has_frequency = study.is_some_and(|study| study.get("frequency").is_some());
+    if has_frequency {
         // All quantities are complex amplitudes.
         given.insert("i".to_owned(), imaginary_unit());
     } else {
         given.insert("t".to_owned(), time());
     }
+    // Only studies with a frequency contain oscillating parts, and only an operating point
+    // tells them from constant ones.
+    let share = match has_frequency {
+        true if has_operating_point(document)? => disturbance(),
+        true => 1.0.into(),
+        false => 0.0.into(),
+    };
+    let amplitude = Expr::symbol(argument(0));
+    given.insert(function_key("oscillating", 1), amplitude * share);
     let geometry = document.section("geometry");
     let is_axisymmetric = geometry.is_some_and(|section| section.get("axisymmetric").is_some());
     for (axis, name) in axis_names(is_axisymmetric).iter().enumerate() {
@@ -430,6 +455,7 @@ impl<'a> Setup<'a> {
             volume_flows: Vec::new(),
             streamlines: Vec::new(),
             is_transient: false,
+            has_operating_point: has_operating_point(document)?,
             can_approach: false,
             mesh_displacement: None,
             mesh_volume: None,

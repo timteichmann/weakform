@@ -102,6 +102,9 @@ pub enum Symbol {
     /// The root of -1 in formulas of quantities that oscillate. It has no value of its own, see
     /// [`Expr::complex_parts`].
     ImaginaryUnit,
+    /// The size of small oscillations around an operating point. It has no value of its own:
+    /// it is 0 at that point, and the derivative by it gives what makes everything oscillate.
+    Disturbance,
     /// That of an oscillating state, or 0 for others.
     AngularFrequency,
     /// The time since the previous step.

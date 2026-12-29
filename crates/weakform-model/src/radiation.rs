@@ -41,8 +41,14 @@ pub(crate) fn add_surface_radiation(
         let Some(heat) = heat else {
             return failed("Radiation requires [heat]");
         };
-        if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
-            return failed("Radiation requires a stationary or time-dependent study");
+        let is_possible = match study {
+            StudyKind::Stationary | StudyKind::Transient => true,
+            StudyKind::Harmonic(_) => setup.has_operating_point,
+            StudyKind::Modes | StudyKind::Buckling => false,
+        };
+        if !is_possible {
+            let message = "Radiation requires a stationary or time-dependent study, or \"operating_point\" with a frequency";
+            return failed(message);
         }
         add_exchange(setup, heat, section)?;
     }

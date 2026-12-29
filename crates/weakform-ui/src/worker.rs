@@ -1086,8 +1086,7 @@ fn solve(
         show(simulation.problem().mesh(), None);
         previous = solutions
             .last()
-            .filter(|solution| !solution.is_mode())
-            .map(|solution| solution.state.clone());
+            .and_then(|solution| solution.start().cloned());
         // The last state of a film is the solution as well.
         let is_new = |state: &State| solutions.iter().all(|s| s.state.time != state.time);
         let mut steps = film.states;

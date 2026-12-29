@@ -1,0 +1,49 @@
+# Impedance of a cell with two lithium electrodes for several frequencies. The voltage oscillates
+# by a few millivolts around rest. Fast changes only feel the resistance of the electrolyte and
+# of the reactions, slow ones also the salt that has to spread by diffusion.
+
+[parameters]
+f = 1                           # frequency in Hz
+voltage = 0.005
+
+[geometry]
+interval = 0, 1e-4
+
+[mesh]
+divisions = 60
+
+[material.electrolyte]
+ionic_conductivity = 1
+diffusivity = 3e-10
+transference_number = 0.4
+
+[electrolyte]
+initial = 1000
+
+[electrode.x_min]
+exchange_current = 100
+equilibrium = 0
+potential = oscillating(voltage)
+
+[electrode.x_max]
+exchange_current = 100
+equilibrium = 0
+potential = 0
+
+[study]
+frequency = f
+operating_point
+
+[sweep]
+f = 0.001, 0.01, 0.03, 0.1, 0.3, 1, 10, 100
+
+[results]
+current = average(x_min): Jex
+resistance = voltage/current    # in ohms times m²
+
+[output]
+table = impedance.csv
+
+[graph.impedance]
+results = resistance
+logarithmic
