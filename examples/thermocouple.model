@@ -1,0 +1,86 @@
+# A thermocouple wire in the exhaust of an engine.
+#
+# Vortices leave the wire 2000 times in a second, but it takes seconds to warm up. With
+# time_scale, the gas changes more slowly by a factor that grows from 1 to 1000. The wire
+# still receives the same mean heat, with a thousandth of the vortices.
+
+[parameters]
+diameter = 1e-3      # m
+inflow = 12          # m/s
+hot = 800            # K
+
+[geometry]
+[sketch]
+a = point -4*diameter, -4.95*diameter
+b = point 14*diameter, -4.95*diameter
+c = point 14*diameter, 5.05*diameter
+d = point -4*diameter, 5.05*diameter
+sides = line a, b
+outlet = line b, c
+top = line c, d
+inlet = line d, a
+surface = circle 0, 0, diameter/2
+gas = domain sides, outlet, top, inlet; surface
+wire = domain surface
+
+[mesh]
+size = 0.5*diameter
+growth = 0.2
+[mesh.curves]
+surface = 0.06*diameter
+
+[material.exhaust]
+domains = gas
+density = 0.44
+viscosity = 3.7e-5
+conductivity = 0.057
+heat_capacity = 1100
+[material.nickel_alloy]
+domains = wire
+density = 8600
+conductivity = 30
+heat_capacity = 520
+
+[flow]
+domains = gas
+initial = inflow, 0
+stabilized
+time_scale = min(1000, 1 + t/0.5e-3)
+[flow.surface]
+wall
+[flow.inlet]
+velocity = inflow, 0
+[flow.sides]
+velocity = inflow, 0
+[flow.top]
+velocity = inflow, 0
+[flow.outlet]
+pressure = 0
+
+[heat]
+initial = 300 + (hot - 300)*step(sqrt(x^2 + y^2) - 0.6*diameter, 0.05*diameter)
+stabilized
+[heat.inlet]
+temperature = hot
+
+[study]
+end = 3
+
+[results]
+T_wire = average(wire): T
+lift = integral(surface): p*ny
+
+[output]
+table = thermocouple.csv
+
+[graph.warming]
+title = Temperature of the wire in K
+results = T_wire
+
+[graph.vortices]
+title = Force across the wire in N/m
+results = lift
+
+[plot.vortices]
+title = Temperature in K
+color = T

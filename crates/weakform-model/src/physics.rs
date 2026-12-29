@@ -43,6 +43,7 @@ use crate::setup::{Check, MainField, Setup, Target, components, magnitude};
 use crate::shell::{ActiveShell, add_shell, check_surface, create_shell, define_surface_normal};
 use crate::species::{Drift, add_species, create_species};
 use crate::state::{add_states, create_states, define_strains};
+use crate::time_scale::apply_time_scales;
 use crate::waves::{add_waves, create_waves};
 use crate::{ModelError, failed};
 
@@ -729,6 +730,7 @@ pub(crate) fn add_physics(
         surroundings.add(setup, active)?;
     }
     setup.couplings = find_couplings(setup);
+    apply_time_scales(setup)?;
     if let Some(gas) = &gas {
         let species = species.iter().filter(|_| is_mixture);
         let carried = species.flat_map(|species| {

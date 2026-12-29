@@ -70,7 +70,8 @@ Early development. Implemented so far:
   of sound, which
   needs no mesh
 - Newton's method with a direct sparse solver and preconditioned GMRES
-- Time integration with steps that adapt to the error
+- Time integration with steps that adapt to the error, and flows with a time scale of their own next
+  to solids that warm up slowly
 - Images of the results as PNG files, graphs over time, along lines and over
   parameters, output in VTK format, e.g. for ParaView
 - A graphical interface for Linux in which models are edited, solved and looked at, with

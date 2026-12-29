@@ -53,6 +53,7 @@ mod state;
 mod stop;
 mod streamlines;
 mod suggestions;
+mod time_scale;
 mod waves;
 
 use std::collections::{BTreeSet, HashMap};

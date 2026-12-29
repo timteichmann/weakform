@@ -13901,3 +13901,169 @@ fn cracks_do_not_depend_on_the_mesh() {
     // The bar would carry 2 MPa everywhere without its weak spot, and tears before the end.
     assert!(find(&results[0], "force") < 0.5 * 0.9 * 2e4);
 }
+
+#[test]
+fn a_slower_flow_equals_a_lighter_solid() {
+    // Both change the ratio of the times in the same way.
+    let gas = |scale: f64, capacity: f64, end: f64| {
+        format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 0.5
+            [domains]
+            wall = 0, 0, 1, 0.1
+            channel = 0, 0.1, 1, 0.5
+            [boundaries]
+            inlet = x_min of channel
+            outlet = x_max of channel
+            [mesh]
+            divisions = 8, 10
+            [material.gas]
+            domains = channel
+            viscosity = 0.01
+            conductivity = 20
+            [material.metal]
+            domains = wall
+            conductivity = 50
+            density = 100
+            heat_capacity = {capacity}
+            [gas]
+            domains = channel
+            heat_capacity_ratio = 1.4
+            gas_constant = 287
+            initial = 1, 100, 0, 1e5
+            method = volumes
+            time_scale = {scale}
+            [gas.inlet]
+            state = 1, 100, 0, 1e5
+            [gas.outlet]
+            pressure = 1e5
+            [heat]
+            domains = wall
+            initial = 300
+            [study]
+            end = {end}
+            step = {end}/12
+            [results]
+            wall = average(wall): T
+            outlet = average(channel): T_gas
+            pressure = at(0.5, 0.3): p
+            "
+        )
+    };
+    // A liquid, with one temperature for both and stabilized linear elements.
+    let liquid = |scale: f64, capacity: f64, end: f64| {
+        format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 0.5
+            [domains]
+            wall = 0, 0, 1, 0.1
+            channel = 0, 0.1, 1, 0.5
+            [boundaries]
+            inlet = x_min of channel
+            outlet = x_max of channel
+            [mesh]
+            divisions = 8, 10
+            [material.liquid]
+            domains = channel
+            density = 2
+            viscosity = 0.01
+            conductivity = 0.1
+            heat_capacity = 3
+            [material.metal]
+            domains = wall
+            conductivity = 5
+            density = 10
+            heat_capacity = {capacity}
+            [flow]
+            domains = channel
+            order = 1
+            time_scale = {scale}
+            [flow.inlet]
+            velocity = 1, 0
+            [flow.outlet]
+            pressure = 0
+            [flow.y_max]
+            wall
+            [flow.wall/channel]
+            wall
+            [heat]
+            stabilized
+            [heat.inlet]
+            temperature = 100
+            [study]
+            end = {end}
+            step = {end}/12
+            [results]
+            wall = average(wall): T
+            outlet = average(channel): T
+            pressure = at(0.5, 0.3): p
+            "
+        )
+    };
+    let compare = |model: &dyn Fn(f64, f64, f64) -> String, capacity: f64, end: f64| {
+        let slower = solve(&model(8.0, capacity, end));
+        let lighter = solve(&model(1.0, capacity / 8.0, end / 8.0));
+        let same = solve(&model(1.0, capacity, end));
+        for name in ["wall", "outlet", "pressure"] {
+            check(&slower, name, find(&lighter, name), 1e-6);
+        }
+        // The comparison would mean nothing if the factor did not matter.
+        let change = find(&same, "outlet") / find(&slower, "outlet") - 1.0;
+        assert!(change.abs() > 1e-3, "{change}");
+    };
+    compare(&gas, 40.0, 0.02);
+    compare(&liquid, 40.0, 4.0);
+}
+
+#[test]
+fn the_time_of_a_flow_follows_its_scale() {
+    // A fluid between plates starts to flow. With a factor of 1 + t, its own time is the
+    // logarithm of that.
+    let model = |scale: &str, end: f64| {
+        format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 0.1, 1
+            [mesh]
+            divisions = 1, 8
+            [material.fluid]
+            density = 1
+            viscosity = 0.3
+            [flow]
+            force = 1, 0
+            zero_pressure_at = 0, 0
+            time_scale = {scale}
+            [flow.walls]
+            boundaries = y_min, y_max
+            wall
+            [periodic.x]
+            boundaries = x_min, x_max
+            [study]
+            end = {end}
+            tolerance = 1e-4
+            [results]
+            middle = at(0.05, 0.5): vx
+            "
+        )
+    };
+    // The exact profile at the time 0.3 in the middle.
+    let sum: f64 = (0..20)
+        .map(|k| {
+            let n = f64::from(2 * k + 1) * PI;
+            let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+            sign * 4.0 / (n.powi(3) * 0.3) * (1.0 - (-0.3 * n.powi(2) * 0.3_f64).exp())
+        })
+        .sum();
+    check(&solve(&model("1", 0.3)), "middle", sum, 2e-3);
+    let end = 0.3_f64.exp() - 1.0;
+    check(&solve(&model("1 + t", end)), "middle", sum, 2e-3);
+
+    let error = |scale: &str| {
+        let found = Simulation::new(&model(scale, 1.0), Path::new(""), &[]);
+        found.err().expect("the factor is not possible").to_string()
+    };
+    assert!(error("1 - 2*t").contains("Value > 0 required"));
+    assert!(error("1 + x").contains("Function of t only"));
+}

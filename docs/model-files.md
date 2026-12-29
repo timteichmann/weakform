@@ -1800,6 +1800,38 @@ in `[gas]` adds the heat of the reaction.
 Together with a `source` in `[gas]`, this describes flames and explosions, see
 `examples/detonation.model`.
 
+### Fast flow next to slow changes
+
+Gas that sheds vortices or pulsates changes within milliseconds, while a solid next to it takes
+minutes to warm up. The time steps have to follow the vortices, so the whole time would need
+millions of them. With `time_scale` in `[gas]` or `[flow]`, everything in the domains of the flow
+changes more slowly by this factor: `time_scale = 100` leaves one of a hundred vortices, and each
+takes a hundred times as long. The solid receives the same mean heat, with a hundredth of the steps.
+See `examples/thermocouple.model`.
+
+```
+[flow]
+time_scale = min(1000, 1 + t/0.5e-3)
+```
+
+The factor can depend on `t`. It is best to begin with 1, because the start of the flow also
+takes longer by the factor, during which the solid receives too much or too little.
+
+- The error grows in proportion to the factor. The changes of the solid have to remain slow
+  compared to the vortices as they appear in the results, and it has to store far more heat than
+  the flow times the factor. Compare the results for a factor and half of it.
+- Vortices also need their own time to develop, so keep the factor small until they have.
+- Mean values are right, such as temperatures of the solid. The solid also sees slower
+  fluctuations, so its own fluctuations are too large by the factor.
+- Periods of the flow are longer by the factor in all results, and its frequencies are lower.
+- Conditions of the flow that depend on `t` are taken as they are. An inlet that pulsates by
+  itself needs a frequency that is divided by the factor.
+- The factor also applies to heat, substances and turbulence in the domains of the flow. A region
+  of the flow whose mesh moves cannot have one, and it has no effect on stationary states.
+
+If a flow settles, no factor is needed: the steps grow by themselves as soon as only the
+solid still changes.
+
 ## Study
 
 Without `[study]`, or without `end`, the stationary state is computed.
