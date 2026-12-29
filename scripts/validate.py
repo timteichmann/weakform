@@ -74,17 +74,17 @@ CASES = {
     "supersonic_plate_2": (
         "validation/supersonic_plate.model",
         {"mach_number": 2, "wall": 1.712},
-        {"points": ("supersonic_plate.csv", "mach_2", "re_theta", "friction", 0.05)},
+        {"points": ("supersonic_plate.csv", "mach_2", "re_theta", "friction", 0.01)},
     ),
     "supersonic_plate_5_cold": (
         "validation/supersonic_plate.model",
-        {"mach_number": 5, "wall": 1.09, "first": 2e-6, "layers": 38},
-        {"points": ("supersonic_plate.csv", "mach_5_cold", "re_theta", "friction", 0.05)},
+        {"mach_number": 5, "wall": 1.09, "first": 1.2e-6, "layers": 51},
+        {"points": ("supersonic_plate.csv", "mach_5_cold", "re_theta", "friction", 0.01)},
     ),
     "supersonic_plate_5": (
         "validation/supersonic_plate.model",
-        {"mach_number": 5, "wall": 5.45, "first": 8e-6, "layers": 32},
-        {"points": ("supersonic_plate.csv", "mach_5", "re_theta", "friction", 0.05)},
+        {"mach_number": 5, "wall": 5.45, "first": 5e-6, "layers": 43},
+        {"points": ("supersonic_plate.csv", "mach_5", "re_theta", "friction", 0.01)},
     ),
     # Measurements in the descriptions of ref. Compumag2026.
     "plate_with_hole_50": (

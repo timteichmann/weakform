@@ -5,8 +5,8 @@
 mach_number = 2
 # Temperature of the wall compared to that outside
 wall = 1.712
-first = 3e-6
-layers = 36
+first = 2e-6
+layers = 48
 viscosity = 1.4*mach_number/15e6
 # Temperature compared to that outside, 300.3 K, in the law of Sutherland
 s = 110.4/300.3
@@ -44,7 +44,7 @@ p4 = 0.02
 boundaries = p0, p1, p2, p3, p4
 first = first
 count = layers
-growth = 1.25
+growth = 1.18
 
 [material.air]
 viscosity = viscosity*(1.4*T)^1.5*(1 + s)/(1.4*T + s)
