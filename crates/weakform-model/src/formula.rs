@@ -300,7 +300,7 @@ impl Parser<'_> {
             ("sin", []) => Ok(x.sin()),
             ("cos", []) => Ok(x.cos()),
             ("tan", []) => Ok(x.sin() / x.cos()),
-            ("tanh", []) => Ok(1.0 - 2.0 / ((2.0 * x).exp() + 1.0)),
+            ("tanh", []) => Ok(2.0 * (2.0 * x).logistic() - 1.0),
             ("exp", []) => Ok(x.exp()),
             ("log", []) => Ok(x.ln()),
             ("sqrt", []) => Ok(x.sqrt()),
@@ -308,7 +308,7 @@ impl Parser<'_> {
             ("min", [y]) => Ok(x.min(y)),
             ("max", [y]) => Ok(x.max(y)),
             // Rises from 0 to 1 around zero, over a distance given by the second value.
-            ("step", [width]) => Ok(1.0 - 1.0 / ((4.0 * x / width).exp() + 1.0)),
+            ("step", [width]) => Ok((4.0 * x / width).logistic()),
             ("derivative", [by]) => derivative(x, by),
             _ => Err(format!(
                 "Function {name}: no version with {} arguments",

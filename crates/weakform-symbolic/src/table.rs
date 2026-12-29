@@ -82,6 +82,16 @@ impl Table {
         })
     }
 
+    pub(crate) fn points(&self) -> &[f64] {
+        &self.x
+    }
+
+    /// Where the slope is smallest or largest along the curve of an interval, or its extension.
+    pub(crate) fn turn_of_slope(&self, interval: usize) -> Option<f64> {
+        let [_, b, c] = self.coefficients[interval];
+        (c != 0.0).then(|| self.x[interval] - b / (3.0 * c))
+    }
+
     /// The value, or a derivative of the given order.
     pub fn evaluate(&self, x: f64, order: u8) -> f64 {
         let last = self.x.len() - 1;

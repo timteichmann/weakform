@@ -8201,7 +8201,7 @@ fn finer_meshes_come_only_where_they_help() {
         open
         [study]
         end = 5e-9
-        tolerance = 1e-3
+        tolerance = 3e-3
         [refinement]
         steps = 7
         tolerance = 0.1
@@ -8210,7 +8210,8 @@ fn finer_meshes_come_only_where_they_help() {
         ";
     let mut simulation = Simulation::new(text, Path::new(""), &[]).unwrap();
     let (solutions, report) = simulation.run(None, |_| ()).unwrap();
-    assert!(report.meshes < 7, "{}", report.meshes);
+    // The mesh follows the wave with 9 meshes. It takes 14 if useless ones are not avoided.
+    assert!(report.meshes < 12, "{}", report.meshes);
     let results = simulation.results(&solutions[0].state).unwrap();
     let length = 299_792_458.0 * 0.3e-9 * (PI / 2.0).sqrt();
     check(&results, "square", 0.2 * length, 0.06);

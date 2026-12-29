@@ -6,10 +6,12 @@
 //! need no special support: one field simply appears in the expression of
 //! another, and differentiation finds the resulting Jacobian block.
 
+mod bounds;
 mod expr;
 mod graph;
 mod table;
 
+pub use bounds::Bounds;
 pub use expr::{Expr, sum};
 pub use graph::{Graph, LANES, Lanes, NodeId, Program};
 pub use table::{Outside, Table};

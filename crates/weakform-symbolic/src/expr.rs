@@ -139,6 +139,16 @@ impl Expr {
         Expr::new(Node::Choice(Choice::Smaller, self.clone(), other.clone()))
     }
 
+    /// Rises from 0 to 1 around zero: 1/(1 + exp(-x)).
+    ///
+    /// Small values and slopes far away are as accurate as others.
+    pub fn logistic(&self) -> Self {
+        // Exponentials of larger numbers are infinite, and so are their slopes.
+        const LIMIT: f64 = 700.0;
+        let x = self.max(&(-LIMIT).into()).min(&LIMIT.into());
+        1.0 / (1.0 + (-x).exp())
+    }
+
     pub fn sqrt(&self) -> Self {
         self.pow(0.5)
     }

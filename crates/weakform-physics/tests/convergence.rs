@@ -279,6 +279,62 @@ fn adaptive_steps_control_the_error() {
     }
 }
 
+/// Heats a bar and returns the change of its temperature at the start, and the number of steps.
+fn heated(cells: usize, initial: f64, end: f64, source: impl Fn(Expr) -> Expr) -> (f64, usize) {
+    let mut problem = Problem::new(interval_mesh(0.0, cells as f64, cells));
+    let t = problem.add_field("temperature", 1, Element::Linear);
+    add_heat_storage(&mut problem, Region::Volume, t, &1.0.into());
+    add_heat_source(
+        &mut problem,
+        Region::Volume,
+        t,
+        &source(t.value(0) - initial),
+    );
+    let mut state = problem.zero_state();
+    problem
+        .interpolate(&mut state, t, 0, &initial.into())
+        .unwrap();
+    let options = TransientOptions::until(end);
+    let report = problem.solve_transient(&mut state, &options, |_| ());
+    let value = problem.evaluate(&state, &t.value(0), [0.0; 3]).unwrap();
+    (value.unwrap() - initial, report.unwrap().steps)
+}
+
+#[test]
+fn short_events_are_not_missed() {
+    let pulse = |_| {
+        let edge = |start: f64| ((time() - start) / 1e-3).logistic();
+        10.0 * (edge(50.0) - edge(50.1))
+    };
+    let (change, steps) = heated(1, 0.0, 100.0, pulse);
+    assert!((change - 1.0).abs() < 0.02 && steps > 20, "{change}");
+    // Without an end of the step at the peaks, all steps could meet the same phase.
+    let (change, _) = heated(1, 0.0, 10.0, |_| 1.0 + (200.0 * time()).sin().pow(2.0));
+    assert!((change - 15.0).abs() < 0.05, "{change}");
+}
+
+#[test]
+fn a_sudden_change_starts_a_new_solution() {
+    // It is shorter than any step.
+    let (change, _) = heated(1, 0.0, 1.0, |_| ((time() - 0.3) / 1e-15).logistic());
+    assert!((change - 0.7).abs() < 0.01, "{change}");
+}
+
+#[test]
+fn accuracy_in_time_does_not_depend_on_what_does_not_change() {
+    // Only the first cells are heated, and the zero of a temperature has no meaning.
+    let source = |change: Expr| {
+        let place = ((0.5 - Expr::coordinate(0)) / 0.1).logistic();
+        ((3.0 * time()).sin() - change) * place
+    };
+    let expected = heated(10, 0.0, 5.0, source);
+    for (cells, initial) in [(1000, 0.0), (10, 300.0), (1000, 300.0)] {
+        let (change, steps) = heated(cells, initial, 5.0, source);
+        assert!((change - expected.0).abs() < 5e-3, "{change} {expected:?}");
+        assert!(steps.abs_diff(expected.1) < 20, "{steps} {expected:?}");
+    }
+}
+
 #[test]
 fn steps_without_a_solution_are_divided() {
     // Growth by T^2 leads from 1 to 1/(1 - t). The equation of a single step has no

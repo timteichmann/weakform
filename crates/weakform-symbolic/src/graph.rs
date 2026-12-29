@@ -6,11 +6,11 @@ use crate::{Expr, Symbol, Table};
 
 /// Refers to a node of a [`Graph`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct NodeId(usize);
+pub struct NodeId(pub(crate) usize);
 
 /// Constants are stored as bit patterns so that operations can be hashed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Operation {
+pub(crate) enum Operation {
     Constant(u64),
     Symbol(Symbol),
     Unary(Unary, NodeId),
@@ -25,7 +25,7 @@ enum Operation {
 }
 
 impl Operation {
-    fn operands(self) -> [Option<NodeId>; 2] {
+    pub(crate) fn operands(self) -> [Option<NodeId>; 2] {
         match self {
             Operation::Constant(_) | Operation::Symbol(_) => [None, None],
             Operation::Unary(_, x) | Operation::Table(_, _, x) | Operation::Power(x, _) => {
@@ -45,7 +45,7 @@ impl Operation {
 /// subexpressions with the values.
 #[derive(Default)]
 pub struct Graph {
-    operations: Vec<Operation>,
+    pub(crate) operations: Vec<Operation>,
     ids: HashMap<Operation, NodeId>,
     tables: Vec<Arc<Table>>,
 }
@@ -174,7 +174,7 @@ impl Graph {
         }
     }
 
-    fn add(&mut self, a: NodeId, b: NodeId) -> NodeId {
+    pub(crate) fn add(&mut self, a: NodeId, b: NodeId) -> NodeId {
         match (self.constant_value(a), self.constant_value(b)) {
             (Some(x), Some(y)) => self.constant(x + y),
             (Some(0.0), _) => b,
@@ -208,7 +208,7 @@ impl Graph {
         }
     }
 
-    fn mark_needed(&self, roots: &[NodeId]) -> Vec<bool> {
+    pub(crate) fn mark_needed(&self, roots: &[NodeId]) -> Vec<bool> {
         let mut needed = vec![false; self.operations.len()];
         for root in roots {
             needed[root.0] = true;
@@ -450,14 +450,14 @@ fn half_powers(exponent: f64) -> Option<i32> {
 }
 
 /// The value for all lanes must be exactly that of a single one.
-fn power(x: f64, exponent: f64) -> f64 {
+pub(crate) fn power(x: f64, exponent: f64) -> f64 {
     let mut result = [0.0; LANES];
     power_lanes(&[x; LANES], exponent, &mut result);
     result[0]
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Instruction {
+pub(crate) enum Instruction {
     Constant(f64),
     Input(usize),
     Unary(Unary, usize),
@@ -475,10 +475,10 @@ enum Instruction {
 pub struct Program {
     symbols: Vec<Symbol>,
     /// Together with the registers that they write.
-    instructions: Vec<(usize, Instruction)>,
-    register_count: usize,
-    outputs: Vec<usize>,
-    tables: Vec<Arc<Table>>,
+    pub(crate) instructions: Vec<(usize, Instruction)>,
+    pub(crate) register_count: usize,
+    pub(crate) outputs: Vec<usize>,
+    pub(crate) tables: Vec<Arc<Table>>,
 }
 
 impl Program {
@@ -658,6 +658,25 @@ mod tests {
         // The slope of the root itself is infinite.
         let root = x.sqrt().derivative(Symbol::Coordinate(0));
         assert_eq!(evaluate(&root, [0.0; 3]), f64::INFINITY);
+    }
+
+    #[test]
+    fn logistic_functions_are_accurate_far_away() {
+        let x = Expr::coordinate(0);
+        let value = x.logistic();
+        let slope = value.derivative(Symbol::Coordinate(0));
+        for (x, expected, slope_there) in [
+            (0.0, 0.5, 0.25),
+            (-100.0, f64::exp(-100.0), f64::exp(-100.0)),
+            (100.0, 1.0, f64::exp(-100.0)),
+            (1e6, 1.0, 0.0),
+            (-1e6, 0.0, 0.0),
+        ] {
+            let found = [&value, &slope].map(|expr| evaluate(expr, [x, 0.0, 0.0]));
+            for (found, expected) in found.into_iter().zip([expected, slope_there]) {
+                assert!((found - expected).abs() <= 1e-13 * expected + 1e-300);
+            }
+        }
     }
 
     #[test]

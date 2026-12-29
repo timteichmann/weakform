@@ -57,7 +57,7 @@ conductor
 
 [study]
 end = 6e-9
-tolerance = 2e-3
+tolerance = 5e-3
 
 [refinement]
 steps = 8

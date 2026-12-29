@@ -3,6 +3,8 @@
 use weakform_linalg::GmresOptions;
 use weakform_symbolic::{Expr, Graph, Slot, Symbol};
 
+use crate::problem::FieldData;
+use crate::signals::Signals;
 use crate::solve::{Delays, RateFormula, System};
 use crate::{Error, Problem, SolveOptions, SolveReport, State};
 
@@ -64,9 +66,13 @@ pub enum Decision {
 pub struct Evolution {
     /// Up to three previous solutions, latest first.
     previous: Vec<State>,
-    /// The largest size of each field so far.
+    /// The mean value of each unknown of a node at the start.
+    means: Vec<Vec<f64>>,
+    /// The largest size of the difference to them so far, for each field.
     largest: Vec<f64>,
     start: f64,
+    /// Where the solution started, or changed suddenly for the last time.
+    onset: f64,
     /// The length of the next step.
     step: f64,
     /// The rest of a step of given length that is taken in several parts.
@@ -145,6 +151,32 @@ const SHORTEST_PART: f64 = 1.0 / 256.0;
 /// matter. Common values are 0.01 to 0.1.
 const NEGLIGIBLE: f64 = 0.01;
 
+/// Changes of a field are small if they are below this fraction of its values.
+const LEAST_CHANGE: f64 = 1e-3;
+
+/// The root mean square of values in which each one counts as much as its square.
+///
+/// Unlike a common mean value, it does not depend on how much of the values is zero, so that
+/// places where nothing happens do not hide the errors of others.
+pub(crate) fn local_size(values: impl Iterator<Item = f64> + Clone) -> f64 {
+    // Numbers whose square is no normal one soon lose digits, and count as zero.
+    let smallest = f64::MIN_POSITIVE.sqrt();
+    let largest = values.clone().fold(0.0, |a: f64, b| a.max(b.abs()));
+    if largest < smallest {
+        return 0.0;
+    }
+    if !largest.is_finite() {
+        return largest;
+    }
+    let mut sums = [0.0; 2];
+    for value in values {
+        let square = (value / largest).powi(2);
+        sums[0] += square;
+        sums[1] += square * square;
+    }
+    largest * (sums[1] / sums[0]).sqrt()
+}
+
 impl Problem {
     /// Integrates the system in time with implicit steps of second order.
     ///
@@ -168,9 +200,12 @@ impl Problem {
     /// The start of a solution in time for [`Problem::continue_transient`].
     pub fn evolution(&self, state: State, options: &TransientOptions) -> Evolution {
         assert!(options.first_step > 0.0);
+        let means = self.means(&state);
         Evolution {
-            largest: self.largest_sizes(&state),
+            largest: self.sizes_of_change(&state.values, &means),
+            means,
             start: state.time,
+            onset: state.time,
             previous: vec![state],
             step: options.first_step,
             parts: None,
@@ -192,15 +227,22 @@ impl Problem {
         let mut system = System::new(self)?;
         let dynamic = self.dynamic_fields(false);
         let with_rates = self.fields_with_rates(false);
+        let signals = options
+            .tolerance
+            .map(|tolerance| Signals::new(self, [evolution.start, options.end], tolerance));
         // Whether the last step was not accurate enough.
         let mut is_repeated = false;
+        // The error of the first step from the current time that was not.
+        let mut first_error = None;
         while !evolution.has_ended(options) {
             let guided =
                 (evolution.guided_end(options.end)).filter(|_| options.tolerance.is_some());
             let Evolution {
                 previous,
+                means,
                 largest,
                 start,
+                onset,
                 step,
                 parts,
                 times,
@@ -235,12 +277,21 @@ impl Problem {
                 Some(end) if current == remaining => end,
                 _ => now + current,
             };
+            let seen = match &signals {
+                Some(signals) if guided.is_none() => signals.end_of_step(now, time),
+                _ => time,
+            };
+            let (time, current) = if seen < time && seen - now > 1e-9 * current {
+                (seen, seen - now)
+            } else {
+                (time, current)
+            };
             let mut next = extrapolate(previous, time);
             next.time_step = current;
             let predicted = next.values.clone();
             // Before the first step, fields without a rate may have any values.
             let count = previous.len();
-            if count > 1 && previous[count - 1].time == start {
+            if count > 1 && previous[count - 1].time == *onset {
                 let known = extrapolate(&previous[..count - 1], now + current);
                 for (index, field) in self.fields.iter().enumerate() {
                     if !with_rates.contains(&index) {
@@ -252,7 +303,8 @@ impl Problem {
             let mut rates = self.rate_formula(previous, current);
             if let Some(tolerance) = options.tolerance {
                 // Pressures and other fields without a rate may have been much larger once.
-                let sizes = self.field_sizes(&next.values).into_iter().zip(&*largest);
+                let sizes = self.sizes_of_change(&next.values, means);
+                let sizes = sizes.into_iter().zip(&*largest);
                 let sizes = sizes.enumerate().map(|(field, (size, largest))| {
                     match dynamic.contains(&field) {
                         true => size.max(*largest),
@@ -331,22 +383,21 @@ impl Problem {
                 && previous.len() > 1
             {
                 let (factor, order) = error_factor(previous, current);
-                let sizes = self.field_sizes(&next.values);
+                let sizes = self.sizes_of_change(&next.values, means);
                 let difference: Vec<f64> = next
                     .values
                     .iter()
                     .zip(&predicted)
                     .map(|(a, b)| factor * (a - b))
                     .collect();
-                let errors = self.field_sizes(&difference);
+                let errors = self.local_sizes(&difference);
                 let largest_error = |rounding: &[f64]| {
                     let errors =
                         dynamic
                             .iter()
                             .filter(|&&field| errors[field] > 0.0)
                             .map(|&field| {
-                                let least = self.typical_value(&self.fields[field]);
-                                let size = sizes[field].max(largest[field]).max(least);
+                                let size = sizes[field].max(largest[field]);
                                 errors[field] / (tolerance * size + rounding[field])
                             });
                     errors.fold(0.0, f64::max)
@@ -355,15 +406,25 @@ impl Problem {
                 if error > 1.0 {
                     // Shorter steps do not reduce rounding errors. Those of a displacement
                     // even become larger in a velocity.
-                    error = largest_error(&self.field_sizes(&system.rounding));
+                    error = largest_error(&self.local_sizes(&system.rounding));
                 }
                 let growth = 0.85 * error.max(1e-10).powf(-1.0 / (order + 1.0));
                 if error > 1.5 {
                     report.rejected_steps += 1;
                     is_repeated = true;
                     *step = current * growth.clamp(0.1, 0.8);
-                    if *step < 1e-12 * (options.end - start) {
-                        return Err(Error::StepTooSmall { time: now });
+                    let first = *first_error.get_or_insert(error);
+                    let shortest = 1e-12 * (options.end - start);
+                    if *step < shortest {
+                        // The error of a sudden change does not depend on the step, and what
+                        // was before does not matter for what follows. A solution that grows
+                        // without limit has small errors in short steps.
+                        let is_sudden = error > 0.5 * first && now - *onset > 1e3 * shortest;
+                        if !is_sudden {
+                            return Err(Error::StepTooSmall { time: now });
+                        }
+                        previous.truncate(1);
+                        *onset = now;
                     }
                     continue;
                 }
@@ -381,10 +442,12 @@ impl Problem {
                 *step = length;
                 continue;
             }
-            for (largest, size) in largest.iter_mut().zip(self.field_sizes(&next.values)) {
+            let sizes = self.sizes_of_change(&next.values, means);
+            for (largest, size) in largest.iter_mut().zip(sizes) {
                 *largest = size.max(*largest);
             }
             is_repeated = false;
+            first_error = None;
             times.push(next.time);
             report.steps += 1;
             previous.insert(0, next);
@@ -718,12 +781,44 @@ impl Problem {
         Ok(())
     }
 
-    /// The sizes to which errors are relative at the start.
-    fn largest_sizes(&self, state: &State) -> Vec<f64> {
-        let sizes = self.field_sizes(&state.values).into_iter();
-        let fields = sizes.zip(&self.fields);
-        fields
-            .map(|(size, field)| size.max(self.typical_value(field)))
+    /// The mean value of each unknown of a node, for all fields.
+    ///
+    /// Only differences to them say how accurate a solution has to be, as the zero of a
+    /// temperature or a potential has no meaning.
+    fn means(&self, state: &State) -> Vec<Vec<f64>> {
+        let of_field = |field: &FieldData| {
+            let values = &state.values[self.dof_range(field)];
+            let mut means = vec![0.0; field.stride];
+            if field.element.is_nodal() {
+                let nodes = values.len() / field.stride;
+                for (index, value) in values.iter().enumerate() {
+                    means[index % field.stride] += value / nodes as f64;
+                }
+            }
+            means
+        };
+        self.fields.iter().map(of_field).collect()
+    }
+
+    /// The sizes to which errors of a solution are relative.
+    fn sizes_of_change(&self, values: &[f64], means: &[Vec<f64>]) -> Vec<f64> {
+        let fields = self.fields.iter().zip(means);
+        let sizes = fields.map(|(field, means)| {
+            let values = &values[self.dof_range(field)];
+            let means = means.iter().cycle();
+            let change = local_size(values.iter().zip(means).map(|(value, mean)| value - mean));
+            let least = LEAST_CHANGE * local_size(values.iter().copied());
+            change.max(least).max(self.typical_value(field))
+        });
+        sizes.collect()
+    }
+
+    /// Size of the values of each field where they are not close to zero.
+    fn local_sizes(&self, values: &[f64]) -> Vec<f64> {
+        let fields = self.fields.iter();
+        let ranges = fields.map(|field| self.dof_range(field));
+        ranges
+            .map(|range| local_size(values[range].iter().copied()))
             .collect()
     }
 

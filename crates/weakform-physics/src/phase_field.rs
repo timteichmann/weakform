@@ -34,7 +34,7 @@ impl PhaseField {
     /// first fluid.
     pub fn profile(distance: &Expr, thickness: &Expr) -> Expr {
         let argument = 2.0 * HALF_WIDTH * distance / thickness;
-        1.0 - 1.0 / ((2.0 * argument).exp() + 1.0)
+        (2.0 * argument).logistic()
     }
 
     /// The factor of the energy of gradients, `stiffness / 2 |∇c|²`.

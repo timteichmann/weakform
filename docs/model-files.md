@@ -1754,7 +1754,7 @@ Without `[study]`, or without `end`, the stationary state is computed.
 | `step` | Constant time step, divided only where the solver finds no solution |
 | `stop = voltage < 3` | Ends earlier, once a result falls below a limit, or exceeds it with `>`. The last step is shortened to end there, except with a constant `step` |
 | `start` | `initial` values (default), or `stationary` for the state in which nothing changes yet at the time 0 |
-| `tolerance` | Error per step relative to the largest value of each unknown, 1e-3 |
+| `tolerance` | Error per step relative to the largest change of each unknown from its mean value at the start, 1e-3 |
 | `first_step`, `largest_step` | Limits of the time step, `end`/10000 and `end`/10 |
 | `iterations` | Largest number of Newton iterations, 25 |
 | `linear_solver` | `automatic`, `direct` or `iterative`, which needs less memory for large volumes |
@@ -1764,6 +1764,8 @@ Without `[study]`, or without `end`, the stationary state is computed.
 | `frequency` | Everything oscillates with this frequency |
 
 Errors of the steps add up, so accurate results in time need a small tolerance.
+Steps end at the peaks of everything that depends on nothing but `t`, such as a source that is
+switched on for a moment, so that none is missed. A constant `step` is taken as given.
 
 Natural frequencies are those around the stationary state, which matters for
 large deformations: compression lowers them, and a negative frequency means that

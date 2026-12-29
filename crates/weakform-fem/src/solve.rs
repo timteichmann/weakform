@@ -15,6 +15,7 @@ use crate::basis::Element;
 use crate::local::Locals;
 use crate::meeting::{Meetings, Way};
 use crate::problem::{FieldData, Term};
+use crate::transient::local_size;
 use crate::{Error, Problem, Region, State};
 
 /// Residuals below this fraction of the terms that cancel in them are rounding errors.
@@ -1533,10 +1534,9 @@ impl Problem {
         !accepted.is_empty()
             && fields.all(|(field, accepted)| {
                 let range = self.dof_range(field);
-                let count = range.len() as f64;
                 let changes = step[range.clone()].iter().zip(&scale[range]);
-                let sum: f64 = changes.map(|(step, scale)| (step * scale).powi(2)).sum();
-                fraction * (sum / count.max(1.0)).sqrt() <= *accepted
+                let size = local_size(changes.map(|(step, scale)| step * scale));
+                fraction * size <= *accepted
             })
     }
 
