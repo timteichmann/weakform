@@ -195,6 +195,8 @@ impl Problem {
             Symbol::CornerSlope(axis, other) => Input::CornerSlope(axis, other),
             Symbol::CellMetric(row, column) => Input::CellMetric(row, column),
             Symbol::Time => Input::Constant(state.time),
+            Symbol::AngularFrequency => Input::Constant(state.angular_frequency),
+            Symbol::ImaginaryUnit => unreachable!("has no value"),
             Symbol::TimeStep => Input::Constant(state.time_step),
             Symbol::Approach => Input::Constant(f64::from(u8::from(state.is_approaching))),
             Symbol::Domain(index) => Input::Domain(index, false),

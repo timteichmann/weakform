@@ -1,7 +1,7 @@
 use std::f64::consts::PI;
 
 use weakform_fem::{Coordinates, Element, Field, Problem, Region};
-use weakform_symbolic::{Expr, sum};
+use weakform_symbolic::Expr;
 
 /// Permeability of vacuum in H/m, by its definition until 2019. The measured value differs by
 /// less than 1e-9 of it (CODATA).
@@ -134,39 +134,5 @@ pub fn gauge_element(potential: Element) -> Element {
     match potential {
         Element::QuadraticEdge => Element::Quadratic,
         _ => Element::Linear,
-    }
-}
-
-/// The real and imaginary part of a potential that oscillates in time.
-///
-/// The potential is the real part of `(real + i imaginary) exp(i ω t)`.
-#[derive(Clone, Copy, Debug)]
-pub struct Harmonic {
-    pub real: Field,
-    pub imaginary: Field,
-}
-
-impl Harmonic {
-    /// The square of the amplitude, summed over all components.
-    pub fn squared_amplitude(&self) -> Expr {
-        sum([self.real, self.imaginary]
-            .into_iter()
-            .flat_map(|field| (0..field.components()).map(move |i| field.value(i).pow(2.0))))
-    }
-
-    /// Adds the currents that the oscillation induces in a conductor.
-    pub fn add_eddy_currents(
-        &self,
-        problem: &mut Problem,
-        region: Region,
-        angular_frequency: f64,
-        conductivity: &Expr,
-    ) {
-        let factor = angular_frequency * conductivity;
-        for i in 0..self.real.components() {
-            let (a, b) = (self.real.value(i), self.imaginary.value(i));
-            problem.add_term(region, self.real.value_slot(i), -&factor * b);
-            problem.add_term(region, self.imaginary.value_slot(i), &factor * a);
-        }
     }
 }

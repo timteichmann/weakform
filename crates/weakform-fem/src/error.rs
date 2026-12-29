@@ -24,7 +24,7 @@ pub enum Error {
     StepTooSmall { time: f64 },
     /// The equations depend on the solution where only linear ones are possible.
     NotLinear,
-    /// The equations are not polynomials of the imaginary unit.
+    /// A formula has no value for complex numbers.
     ImaginaryUnit,
     /// Distant sources have no value for the current shape, for the given reason.
     Exchange(String),
@@ -57,7 +57,7 @@ impl std::fmt::Display for Error {
             Error::NotLinear => write!(f, "Linear equations required for frequency response"),
             Error::ImaginaryUnit => write!(
                 f,
-                "Imaginary unit only allowed as factor, up to third power"
+                "Complex value not supported by max, min, sign, log, tables and fractional powers"
             ),
             Error::Memory { needed } => write!(
                 f,

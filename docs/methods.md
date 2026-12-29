@@ -28,7 +28,7 @@ Files without a directory are in that of the row above.
 | Bolts | `weakform-model/src/bolt.rs` | shortening as a strain without stress along the whole shank, with the force as the load on it | `bolts_pull_with_their_preload` |
 | Fatigue (Basquin, Goodman, Smith, Watson and Topper) | `weakform-model/src/fatigue.rs` | equivalent stress with the sign of the pressure, limits | `stresses_shorten_the_life` |
 | Loads at which structures buckle (inner product with the stiffness) | `weakform-physics/src/buckling.rs`, `eigen.rs` | when and how far the search moves to the first factor | `columns_buckle`, `plates_buckle`, `shells_buckle` |
-| Oscillations as complex systems (preconditioner) | `harmonic.rs` | the equations are evaluated for five real values in place of the imaginary unit | `samples_determine_cubic_polynomials`, `damped_bar_follows_its_resonance` |
+| Oscillations as complex systems (preconditioner) | `harmonic.rs` | formulas are split into their real and imaginary parts exactly (`weakform-symbolic/src/complex.rs`); a coupled problem that does not oscillate itself has a field for each part | `formulas_have_two_parts`, `products_with_the_unit_are_later`, `stresses_contain_the_losses_of_a_material`, `damped_bar_follows_its_resonance` |
 | Influence of errors on a result | `adjoint.rs` | - | `the_influence_predicts_changes`, `cells_become_small_where_shocks_matter` |
 | Error indicators and choice of cells | `refine.rs`, `weakform-model/src/refinement.rs` | when to stop | `adaptive_refinement_restores_the_order` |
 | Sizes from second derivatives | `adapt.rs` | limits of ratios | `new_meshes_resolve_thin_layers_with_few_cells` |

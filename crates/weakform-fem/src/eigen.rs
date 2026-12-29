@@ -391,6 +391,7 @@ impl Problem {
                             time: state.time,
                             time_step: state.time_step,
                             is_approaching: false,
+                            angular_frequency: 0.0,
                         },
                     })
                     .collect();

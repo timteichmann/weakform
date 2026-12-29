@@ -7,6 +7,7 @@
 //! another, and differentiation finds the resulting Jacobian block.
 
 mod bounds;
+mod complex;
 mod expr;
 mod graph;
 mod table;
@@ -98,6 +99,11 @@ pub enum Symbol {
     /// An entry of the metric of the current cell, which is large along its short sides.
     CellMetric(usize, usize),
     Time,
+    /// The root of -1 in formulas of quantities that oscillate. It has no value of its own, see
+    /// [`Expr::complex_parts`].
+    ImaginaryUnit,
+    /// That of an oscillating state, or 0 for others.
+    AngularFrequency,
     /// The time since the previous step.
     TimeStep,
     /// 1 during a gradual approach to a stationary solution and 0 otherwise.

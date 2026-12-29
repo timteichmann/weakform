@@ -13,6 +13,7 @@ use weakform_symbolic::{Expr, Graph, NodeId, Part, Program, Slot, Symbol};
 use crate::basis::{Element, MAX_FUNCTIONS, MAX_NODES, Table, Tables, reference_nodes};
 use crate::batch::{GROUP, Worker};
 use crate::control::ControlVolumes;
+use crate::harmonic::momentary;
 use crate::meeting::Meetings;
 use crate::problem::{Coordinates, FieldData, Term};
 use crate::samples::Spread;
@@ -44,8 +45,6 @@ pub(crate) struct Kernel {
     pub is_linear: bool,
     /// Whether the terms are integrated at the points of [`Element::Samples`].
     pub is_sampled: bool,
-    /// The degree as a polynomial of the time, if it is one.
-    pub time_degree: Option<u32>,
     /// Set if the region consists of control volumes or of the faces between them.
     pub volumes: Option<Arc<ControlVolumes>>,
     /// See [`Self::rules`].
@@ -705,6 +704,8 @@ impl Problem {
             Symbol::CornerSlope(axis, other) => location.corner_slopes[axis][other],
             Symbol::CellMetric(row, column) => side.shape.metric()[row][column],
             Symbol::Time => state.time,
+            Symbol::AngularFrequency => state.angular_frequency,
+            Symbol::ImaginaryUnit => unreachable!("has no value"),
             Symbol::TimeStep => state.time_step,
             Symbol::Approach => f64::from(u8::from(state.is_approaching)),
             Symbol::Domain(index) => {
@@ -775,6 +776,7 @@ impl Problem {
                     .fields
                     .get(slot.field.0)
                     .is_some_and(|field| slot.component < field.components),
+                Symbol::ImaginaryUnit => return Err(Error::ImaginaryUnit),
                 _ => true,
             };
             if !valid {
@@ -904,7 +906,6 @@ impl Problem {
                     ahead,
                     is_linear,
                     is_sampled: part.1,
-                    time_degree: graph.degree(&outputs, Symbol::Time),
                     volumes,
                     rules: OnceLock::new(),
                     pieces: OnceLock::new(),
@@ -1575,7 +1576,7 @@ impl Problem {
 
     fn compile_single(&self, expr: &Expr, region: Region) -> Result<Program, Error> {
         let mut graph = Graph::default();
-        let root = graph.insert(&region.resolve(expr));
+        let root = graph.insert(&momentary(&region.resolve(expr))?);
         let program = graph.compile(&[root]);
         self.check_symbols(&program, region)?;
         Ok(program)
@@ -1724,7 +1725,10 @@ impl Problem {
     ) -> Result<Vec<(Point, Vec<f64>)>, Error> {
         let region = Region::Domain(domain);
         let mut graph = Graph::default();
-        let outputs: Vec<NodeId> = exprs.iter().map(|expr| graph.insert(expr)).collect();
+        let outputs: Vec<NodeId> = exprs
+            .iter()
+            .map(|expr| Ok(graph.insert(&momentary(expr)?)))
+            .collect::<Result<_, Error>>()?;
         let program = graph.compile(&outputs);
         self.check_symbols(&program, region)?;
         let layout = self.layout();
@@ -1792,7 +1796,10 @@ impl Problem {
     ) -> Result<f64, Error> {
         let region = Region::Volume;
         let mut graph = Graph::default();
-        let outputs: Vec<NodeId> = flux.iter().map(|expr| graph.insert(expr)).collect();
+        let outputs: Vec<NodeId> = flux
+            .iter()
+            .map(|expr| Ok(graph.insert(&momentary(expr)?)))
+            .collect::<Result<_, Error>>()?;
         let program = graph.compile(&outputs);
         self.check_symbols(&program, region)?;
         let layout = self.layout();
@@ -1883,8 +1890,10 @@ impl Problem {
             "values are averaged over cells or facets"
         );
         let mut graph = Graph::default();
-        let resolved = exprs.iter().map(|expr| region.resolve(expr));
-        let roots: Vec<NodeId> = resolved.map(|expr| graph.insert(&expr)).collect();
+        let resolved = exprs.iter().map(|expr| momentary(&region.resolve(expr)));
+        let roots: Vec<NodeId> = resolved
+            .map(|expr| Ok(graph.insert(&expr?)))
+            .collect::<Result<_, Error>>()?;
         let program = graph.compile(&roots);
         self.check_symbols(&program, region)?;
         let layout = self.layout();

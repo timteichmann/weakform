@@ -708,6 +708,8 @@ fn describe(result: OscillatingResult) -> String {
             let wave = format!("{} ∠ {:.1}°", number(amplitude), phase.to_degrees());
             if mean.abs() <= 1e-9 * amplitude {
                 wave
+            } else if amplitude <= 1e-9 * mean.abs() {
+                number(mean)
             } else {
                 format!("{} ± {wave}", number(mean))
             }

@@ -47,7 +47,7 @@ impl Operation {
 pub struct Graph {
     pub(crate) operations: Vec<Operation>,
     ids: HashMap<Operation, NodeId>,
-    tables: Vec<Arc<Table>>,
+    pub(crate) tables: Vec<Arc<Table>>,
 }
 
 impl Graph {
@@ -124,19 +124,19 @@ impl Graph {
         id
     }
 
-    fn intern(&mut self, operation: Operation) -> NodeId {
+    pub(crate) fn intern(&mut self, operation: Operation) -> NodeId {
         *self.ids.entry(operation).or_insert_with(|| {
             self.operations.push(operation);
             NodeId(self.operations.len() - 1)
         })
     }
 
-    fn constant(&mut self, value: f64) -> NodeId {
+    pub(crate) fn constant(&mut self, value: f64) -> NodeId {
         // Adding zero turns -0.0 into 0.0, so both share one node.
         self.intern(Operation::Constant((value + 0.0).to_bits()))
     }
 
-    fn constant_value(&self, id: NodeId) -> Option<f64> {
+    pub(crate) fn constant_value(&self, id: NodeId) -> Option<f64> {
         match self.operations[id.0] {
             Operation::Constant(bits) => Some(f64::from_bits(bits)),
             _ => None,
@@ -148,21 +148,21 @@ impl Graph {
         self.constant_value(id) == Some(0.0)
     }
 
-    fn unary(&mut self, function: Unary, x: NodeId) -> NodeId {
+    pub(crate) fn unary(&mut self, function: Unary, x: NodeId) -> NodeId {
         match self.constant_value(x) {
             Some(value) => self.constant(function.apply(value)),
             None => self.intern(Operation::Unary(function, x)),
         }
     }
 
-    fn look_up(&mut self, table: usize, order: u8, x: NodeId) -> NodeId {
+    pub(crate) fn look_up(&mut self, table: usize, order: u8, x: NodeId) -> NodeId {
         match self.constant_value(x) {
             Some(value) => self.constant(self.tables[table].evaluate(value, order)),
             None => self.intern(Operation::Table(table, order, x)),
         }
     }
 
-    fn power(&mut self, x: NodeId, exponent: f64) -> NodeId {
+    pub(crate) fn power(&mut self, x: NodeId, exponent: f64) -> NodeId {
         if exponent == 0.0 {
             self.constant(1.0)
         } else if exponent == 1.0 {
@@ -183,7 +183,7 @@ impl Graph {
         }
     }
 
-    fn mul(&mut self, a: NodeId, b: NodeId) -> NodeId {
+    pub(crate) fn mul(&mut self, a: NodeId, b: NodeId) -> NodeId {
         match (self.constant_value(a), self.constant_value(b)) {
             (Some(x), Some(y)) => self.constant(x * y),
             (Some(0.0), _) | (_, Some(0.0)) => self.constant(0.0),
@@ -193,14 +193,14 @@ impl Graph {
         }
     }
 
-    fn chain(&mut self, outer: NodeId, inner: NodeId) -> NodeId {
+    pub(crate) fn chain(&mut self, outer: NodeId, inner: NodeId) -> NodeId {
         match self.constant_value(inner) {
             Some(_) => self.mul(outer, inner),
             None => self.intern(Operation::Chain(outer, inner)),
         }
     }
 
-    fn choose(&mut self, choice: Choice, a: NodeId, b: NodeId) -> NodeId {
+    pub(crate) fn choose(&mut self, choice: Choice, a: NodeId, b: NodeId) -> NodeId {
         match (self.constant_value(a), self.constant_value(b)) {
             (Some(x), Some(y)) => self.constant(choice.apply(x, y)),
             _ if a == b => a,
@@ -315,37 +315,6 @@ impl Graph {
             };
         }
         derivatives[root.0]
-    }
-
-    /// The largest degree of some nodes as polynomials of a symbol, or `None` if one of them
-    /// is no polynomial.
-    pub fn degree(&self, roots: &[NodeId], symbol: Symbol) -> Option<u32> {
-        let mut degrees: Vec<Option<u32>> = Vec::with_capacity(self.operations.len());
-        for operation in &self.operations {
-            let degree = |id: NodeId| degrees[id.0];
-            let own = match *operation {
-                Operation::Constant(_) => Some(0),
-                Operation::Symbol(own) => Some(u32::from(own == symbol)),
-                Operation::Unary(_, x) | Operation::Table(_, _, x) => {
-                    degree(x).filter(|&degree| degree == 0)
-                }
-                Operation::Power(x, bits) => match (degree(x), f64::from_bits(bits)) {
-                    (Some(0), _) => Some(0),
-                    (Some(degree), power) if (1.0..=9.0).contains(&power) => {
-                        (power.fract() == 0.0).then_some(degree.saturating_mul(power as u32))
-                    }
-                    _ => None,
-                },
-                Operation::Add(a, b) => degree(a).zip(degree(b)).map(|(a, b)| a.max(b)),
-                Operation::Mul(a, b) => degree(a).zip(degree(b)).map(|(a, b)| a.saturating_add(b)),
-                Operation::Choice(_, a, b) | Operation::Chain(a, b) => degree(a)
-                    .zip(degree(b))
-                    .and_then(|(a, b)| (a + b == 0).then_some(0)),
-            };
-            degrees.push(own);
-        }
-        let mut roots = roots.iter().map(|root| degrees[root.0]);
-        roots.try_fold(0, |largest, degree| Some(largest.max(degree?)))
     }
 
     /// Converts a node back into a standalone expression.
@@ -680,23 +649,6 @@ mod tests {
             for (found, expected) in found.into_iter().zip([expected, slope_there]) {
                 assert!((found - expected).abs() <= 1e-13 * expected + 1e-300);
             }
-        }
-    }
-
-    #[test]
-    fn degrees_of_polynomials() {
-        let [x, y] = [0, 1].map(Expr::coordinate);
-        for (expr, degree) in [
-            (y.sin(), Some(0)),
-            (2.0 * &x * y.exp() + 3.0, Some(1)),
-            ((1.0 + &x * &y).pow(2.0) * &x, Some(3)),
-            ((&y + 1.0).pow(0.5) / &y, Some(0)),
-            (&y / (1.0 + &x), None),
-            (&y + x.sin(), None),
-        ] {
-            let mut graph = Graph::default();
-            let root = graph.insert(&expr);
-            assert_eq!(graph.degree(&[root], Symbol::Coordinate(0)), degree);
         }
     }
 

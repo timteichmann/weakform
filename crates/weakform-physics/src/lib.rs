@@ -75,8 +75,8 @@ pub use heat::{
 };
 pub use large_strain::Deformation;
 pub use magnetic::{
-    Harmonic, VACUUM_PERMEABILITY, add_current, add_eddy_currents, add_gauge, add_magnetic_field,
-    curl, flux_density, gauge_element,
+    VACUUM_PERMEABILITY, add_current, add_eddy_currents, add_gauge, add_magnetic_field, curl,
+    flux_density, gauge_element,
 };
 pub use mixture::{Substance, add_enthalpy_of_diffusion, add_gas_heating};
 pub use motion::{Motion, rate_of};
@@ -100,4 +100,4 @@ pub use view::{
     Absorption, Image, Patch, Union, absorption, balance_views, filled_views, unite, view_areas,
 };
 pub use volumes::VolumeFlow;
-pub use waves::{Complex, Memory, Pulse, Wave, absorbing_factors};
+pub use waves::{Memory, Pulse, Wave, absorbing_factors};

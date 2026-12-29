@@ -43,7 +43,7 @@ pub use distant::{DistantSource, Exchange, Movement, Views};
 pub use eigen::{EigenOptions, Mode};
 pub use error::Error;
 pub use exterior::{Exterior, Horizon, Mirror, outer_slope};
-pub use harmonic::{Oscillation, imaginary_unit};
+pub use harmonic::{Amplitude, Oscillation, imaginary_unit};
 pub use output::{Output, write_mesh_vtu, write_vtu};
 pub use problem::{
     Coordinates, Field, Problem, Region, State, cell_axis, cell_bend, cell_metric, cell_size,

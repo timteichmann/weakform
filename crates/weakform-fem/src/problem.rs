@@ -327,6 +327,18 @@ pub(crate) enum Constraint {
     },
 }
 
+impl Constraint {
+    /// The formulas of the prescribed values.
+    pub fn values_mut(&mut self) -> &mut [Expr] {
+        match self {
+            Constraint::Component { value, .. } | Constraint::Point { value, .. } => {
+                std::slice::from_mut(value)
+            }
+            Constraint::Tangential { value, .. } => value,
+        }
+    }
+}
+
 /// Values of all degrees of freedom at one time.
 #[derive(Clone, Debug)]
 pub struct State {
@@ -337,6 +349,8 @@ pub struct State {
     pub time_step: f64,
     /// Whether the state gradually approaches a stationary one, see [`delayed`](crate::delayed).
     pub is_approaching: bool,
+    /// Set if the state is a moment of an [`Oscillation`](crate::Oscillation).
+    pub angular_frequency: f64,
 }
 
 impl State {
@@ -1359,6 +1373,7 @@ impl Problem {
             time: 0.0,
             time_step: 1.0,
             is_approaching: false,
+            angular_frequency: 0.0,
         }
     }
 

@@ -222,7 +222,9 @@ pub(crate) fn add_far_field<'m>(
             "Far field: closed surface required, or \"ground\", \"electric_symmetry\", \"magnetic_symmetry\"",
         ));
     }
-    let amplitudes = wave.amplitudes(&setup.problem, &permeability.into());
+    let amplitudes = wave
+        .amplitudes(&setup.problem, &permeability.into())
+        .map_err(failed)?;
     let position: Vec<Expr> = (0..dimension).map(Expr::coordinate).collect();
     let mut values = spread(&position).to_vec();
     for part in amplitudes.iter().flatten() {
@@ -233,7 +235,7 @@ pub(crate) fn add_far_field<'m>(
         domains,
         values,
         mirrors,
-        wavenumber: wave.angular_frequency * (permittivity * permeability).sqrt(),
+        wavenumber: wave.amplitude.angular_frequency * (permittivity * permeability).sqrt(),
         impedance: (permeability / permittivity).sqrt(),
         dimension,
         is_axisymmetric,

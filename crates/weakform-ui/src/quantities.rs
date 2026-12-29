@@ -25,7 +25,7 @@ const SINGLE: [(&str, &str, &str); 47] = [
     ("induction_heating", "Induction heating", "W/m³"),
     ("coil_heating", "Coil heating", "W/m³"),
     ("core_loss", "Core loss", "W/m³"),
-    ("wave_heating", "Dielectric heating", "W/m³"),
+    ("wave_heating", "Electromagnetic heating", "W/m³"),
     ("wave_energy", "Wave energy density", "J/m³"),
     ("A", "Magnetic vector potential", "Wb/m"),
     ("B", "Magnetic flux density", "T"),

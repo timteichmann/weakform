@@ -87,6 +87,11 @@ impl Expr {
         Expr::new(Node::Symbol(symbol))
     }
 
+    /// Whether the expression is the constant zero.
+    pub fn is_zero(&self) -> bool {
+        matches!(&*self.0, Node::Constant(value) if *value == 0.0)
+    }
+
     /// The spatial coordinate along `axis`.
     pub fn coordinate(axis: usize) -> Self {
         assert!(axis < 3, "axis {axis} out of range");

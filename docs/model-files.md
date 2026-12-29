@@ -1183,7 +1183,8 @@ acts on `[heat]`. With a separate `frequency`, `Ex_im`, `Hx_im`, ... are the
 imaginary parts, and `Sx` and `wave_heating` means over time.
 
 Materials may have a `relative_permittivity`, a `relative_permeability`, a
-`loss_tangent` and an `electrical_conductivity`.
+`loss_tangent` and an `electrical_conductivity`. With a `frequency` in `[study]`, the first two
+may also be complex, with a negative imaginary part for losses: `relative_permeability = 4 - 0.5*i`.
 
 | Entry | Where | Meaning |
 |---|---|---|
@@ -1824,9 +1825,10 @@ fail at a fraction of the computed load. `load_factor_1`, ... can be used like r
 With a `frequency`, the equations must be linear. All loads and prescribed values
 are amplitudes, complex ones if needed: `force = 10 + 5*i`, where the oscillation
 is the real part of the amplitude times `exp(i*2*pi*frequency*t)`. Materials can
-have losses, such as `youngs_modulus = 2e9*(1 + 0.02*i)`, but `i` can only be
-multiplied, and derived quantities like stresses leave such losses out. Results
-have an amplitude and a phase; those that oscillate twice as fast, like a power,
+have losses, such as `youngs_modulus = 2e9*(1 + 0.02*i)`, which stresses and other derived
+quantities contain. `i` may be used in products, quotients, sums, whole and half powers, `sqrt`,
+`exp`, `sin` and `cos`, and any power of a number, such as `(2*i)^0.3`. `abs` is the size of a
+complex number. Results have an amplitude and a phase; those that oscillate twice as fast, like a power,
 have a mean value. Files contain the real and the imaginary part.
 
 Natural frequencies are found for `[solid]`, also with piezoelectric materials,

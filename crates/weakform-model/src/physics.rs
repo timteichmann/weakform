@@ -4,14 +4,13 @@ use std::collections::HashSet;
 use std::f64::consts::{PI, TAU};
 
 use weakform_fem::{
-    Coordinates, Element, Error, Field, Measure, Problem, Region, State, approaching, cell_size,
-    corner_slope, imaginary_unit,
+    Amplitude, Coordinates, Element, Error, Field, Measure, Problem, Region, State, approaching,
+    cell_size, corner_slope, imaginary_unit,
 };
 use weakform_mesh::{BoundaryId, DomainId, Point, facet_vertices};
 use weakform_physics::*;
 use weakform_symbolic::{Expr, Symbol, sum};
 
-use crate::ModelError;
 use crate::bolt::{Bolt, create_bolts};
 use crate::coil::{Coil, create_coils};
 use crate::contact::{Stiff, add_barrier, find_sliding, read_contact};
@@ -45,6 +44,7 @@ use crate::shell::{ActiveShell, add_shell, check_surface, create_shell, define_s
 use crate::species::{Drift, add_species, create_species};
 use crate::state::{add_states, create_states, define_strains};
 use crate::waves::{add_waves, create_waves};
+use crate::{ModelError, failed};
 
 /// Changes of the velocity of a fluid that enters, compared to the velocity.
 const INCOMING_INTENSITY: f64 = 0.02;
@@ -2989,7 +2989,7 @@ fn add_magnetic(
         };
         heating.push((
             domain,
-            add_induction(setup, magnetic, domain, &conductivity),
+            add_induction(setup, magnetic, domain, &conductivity)?,
         ));
     }
     if has_induction {
@@ -3080,21 +3080,28 @@ fn add_induction(
     magnetic: &Magnetic<'_>,
     domain: DomainId,
     conductivity: &Expr,
-) -> Expr {
+) -> Result<Expr, ModelError> {
     let region = Region::Domain(domain);
     let field = magnetic.parts[0].potential.field;
     let Some(angular_frequency) = magnetic.angular_frequency else {
         add_eddy_currents(&mut setup.problem, region, field, conductivity);
         let rates = (0..field.components()).map(|i| field.rate(i).pow(2.0));
-        return conductivity * sum(rates);
+        return Ok(conductivity * sum(rates));
     };
-    let potential = Harmonic {
-        real: field,
-        imaginary: magnetic.parts[1].potential.field,
+    let potential = Amplitude {
+        field,
+        imaginary: Some(magnetic.parts[1].potential.field),
+        angular_frequency,
     };
-    potential.add_eddy_currents(&mut setup.problem, region, angular_frequency, conductivity);
+    for i in 0..field.components() {
+        let current = conductivity * potential.rate(i);
+        let test = field.value_slot(i);
+        potential
+            .add_term(&mut setup.problem, region, test, &current)
+            .map_err(failed)?;
+    }
     // The mean of the square of an oscillation is half of that of its amplitude.
-    0.5 * angular_frequency * angular_frequency * conductivity * potential.squared_amplitude()
+    Ok(0.5 * angular_frequency * angular_frequency * conductivity * potential.square())
 }
 
 fn add_magnetic_part(

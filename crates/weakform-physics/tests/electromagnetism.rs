@@ -3,7 +3,8 @@
 use std::f64::consts::PI;
 
 use weakform_fem::{
-    Element, Field, LinearSolver, Problem, Region, SolveOptions, State, TransientOptions, time,
+    Amplitude, Element, Field, LinearSolver, Problem, Region, SolveOptions, State,
+    TransientOptions, time,
 };
 use weakform_geometry::Sketch;
 use weakform_mesh::{Mesh, MeshOptions, box_mesh, interval_mesh, mesh_sketch, rectangle_mesh};
@@ -327,18 +328,20 @@ fn wave_error(element: Element, n: usize) -> f64 {
     let mut problem = Problem::new(mesh);
     let [real, imaginary] = ["real", "imaginary"].map(|name| problem.add_field(name, 3, element));
     let wave = Wave {
-        field: real,
-        imaginary: Some(imaginary),
-        angular_frequency: omega,
+        amplitude: Amplitude {
+            field: real,
+            imaginary: Some(imaginary),
+            angular_frequency: omega,
+        },
     };
     let (one, zero): (Expr, Expr) = (1.0.into(), 0.0.into());
-    let unity = Complex::from(one.clone());
-    let vacuum = [(); 3].map(|()| unity.clone());
-    wave.add_propagation(&mut problem, Region::Volume, &vacuum, &vacuum);
+    let vacuum = [1.0; 3].map(Expr::constant);
+    wave.add_propagation(&mut problem, Region::Volume, &vacuum, &vacuum)
+        .unwrap();
     // The field points along y and travels along x. Perfect conductors at y
     // and natural conditions at z do not disturb it.
     let ends = ["x_min", "x_max"].map(|name| boundary(&problem, name));
-    let entering = [zero.clone(), one, zero.clone()];
+    let entering = [zero.clone(), one.clone(), zero.clone()];
     let nothing = [zero.clone(), zero.clone(), zero];
     problem.constrain_tangential(real, ends[0], &entering);
     problem.constrain_tangential(imaginary, ends[0], &nothing);
@@ -347,7 +350,8 @@ fn wave_error(element: Element, n: usize) -> f64 {
         problem.constrain_tangential(real, side, &nothing);
         problem.constrain_tangential(imaginary, side, &nothing);
     }
-    wave.add_admittance(&mut problem, Region::Boundary(ends[1]), &unity);
+    wave.add_admittance(&mut problem, Region::Boundary(ends[1]), &one)
+        .unwrap();
     let state = solve(&problem);
     let phase = omega * Expr::coordinate(0);
     let parts =

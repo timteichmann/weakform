@@ -177,7 +177,7 @@ impl Problem {
         };
         let mut problem = self.with_equations(Vec::new(), Vec::new());
         for (region, expr) in &parts {
-            let expr = region.resolve(expr);
+            let expr = crate::harmonic::momentary(&region.resolve(expr))?;
             let slots = std::cell::RefCell::new(Vec::new());
             expr.substitute(&|symbol| {
                 if let Symbol::Field(slot) = symbol {

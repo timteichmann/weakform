@@ -28,6 +28,10 @@ fn check(results: &[(String, f64)], name: &str, expected: f64, tolerance: f64) {
     );
 }
 
+fn check_close(value: f64, expected: f64, tolerance: f64) {
+    check(&[(String::new(), value)], "", expected, tolerance);
+}
+
 #[test]
 fn heat_through_two_layers() {
     let results = solve(
@@ -13146,6 +13150,77 @@ fn waves_leave_lossy_materials_without_reflection() {
     for (amplitude, expected) in amplitudes.into_iter().zip([1.0, end, end]) {
         assert!((amplitude / expected - 1.0).abs() < 1e-4, "{amplitude}");
     }
+}
+
+#[test]
+fn materials_of_waves_are_complex() {
+    // Losses of both fields, also magnetic ones, with an exact wavenumber.
+    let results = oscillate(
+        "
+        [geometry]
+        rectangle = 0, 0, 0.3, 0.05
+        [mesh]
+        divisions = 80, 1
+        [material.m]
+        relative_permittivity = 2 - 0.1*i
+        relative_permeability = 1.5 - 0.3*i
+        [waves]
+        [waves.x_min]
+        open
+        incoming = 1
+        [waves.x_max]
+        open
+        [study]
+        frequency = 1e9
+        [results]
+        start = at(0, 0.02): Ez
+        end = at(0.3, 0.02): Ez
+        in = integral(x_min): Sx
+        out = integral(x_max): Sx
+        heat = integral: wave_heating
+        ",
+    );
+    // (2 - 0.1 i) (1.5 - 0.3 i) = 2.97 - 0.75 i
+    let size = 2.97_f64.hypot(0.75);
+    let decay = (0.5 * (size - 2.97)).sqrt() * TAU * 1e9 / SPEED_OF_LIGHT;
+    check_close(results[0].1[1], 1.0, 1e-4);
+    check_close(results[1].1[1], (-0.3 * decay).exp(), 1e-3);
+    let [entering, leaving, heat] = [2, 3, 4].map(|i| results[i].1[0]);
+    check_close(heat, entering - leaving, 1e-3);
+}
+
+#[test]
+fn stresses_contain_the_losses_of_a_material() {
+    // Without inertia the stress is that of the load, whatever the modulus.
+    let results = oscillate(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 0.1
+        [mesh]
+        divisions = 4, 1
+        [material.m]
+        youngs_modulus = 1e6*(1 + 0.5*(2*i)^0.3)
+        poisson_ratio = 0
+        density = 1e-9
+        [solid]
+        [solid.x_min]
+        fixed
+        [solid.x_max]
+        force = 3 + 4*i, 0
+        [study]
+        frequency = 1
+        [results]
+        stress = at(0.5, 0.05): sxx
+        end = at(1, 0.05): ux
+        ",
+    );
+    let [stress, end] = [0, 1].map(|index| results[index].1);
+    check_close(stress[1], 5.0, 1e-9);
+    check_close(stress[2], 4.0_f64.atan2(3.0), 1e-9);
+    let (size, angle) = (0.5 * 2.0_f64.powf(0.3), 0.15 * PI);
+    let modulus = [1.0 + size * angle.cos(), size * angle.sin()];
+    check_close(end[1], 5e-6 / modulus[0].hypot(modulus[1]), 1e-9);
+    check_close(end[2], stress[2] - modulus[1].atan2(modulus[0]), 1e-9);
 }
 
 #[test]

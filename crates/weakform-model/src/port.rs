@@ -5,9 +5,9 @@
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
-use weakform_fem::{Problem, Region, State};
+use weakform_fem::{Problem, Region, State, imaginary_unit};
 use weakform_mesh::{BoundaryId, DomainId, Point, facet_vertices};
-use weakform_physics::{Complex, Wave};
+use weakform_physics::Wave;
 use weakform_symbolic::{Expr, sum};
 
 use crate::document::{Entry, Section};
@@ -549,7 +549,7 @@ pub(crate) fn add_port(
         }
         None => None,
     };
-    let is_across = dimension == 2 && wave.field.components() == 1;
+    let is_across = dimension == 2 && wave.amplitude.components() == 1;
     let mode = find_mode(&shape, &entry.value, is_across, axis);
     let mode = mode.map_err(|message| entry.error(message))?;
     let mut regions = Vec::new();
@@ -573,7 +573,7 @@ pub(crate) fn add_port(
     if found.iter().any(|other| *other != found[0]) {
         return Err(entry.error("Single material required"));
     }
-    let omega = wave.angular_frequency;
+    let omega = wave.amplitude.angular_frequency;
     let speed = (permittivity * permeability).sqrt().recip();
     let square = (omega / speed).powi(2) - mode.cutoff.powi(2);
     if square <= 0.0 {
@@ -612,19 +612,15 @@ pub(crate) fn add_port(
         None => 0.0,
     };
     let amplitude = (2.0 * power / (square * admittance)).sqrt();
-    let field: Vec<Complex> = mode
-        .pattern
-        .iter()
-        .map(|value| {
-            let part = |factor: f64| amplitude * factor * value;
-            Complex::new(part(phase.cos()), part(phase.sin()))
-        })
-        .collect();
-    let value: Complex = Expr::constant(admittance).into();
+    let factor = amplitude * (phase.cos() + phase.sin() * imaginary_unit());
+    let field: Vec<Expr> = mode.pattern.iter().map(|value| &factor * value).collect();
+    let value = Expr::constant(admittance);
     for &region in &regions {
-        wave.add_admittance(&mut setup.problem, region, &value);
+        wave.add_admittance(&mut setup.problem, region, &value)
+            .map_err(failed)?;
         if power > 0.0 {
-            wave.add_incoming(&mut setup.problem, region, &value, &field, None);
+            wave.add_incoming(&mut setup.problem, region, &value, &field, None)
+                .map_err(failed)?;
         }
     }
     setup.ports.push(Port {
@@ -663,7 +659,7 @@ impl Port {
         state: &State,
         (kind, entering): (PortValue, f64),
     ) -> Result<f64, weakform_fem::Error> {
-        let parts = self.wave.amplitudes(problem, &1.0.into());
+        let parts = self.wave.amplitudes(problem, &1.0.into())?;
         let mut shares = [0.0; 2];
         for (share, [electric, _]) in shares.iter_mut().zip(&parts) {
             // The share of the pattern in the field.

@@ -458,6 +458,7 @@ impl Problem {
                 time: state.time,
                 time_step: state.time_step,
                 is_approaching: state.is_approaching,
+                angular_frequency: state.angular_frequency,
                 ..self.zero_state()
             })
             .collect();
