@@ -767,6 +767,7 @@ impl Model {
                             // With a mistake, nobody knows better ones.
                             if self.problem.is_some() {
                                 view.couplings.clone_from(&old.couplings);
+                                view.inactive.clone_from(&old.inactive);
                             }
                         }
                         self.mesh = Some(view);
@@ -2891,6 +2892,67 @@ mod tests {
         assert!(user.app.model.playing.is_none());
         assert_eq!(user.app.model.outcome, outcome);
         assert!(!user.app.is_busy());
+    }
+
+    #[test]
+    fn a_material_shows_what_the_physics_need() {
+        let mut user = plate();
+        user.app.model.edit(|draft| {
+            draft.add_section("solid");
+            draft.set("solid.x_min", "fixed", Some(""));
+            draft.set("material.solid", "conductivity", None);
+            draft.set("material.solid", "permeability", Some("1"));
+        });
+        user.app.frame([], SIZE, 1.0);
+        wait(&mut user.app, |app| app.model.problem.is_some());
+        // All that is missing is known at once.
+        let message = &user.app.model.problem.as_ref().unwrap().message;
+        for name in ["conductivity", "youngs_modulus", "poisson_ratio"] {
+            assert!(message.contains(name), "{message}");
+        }
+        user.show("Physics");
+        user.app.model.select("material.solid".to_owned());
+        user.app.frame([], SIZE, 1.0);
+        let count = |user: &User, text: &str| {
+            let texts = user.app.texts().iter();
+            texts.filter(|(other, _)| other == text).count()
+        };
+        assert_eq!(count(&user, "Required"), 3);
+        assert!(!has_text(&user, "Not used"));
+
+        user.app.model.edit(|draft| {
+            draft.set("material.solid", "conductivity", Some("1"));
+            draft.set("material.solid", "youngs_modulus", Some("1e9"));
+            draft.set("material.solid", "poisson_ratio", Some("0.3"));
+        });
+        user.app.frame([], SIZE, 1.0);
+        wait(&mut user.app, |app| {
+            app.model
+                .mesh
+                .as_ref()
+                .is_some_and(|mesh| mesh.inactive.len() == 1)
+        });
+        user.app.frame([], SIZE, 1.0);
+        assert_eq!(count(&user, "Required"), 0);
+        assert!(has_text(&user, "Thermal expansion: off") && has_text(&user, "Not used"));
+        assert!(has_text(&user, "Heat Transfer → Solid Mechanics"));
+        // The menu begins with what is missing.
+        user.click("Property");
+        user.app.frame([], SIZE, 1.0);
+        assert!(has_text(&user, "Thermal expansion"));
+
+        user.app
+            .model
+            .edit(|draft| draft.set("material.solid", "expansion", Some("1e-5")));
+        user.app.frame([], SIZE, 1.0);
+        wait(&mut user.app, |app| {
+            app.model
+                .mesh
+                .as_ref()
+                .is_some_and(|mesh| mesh.couplings.len() == 1)
+        });
+        let mesh = user.app.model.mesh.as_ref().unwrap();
+        assert!(mesh.inactive.is_empty());
     }
 
     #[test]

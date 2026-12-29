@@ -29,7 +29,13 @@ pub fn with_labels(message: &str, own: Option<&'static Topic>) -> String {
             _ if ending.to_lowercase().trim_end().ends_with("study with") => {
                 topic = topic_at("study");
             }
-            _ if ending.ends_with("material property ") => topic = topic_at("material.any"),
+            _ if ["property ", "properties "]
+                .map(|w| format!("material {w}"))
+                .iter()
+                .any(|w| ending.ends_with(w)) =>
+            {
+                topic = topic_at("material.any")
+            }
             _ if ending.contains([';', '.']) || section.is_some() => topic = own,
             _ => {}
         }
@@ -122,6 +128,12 @@ mod tests {
                 None,
                 "Domain \"left\": material property \"youngs_modulus\" missing",
                 "Domain \"left\": material property Young's modulus missing",
+            ),
+            (
+                "waves",
+                None,
+                "Domain \"left\": material properties \"density\", \"youngs_modulus\" missing",
+                "Domain \"left\": material properties \"Density\", Young's modulus missing",
             ),
             // A boundary that is called like a setting
             (

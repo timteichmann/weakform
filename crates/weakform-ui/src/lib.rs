@@ -24,6 +24,7 @@ mod input;
 mod library;
 mod list;
 mod messages;
+mod needs;
 mod outline;
 mod paint;
 mod picked;

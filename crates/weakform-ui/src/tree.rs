@@ -98,6 +98,7 @@ impl Model {
             ui.title(title, head, ui.theme.soft);
             if *group == COUPLINGS {
                 self.coupling_rows(ui, &mut rows);
+                self.inactive_rows(ui, &mut rows);
             }
             for (index, part) in parts.iter().enumerate() {
                 let is_first = parent(&parts, part).is_none();

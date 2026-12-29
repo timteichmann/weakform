@@ -27,6 +27,7 @@ mod inelastic;
 mod materials;
 mod mixture;
 mod moving_mesh;
+mod needs;
 mod optimization;
 mod overlaps;
 mod periodic;
@@ -78,6 +79,8 @@ pub use graph::History;
 use graph::{Graph, read_graphs};
 pub use materials::MATERIAL_LIBRARY;
 use materials::complete_materials;
+use needs::inactive_couplings;
+pub use needs::{InactiveCoupling, Need};
 pub use optimization::{BestParameters, Optimization, read_optimization};
 use overlaps::check_overlaps;
 use physics::{Initial, StudyKind, TurbulenceStart, add_physics};
@@ -133,6 +136,7 @@ pub struct Simulation {
     mesh_notes: Vec<String>,
     method_notes: Vec<String>,
     couplings: Vec<Coupling>,
+    needs: Vec<Need>,
     /// How well the goal of the refinement is known after a solution.
     goal: Option<GoalReport>,
     /// See [`Report::fluctuation`].
@@ -206,6 +210,18 @@ enum Kind {
     Buckling(EigenOptions),
     /// Oscillations with an angular frequency.
     Harmonic(f64),
+}
+
+impl Kind {
+    fn study(&self) -> StudyKind {
+        match *self {
+            Kind::Stationary => StudyKind::Stationary,
+            Kind::Transient(_) => StudyKind::Transient,
+            Kind::Modes(_) => StudyKind::Modes,
+            Kind::Buckling(_) => StudyKind::Buckling,
+            Kind::Harmonic(frequency) => StudyKind::Harmonic(frequency),
+        }
+    }
 }
 
 /// A solution of a model.
@@ -355,14 +371,7 @@ impl Simulation {
             },
             None => false,
         };
-        let study = match kind {
-            Kind::Stationary => StudyKind::Stationary,
-            Kind::Transient(_) => StudyKind::Transient,
-            Kind::Modes(_) => StudyKind::Modes,
-            Kind::Buckling(_) => StudyKind::Buckling,
-            Kind::Harmonic(frequency) => StudyKind::Harmonic(frequency),
-        };
-        let initial = add_physics(&mut setup, study)?;
+        let initial = add_physics(&mut setup, kind.study())?;
         check_overlaps(&setup)?;
         if let Kind::Modes(options) | Kind::Buckling(options) = &mut kind {
             // Everything else, such as temperatures, stays as it is.
@@ -406,7 +415,9 @@ impl Simulation {
                 Some(refinement)
             }
         };
+        let needs = setup.needs();
         let mut simulation = Simulation {
+            needs,
             initial,
             starts: std::mem::take(&mut setup.starts),
             solver,
@@ -534,6 +545,16 @@ impl Simulation {
     /// Which physics depend on each other.
     pub fn couplings(&self) -> &[Coupling] {
         &self.couplings
+    }
+
+    /// Which properties of materials the physics need or could use.
+    pub fn needs(&self) -> &[Need] {
+        &self.needs
+    }
+
+    /// Physics at the same place that a missing property keeps apart.
+    pub fn inactive_couplings(&self) -> Vec<InactiveCoupling> {
+        inactive_couplings(&self.needs, &self.couplings)
     }
 
     /// Evaluates the results of an oscillating solution.
@@ -1516,6 +1537,19 @@ pub fn read_quantities(
         meshes: Meshes::default(),
     };
     Simulation::create(source, Some(mesh.clone())).map(|simulation| simulation.quantities())
+}
+
+/// Which properties of materials a model needs as far as this is known in spite of mistakes,
+/// for a mesh that is known already.
+pub fn read_needs(text: &str, directory: &Path, mesh: &Mesh) -> Result<Vec<Need>, ModelError> {
+    let mut document = Document::parse(text)?;
+    complete_materials(&mut document)?;
+    let mesh = Some(mesh.clone());
+    let mut setup = Setup::new(&document, &[], (directory, &Meshes::default()), mesh)?;
+    let (_, kind) = read_study(document.section("study"), &setup.given)?;
+    // The needs up to a mistake are better than none.
+    let _ = add_physics(&mut setup, kind.study());
+    Ok(setup.needs())
 }
 
 /// Whether a name belongs to a mode, see [`Solution::mode_value`].

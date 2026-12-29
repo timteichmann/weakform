@@ -14117,3 +14117,47 @@ fn waves_of_third_order_keep_their_phase() {
     println!("{second} {third}");
     assert!(third < 0.02 && third < second);
 }
+
+#[test]
+fn physics_tell_which_properties_they_need() {
+    let model = |properties: &str, more: &str| {
+        let text = format!(
+            "[geometry]\nrectangle = 0, 0, 2, 1\n[mesh]\ndivisions = 2, 1\n[material.a]\n{properties}\n[heat]\n[heat.x_min]\ntemperature = 300\n[solid]\n[solid.x_min]\nfixed\n{more}"
+        );
+        Simulation::new(&text, Path::new(""), &[])
+    };
+    let message = |properties, more| model(properties, more).err().unwrap().message;
+    let all = message("density = 1", "[study]\nend = 1");
+    assert_eq!(
+        all,
+        "Domain \"domain_1\": material properties \"youngs_modulus\", \"poisson_ratio\", \"conductivity\", \"heat_capacity\" missing"
+    );
+    let elastic = "youngs_modulus = 1e9\npoisson_ratio = 0.3";
+    assert_eq!(
+        message(elastic, ""),
+        "Domain \"domain_1\": material property \"conductivity\" missing"
+    );
+
+    let complete = format!("{elastic}\nconductivity = 1\ndensity = 1");
+    let simulation = model(&complete, "").unwrap();
+    // Nothing is stored in a stationary state.
+    assert!(simulation.needs().iter().all(|n| n.property != "density"));
+    let inactive = simulation.inactive_couplings();
+    assert_eq!(inactive.len(), 1);
+    assert_eq!(inactive[0].sections, ["heat", "solid"]);
+    assert_eq!(inactive[0].property, "expansion");
+    assert_eq!(inactive[0].materials, ["material.a"]);
+    let coupled = model(&format!("{complete}\nexpansion = 1e-5"), "").unwrap();
+    assert!(coupled.inactive_couplings().is_empty());
+    assert_eq!(coupled.couplings().len(), 1);
+
+    // A shell may have properties of its own.
+    let shell = |expansion: &str| {
+        let text = format!(
+            "[geometry]\nbox = 0, 0, 0, 1, 1, 1\nsurfaces = all\n[mesh]\nsize = 1\n[material.a]\nconductivity = 1\n[heat]\n[shell]\nthickness = 0.1\n{elastic}\n{expansion}"
+        );
+        let simulation = Simulation::new(&text, Path::new(""), &[]);
+        simulation.unwrap().inactive_couplings().len()
+    };
+    assert_eq!([shell(""), shell("expansion = 1e-5")], [1, 0]);
+}

@@ -82,6 +82,9 @@ impl Part {
                     let message = format!("Domain \"{name}\": already defined in its material");
                     return Err(entry.error(message));
                 }
+                if let Part::Domain(domain) = self {
+                    setup.notes.add(domain, key, true, false);
+                }
                 let value = entry.formula(names)?;
                 check_property(entry, &value)?;
                 Ok(Some(value))
@@ -99,10 +102,10 @@ impl Part {
         key: &str,
     ) -> Result<Expr, ModelError> {
         let value = self.optional_property(setup, section, names, key)?;
+        if let (None, Part::Domain(domain)) = (&value, self) {
+            return setup.property(domain, key);
+        }
         value.ok_or_else(|| {
-            if let Part::Domain(domain) = self {
-                return setup.missing_property(domain, key);
-            }
             let message = format!("[shell]: \"{key}\" or \"like\" missing");
             ModelError::new(section.line, message)
         })

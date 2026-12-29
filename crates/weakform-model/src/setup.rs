@@ -16,6 +16,7 @@ use crate::far_field::FarField;
 use crate::formula::{Names, split_list};
 use crate::functions::define_functions;
 use crate::gas_mesh::{GasMesh, build_meshes, is_repeated};
+use crate::needs::Notes;
 use crate::physics::{Streamlines, TurbulenceStart};
 use crate::port::Port;
 
@@ -249,6 +250,8 @@ pub(crate) struct Setup<'a> {
     pub melting: Vec<(DomainId, Field)>,
     pub owners: Owners,
     pub couplings: Vec<Coupling>,
+    /// Which properties of materials the physics need.
+    pub notes: Notes,
 }
 
 /// Names of the coordinates.
@@ -444,6 +447,7 @@ impl<'a> Setup<'a> {
             melting: Vec::new(),
             owners: Owners::default(),
             couplings: Vec::new(),
+            notes: Notes::default(),
         };
         setup.check_materials()?;
         Ok(setup)
@@ -748,18 +752,27 @@ impl<'a> Setup<'a> {
         Ok(())
     }
 
+    /// The material in a domain.
+    pub fn material(&self, domain: DomainId) -> Result<Option<&'a Section>, ModelError> {
+        for section in self.materials() {
+            if self.active_domains(section)?.contains(&domain) {
+                return Ok(Some(section));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A property as it is given. That it was asked for is noted.
     pub fn property_entry(
         &self,
         domain: DomainId,
         name: &str,
     ) -> Result<Option<&'a Entry>, ModelError> {
         let domain = self.gas_mesh.original(domain);
-        for section in self.materials() {
-            if self.active_domains(section)?.contains(&domain) {
-                return Ok(section.get(name));
-            }
-        }
-        Ok(None)
+        let section = self.material(domain)?;
+        let entry = section.and_then(|section| section.get(name));
+        self.notes.add(domain, name, entry.is_some(), false);
+        Ok(entry)
     }
 
     /// Whether the material in a domain has a property.
@@ -783,9 +796,16 @@ impl<'a> Setup<'a> {
     }
 
     /// A property of the material in a domain that the model cannot do without.
+    ///
+    /// If it is missing, another value takes its place for the moment, so that all that are
+    /// missing can be found, see [`Setup::missing_properties`].
     pub fn property(&self, domain: DomainId, name: &str) -> Result<Expr, ModelError> {
-        self.optional_property(domain, name)?
-            .ok_or_else(|| self.missing_property(domain, name))
+        /// Valid for every property, also for Poisson's ratio.
+        const ANY: f64 = 0.25;
+        let value = self.optional_property(domain, name)?;
+        let domain = self.gas_mesh.original(domain);
+        self.notes.add(domain, name, value.is_some(), true);
+        Ok(value.unwrap_or_else(|| ANY.into()))
     }
 
     fn values(&self, entry: &Entry, count: usize) -> Result<Vec<Expr>, ModelError> {
@@ -811,7 +831,10 @@ impl<'a> Setup<'a> {
         })
     }
 
+    /// The error for a property without which the equations cannot be continued.
     pub fn missing_property(&self, domain: DomainId, name: &str) -> ModelError {
+        self.notes
+            .add(self.gas_mesh.original(domain), name, false, true);
         let domain = &self.problem.mesh().domain_names()[domain.0];
         ModelError::general(format!(
             "Domain \"{domain}\": material property \"{name}\" missing"

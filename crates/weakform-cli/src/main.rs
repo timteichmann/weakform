@@ -449,6 +449,15 @@ impl RunCommand {
         for note in simulation.method_notes() {
             println!("{note}");
         }
+        for coupling in simulation.inactive_couplings() {
+            let [first, second] = &coupling.sections;
+            let effect = coupling.effect.to_lowercase();
+            println!(
+                "[{first}] -> [{second}]: no {effect}, \"{}\" missing in {}",
+                coupling.property,
+                coupling.domains.join(", ")
+            );
+        }
         let mut last_message = Instant::now();
         let (solutions, report) = simulation
             .run(previous, |progress| match progress {

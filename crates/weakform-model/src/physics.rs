@@ -266,6 +266,18 @@ pub(crate) fn add_physics(
     setup: &mut Setup<'_>,
     study: StudyKind,
 ) -> Result<Vec<Initial>, ModelError> {
+    let initial = add_equations_of_all(setup, study);
+    // Whatever failed after them may only be a consequence.
+    match setup.missing_properties() {
+        Some(error) => Err(error),
+        None => initial,
+    }
+}
+
+fn add_equations_of_all(
+    setup: &mut Setup<'_>,
+    study: StudyKind,
+) -> Result<Vec<Initial>, ModelError> {
     let has_rates = study.has_rates();
     setup.is_transient = matches!(study, StudyKind::Transient);
     if let StudyKind::Harmonic(_) = study {
@@ -285,12 +297,14 @@ pub(crate) fn add_physics(
         Some(section) => read_flow_method(setup, section)?.0,
         None => Element::Quadratic,
     };
+    setup.reads_for("heat");
     let heat = create(setup, "heat", "temperature", flow_element, |_| 1)?;
     if let Some(heat) = &heat {
         setup.define_unknown("T", heat.field, 0)?;
         create_melting(setup, heat)?;
         setup.own("heat");
     }
+    setup.reads_for("solid");
     let solid = create(
         setup,
         "solid",
@@ -305,25 +319,33 @@ pub(crate) fn add_physics(
         define_strains(setup, solid.field);
     }
     let plate = create_plate(setup)?;
+    setup.reads_for("shell");
     let mut shell = create_shell(setup, solid.as_ref())?;
     setup.own("shell");
+    setup.reads_for("electric");
     let electric = create_electric(setup)?;
     setup.own("electric");
+    setup.reads_for("magnetic");
     let mut magnetic = create_magnetic(setup, study)?;
     setup.own("magnetic");
+    setup.reads_for("waves");
     let pulses = create_pulses(setup, study)?;
     let mut waves = match pulses {
         Some(_) => None,
         None => create_waves(setup, study)?,
     };
     setup.own("waves");
+    setup.reads_for("flow");
     let flow = create_flow(setup, study)?;
     setup.own("flow");
     let moving = create_moving_mesh(setup)?;
+    setup.reads_for("gas");
     let mut gas = create_gas(setup, heat.is_some())?;
     let mixed = gas.as_mut().and_then(|gas| gas.species.take());
     setup.own("gas");
+    setup.reads_for("phases");
     let phases = create_phases(setup, study)?;
+    setup.reads_for("sound");
     let sound = create(setup, "sound", "sound_pressure", Element::Quadratic, |_| 1)?;
     if let Some(sound) = &sound {
         let has_other = ["flow", "gas"].map(|name| setup.document.section(name).is_some());
@@ -334,6 +356,7 @@ pub(crate) fn add_physics(
         };
         setup.define_unknown(name, sound.field, 0)?;
     }
+    setup.reads_for("porous");
     let porous = create_porous(setup, solid.is_some())?;
     // A gas carries the substances if nothing else does.
     let is_mixture = match (&gas, setup.document.section("species")) {
@@ -349,8 +372,10 @@ pub(crate) fn add_physics(
         Some(species) => Some(species),
         None => create_species(setup, carrier.map(|gas| gas.active.field))?,
     };
+    setup.reads_for("electrolyte");
     let electrolyte = create_electrolyte(setup, study)?;
     setup.own("electrolyte");
+    setup.reads_for("");
     let equations = create_equations(setup)?;
     let states = create_states(setup, study)?;
     let globals = create_globals(setup)?;
@@ -386,6 +411,7 @@ pub(crate) fn add_physics(
             return Err(ModelError::general(message));
         }
     }
+    setup.reads_for("solid");
     let bolts = create_bolts(setup, solid.as_ref(), study)?;
     let remotes = create_remotes(setup, solid.as_ref())?;
     setup.own("solid");
@@ -479,6 +505,7 @@ pub(crate) fn add_physics(
             setup.shapes.add_solid(domain, mesh.clone());
         }
     }
+    setup.reads_for("shell");
     if let Some(shell) = &mut shell {
         shell.prepare(setup, body.as_ref(), study)?;
     }
@@ -494,6 +521,7 @@ pub(crate) fn add_physics(
         separate_sides(setup, &flow.velocity, &fields, structure);
     }
     let first_term = setup.problem.term_count();
+    setup.reads_for("electric");
     let mut currents = Currents::default();
     if let Some(electric) = &electric {
         let charges = body.as_ref().map_or(&[][..], |body| &body.charges);
@@ -514,6 +542,7 @@ pub(crate) fn add_physics(
         }
     }
     setup.own("electric");
+    setup.reads_for("magnetic");
     let mut heating = Vec::new();
     if let Some(magnetic) = &magnetic {
         heating = add_magnetic(setup, magnetic, has_rates, &mut initial)?;
@@ -523,6 +552,7 @@ pub(crate) fn add_physics(
         }
     }
     setup.own("magnetic");
+    setup.reads_for("waves");
     if let Some(waves) = &mut waves {
         heating.extend(add_waves(setup, waves)?);
     }
@@ -530,6 +560,7 @@ pub(crate) fn add_physics(
         heating.extend(add_pulses(setup, pulses, &mut initial)?);
     }
     setup.own("waves");
+    setup.reads_for("flow");
     let mut fluids = Fluids::default();
     if let Some(flow) = &flow {
         for &domain in &flow.velocity.domains {
@@ -574,6 +605,7 @@ pub(crate) fn add_physics(
                 }));
         }
     }
+    setup.reads_for("porous");
     if let Some(porous) = &porous {
         let flow = flow.as_ref().map(|flow| &flow.velocity);
         let solid = solid.as_ref();
@@ -586,10 +618,12 @@ pub(crate) fn add_physics(
             &mut initial,
         )?);
     }
+    setup.reads_for("flow");
     // How heat and substances are carried along depends on the method of the flow.
     if let Some(flow) = &flow {
         add_flow(setup, flow, structure, &mut initial)?;
     }
+    setup.reads_for("electrolyte");
     if let Some(electrolyte) = &electrolyte {
         let electric = electric.as_ref();
         let electric = electric.filter(|electric| electric.is_conducting);
@@ -601,6 +635,7 @@ pub(crate) fn add_physics(
         add_electrolyte(setup, electrolyte, &others, has_rates, &mut initial)?;
         setup.own("electrolyte");
     }
+    setup.reads_for("heat");
     if let Some(heat) = &heat {
         add_heat(
             setup,
@@ -612,6 +647,7 @@ pub(crate) fn add_physics(
             &mut initial,
         )?;
     }
+    setup.reads_for("species");
     if let Some(species) = species.as_ref().filter(|_| !is_mixture) {
         let drift = electric.as_ref().map(|electric| Drift {
             domains: electric.potential.domains.clone(),
@@ -627,6 +663,7 @@ pub(crate) fn add_physics(
             &mut initial,
         )?;
     }
+    setup.reads_for("sound");
     if let Some(sound) = &sound {
         let motion = match &shell {
             Some(shell) => shell.motion(),
@@ -635,6 +672,7 @@ pub(crate) fn add_physics(
         add_sound_waves(setup, sound, structure.zip(motion), study, &mut initial)?;
         setup.own("sound");
     }
+    setup.reads_for("gas");
     if let Some(gas) = &gas {
         let others = GasNeighbors {
             heat: heat.as_ref(),
@@ -657,10 +695,12 @@ pub(crate) fn add_physics(
             add_mixture(setup, species, gas, &place, &mut initial)?;
         }
     }
+    setup.reads_for("phases");
     if let Some(phases) = &phases {
         let flow = flow.as_ref().map(|flow| &flow.velocity);
         add_phases(setup, phases, flow, &mut initial)?;
     }
+    setup.reads_for("");
     add_equations(setup, &equations, has_rates, &mut initial)?;
     add_states(setup, &states, study, &mut initial)?;
     let mut surroundings = Vec::new();
@@ -674,6 +714,7 @@ pub(crate) fn add_physics(
         let found = create_exterior(setup, active, &fields, space, study)?;
         surroundings.extend(found.map(|found| (active, found)));
     }
+    setup.reads_for("solid");
     if let Some(solid) = &solid {
         add_forces_of_fields(setup, solid)?;
     }
@@ -695,6 +736,7 @@ pub(crate) fn add_physics(
             remote.add(setup, solid, body)?;
         }
     }
+    setup.reads_for("fatigue");
     add_fatigue(setup, solid.as_ref())?;
     let fields = Fields {
         heat: heat.as_ref(),
@@ -705,6 +747,7 @@ pub(crate) fn add_physics(
         solid: solid.as_ref().zip(body.as_ref()),
     };
     add_films(setup, &fields, has_rates)?;
+    setup.reads_for("plate");
     if let Some(plate) = &plate {
         if !setup.shapes.is_empty() {
             let line = plate.deflection.section.line;
@@ -713,9 +756,11 @@ pub(crate) fn add_physics(
         }
         add_plate(setup, plate, fields.solid, study, &mut initial)?;
     }
+    setup.reads_for("shell");
     if let Some(shell) = &shell {
         add_shell(setup, shell, heat.as_ref(), &mut initial)?;
     }
+    setup.reads_for("heat");
     add_surface_radiation(setup, heat.as_ref(), study)?;
     add_globals(setup, &globals, has_rates, &mut initial)?;
     // Now all fields have their nodes.
@@ -1355,9 +1400,6 @@ fn add_melting(
         None => 0.0.into(),
     };
     for (domain, fraction) in setup.melting.clone() {
-        if !setup.has_property(domain, "melting_range")? {
-            return Err(setup.missing_property(domain, "melting_range"));
-        }
         let range = setup.list_property(domain, "melting_range", 2)?;
         let range = [range[0].clone(), range[1].clone()];
         let values = [&range[0], &range[1]].map(constant);
@@ -3013,9 +3055,12 @@ fn add_magnetic(
             insulators.push(domain);
             continue;
         }
-        let conductivity = setup.optional_property(domain, "electrical_conductivity")?;
         let is_solid = has_induction && !is_laminated(setup, domain)?;
-        let Some(conductivity) = conductivity.filter(|_| is_solid) else {
+        let conductivity = match is_solid {
+            true => setup.optional_property(domain, "electrical_conductivity")?,
+            false => None,
+        };
+        let Some(conductivity) = conductivity else {
             insulators.push(domain);
             continue;
         };

@@ -421,6 +421,11 @@ domains. With an empty list it is not used.
 
 Further properties are listed with the physics below.
 
+Which properties a model needs depends on its physics and on the study. The form of a material
+lists them for each physics: those that are required, those without which an effect is left out,
+and those that nothing uses. Without `expansion`, for example, `[heat]` does not act on `[solid]`;
+the interface shows this coupling as off, and `weakform run` prints a note.
+
 Some properties can depend on the direction, as in wood, composites and crystals.
 They then have one value for each axis: `x`, `y`, `z`, or `r`, `z` and the
 circumference with axial symmetry.

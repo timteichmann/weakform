@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use weakform_fem::State;
 use weakform_mesh::Mesh;
 use weakform_model::{
-    Coupling, Cut, Display, History, ImportedDrawing, Meshes, ModelError, OscillatingResult,
-    Progress, Simulation, Solution, Suggestion, TimeSteps, known_names, mesh_scene, plain_results,
-    read_drawing, read_mesh, read_optimization, read_quantities, read_sweep, shared_mesh_scene,
+    Coupling, Cut, Display, History, ImportedDrawing, InactiveCoupling, Meshes, ModelError, Need,
+    OscillatingResult, Progress, Simulation, Solution, Suggestion, TimeSteps, known_names,
+    mesh_scene, plain_results, read_drawing, read_mesh, read_needs, read_optimization,
+    read_quantities, read_sweep, shared_mesh_scene,
 };
 use weakform_render::{Curves, Face, Picture, Scene};
 
@@ -39,6 +40,12 @@ pub struct MeshView {
     pub methods: Vec<String>,
     /// Which physics depend on each other.
     pub couplings: Vec<Coupling>,
+    /// Physics that do not depend on each other only because a property is missing.
+    pub inactive: Vec<InactiveCoupling>,
+    /// The properties of materials that the physics need.
+    pub needs: Vec<Need>,
+    /// Whether no mistake hides further ones.
+    pub has_all_needs: bool,
     /// The other one of two pictures, if a gas has a mesh of its own.
     hidden: Option<Scene>,
     /// Whether the picture shows the mesh that all other physics share.
@@ -350,6 +357,9 @@ impl MeshView {
             notes: Vec::new(),
             methods: Vec::new(),
             couplings: Vec::new(),
+            inactive: Vec::new(),
+            needs: Vec::new(),
+            has_all_needs: false,
             hidden,
             is_shared: false,
             suggestions: Vec::new(),
@@ -459,6 +469,8 @@ fn check(source: Source, meshes: &Meshes) -> Message {
     let mut notes = Vec::new();
     let mut methods = Vec::new();
     let mut couplings = Vec::new();
+    let mut inactive = Vec::new();
+    let mut needs = Vec::new();
     let mut suggestions = Vec::new();
     let (mesh, problem, unknowns) = match simulation {
         Ok(simulation) => {
@@ -468,6 +480,8 @@ fn check(source: Source, meshes: &Meshes) -> Message {
             notes = simulation.mesh_notes().to_vec();
             methods = simulation.method_notes().to_vec();
             couplings = simulation.couplings().to_vec();
+            inactive = simulation.inactive_couplings();
+            needs = simulation.needs().to_vec();
             suggestions = simulation.suggestions(None).unwrap_or_default();
             (Some(problem.mesh().clone()), None, problem.dof_count())
         }
@@ -476,6 +490,7 @@ fn check(source: Source, meshes: &Meshes) -> Message {
             let mesh = read_mesh(text, directory).ok().map(|(mesh, _)| mesh);
             if let Some(mesh) = &mesh {
                 quantities = quantities_in_spite_of(&error, text, directory, mesh);
+                needs = read_needs(text, directory, mesh).unwrap_or_default();
             }
             (mesh, Some(error.into()), 0)
         }
@@ -485,6 +500,9 @@ fn check(source: Source, meshes: &Meshes) -> Message {
             notes,
             methods,
             couplings,
+            inactive,
+            needs,
+            has_all_needs: problem.is_none(),
             suggestions,
             quantities,
             ..MeshView::new(&mesh, axes)

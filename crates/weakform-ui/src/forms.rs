@@ -562,6 +562,9 @@ impl Model {
         }
         rows.take_top(8.0);
         self.add_buttons(ui, rows, part, topic);
+        if part.path[0] == "material" {
+            self.need_rows(ui, rows, part, topic);
+        }
     }
 
     /// A value that would suit the model better, which a click accepts.
@@ -629,9 +632,13 @@ impl Model {
         let rows = missing.map(|setting| {
             let units: Vec<&str> = (0..setting.units.len()).map(|i| setting.unit(i)).collect();
             let units: Vec<&str> = units.into_iter().filter(|unit| !unit.is_empty()).collect();
-            Row::titled(setting.key, setting.label, &units.join(", "))
+            let row = Row::titled(setting.key, setting.label, &units.join(", "));
+            (setting, row)
         });
         let section = part.name();
+        let mut rows: Vec<(&Setting, Row)> = rows.collect();
+        self.sort_by_need(&section, &mut rows);
+        let rows = rows.into_iter().map(|(_, row)| row);
         Popup::menu(rows.collect(), at, move |model, key| {
             let Some(setting) = topic.setting(key) else {
                 return;
@@ -648,7 +655,7 @@ impl Model {
     }
 
     /// Adds a setting to a section and asks for its value.
-    fn add_setting(&mut self, section: &str, setting: &Setting) {
+    pub(crate) fn add_setting(&mut self, section: &str, setting: &Setting) {
         let key = setting.key;
         let draft = self.draft();
         let is_free = |key: &str| draft.value(section, key).is_none();
