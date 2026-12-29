@@ -18,6 +18,7 @@ mod edges;
 mod eigen;
 mod error;
 mod harmonic;
+mod local;
 mod meeting;
 mod moved;
 mod output;

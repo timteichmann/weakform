@@ -93,7 +93,8 @@ impl Problem {
         stages
     }
 
-    fn with_equations_of(&self, fields: &[bool]) -> Problem {
+    /// The equations of some of the fields. All others are given.
+    pub(crate) fn with_equations_of(&self, fields: &[bool]) -> Problem {
         let terms = self.terms.iter().filter(|term| fields[term.test.field.0]);
         let constraints = self.constraints.iter().filter(|constraint| {
             let (Constraint::Component { field, .. }

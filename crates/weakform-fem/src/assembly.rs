@@ -779,6 +779,15 @@ impl Problem {
 
     /// Compiles all terms, with their derivatives if `with_jacobian` is set.
     pub(crate) fn compile_kernels(&self, with_jacobian: bool) -> Result<Vec<Kernel>, Error> {
+        self.compile_kernels_for(with_jacobian, &|_| true)
+    }
+
+    /// The same with only the derivatives by some of the fields.
+    pub(crate) fn compile_kernels_for(
+        &self,
+        with_jacobian: bool,
+        is_trial: &dyn Fn(usize) -> bool,
+    ) -> Result<Vec<Kernel>, Error> {
         let mut regions: Vec<Region> = Vec::new();
         for term in &self.terms {
             if !regions.contains(&term.region) {
@@ -820,6 +829,9 @@ impl Problem {
                                 },
                                 _ => continue,
                             };
+                            if !is_trial(trial.slot.field.0) {
+                                continue;
+                            }
                             // The derivatives in control volumes depend on their neighbors.
                             let is_known = matches!(trial.slot.part, Part::Value | Part::Rate);
                             let is_ahead = trial.slot.part.is_ahead();

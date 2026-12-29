@@ -1,16 +1,18 @@
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use weakform_kernels::add_scaled;
 use weakform_linalg::{
-    Analysis, BlockIlu0, Border, CsrMatrix, GmresOptions, Inner, Multigrid, MultigridOptions,
-    Nested, Operator, Overlay, Phase, Preconditioner, Schwarz, SparseLu, TwoLevel, dot, gmres,
-    norm, timed,
+    Analysis, BlockIlu0, Border, Condensed, CsrMatrix, GmresOptions, Inner, Multigrid,
+    MultigridOptions, Nested, Operator, Overlay, Phase, Preconditioner, Schwarz, SparseLu,
+    TwoLevel, dot, gmres, norm, timed,
 };
 use weakform_symbolic::Symbol;
 
 use crate::assembly::{Kernel, Remote, Residual};
 use crate::basis::Element;
+use crate::local::Locals;
 use crate::meeting::{Meetings, Way};
 use crate::problem::{FieldData, Term};
 use crate::{Error, Problem, Region, State};
@@ -209,6 +211,8 @@ pub(crate) struct System {
     has_slow_corners: bool,
     /// Resistance on the way to a solution.
     hold: Option<Hold>,
+    /// Equations that are solved in each cell. `None` if there are none or if this has failed.
+    locals: Option<Locals>,
 }
 
 /// Remembers how often factors of the step before have not led to the solution.
@@ -259,7 +263,7 @@ struct Hold {
 
 /// Solves linear systems with an earlier Jacobian.
 enum Solver {
-    Direct(SparseLu),
+    Direct(Exact),
     /// Speeds up iterations with the matrix of the [`System`].
     Iterative(Box<dyn Preconditioner>),
 }
@@ -269,6 +273,21 @@ impl Solver {
         match self {
             Solver::Direct(factors) => factors,
             Solver::Iterative(preconditioner) => &**preconditioner,
+        }
+    }
+}
+
+/// Factors of a matrix, perhaps after unknowns inside of cells were eliminated.
+struct Exact {
+    factors: SparseLu,
+    condensed: Option<Condensed>,
+}
+
+impl Preconditioner for Exact {
+    fn apply(&self, x: &mut [f64]) {
+        match &self.condensed {
+            Some(condensed) => condensed.solve(x, |rest| self.factors.apply(rest)),
+            None => self.factors.apply(x),
         }
     }
 }
@@ -605,11 +624,21 @@ impl System {
             lacks_room: false,
             has_slow_corners: false,
             hold: None,
+            locals: problem.locals()?,
         })
     }
 }
 
 impl System {
+    /// Calculates the rates of a state and solves the equations that only matter in a cell.
+    fn settle(&self, problem: &Problem, state: &mut State, rates: &RateFormula) {
+        rates.update(problem, state);
+        // The resistance is not part of these equations.
+        if let Some(locals) = self.locals.as_ref().filter(|_| self.hold.is_none()) {
+            locals.settle(state, rates);
+        }
+    }
+
     /// Gives the matrix the couplings of all cells that meet in a state.
     pub fn fit(&mut self, problem: &Problem, state: &State) {
         let regions = self.kernels.iter().map(|kernel| kernel.region);
@@ -828,6 +857,9 @@ impl Problem {
             }
         }
         system.factors = None;
+        // Large problems are solved in another way, which depends on the unknowns that remain.
+        let rest = system.locals.as_ref().map(|locals| locals.rest.clone());
+        let core = rest.as_deref().unwrap_or(self);
         let target = target.values;
         let gap_to_target = |state: &State, fixed: &[bool]| -> Vec<f64> {
             (0..fixed.len())
@@ -841,7 +873,7 @@ impl Problem {
                 .collect()
         };
         let mut gap = gap_to_target(state, &fixed);
-        rates.update(self, state);
+        system.settle(self, state, rates);
         let mut linear_iterations = 0;
         // Size of the terms `J x` before they cancel, from the previous iteration.
         // Contributions can cancel almost completely, for example in stress-free
@@ -854,9 +886,9 @@ impl Problem {
         // Relative size of the last step if its linear system was solved accurately.
         let mut last_step = f64::INFINITY;
         // Changes in time are mostly local, so few iterations are needed for them.
-        let changes_locally = (self.is_discontinuous() || self.has_carried_part())
+        let changes_locally = (core.is_discontinuous() || core.has_carried_part())
             && rates.factors.iter().any(|&factor| factor != 0.0)
-            && self.unknown_count() > LOCAL_LIMIT;
+            && core.unknown_count() > LOCAL_LIMIT;
         let is_automatic = options.linear_solver == LinearSolver::Automatic;
         let mut is_direct = match options.linear_solver {
             LinearSolver::Direct => true,
@@ -866,24 +898,24 @@ impl Problem {
             LinearSolver::Automatic => {
                 // Without rates, changes spread over all cells, which takes many
                 // iterations for discontinuous fields.
-                let direct_limit = if self.is_discontinuous() {
-                    DIRECT_BLOCKS / self.unknown_count().div_ceil(self.mesh.cell_count().max(1))
-                } else if self.is_linear() {
+                let direct_limit = if core.is_discontinuous() {
+                    DIRECT_BLOCKS / core.unknown_count().div_ceil(self.mesh.cell_count().max(1))
+                } else if core.is_linear() {
                     LINEAR_DIRECT_LIMIT
                 } else {
                     DIRECT_LIMIT
                 };
-                self.mesh.dimension() < 3 || self.unknown_count() < direct_limit
+                self.mesh.dimension() < 3 || core.unknown_count() < direct_limit
             }
         };
         // Whether iterations have not found a step.
         let mut has_iterated = false;
         // The multigrid for linear elements also copes with a pressure.
-        let has_grids = self.is_linear();
+        let has_grids = core.is_linear();
         let mut is_open = is_automatic
             && !is_direct
             && !changes_locally
-            && !self.is_discontinuous()
+            && !core.is_discontinuous()
             && !has_grids;
         let reference = self.reference_values();
         // Number of short steps in a row.
@@ -1013,14 +1045,32 @@ impl Problem {
             };
             let rhs = right_hand_side(&residual, 1.0);
             let mut step = vec![0.0; rhs.len()];
-            let matrix = &system.matrix;
-            let has_corners = !system.has_slow_corners && self.has_corner_space(matrix);
-            let is_large = self.has_edges() && has_corners && self.unknown_count() > DIRECT_EDGES;
+            let whole = &system.matrix;
+            let mut condensed = None;
+            let mut core_matrix = whole.clone();
+            let mut core_fixed = Cow::Borrowed(&fixed);
+            let mut core_scale = Cow::Borrowed(&scale);
+            if let Some(locals) = &system.locals {
+                let Some((matrix, rest)) = locals.condense(system.guide.as_ref().unwrap_or(whole))
+                else {
+                    // They stay part of the system from now on.
+                    system.locals = None;
+                    return self.newton_for_sources(system, state, rates, options);
+                };
+                let kept = rest.kept().iter().map(|&unknown| unknown as usize);
+                core_fixed = Cow::Owned(kept.clone().map(|i| fixed[i]).collect());
+                core_scale = Cow::Owned(kept.map(|i| scale[i]).collect());
+                core_matrix = Arc::new(matrix);
+                condensed = Some(rest);
+            }
+            let matrix = &core_matrix;
+            let has_corners = !system.has_slow_corners && core.has_corner_space(matrix);
+            let is_large = core.has_edges() && has_corners && core.unknown_count() > DIRECT_EDGES;
             if std::mem::take(&mut is_open)
                 && !is_large
                 && (0..matrix.size()).any(|row| matrix.get(row, row) <= 0.0)
             {
-                let analysis = self.analyze(matrix).with_corrections();
+                let analysis = core.analyze(matrix).with_corrections();
                 let largest = if has_corners {
                     DIRECT_NESTED_VALUES
                 } else {
@@ -1030,15 +1080,15 @@ impl Problem {
             }
             // Without a special solver, fields on edges need far too many iterations.
             let mut edges = None;
-            if !is_direct && self.has_edges() {
+            if !is_direct && core.has_edges() {
                 if has_corners {
                     edges = timed(Phase::Factorization, || {
-                        self.edge_solver(matrix, &fixed, &scale)
+                        core.edge_solver(matrix, &core_fixed, &core_scale)
                     });
                 }
                 is_direct = is_automatic && edges.is_none();
             }
-            let uses_corners = has_corners && !is_direct && (edges.is_some() || !self.has_edges());
+            let uses_corners = has_corners && !is_direct && (edges.is_some() || !core.has_edges());
             // There, factors of the whole matrix would need too much memory.
             let is_unlimited = is_large && uses_corners;
             let old = state.values.clone();
@@ -1049,7 +1099,7 @@ impl Problem {
             let position = position.sum::<f64>().sqrt();
             let mut damping = 1.0;
             let jacobian = Jacobian {
-                matrix,
+                matrix: whole,
                 remote: &system.remote,
                 fixed: &fixed,
                 scale: &scale,
@@ -1076,13 +1126,14 @@ impl Problem {
             }
             let may_complete = is_direct && has_remote && system.completes == Completes::NotYet;
             let solver = if let Some(factors) = complete {
-                Solver::Direct(factors)
+                condensed = None;
+                Solver::Direct(Exact { factors, condensed })
             } else if is_direct {
-                let analysis = self.analyze(matrix).with_corrections();
+                let analysis = core.analyze(matrix).with_corrections();
                 // Later on, earlier factors make room for new ones.
                 if !std::mem::replace(&mut system.has_room, true) && !analysis.has_room() {
                     system.has_room = false;
-                    if is_automatic && !has_iterated && !self.has_edges() {
+                    if is_automatic && !has_iterated && !core.has_edges() {
                         // Many iterations are better than no solution.
                         system.lacks_room = true;
                         is_direct = false;
@@ -1091,16 +1142,25 @@ impl Problem {
                     let needed = analysis.memory();
                     return Err(Error::Memory { needed });
                 }
-                Solver::Direct(timed(Phase::Factorization, || {
-                    SparseLu::with_analysis(matrix, &analysis)
-                }))
+                Solver::Direct(Exact {
+                    factors: timed(Phase::Factorization, || {
+                        SparseLu::with_analysis(matrix, &analysis)
+                    }),
+                    condensed,
+                })
             } else {
-                Solver::Iterative(timed(Phase::Factorization, || {
-                    let matrix = system.guide.as_ref().unwrap_or(matrix);
+                let solver = timed(Phase::Factorization, || {
+                    // The guide itself has lost its inner unknowns above.
+                    let guide = system.guide.as_ref().filter(|_| condensed.is_none());
+                    let matrix = guide.unwrap_or(matrix);
                     edges.unwrap_or_else(|| {
-                        self.divided_solver(matrix, &fixed, &scale, uses_corners)
+                        core.divided_solver(matrix, &core_fixed, &core_scale, uses_corners)
                     })
-                }))
+                });
+                Solver::Iterative(match condensed {
+                    Some(condensed) => condensed.with(solver),
+                    None => solver,
+                })
             };
             let preconditioner = solver.preconditioner();
             // Iterations also correct for rounding errors of the direct solver.
@@ -1171,9 +1231,9 @@ impl Problem {
                 }
             }
             linear_iterations += outcome.iterations;
-            if let Solver::Direct(factors) = &solver
+            if let Solver::Direct(exact) = &solver
                 && !outcome.is_within(NEEDED_ACCURACY)
-                && factors.need_precision()
+                && exact.factors.need_precision()
             {
                 // Repeats this iteration with more accurate factors.
                 continue;
@@ -1192,7 +1252,7 @@ impl Problem {
             system.needs_direct |= is_slow;
             if is_slow || outcome.relative_residual.is_nan() || outcome.relative_residual > largest
             {
-                let is_large = self.mesh.dimension() == 3 && self.unknown_count() > DIRECT_LIMIT;
+                let is_large = self.mesh.dimension() == 3 && core.unknown_count() > DIRECT_LIMIT;
                 let gives_up = is_unlimited || options.patience.is_some() && is_large;
                 if is_direct || gives_up || options.linear_solver == LinearSolver::Iterative {
                     return Err(Error::Singular);
@@ -1229,7 +1289,7 @@ impl Problem {
             };
             let next_step = loop {
                 advance(state, &old, &step, &scale, damping);
-                rates.update(self, state);
+                system.settle(self, state, rates);
                 residual = self.residual(system, state, &rates.factors, &fixed);
                 let mut next_step = right_hand_side(&residual, 1.0 - damping);
                 let is_last = trials >= most_trials;
@@ -1401,7 +1461,9 @@ impl Problem {
         let factors = system.factors.as_ref().expect("checked by the caller");
         let mut peaks = vec![0.0; self.fields.len()];
         let start = state.clone();
-        rates.update(self, state);
+        if known.residual.is_none() {
+            system.settle(self, state, rates);
+        }
         let Known {
             mut last,
             step: mut known_step,
@@ -1455,7 +1517,7 @@ impl Problem {
             last = Some(current);
             let old = state.values.clone();
             advance(state, &old, &step, &factors.scale, 1.0);
-            rates.update(self, state);
+            system.settle(self, state, rates);
             if self.is_accepted(&step, &factors.scale, rest, &rates.accepted) {
                 return Ok(Reuse::Converged(SolveReport {
                     newton_iterations: 0,

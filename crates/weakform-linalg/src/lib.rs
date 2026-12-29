@@ -3,6 +3,7 @@
 mod block_ilu;
 mod blocks;
 mod border;
+mod condensation;
 mod csr;
 mod dense;
 mod direct;
@@ -21,6 +22,7 @@ mod two_level;
 
 pub use block_ilu::BlockIlu0;
 pub use border::Border;
+pub use condensation::{Condensation, Condensed, invert};
 pub use csr::{CsrMatrix, RowBlock};
 pub use dense::schur_complement;
 pub use direct::{Analysis, SparseLu};
