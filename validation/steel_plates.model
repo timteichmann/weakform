@@ -5,20 +5,107 @@
 # coils: up the plate in the middle, then outwards and down along one of the others.
 
 [geometry]
-shapes = plate, right, left, coil, air
+shapes = plate_1, plate_2, plate_3, plate_4, plate_5, plate_6, plate_7, roof_1, roof_2, roof_3, roof_4, roof_5, roof_6, roof_7, roof_8, roof_9, roof_10, corner, wall_1, wall_2, wall_3, wall_4, wall_5, wall_6, left, coil, gap, air
 
-[shape.plate]
-box = -0.0016, -0.025, 0, 0.0016, 0.025, 0.0632
+[shape.plate_1]
+box = -0.0016, -0.025, 0, 0.0016, 0.025, 0.01
 size = 8e-3
 
-[shape.right_o]
-box = 0.0021, 0.015, 0, 0.1253, 0.065, 0.0632
+[shape.plate_2]
+box = -0.0016, -0.025, 0.01, 0.0016, 0.025, 0.02
+size = 8e-3
 
-[shape.right_i]
-box = -0.005, 0.01, -0.01, 0.1221, 0.07, 0.06
+[shape.plate_3]
+box = -0.0016, -0.025, 0.02, 0.0016, 0.025, 0.03
+size = 8e-3
 
-[shape.right]
-difference = right_o, right_i
+[shape.plate_4]
+box = -0.0016, -0.025, 0.03, 0.0016, 0.025, 0.04
+size = 8e-3
+
+[shape.plate_5]
+box = -0.0016, -0.025, 0.04, 0.0016, 0.025, 0.05
+size = 8e-3
+
+[shape.plate_6]
+box = -0.0016, -0.025, 0.05, 0.0016, 0.025, 0.06
+size = 8e-3
+
+[shape.plate_7]
+box = -0.0016, -0.025, 0.06, 0.0016, 0.025, 0.0632
+size = 8e-3
+
+[shape.roof_1]
+box = 0.0021, 0.015, 0.06, 0.01, 0.065, 0.0632
+size = 8e-3
+
+[shape.roof_2]
+box = 0.01, 0.015, 0.06, 0.02, 0.065, 0.0632
+size = 8e-3
+
+[shape.roof_3]
+box = 0.02, 0.015, 0.06, 0.03, 0.065, 0.0632
+size = 8e-3
+
+[shape.roof_4]
+box = 0.03, 0.015, 0.06, 0.04, 0.065, 0.0632
+size = 8e-3
+
+[shape.roof_5]
+box = 0.04, 0.015, 0.06, 0.05, 0.065, 0.0632
+size = 8e-3
+
+[shape.roof_6]
+box = 0.05, 0.015, 0.06, 0.06, 0.065, 0.0632
+size = 8e-3
+
+[shape.roof_7]
+box = 0.06, 0.015, 0.06, 0.08, 0.065, 0.0632
+size = 8e-3
+
+[shape.roof_8]
+box = 0.08, 0.015, 0.06, 0.1, 0.065, 0.0632
+size = 8e-3
+
+[shape.roof_9]
+box = 0.1, 0.015, 0.06, 0.11, 0.065, 0.0632
+size = 8e-3
+
+[shape.roof_10]
+box = 0.11, 0.015, 0.06, 0.1221, 0.065, 0.0632
+size = 8e-3
+
+[shape.corner]
+box = 0.1221, 0.015, 0.06, 0.1253, 0.065, 0.0632
+size = 8e-3
+
+[shape.wall_1]
+box = 0.1221, 0.015, 0.05, 0.1253, 0.065, 0.06
+size = 8e-3
+
+[shape.wall_2]
+box = 0.1221, 0.015, 0.04, 0.1253, 0.065, 0.05
+size = 8e-3
+
+[shape.wall_3]
+box = 0.1221, 0.015, 0.03, 0.1253, 0.065, 0.04
+size = 8e-3
+
+[shape.wall_4]
+box = 0.1221, 0.015, 0.02, 0.1253, 0.065, 0.03
+size = 8e-3
+
+[shape.wall_5]
+box = 0.1221, 0.015, 0.01, 0.1253, 0.065, 0.02
+size = 8e-3
+
+[shape.wall_6]
+box = 0.1221, 0.015, 0, 0.1253, 0.065, 0.01
+size = 8e-3
+
+# Its surface next to the channel is one of the sections.
+[shape.gap]
+box = 0.0016, 0.015, 0.06, 0.0021, 0.065, 0.0632
 size = 8e-3
 
 [shape.left_o]
@@ -85,16 +172,12 @@ size = 150e-3
 size = 0.4
 growth = 0.5
 
-[functions]
-# 1 between two places and 0 elsewhere.
-between(s, a, b) = step(s - a, 1e-9)*step(b - s, 1e-9)
-
 [material.steel]
-domains = plate, right, left
+domains = plate_1, plate_2, plate_3, plate_4, plate_5, plate_6, plate_7, roof_1, roof_2, roof_3, roof_4, roof_5, roof_6, roof_7, roof_8, roof_9, roof_10, corner, wall_1, wall_2, wall_3, wall_4, wall_5, wall_6, left
 like = magnetic_steel
 
 [material.air]
-domains = coil, air
+domains = coil, gap, air
 
 [magnetic]
 order = 2
@@ -108,28 +191,28 @@ domains = coil
 current_density = -4e5*(y - min(max(y, -0.05), 0.05))/sqrt((x - min(max(x, -0.05), 0.05))^2 + (y - min(max(y, -0.05), 0.05))^2), 4e5*(x - min(max(x, -0.05), 0.05))/sqrt((x - min(max(x, -0.05), 0.05))^2 + (y - min(max(y, -0.05), 0.05))^2), 0
 
 [results]
-b1 = integral(plate): Bz*between(z, 0, 0.002)/(0.002*3.2e-3*0.05)
-b2 = integral(plate): Bz*between(z, 0.008, 0.012)/(0.004*3.2e-3*0.05)
-b3 = integral(plate): Bz*between(z, 0.018, 0.022)/(0.004*3.2e-3*0.05)
-b4 = integral(plate): Bz*between(z, 0.028, 0.032)/(0.004*3.2e-3*0.05)
-b5 = integral(plate): Bz*between(z, 0.038, 0.042)/(0.004*3.2e-3*0.05)
-b6 = integral(plate): Bz*between(z, 0.048, 0.052)/(0.004*3.2e-3*0.05)
-b7 = integral(plate): Bz*between(z, 0.058, 0.062)/(0.004*3.2e-3*0.05)
-b8 = integral(right): Bx*between(x, 0.0021, 0.0041)*step(z - 0.06, 1e-9)/(0.002*3.2e-3*0.05)
-b9 = integral(right): Bx*between(x, 0.008, 0.012)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
-b10 = integral(right): Bx*between(x, 0.018, 0.022)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
-b11 = integral(right): Bx*between(x, 0.028, 0.032)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
-b12 = integral(right): Bx*between(x, 0.038, 0.042)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
-b13 = integral(right): Bx*between(x, 0.048, 0.052)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
-b14 = integral(right): Bx*between(x, 0.058, 0.062)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
-b15 = integral(right): Bx*between(x, 0.078, 0.082)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
-b16 = integral(right): Bx*between(x, 0.098, 0.102)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
-b17 = integral(right): Bx*between(x, 0.108, 0.112)*step(z - 0.06, 1e-9)/(0.004*3.2e-3*0.05)
-b18 = integral(right): Bx*between(x, 0.1201, 0.1221)*step(z - 0.06, 1e-9)/(0.002*3.2e-3*0.05)
-b19 = integral(right): -Bz*between(z, 0.058, 0.06)*step(x - 0.1221, 1e-9)/(0.002*3.2e-3*0.05)
-b20 = integral(right): -Bz*between(z, 0.048, 0.052)*step(x - 0.1221, 1e-9)/(0.004*3.2e-3*0.05)
-b21 = integral(right): -Bz*between(z, 0.038, 0.042)*step(x - 0.1221, 1e-9)/(0.004*3.2e-3*0.05)
-b22 = integral(right): -Bz*between(z, 0.028, 0.032)*step(x - 0.1221, 1e-9)/(0.004*3.2e-3*0.05)
-b23 = integral(right): -Bz*between(z, 0.018, 0.022)*step(x - 0.1221, 1e-9)/(0.004*3.2e-3*0.05)
-b24 = integral(right): -Bz*between(z, 0.008, 0.012)*step(x - 0.1221, 1e-9)/(0.004*3.2e-3*0.05)
-b25 = integral(right): -Bz*between(z, 0, 0.002)*step(x - 0.1221, 1e-9)/(0.002*3.2e-3*0.05)
+b1 = average(plate_1_z_min): Bz
+b2 = average(plate_1/plate_2): Bz
+b3 = average(plate_2/plate_3): Bz
+b4 = average(plate_3/plate_4): Bz
+b5 = average(plate_4/plate_5): Bz
+b6 = average(plate_5/plate_6): Bz
+b7 = average(plate_6/plate_7): Bz
+b8 = average(roof_1/gap): Bx
+b9 = average(roof_1/roof_2): Bx
+b10 = average(roof_2/roof_3): Bx
+b11 = average(roof_3/roof_4): Bx
+b12 = average(roof_4/roof_5): Bx
+b13 = average(roof_5/roof_6): Bx
+b14 = average(roof_6/roof_7): Bx
+b15 = average(roof_7/roof_8): Bx
+b16 = average(roof_8/roof_9): Bx
+b17 = average(roof_9/roof_10): Bx
+b18 = average(roof_10/corner): Bx
+b19 = average(corner/wall_1): -Bz
+b20 = average(wall_1/wall_2): -Bz
+b21 = average(wall_2/wall_3): -Bz
+b22 = average(wall_3/wall_4): -Bz
+b23 = average(wall_4/wall_5): -Bz
+b24 = average(wall_5/wall_6): -Bz
+b25 = average(wall_6_z_min): -Bz

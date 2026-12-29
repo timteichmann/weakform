@@ -346,8 +346,8 @@ fn stabilization_confines_thin_layers() {
     assert!(coarse < 2e-3 && fine < coarse / 6.0);
 }
 
-/// Flow in a cavity with a moving lid at a Reynolds number of 5000, on a mesh that is too coarse
-/// without stabilization.
+/// Flow in a cavity with a moving lid at a Reynolds number of 5000 (ref. Erturk2005),
+/// on a mesh that is too coarse without stabilization.
 #[test]
 fn fast_flow_in_cavity_matches_benchmark() {
     // Finer towards the walls.
@@ -389,15 +389,17 @@ fn fast_flow_in_cavity_matches_benchmark() {
         problem.solve(&mut state, &SolveOptions::default()).unwrap();
     }
     for (y, expected) in [
-        (0.0547, -0.41165),
-        (0.2813, -0.22855),
-        (0.5, -0.03039),
-        (0.7344, 0.20087),
-        (0.9531, 0.46036),
+        (0.06, -0.4272),
+        (0.1, -0.4168),
+        (0.2, -0.3100),
+        (0.5, -0.0319),
+        (0.9, 0.4155),
+        (0.95, 0.4738),
+        (0.98, 0.5159),
     ] {
         let found = problem.evaluate(&state, &u.value(0), [0.5, y, 0.0]);
         let found = found.unwrap().unwrap();
         println!("y {y}: {found:.5} {expected}");
-        assert!((found - expected).abs() < 0.025);
+        assert!((found - expected).abs() < 0.01);
     }
 }

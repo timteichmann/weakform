@@ -57,12 +57,12 @@ CASES = {
             },
         },
     ),
-    # Same model of turbulence on a fine mesh, where the friction on the website of
-    # ref. NasaTurbulence2026 changes its sign. The experiment by Driver and Seegmiller gave 6.26.
+    # Measured by Driver and Seegmiller as 6.26 ± 0.10. On the website of ref. NasaTurbulence2026,
+    # the same model of turbulence gives 6.07, without a study of the mesh and "not truth".
     "backward_step": (
         "validation/backward_step.model",
         {},
-        {"values": {"reattachment": (6.07, 0.05)}},
+        {"values": {"reattachment": (6.26, 0.1 / 6.26)}},
     ),
     # Limits of several programs for fine meshes, website of ref. NasaTurbulence2026.
     "airfoil": (
@@ -114,7 +114,7 @@ CASES = {
     "steel_plates": (
         "validation/steel_plates.model",
         {},
-        {"measured": ("steel_plates.csv", 0.05)},
+        {"measured": ("steel_plates.csv", 0.02)},
     ),
     # Figure 6(b) of ref. Hakkinen1959, read from the printed plot. Where the layer separates and
     # attaches is compared with a computation by Lusher that ref. Lui2022 shows, as the measured
