@@ -212,9 +212,9 @@ impl TurbulenceStart {
 
     /// Sets initial values that allow the turbulence to grow.
     pub fn initialize(&self, problem: &Problem, state: &mut State) -> Result<(), Error> {
+        let known = state.clone();
         for (domain, viscosity) in &self.viscosities {
             let region = Region::Domain(*domain);
-            let known = state.clone();
             let speed = self.speed;
             let mut start = self
                 .turbulence
@@ -244,14 +244,13 @@ impl TurbulenceStart {
             }
             for (field, component, value) in start {
                 let values = problem.nodal_average(&known, region, &value)?;
-                let old = problem.nodal_average(&known, region, &field.value(component))?;
-                problem.set_values(state, field, component, |vertex, _| {
+                let old = problem.values(state, field, component);
+                problem.set_values(state, field, component, |node, _| {
                     // Another domain may be responsible.
-                    let value = [values[vertex], old[vertex]].into_iter();
-                    value
-                        .into_iter()
-                        .find(|value| !value.is_nan())
-                        .unwrap_or(0.0)
+                    match values[node].is_nan() {
+                        true => old[node],
+                        false => values[node],
+                    }
                 });
             }
         }

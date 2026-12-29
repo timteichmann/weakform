@@ -5551,7 +5551,8 @@ fn a_piston_compresses_a_gas_in_a_cylinder() {
 #[test]
 fn turbulence_slows_a_supersonic_gas_at_a_cold_plate() {
     // Published friction for this model at a Reynolds number of the lost momentum of 5700
-    // (ref. NasaTurbulence2026, see validation/supersonic_plate.csv).
+    // (ref. NasaTurbulence2026, see validation/supersonic_plate.csv). Turbulence also has to begin
+    // where the gas fills several domains.
     let viscosity = "7/15e6*(1.4*T)^1.5*1.3676/(1.4*T + 0.3676)";
     let results = solve(&format!(
         "
@@ -5565,8 +5566,12 @@ fn turbulence_slows_a_supersonic_gas_at_a_cold_plate() {
         front = line a, b
         rear = line b, c
         outlet = line c, d
-        far = line d, e, a
-        air = domain front, rear, outlet, far
+        f = point 0.3, 0.12
+        far = line f, e, a
+        above = line d, f
+        middle = line b, f
+        air = domain front, middle, far
+        wake = domain rear, outlet, above, middle
         [mesh]
         size = 0.1
         [mesh.curves]
@@ -5578,6 +5583,7 @@ fn turbulence_slows_a_supersonic_gas_at_a_cold_plate() {
         count = 22
         growth = 1.4
         [material.air]
+        domains = air, wake
         viscosity = {viscosity}
         conductivity = 3.5/0.72*{viscosity}
         [gas]
@@ -5586,6 +5592,7 @@ fn turbulence_slows_a_supersonic_gas_at_a_cold_plate() {
         gas_constant = 1
         initial = 1.4, 5, 0, 1
         [gas.far]
+        boundaries = far, above
         state = 1.4, 5, 0, 1
         [gas.outlet]
         state = rho, vx, vy, p
