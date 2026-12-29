@@ -5658,6 +5658,51 @@ fn slow_gas_follows_a_bent_wall() {
 }
 
 #[test]
+fn slow_gas_flows_around_a_cylinder_without_loss() {
+    // Potential flow, where the pressure depends on 1 - 4 sin² of the angle. Sound must not take
+    // energy from a gas that is twenty times slower, also where facets of the wall meet.
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        o = point 0, 0
+        a = point -20, 0
+        b = point -1, 0
+        c = point 0, 1
+        d = point 1, 0
+        e = point 20, 0
+        f = point 0, 20
+        front = line a, b
+        nose = arc o, c, b
+        tail = arc o, d, c
+        rear = line d, e
+        far_rear = arc o, e, f
+        far_front = arc o, f, a
+        air = domain front, nose, tail, rear, far_rear, far_front
+        [mesh]
+        size = 3
+        growth = 0.2
+        [mesh.curves]
+        nose = 0.1
+        tail = 0.1
+        [gas]
+        method = volumes
+        heat_capacity_ratio = 1.4
+        gas_constant = 1
+        initial = 1.4, 0.05, 0, 1
+        [gas.far]
+        boundaries = far_rear, far_front
+        state = 1.4, 0.05, 0, 1
+        [results]
+        pressure = average(nose, tail): (p - 1)/(0.7*0.05^2)
+        drag = integral(nose, tail): (p - 1)*nx/(0.7*0.05^2)
+        ",
+    );
+    check(&results, "pressure", -1.0, 0.02);
+    assert!(find(&results, "drag").abs() < 0.05);
+}
+
+#[test]
 fn volumes_capture_shocks_in_front_of_blunt_bodies() {
     // The pressure at the nose is the highest one, for which the formula of Rayleigh is exact.
     let results = solve(

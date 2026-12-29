@@ -1,6 +1,6 @@
 //! Regions whose shape changes, and the contact of flows with solids.
 
-use weakform_fem::{DomainId, Field, Problem, Region, approaching, cell_size};
+use weakform_fem::{DomainId, Field, Problem, Region, approaching, cell_size, offset};
 use weakform_symbolic::{Expr, Part, Slot, Symbol, sum};
 
 use crate::compressible::MeshMotion;
@@ -534,6 +534,12 @@ impl MovingDomain {
                 Some(Expr::symbol(symbol) / self.area_growth(dimension, region))
             }
             // The way to a neighbor. What changes along it with a gradient stays the same.
+            Symbol::Offset(axis)
+                if axis < dimension && matches!(region, Region::VolumeSides(..)) =>
+            {
+                let bends = (0..dimension).map(|k| displacement.derivative(axis, k) * offset(k));
+                Some(Expr::symbol(symbol) + sum(bends))
+            }
             Symbol::Offset(axis) if axis < dimension => {
                 let change = displacement.neighbor(axis) - displacement.value(axis);
                 Some(Expr::symbol(symbol) + change)

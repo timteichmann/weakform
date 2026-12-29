@@ -58,6 +58,8 @@ pub enum Region {
     /// Only the values at the vertices count, so that a flux through the boundary depends on
     /// the volume it leaves and not on others. Curved facets are straight, like the volumes.
     /// At an axis of symmetry, the first coordinate is that of the middle of the part.
+    /// [`Symbol::Offset`] is the way to the place where fluxes that change along the boundary
+    /// count for the part.
     VolumeSides(BoundaryId, DomainId),
     /// Where two bodies meet in their current shape, as seen from one of them, see
     /// [`Problem::add_meeting`].

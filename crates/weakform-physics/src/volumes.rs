@@ -242,7 +242,9 @@ fn change_to_face(difference: &Expr, ahead: &Expr, small: &Expr) -> Expr {
 /// turns around. It also takes away a part of any curvature, which acts like more friction in
 /// thin layers. With a `sharpness` of one instead of zero, hardly anything is taken away: with
 /// the ratio `r` of both slopes, the change without limits is multiplied by
-/// `1 - (1 - r)^4 / (1 + r^2)^2`, which stays within the bounds for second order.
+/// `1 - (1 - r)^4 / (1 + r^2)^2`, which stays within the bounds for second order. Where differences
+/// are far below `small`, those between the centers count for a third, which makes errors in
+/// regular meshes third order.
 pub(crate) fn bounded_change_to_face(
     difference: &Expr,
     ahead: &Expr,
@@ -252,8 +254,10 @@ pub(crate) fn bounded_change_to_face(
     let behind = 2.0 * ahead - difference;
     let squares = behind.pow(2.0) + difference.pow(2.0);
     let common = (&behind * difference).max(&Expr::constant(0.0));
-    let share = 2.0 * (common + small) / (squares + 2.0 * small);
-    0.5 * ahead * &share * (1.0 + sharpness * (1.0 - &share))
+    let share = 2.0 * (common + small) / (&squares + 2.0 * small);
+    let smoothness = small / (squares / 2.0 + small);
+    let change = ahead + smoothness / 3.0 * (difference - ahead);
+    0.5 * change * &share * (1.0 + sharpness * (1.0 - &share))
 }
 
 /// The mean of a quantity in two neighboring volumes or cells.

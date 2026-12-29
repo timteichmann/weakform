@@ -45,9 +45,7 @@ impl GasTurbulence {
             flow,
             gas,
             concentration: self.strength,
-            // Generation and decay matter more, and limits for slopes would switch all the
-            // time where the quantity changes by orders of magnitude.
-            is_sharp: false,
+            negligible: None,
         }
     }
 
@@ -66,7 +64,12 @@ impl GasTurbulence {
         (flow, gas): (Field, &Gas),
         viscosity: &Expr,
     ) {
-        let substance = self.substance(flow, gas);
+        let substance = Substance {
+            // Weaker turbulence has no effect. Limits would switch all the time where it changes by
+            // orders of magnitude.
+            negligible: Some(viscosity.clone()),
+            ..self.substance(flow, gas)
+        };
         substance.add_transport(problem, place);
         substance.add_storage(problem, place);
         let density = gas.value(flow, 0);

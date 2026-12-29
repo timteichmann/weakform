@@ -112,7 +112,7 @@ pub(crate) fn add_mixture(
             flow: flow.active.field,
             gas: &flow.gas,
             concentration: part.field,
-            is_sharp: true,
+            negligible: None,
         })
         .collect();
     let mut has_diffusion = false;

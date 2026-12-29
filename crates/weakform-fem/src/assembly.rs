@@ -740,7 +740,10 @@ impl Problem {
             let valid = match symbol {
                 Symbol::Normal(_) => on_facet || self.mesh.is_surface(),
                 Symbol::Offset(_) => {
-                    matches!(region, Region::VolumeFaces(_) | Region::Meeting(..))
+                    matches!(
+                        region,
+                        Region::VolumeFaces(_) | Region::VolumeSides(..) | Region::Meeting(..)
+                    )
                 }
                 Symbol::SecondNormal(_) => matches!(region, Region::Meeting(..)),
                 Symbol::Exchange(_) => matches!(region, Region::VolumeFaces(_)),
@@ -1293,7 +1296,19 @@ impl Problem {
             positions.sum::<f64>() / points.len() as f64
         });
         // Vertices have equal shares of a line, but not always of a triangle.
-        let division = (rules.is_at_vertices && dimension == 3).then(|| self.division(piece.cell));
+        let division = rules.is_at_vertices.then(|| self.division(piece.cell));
+        let center = division.as_ref().zip(piece.facet).map(|(division, facet)| {
+            let vertices = self.mesh.cell_vertices(piece.cell);
+            let own = facet_vertices(dimension, facet);
+            let mut center = [0.0; 3];
+            for &corner in own {
+                let place = self.mesh.vertices()[vertices[corner]];
+                for (sum, x) in center.iter_mut().zip(place) {
+                    *sum += x / own.len() as f64;
+                }
+            }
+            (center, division.way_to_middle())
+        });
         for (place, point) in points.iter().enumerate() {
             let Mapped {
                 position,
@@ -1301,13 +1316,16 @@ impl Problem {
                 normal,
                 mut weight,
             } = self.map_point(shape, piece.facet, point, middle);
-            if let Some((division, facet)) = division.as_ref().zip(piece.facet) {
+            if let (3, Some((division, facet))) = (dimension, division.as_ref().zip(piece.facet)) {
                 let corner = facet_vertices(dimension, facet)[place];
                 weight *= dimension as f64 * division.share_of_side(facet, corner);
             }
             let place = (piece.cell, piece.facet);
             let mut location = self.location(shape, place, position, normal, &geometry);
             location.cell_size = cell_size;
+            if let Some((center, share)) = center {
+                location.offset = sub(center, position).map(|x| share * x);
+            }
             let own = LocalMap {
                 geometry: &geometry,
                 tables: &point.tables,

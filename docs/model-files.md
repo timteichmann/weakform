@@ -1572,8 +1572,9 @@ the slopes in the cells to keep the solution from overshooting, which takes more
 `method = volumes` describes the gas by balances of small volumes around the points of the
 mesh, with slopes of density, velocity and pressure between them. It captures shocks of any
 strength, such as those in front of blunt bodies at Mach 20, and gases that expand almost to
-a vacuum. In smooth flows, errors fall as fast as with `order = 1`. They are about three
-times as large on the same mesh, with six times fewer unknowns. Friction, `[species]`,
+a vacuum. In smooth flows, errors fall as fast as with `order = 1`. They are up to three
+times as large on the same mesh, with six times fewer unknowns, but smaller in slow flows
+around bodies. Friction, `[species]`,
 `[moving_mesh]` and all other physics work in the same way. Volumes have flat sides, so
 curved walls need cells that are small enough. Where a strong shock lies along the cells of a
 regular mesh from a file, whose diagonals all point the same way, the pressure in front of a blunt

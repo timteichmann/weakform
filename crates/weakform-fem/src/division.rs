@@ -17,6 +17,8 @@ pub(crate) struct Division {
     /// Those of the sides, each opposite to a corner. In a plane, these are the middles of the
     /// edges.
     sides: [Weights; 4],
+    /// One if the inner point is the middle of the cell, and zero for blocks.
+    evenness: f64,
 }
 
 /// Equal weights for some corners.
@@ -40,6 +42,7 @@ impl Division {
             corners,
             center: middle(&[0, 1, 2, 3][..corners]),
             sides,
+            evenness: 1.0,
         }
     }
 
@@ -61,10 +64,14 @@ impl Division {
         let places = mesh.cell_points(cell);
         let mut division = Division::equal(mesh.dimension());
         let count = division.corners;
+        let share = |corners: &[usize]| {
+            let share = 1.0 - (flatness(corners, &places) / FLAT).powi(2);
+            share.max(0.0)
+        };
         let point = |corners: &[usize], center: &dyn Fn() -> Weights| {
             let equal = middle(corners);
-            let share = 1.0 - (flatness(corners, &places) / FLAT).powi(2);
-            if share <= 0.0 {
+            let share = share(corners);
+            if share == 0.0 {
                 return equal;
             }
             let center = center();
@@ -91,7 +98,24 @@ impl Division {
                 std::array::from_fn(|i| pairs().map(|(w, side)| w * side[i]).sum::<f64>() / sum)
             });
         }
+        division.evenness = 1.0 - share(all);
         division
+    }
+
+    /// How far fluxes through the part of a side that belongs to a corner count at a place on
+    /// the way from there to the middle of the side.
+    ///
+    /// Fluxes between volumes count at the middle between their centers. For equal parts, the
+    /// balance is only exact for fluxes that change linearly if those at the surface count at
+    /// a sixth of the way to the other end of an edge, or an eighth of that to each other corner
+    /// of a triangle. For blocks, they count at the corner itself.
+    pub fn way_to_middle(&self) -> f64 {
+        self.evenness
+            * match self.corners {
+                3 => 1.0 / 3.0,
+                4 => 3.0 / 8.0,
+                _ => 0.0,
+            }
     }
 
     /// The triangles that form the face between the volumes at both ends of an edge, or its
@@ -255,7 +279,7 @@ fn center_of_circle([a, b, c]: [usize; 3], places: &[Point; 4]) -> Weights {
 
 #[cfg(test)]
 mod tests {
-    use weakform_mesh::box_mesh;
+    use weakform_mesh::{box_mesh, rectangle_mesh};
 
     use super::*;
 
@@ -301,5 +325,107 @@ mod tests {
         let mesh = box_mesh([1.0; 3], [1, 1, 1]);
         let shares = (0..4).map(|corner| Division::of_layers(&mesh, 0).share(corner).0);
         assert!(shares.into_iter().all(|share| (share - 0.25).abs() < 1e-12));
+    }
+
+    /// How much the balance of a volume misses at most if a flux changes linearly along one
+    /// axis, compared to its size.
+    fn error_of_balances(mesh: &Mesh, divide: impl Fn(&Mesh, usize) -> Division) -> f64 {
+        let dimension = mesh.dimension();
+        let count = dimension + 1;
+        // For each change along `j` of the flux along `i`.
+        let mut balances = vec![[[0.0; 3]; 3]; mesh.vertices().len()];
+        let mut sizes = vec![0.0; mesh.vertices().len()];
+        let mut add = |vertex: usize, way: Point, area: Point, factor: f64| {
+            for (i, row) in balances[vertex].iter_mut().enumerate() {
+                for (j, entry) in row.iter_mut().enumerate() {
+                    *entry += factor * area[i] * way[j];
+                }
+            }
+        };
+        let area_of = |[a, b, c]: [Point; 3]| match dimension {
+            2 => [b[1] - a[1], a[0] - b[0], 0.0],
+            _ => cross(sub(b, a), sub(c, a)).map(|x| x / 2.0),
+        };
+        let sum = |parts: Vec<[Weights; 3]>, places: &[Point; 4]| {
+            let place = |weights: Weights| {
+                let mut place = [0.0; 3];
+                for (weight, corner) in weights.iter().zip(places) {
+                    (0..3).for_each(|i| place[i] += weight * corner[i]);
+                }
+                place
+            };
+            let mut total = [0.0; 3];
+            for part in parts {
+                let area = area_of(part.map(place));
+                (0..3).for_each(|i| total[i] += area[i]);
+            }
+            total
+        };
+        for cell in 0..mesh.cell_count() {
+            let division = divide(mesh, cell);
+            let (places, vertices) = (mesh.cell_points(cell), mesh.cell_vertices(cell));
+            for corner in 0..count {
+                sizes[vertices[corner]] += division.share(corner).0 * mesh.cell_measure(cell);
+            }
+            for (edge, [a, b]) in EDGE_VERTICES.into_iter().enumerate() {
+                if a.max(b) < count {
+                    let way = sub(places[b], places[a]);
+                    let mut area = sum(division.face(edge), &places);
+                    if dot(area, way) < 0.0 {
+                        area = area.map(|x| -x);
+                    }
+                    add(vertices[a], way, area, 0.5);
+                    add(vertices[b], way, area, 0.5);
+                }
+            }
+        }
+        for facet in mesh.boundary_facets() {
+            let division = divide(mesh, facet.cell);
+            let places = mesh.cell_points(facet.cell);
+            let own = facet_vertices(dimension, facet.facet);
+            let mut middle = [0.0; 3];
+            for &corner in own {
+                (0..3).for_each(|i| middle[i] += places[corner][i] / own.len() as f64);
+            }
+            for &corner in own {
+                let outwards = sub(middle, places[facet.facet]);
+                let mut area = [0.0; 3];
+                for part in division.part_of_side(facet.facet, corner) {
+                    let part = sum(vec![part], &places);
+                    let sign = dot(part, outwards).signum();
+                    (0..3).for_each(|i| area[i] += sign * part[i]);
+                }
+                let vertex = mesh.cell_vertices(facet.cell)[corner];
+                let way = sub(middle, places[corner]);
+                add(vertex, way, area, division.way_to_middle());
+            }
+        }
+        let mut largest = 0.0_f64;
+        for (balance, size) in balances.iter().zip(&sizes) {
+            for i in 0..dimension {
+                for j in 0..dimension {
+                    let expected = if i == j { *size } else { 0.0 };
+                    largest = largest.max((balance[i][j] - expected).abs() / size);
+                }
+            }
+        }
+        largest
+    }
+
+    #[test]
+    fn balances_at_surfaces_are_exact_for_linear_fluxes() {
+        let bend = |mesh: Mesh| {
+            mesh.with_positions(|[x, y, z]| [x + 0.2 * y * (1.0 - x), y + 0.3 * x * z, z + 0.1 * x])
+        };
+        for mesh in [
+            bend(box_mesh([1.0; 3], [3, 3, 3])),
+            bend(rectangle_mesh([0.0; 2], [1.0; 2], [3, 3])),
+        ] {
+            let error = error_of_balances(&mesh, |mesh, _| Division::equal(mesh.dimension()));
+            assert!(error < 1e-12, "{error}");
+        }
+        let flat = rectangle_mesh([0.0; 2], [1.0, 1e-3], [3, 3]);
+        let error = error_of_balances(&flat, Division::of_layers);
+        assert!(error < 1e-5, "{error}");
     }
 }

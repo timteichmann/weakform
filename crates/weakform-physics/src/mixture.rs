@@ -10,13 +10,14 @@ use crate::volumes::{between, bounded_change_to_face, other_side};
 ///
 /// It moves with the mass, so the fraction of the substance in the mass, in any units,
 /// never leaves the range between the values around it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Substance<'a> {
     pub flow: Field,
     pub gas: &'a Gas,
     pub concentration: Field,
-    /// Whether slopes between control volumes make the transport more accurate.
-    pub is_sharp: bool,
+    /// Differences of the amount per volume below this may lead to new extremes, if there are
+    /// any that do not matter.
+    pub negligible: Option<Expr>,
 }
 
 /// What a facet sees on one side.
@@ -92,7 +93,7 @@ impl Substance<'_> {
             }
         }
         let mass = self.gas.mass_flux(self.flow, place);
-        let [near, far] = match place.has_volumes() && self.is_sharp {
+        let [near, far] = match place.has_volumes() {
             true => self.fractions_at_face(),
             false => [self.inside().fraction, self.outside().fraction],
         };
@@ -125,7 +126,11 @@ impl Substance<'_> {
         ];
         let difference = &there.fraction - &here.fraction;
         let largest = here.fraction.pow(2.0).max(&there.fraction.pow(2.0));
-        let small = NEGLIGIBLE.powi(2) * largest + TINY;
+        let harmless = self.negligible.as_ref().map_or(TINY.into(), |amount| {
+            let least = here.density.min(&there.density);
+            (between(amount) / least).pow(2.0)
+        });
+        let small = NEGLIGIBLE.powi(2) * largest + harmless;
         let sharpness = Expr::constant(0.0);
         let change = |ahead: &Expr| bounded_change_to_face(&difference, ahead, &small, &sharpness);
         [

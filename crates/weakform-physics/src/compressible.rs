@@ -11,7 +11,7 @@
 //! shocks of any strength.
 
 use weakform_fem::{
-    BoundaryId, Coordinates, DomainId, Field, Problem, Region, cell_metric, cell_size,
+    BoundaryId, Coordinates, DomainId, Field, Problem, Region, cell_metric, cell_size, offset,
 };
 use weakform_symbolic::{Expr, sum};
 
@@ -146,18 +146,28 @@ impl VolumeState {
     /// Over the length of thin cells, the slightest gradient across them would look like a
     /// shock.
     fn jump(&self) -> Expr {
-        /// Avoids a root without a slope.
-        const TINY: f64 = 1e-12;
-        let squares = inverse_metric(self.gradient.len());
-        let rows = squares.iter().zip(&self.gradient);
-        let square = sum(rows.map(|(row, slope)| {
-            let along = row.iter().zip(&self.gradient);
-            slope * sum(along.map(|(square, slope)| square * slope))
-        }));
-        // Edges have a length of two by this metric.
-        (4.0 * square / self.state.pressure.pow(2.0) + TINY).sqrt()
+        jump(&self.state.pressure, &self.gradient)
     }
 }
+
+/// The change of a pressure over the size of the current cell along its gradient, compared to
+/// the pressure.
+fn jump(pressure: &Expr, gradient: &[Expr]) -> Expr {
+    /// Avoids a root without a slope.
+    const TINY: f64 = 1e-12;
+    let squares = inverse_metric(gradient.len());
+    let rows = squares.iter().zip(gradient);
+    let square = sum(rows.map(|(row, slope)| {
+        let along = row.iter().zip(gradient);
+        slope * sum(along.map(|(square, slope)| square * slope))
+    }));
+    // Edges have a length of two by this metric.
+    (4.0 * square / pressure.pow(2.0) + TINY).sqrt()
+}
+
+/// Changes of the pressure per volume, compared to its size, at which a shock begins to count
+/// as one and at which it does so completely.
+const SHOCK: [f64; 2] = [0.1, 0.4];
 
 /// The movement of a mesh through which a gas flows.
 #[derive(Clone, Debug)]
@@ -518,15 +528,27 @@ impl Gas {
             let pairs = low.iter().zip(high);
             pairs.map(|(low, high)| 0.5 * (high - low)).collect()
         };
-        let (ahead, other_ahead) = (half(&before, &there), half(&here, &after));
-        /// Changes of the pressure per volume, compared to its size, at which a shock begins
-        /// to count as one and at which it does so completely.
-        const SHOCK: [f64; 2] = [0.1, 0.4];
-        /// The same for changes through this face alone, which leave no slopes.
-        const STEEP: [f64; 2] = [0.05, 0.2];
-        /// Differences below this part of the smaller value may cause slight oscillations.
-        const NEGLIGIBLE: f64 = 1e-2;
+        let (mut ahead, mut other_ahead) = (half(&before, &there), half(&here, &after));
         let last = here.len() - 1;
+        // Where the velocity changes a lot across layers, the energy of its change would pass for
+        // a change of the pressure, which the linear one does not contain.
+        for (change, volume) in [(&mut ahead, &inside), (&mut other_ahead, &outside)] {
+            let linear = volume.state.change_of_pressure(self, &volume.ahead);
+            change[last] = smaller(&change[last], &linear);
+        }
+        /// The same as [`SHOCK`] for changes through this face alone, which leave no slopes.
+        const STEEP: [f64; 2] = [0.05, 0.2];
+        // Halfway through a shock or a strong expansion, the gradient can vanish.
+        let (pressure, other) = (&here[last], &there[last]);
+        let jump = (other - pressure).abs() / pressure.min(other);
+        let shock = inside.jump().max(&outside.jump()).max(&(0.4 * jump));
+        // The pressure hardly changes across thin layers along walls, which need this most.
+        let sharpness = (1.0 - &shock / SHOCK[0]).max(&Expr::constant(0.0));
+        /// Differences below this part of the smaller value may cause slight oscillations, at
+        /// shocks and far from them. Layers would become thicker with less, as their curvature
+        /// would count as an extreme.
+        const NEGLIGIBLE: [f64; 2] = [0.01, 0.1];
+        let negligible = NEGLIGIBLE[0] + (NEGLIGIBLE[1] - NEGLIGIBLE[0]) * &sharpness;
         let small = |i: usize| {
             let size = match i {
                 _ if i == 0 || i == last => here[i].min(&there[i]).pow(2.0),
@@ -535,14 +557,8 @@ impl Gas {
                     own.squared_sound().min(&other.squared_sound())
                 }
             };
-            NEGLIGIBLE.powi(2) * size
+            negligible.pow(2.0) * size
         };
-        // Halfway through a shock or a strong expansion, the gradient can vanish.
-        let (pressure, other) = (&here[last], &there[last]);
-        let jump = (other - pressure).abs() / pressure.min(other);
-        let shock = inside.jump().max(&outside.jump()).max(&(0.4 * jump));
-        // The pressure hardly changes across thin layers along walls, which need this most.
-        let sharpness = (1.0 - &shock / SHOCK[0]).max(&Expr::constant(0.0));
         let shock = part_between(&shock, SHOCK);
         let shares = self.shares_at_face(flow);
         let sides = [
@@ -591,7 +607,43 @@ impl Gas {
             };
             self.known_state((&density, velocity, pressure), shares, motion)
         });
+        let [near, far] = self.without_compression([near, far], &(1.0 - &sharpness), motion);
         self.sharp_flux(&near, &far, &shock)
+    }
+
+    /// Brings the velocities through a face on both sides of it closer together in slow flows.
+    ///
+    /// Sound would otherwise even them out as if they were large compared to its speed, which
+    /// takes away the more energy the slower the gas is. The difference is multiplied by the
+    /// ratio of both speeds, only that through the face. Nothing changes as far as `steepness`
+    /// approaches one.
+    fn without_compression(
+        &self,
+        sides: [FlowState; 2],
+        steepness: &Expr,
+        motion: Option<&MeshMotion>,
+    ) -> [FlowState; 2] {
+        /// Avoids a root without a slope in gas at rest.
+        const TINY: f64 = 1e-12;
+        let speed = |state: &FlowState| {
+            let squares = sum(state.relative.iter().map(|u| u.pow(2.0)));
+            squares / state.squared_sound()
+        };
+        let speed = (speed(&sides[0]).max(&speed(&sides[1])) + TINY).sqrt();
+        let kept = speed.max(steepness).min(&Expr::constant(1.0));
+        let changes = sides[0].velocity.iter().zip(&sides[1].velocity);
+        let changes: Vec<Expr> = changes.map(|(a, b)| b - a).collect();
+        let taken = 0.5 * (1.0 - kept) * through(&changes);
+        let mut sign = 1.0;
+        sides.map(|state| {
+            let axes = state.velocity.iter().enumerate();
+            let velocity: Vec<Expr> = axes
+                .map(|(axis, u)| u + sign * &taken * Expr::normal(axis))
+                .collect();
+            let known = (&state.conserved[0], velocity, state.pressure);
+            sign = -1.0;
+            self.known_state(known, state.shares, motion)
+        })
     }
 
     /// The state that differs from that of the other volume by some multiple of the change
@@ -655,7 +707,7 @@ impl Gas {
                 flow,
                 gas: self,
                 concentration,
-                is_sharp: true,
+                negligible: None,
             };
             let sides = substance.fractions_at_face();
             for (shares, share) in result.iter_mut().zip(sides) {
@@ -779,6 +831,31 @@ impl Gas {
                 (&fastest * through(&left[i]) - &slowest * through(&right[i]) + waves) / &range
             })
             .collect()
+    }
+
+    /// How much higher the pressure is where it counts for a part of a wall than at the center of
+    /// the volume, see [`Region::VolumeSides`].
+    fn rise_along_wall(&self, flow: Field, region: Region) -> Expr {
+        if !matches!(region, Region::VolumeSides(..)) {
+            return 0.0.into();
+        }
+        let quantities = 0..flow.components();
+        let axes = || 0..flow.components() - 2;
+        let there = |field: Field, i: usize| {
+            field.value(i) + sum(axes().map(|axis| field.derivative(i, axis) * offset(axis)))
+        };
+        let conserved: Vec<Expr> = quantities
+            .map(|i| self.unit(flow, i) * there(flow, i))
+            .collect();
+        let parts = self.parts.iter();
+        let shares = parts
+            .map(|(field, _)| there(*field, 0) / &conserved[0])
+            .collect();
+        let pressure = self.inside(flow, None).pressure;
+        let rise = self.state(conserved, shares, None).pressure - &pressure;
+        // A shock at the wall must not push what is ahead of it.
+        let steepness = jump(&pressure, &self.slopes_of_pressure(flow, false)) / SHOCK[0];
+        rise * (1.0 - steepness).max(&Expr::constant(0.0))
     }
 
     /// Flux to a given state beyond a boundary, or to a wall that moves with the mesh.
@@ -1247,14 +1324,43 @@ pub fn add_compressible_boundary(
 ) -> Vec<Expr> {
     check(problem, flow);
     let faces = motion.map(|motion| motion.of_faces(region));
-    let flux = gas.boundary_flux(flow, faces.as_ref(), outside);
+    let is_wall = outside.is_none() && matches!(region, Region::VolumeSides(..));
+    // To meet a mirror image instead would treat the flow along a wall as a collision where two
+    // of its facets meet at an angle, with the more loss the slower it is.
+    let push = |pressure: Expr, motion| work_of(&pressure, motion, flow);
+    let pressure = gas.inside(flow, None).pressure;
+    let flux = match is_wall {
+        true => {
+            let rise = gas.rise_along_wall(flow, region);
+            push(&pressure + rise, faces.as_ref())
+        }
+        false => gas.boundary_flux(flow, faces.as_ref(), outside),
+    };
     add_through_facets(problem, &[region], (flow, gas), 0, &flux);
     add_ring_pressure(problem, region, (flow, gas));
     match outside {
         Some(_) => flux,
         // Others integrate the force on the wall over whole facets.
+        None if is_wall => push(pressure, motion),
         None => gas.boundary_flux(flow, motion, None),
     }
+}
+
+/// What a pressure takes from a gas at a wall per area.
+fn work_of(pressure: &Expr, motion: Option<&MeshMotion>, flow: Field) -> Vec<Expr> {
+    let axes = 0..flow.components() - 2;
+    let force = axes.map(|axis| pressure * Expr::normal(axis));
+    let work = motion.map_or(0.0.into(), |motion| pressure * through(&motion.velocity));
+    let mut flux = vec![0.0.into()];
+    flux.extend(force);
+    flux.push(work);
+    flux
+}
+
+/// The change closer to zero, or none if both have opposite signs.
+fn smaller(a: &Expr, b: &Expr) -> Expr {
+    let zero = Expr::constant(0.0);
+    a.max(&zero).min(&b.max(&zero)) + a.min(&zero).max(&b.min(&zero))
 }
 
 /// What is known of a gas beyond an opening, if not its whole state.
@@ -1735,12 +1841,17 @@ pub fn add_no_slip_wall(
     let mut leaving = viscous.at_wall(problem, (flow, gas), velocity, temperature);
     // Only the pressure acts on the wall; it does work if the wall moves.
     let dimension = problem.dimension();
-    for axis in 0..dimension {
-        let force = &state.pressure * Expr::normal(axis);
-        leaving[dimension] = &leaving[dimension] + &force * &velocity[axis];
-        leaving[axis] = &leaving[axis] + force;
-    }
-    add_through_facets(problem, &[region], (flow, gas), 1, &leaving);
+    let push = |leaving: &mut [Expr], pressure: &Expr| {
+        for axis in 0..dimension {
+            let force = pressure * Expr::normal(axis);
+            leaving[dimension] = &leaving[dimension] + &force * &velocity[axis];
+            leaving[axis] = &leaving[axis] + force;
+        }
+    };
+    push(&mut leaving, &state.pressure);
+    let mut flux = leaving.clone();
+    push(&mut flux, &gas.rise_along_wall(flow, region));
+    add_through_facets(problem, &[region], (flow, gas), 1, &flux);
     add_ring_pressure(problem, region, (flow, gas));
     leaving
 }
