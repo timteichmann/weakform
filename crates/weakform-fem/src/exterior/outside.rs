@@ -86,7 +86,7 @@ impl Surface {
                     return Err(Failure::Near(NEAREST * size));
                 }
                 for y in rules.own(panel) {
-                    let [_, dipole] = self.source(wavenumber, &x, &y);
+                    let [single, dipole] = self.source(wavenumber, &x, &y);
                     let pairs = panel.unknowns.iter().zip(&y.traces);
                     let mut value = [0.0; 2];
                     for (&unknown, trace) in pairs {
@@ -94,7 +94,12 @@ impl Surface {
                         value[1] += trace * values[unknown][1];
                     }
                     add(&mut sum, dipole.map(|part| y.weight * part), value);
-                    if !matches!(self.kernel, Kernel::Current) {
+                    if matches!(self.kernel, Kernel::Current) {
+                        // What leaves is the curl, which contains the potential divided by the
+                        // radius in addition to the derivative along the normal.
+                        let factor = y.weight * y.normal[0];
+                        add(&mut sum, single.map(|part| factor * part), value);
+                    } else {
                         let [_, plain] = self.source(None, &x, &y);
                         angle += y.weight * plain[0];
                     }
