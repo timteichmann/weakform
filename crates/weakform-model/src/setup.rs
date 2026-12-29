@@ -232,6 +232,9 @@ pub(crate) struct Setup<'a> {
     pub wall_layers: Vec<WallLayer>,
     /// Stresses of electric and magnetic fields.
     pub field_stresses: Vec<(DomainId, Tensor)>,
+    /// The same on the outside of boundaries where fields continue without a mesh, with the
+    /// domain inside.
+    pub outer_stresses: Vec<(BoundaryId, DomainId, Tensor)>,
     /// Boundaries on which a field has a single value, which is not known.
     pub conductors: Vec<(Field, Vec<BoundaryId>)>,
     /// Terms for the initial shape that are added last.
@@ -430,6 +433,7 @@ impl<'a> Setup<'a> {
             wall_layers: Vec::new(),
             sliding: Vec::new(),
             field_stresses: Vec::new(),
+            outer_stresses: Vec::new(),
             conductors: Vec::new(),
             final_terms: Vec::new(),
             shapes: MovingDomains::default(),

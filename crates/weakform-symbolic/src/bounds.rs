@@ -27,7 +27,8 @@ fn contains_zero([low, high]: Bounds) -> bool {
 }
 
 fn sine([low, high]: Bounds) -> Bounds {
-    if !(high - low < TAU) {
+    let width = high - low;
+    if width.is_nan() || width >= TAU {
         return [-1.0, 1.0];
     }
     // Whether a point that repeats with the period is inside.

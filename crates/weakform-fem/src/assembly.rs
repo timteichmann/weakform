@@ -1010,6 +1010,10 @@ impl Problem {
                     }
                 }
             }
+            if solved.contains(&row_field) {
+                let across = self.nodes_across(row_field, node).iter();
+                dofs.extend(across.map(|node| data.offset + node * data.stride));
+            }
             if !cells.is_empty() {
                 dofs.retain(|dof| !voids.iter().any(|void| void.contains(dof)));
             }
@@ -1534,6 +1538,7 @@ impl Problem {
         boundary: BoundaryId,
     ) -> Result<f64, Error> {
         assert!(component < field.components());
+        self.prepare_exteriors()?;
         let kernels = self.compile_kernels(false)?;
         self.update_distant_sources(state, 1e-3)?;
         let residual = self.assemble(&kernels, state, &self.no_rates(), None);

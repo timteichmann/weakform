@@ -48,6 +48,13 @@ impl Problem {
             }
             needs[field] = true;
         }
+        for exterior in &self.exteriors {
+            if let Some(slope) = exterior.slope_field() {
+                let source = exterior.field().id().0;
+                let needs = needs.iter_mut().filter(|needs| needs[slope.id().0]);
+                needs.for_each(|needs| needs[source] = true);
+            }
+        }
         for middle in 0..count {
             let through = needs[middle].clone();
             for needs in needs.iter_mut().filter(|needs| needs[middle]) {

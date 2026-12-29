@@ -12,6 +12,7 @@ use crate::Error;
 use crate::basis::Element;
 use crate::distant::PreparedSource;
 use crate::division::Division;
+use crate::exterior::PreparedExterior;
 use crate::meeting::Meeting;
 
 /// Part of the mesh over which a term is integrated.
@@ -366,6 +367,7 @@ pub struct Problem {
     given_terms: Vec<Term>,
     pub(crate) constraints: Vec<Constraint>,
     pub(crate) distant: Vec<PreparedSource>,
+    pub(crate) exteriors: Vec<Arc<PreparedExterior>>,
     pub(crate) meetings: Vec<Meeting>,
     pub(crate) extra_degree: Option<usize>,
     /// The shapes of facets on which fields live, by cell and facet.
@@ -440,11 +442,28 @@ impl Problem {
             given_terms: Vec::new(),
             constraints: Vec::new(),
             distant: Vec::new(),
+            exteriors: Vec::new(),
             meetings: Vec::new(),
             extra_degree: None,
             surface_shapes: HashMap::new(),
             analysis: Mutex::default(),
         }
+    }
+
+    /// The value of a field with one component that a condition prescribes on a boundary.
+    pub fn prescribed(&self, field: Field, boundary: BoundaryId) -> Option<&Expr> {
+        self.constraints
+            .iter()
+            .find_map(|constraint| match constraint {
+                Constraint::Component {
+                    field: own,
+                    boundary: place,
+                    other: None,
+                    value,
+                    ..
+                } if own.id() == field.id() && *place == boundary => Some(value),
+                _ => None,
+            })
     }
 
     pub fn mesh(&self) -> &Mesh {
@@ -531,6 +550,24 @@ impl Problem {
         self.fields[field.id.0].domains = Some(domains.to_vec());
     }
 
+    /// Leaves a field only the nodes on some facets, given by a cell and the index of the facet.
+    pub(crate) fn limit_to_facets(&mut self, field: Field, facets: &[(usize, usize)]) {
+        let element = self.data(field).element;
+        let mut nodes: Vec<usize> = Vec::new();
+        for &(cell, facet) in facets {
+            let locals = element
+                .facet_nodes(self.mesh.dimension(), facet)
+                .into_iter();
+            nodes.extend(locals.map(|local| element.node(&self.mesh, cell, local)));
+        }
+        nodes.sort_unstable();
+        nodes.dedup();
+        let numbers = nodes.iter().enumerate().map(|(index, &node)| (node, index));
+        let numbers = numbers.collect();
+        self.fields[field.id.0].facets = Some(FacetNodes { numbers, nodes });
+        self.number_unknowns();
+    }
+
     /// Limits a field to some boundaries. It is zero everywhere else, and only terms on
     /// these boundaries may contribute to its equations.
     ///
@@ -546,18 +583,9 @@ impl Problem {
         let facets = self.mesh.boundary_facets().iter();
         let facets = facets.filter(|facet| boundaries.contains(&facet.boundary));
         let facets: Vec<BoundaryFacet> = facets.copied().collect();
-        let mut nodes: Vec<usize> = Vec::new();
-        for facet in &facets {
-            let locals = element.facet_nodes(3, facet.facet).into_iter();
-            nodes.extend(locals.map(|local| element.node(&self.mesh, facet.cell, local)));
-        }
-        nodes.sort_unstable();
-        nodes.dedup();
-        let numbers = nodes.iter().enumerate().map(|(index, &node)| (node, index));
-        let numbers = numbers.collect();
-        self.fields[field.id.0].facets = Some(FacetNodes { numbers, nodes });
+        let places: Vec<_> = facets.iter().map(|f| (f.cell, f.facet)).collect();
+        self.limit_to_facets(field, &places);
         self.fields[field.id.0].beyond = boundaries.to_vec();
-        self.number_unknowns();
 
         let surface = self.mesh.surface(boundaries);
         for (index, facet) in facets.iter().enumerate() {
@@ -629,6 +657,7 @@ impl Problem {
             given_terms: Vec::new(),
             constraints: Vec::new(),
             distant: Vec::new(),
+            exteriors: Vec::new(),
             meetings: Vec::new(),
             extra_degree: self.extra_degree,
             surface_shapes: HashMap::new(),
@@ -1447,6 +1476,10 @@ impl Problem {
     }
 
     pub(crate) fn with_equations(&self, terms: Vec<Term>, constraints: Vec<Constraint>) -> Problem {
+        let has_equation = |field: Field| terms.iter().any(|term| term.test.field == field.id());
+        let exteriors = self.exteriors.iter();
+        let exteriors = exteriors.filter(|exterior| has_equation(exterior.field()));
+        let exteriors = exteriors.cloned().collect();
         Problem {
             mesh: self.mesh.clone(),
             cell_tree: self.cell_tree.clone(),
@@ -1458,6 +1491,7 @@ impl Problem {
             given_terms: self.all_terms().cloned().collect(),
             constraints,
             distant: Vec::new(),
+            exteriors,
             meetings: self.meetings.clone(),
             extra_degree: self.extra_degree,
             surface_shapes: self.surface_shapes.clone(),

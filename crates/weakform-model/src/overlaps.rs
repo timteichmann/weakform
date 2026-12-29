@@ -41,7 +41,7 @@ const RULES: [Rule; 20] = [
         "heat",
         &["temperature"],
         &["flux", "convection", "radiation"],
-        &[],
+        &["exterior"],
     ),
     rule(
         "solid",
@@ -74,9 +74,14 @@ const RULES: [Rule; 20] = [
         "electric",
         &["potential", "floating", "circuit", "current", "charge"],
         &["current_density", "charge_density"],
-        &[],
+        &["exterior"],
     ),
-    rule("magnetic", &["insulated"], &["current_density"], &[]),
+    rule(
+        "magnetic",
+        &["insulated"],
+        &["current_density", "exterior"],
+        &["exterior"],
+    ),
     rule(
         "waves",
         &["conductor", "electric_field"],
@@ -97,7 +102,7 @@ const RULES: [Rule; 20] = [
     rule("electrolyte", &["potential"], &["current_density"], &[]),
     rule("electrolyte", &["concentration"], &["inflow"], &[]),
     rule("porous", &["pressure"], &["inflow"], &[]),
-    rule("equation", &["value"], &["inflow"], &[]),
+    rule("equation", &["value"], &["inflow"], &["exterior"]),
 ];
 
 /// Entries that do not add up, so that each of them can be there only once for a place.

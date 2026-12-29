@@ -451,6 +451,7 @@ impl Problem {
             magnitudes: totals.iter().map(|total| total[1]).collect(),
             remote,
         };
+        self.add_exteriors(state, &mut residual, matrix.as_deref_mut());
         self.add_distant_sources(state, &mut residual, matrix);
         residual
     }

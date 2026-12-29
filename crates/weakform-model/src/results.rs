@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use weakform_fem::{Coordinates, Field, Goal, Oscillation, Problem, Region, State};
 use weakform_kernels::map;
 use weakform_mesh::{BoundaryId, DomainId, Point};
-use weakform_symbolic::{Expr, Symbol};
+use weakform_physics::Tensor;
+use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::document::Entry;
 use crate::far_field::{FarField, FarValue};
@@ -35,8 +36,8 @@ enum Operation {
     Port(Box<Port>, PortValue, f64),
     /// The waves far away, in a direction or where they are strongest.
     FarField(Arc<FarField>, Option<Point>, FarValue),
-    /// A flux of momentum into domains.
-    Around(Vec<DomainId>, Vec<Expr>),
+    /// A flux of momentum into domains, and what enters where nothing is around them.
+    Around(Vec<DomainId>, Vec<Expr>, Vec<(Region, Expr)>),
 }
 
 /// How a result is found.
@@ -258,10 +259,14 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             return Err(entry.error(format!("Domains required, e.g. \"{kind}(magnet): x\"")));
         }
         let flux = field_force(setup, kind == "torque", formula);
-        return Ok(Operation::Around(
-            domains,
-            flux.map_err(|message| entry.error(message))?,
-        ));
+        let (flux, outer) = flux.map_err(|message| entry.error(message))?;
+        let outer = outer.into_iter();
+        let outer = outer.filter(|(region, _)| match region {
+            Region::Side(_, domain) => domains.contains(domain),
+            _ => false,
+        });
+        let outer = outer.collect();
+        return Ok(Operation::Around(domains, flux, outer));
     }
 
     if kind == "port" {
@@ -364,7 +369,11 @@ fn read_port(
 }
 
 /// The stress of electric and magnetic fields along an axis, or its moment around it.
-fn field_force(setup: &Setup<'_>, is_torque: bool, axis: &str) -> Result<Vec<Expr>, String> {
+fn field_force(
+    setup: &Setup<'_>,
+    is_torque: bool,
+    axis: &str,
+) -> Result<(Vec<Expr>, Vec<(Region, Expr)>), String> {
     if setup.field_stresses.is_empty() {
         return Err("[magnetic] or [electric] with \"kind = static\" required".to_owned());
     }
@@ -380,27 +389,35 @@ fn field_force(setup: &Setup<'_>, is_torque: bool, axis: &str) -> Result<Vec<Exp
     if !known.contains(&axis) {
         return Err(format!("expected {}", known.join(", ")));
     }
-    let rows: Vec<(DomainId, Vec<Expr>)> = setup
-        .field_stresses
+    let index = "xyz".find(axis).expect("checked before");
+    let flux_of = |stress: &Tensor| -> Vec<Expr> {
+        let row = |i: usize| stress[i][..dimension].to_vec();
+        if is_torque {
+            let (i, j) = ((index + 1) % 3, (index + 2) % 3);
+            let parts = row(j).into_iter().zip(row(i));
+            let (x, y) = (Expr::coordinate(i), Expr::coordinate(j));
+            parts.map(|(b, a)| &x * b - &y * a).collect()
+        } else if is_axisymmetric {
+            row(1)
+        } else {
+            row(index)
+        }
+    };
+    let rows = setup.field_stresses.iter().map(|(domain, stress)| {
+        let shapes = &setup.shapes;
+        let flux = shapes.initial_flux(&setup.problem, *domain, &flux_of(stress));
+        (*domain, flux)
+    });
+    let rows: Vec<(DomainId, Vec<Expr>)> = rows.collect();
+    let outer = setup
+        .outer_stresses
         .iter()
-        .map(|(domain, stress)| {
-            let index = "xyz".find(axis).expect("checked before");
-            let row = |i: usize| stress[i][..dimension].to_vec();
-            let flux = if is_torque {
-                let (i, j) = ((index + 1) % 3, (index + 2) % 3);
-                let parts = row(j).into_iter().zip(row(i));
-                let (x, y) = (Expr::coordinate(i), Expr::coordinate(j));
-                parts.map(|(b, a)| &x * b - &y * a).collect()
-            } else if is_axisymmetric {
-                row(1)
-            } else {
-                row(index)
-            };
-            let shapes = &setup.shapes;
-            (*domain, shapes.initial_flux(&setup.problem, *domain, &flux))
-        })
-        .collect();
-    Ok(setup.piecewise_vector(&rows))
+        .map(|(boundary, domain, stress)| {
+            let flux = flux_of(stress).into_iter().enumerate();
+            let flux = sum(flux.map(|(axis, part)| part * Expr::normal(axis)));
+            (Region::Side(*boundary, *domain), flux)
+        });
+    Ok((setup.piecewise_vector(&rows), outer.collect()))
 }
 
 /// Where a formula is evaluated if boundaries, domains or nothing was selected.
@@ -857,7 +874,7 @@ impl Operation {
             | Operation::Smallest(parts)
             | Operation::Integral(parts)
             | Operation::Average(parts, _) => parts.iter().any(|(_, expr)| is_rate(expr)),
-            Operation::Around(_, flux) => flux.iter().any(is_rate),
+            Operation::Around(_, flux, _) => flux.iter().any(is_rate),
             Operation::Reaction(..) | Operation::Port(..) | Operation::FarField(..) => false,
         }
     }
@@ -911,9 +928,10 @@ impl Operation {
                 let values = problem.evaluate_in(places.as_deref(), state, exprs, &[*position])?;
                 Ok(values[0].as_ref().map(|values| values[0]))
             }
-            Operation::Around(domains, flux) => problem
-                .integrate_around(state, domains, flux, DEGREE)
-                .map(Some),
+            Operation::Around(domains, flux, outer) => {
+                let around = problem.integrate_around(state, domains, flux, DEGREE)?;
+                Ok(Some(around + integrate(outer)?))
+            }
             Operation::Port(port, kind, entering) => {
                 port.evaluate(problem, state, (*kind, *entering)).map(Some)
             }

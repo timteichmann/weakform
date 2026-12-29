@@ -240,7 +240,7 @@ impl Problem {
         let prescribed = complex_parts(&prescribed, self.field_ranges())?;
         // Kernels that are linear in the imaginary unit, which are nearly all, need no more
         // than two samples, and only those with rates depend on the frequency.
-        let is_special = !self.distant.is_empty();
+        let is_special = !self.distant.is_empty() || !self.exteriors.is_empty();
         let mut steady = Degrees::default();
         let mut changing = Degrees::default();
         for kernel in kernels {
@@ -381,7 +381,11 @@ impl Problem {
             *value *= scale;
         }
 
-        let part = |first: usize| solution.iter().skip(first).step_by(2).copied().collect();
+        let part = |first: usize| {
+            let mut values: Vec<f64> = solution.iter().skip(first).step_by(2).copied().collect();
+            self.update_outer_slopes(&mut values);
+            values
+        };
         let result = Oscillation {
             angular_frequency,
             real: part(0),

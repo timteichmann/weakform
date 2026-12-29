@@ -17,6 +17,7 @@ mod division;
 mod edges;
 mod eigen;
 mod error;
+mod exterior;
 mod harmonic;
 mod local;
 mod meeting;
@@ -40,6 +41,7 @@ pub use basis::Element;
 pub use distant::{DistantSource, Exchange, Movement, Views};
 pub use eigen::{EigenOptions, Mode};
 pub use error::Error;
+pub use exterior::{Exterior, Horizon, Mirror, outer_slope};
 pub use harmonic::{Oscillation, imaginary_unit};
 pub use output::{Output, write_mesh_vtu, write_vtu};
 pub use problem::{

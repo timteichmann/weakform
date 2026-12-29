@@ -511,6 +511,7 @@ Unknown: temperature `T`. Derived: heat flux `qx`, ...
 | `convection = h, T0` | boundary | Exchange with surroundings at `T0` |
 | `radiation = e, T0` | boundary | Emissivity and temperature of the surroundings |
 | `source` | `[heat]` or domain | Heat generated per volume |
+| `exterior = k`, `distant_temperature` | outer boundary | Material without end around the model, see [below](#unbounded-exterior) |
 | `contact_conductance` | interface | Heat per area and difference of temperature |
 
 The temperature is the same on both sides of an interface unless it has a
@@ -874,6 +875,7 @@ currents, `Dx`, ... for static fields.
 | `charge = 1e-9` | boundary, `static` | Total charge |
 | `circuit = 12, 0.3` | boundary, `currents` | Source with a voltage and a resistance in series |
 | `floating` | boundary | A conductor that is not connected |
+| `exterior = 1` | outer boundary | Space without end around the model, see [below](#unbounded-exterior) |
 | `magnetic_field = 0, 0, 1.5` | `[electric]`, `currents` | Flux density in which gases and liquids move |
 | `displacement_current` | `[electric]`, `currents` | In studies in time, changing fields also pass a current, see below |
 
@@ -1030,6 +1032,7 @@ and its strength `B`, field strength `Hx`, ...
 | Entry | Where | Meaning |
 |---|---|---|
 | `insulated` | boundary | No flux passes |
+| `exterior` | outer boundary, two dimensions | Empty space without end around the model, see [below](#unbounded-exterior) |
 | `current_density` | anywhere | Current per area in a domain or per length on a boundary, with one or three components |
 | `frequency` | `[magnetic]` | The field oscillates, see below |
 | `phase = 90` | with `current_density` | Phase of an oscillating current in degrees |
@@ -1506,6 +1509,41 @@ all physics. A section `[equation.NAME.BOUNDARY]` prescribes the `value` or the
 `inflow`, which is the flux towards the inside. `[equation.NAME.DOMAIN]` can contain
 `flux`, `source` and `storage`. Sources add up; `flux` and `storage` are given either there or
 for all domains.
+
+### Unbounded exterior
+
+Around a magnet, an electrode or a hot body, fields often continue in empty space or in one
+other material without end. With `exterior` at the outer boundaries, this space needs no mesh
+and no boundary far away:
+
+```
+[magnetic]
+
+[magnetic.surfaces]
+boundaries = lower_magnet, upper_magnet
+exterior
+```
+
+| Condition | Meaning |
+|---|---|
+| `exterior` in `[magnetic.BOUNDARY]` | Empty space, in two dimensions |
+| `exterior = 1` in `[electric.BOUNDARY]` | Relative permittivity for `static`, conductivity for `currents` |
+| `exterior = 0.5` in `[heat.BOUNDARY]` | Thermal conductivity, for stationary studies |
+| `distant_temperature = 293` | Temperature far away, needed with `[heat]` except in a plane |
+| `exterior = 1` in `[equation.NAME.BOUNDARY]` | Factor `k` of the flux `-k*grad(NAME)` |
+
+- All outer boundaries of all bodies in this space need the entry, with the same value. The
+  bodies may be apart from each other, and a gap between them is part of the space.
+- Potentials are zero far away. In a plane, the potential or temperature far away follows from the
+  balance of all charges, currents or heat instead, which add up to zero.
+- Boundaries where the space ends are symmetry planes and must be perpendicular to an axis. Their
+  own condition, or none, holds for the whole plane.
+- `force(BODY)`, `torque(BODY)` and `field_forces` include the space outside.
+- Each part of the surface acts on all others, so the memory grows with the square of their number.
+  Quadratic elements in space reach the limit with about 2,400 triangles, linear ones with
+  about four times as many.
+
+`examples/magnets.model` calculates the force between two magnets.
 
 ### Materials with a memory
 

@@ -113,9 +113,10 @@ fn add_equation(
                 add_source(&mut setup.problem, region, field, &inflow);
             }
         }
+        any |= section.peek("exterior").is_some();
         if !any {
             let known = match target {
-                Target::Boundaries(_) => "value and inflow",
+                Target::Boundaries(_) => "value, inflow and exterior",
                 Target::Domains(_) => "flux, source and storage",
             };
             return Err(no_condition(section, known));

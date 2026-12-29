@@ -1634,6 +1634,163 @@ fn magnets_have_a_remanence() {
     check(&results, "strength", find(&expected, "strength"), 1e-12);
 }
 
+/// Only bodies have a mesh, the space around them continues without end.
+#[test]
+fn magnets_attract_each_other_in_empty_space() {
+    let results = solve(
+        "
+        [parameters]
+        gap = 0.5
+        [geometry]
+        axisymmetric
+        [sketch]
+        a = point 0, 0
+        b = point 1, 0
+        c = point 1, 0.5
+        d = point 0, 0.5
+        e = point 0, 0.5 + gap
+        f = point 1, 0.5 + gap
+        g = point 1, 1 + gap
+        h = point 0, 1 + gap
+        surface = line a, b, c, d
+        axis = line d, a
+        other_surface = line e, f, g, h
+        other_axis = line h, e
+        lower = domain surface, axis
+        upper = domain other_surface, other_axis
+        [mesh]
+        size = 0.1
+        [material.magnet]
+        remanence = 1
+        remanence_direction = 0, 1
+        [magnetic]
+        [magnetic.surfaces]
+        boundaries = surface, other_surface
+        exterior
+        [results]
+        up = force(lower): z
+        down = force(upper): z",
+    );
+    // Rigid magnets are sheets of current. This is the integral of the force between two
+    // loops over both of them.
+    let force = 1.243_499e5;
+    check(&results, "up", force, 0.01);
+    check(&results, "down", -force, 0.01);
+}
+
+#[test]
+fn fields_continue_outside() {
+    // The field in a ball with a remanence is two thirds of it.
+    let ball = |material: &str, physics: &str, results: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            axisymmetric
+            [sketch]
+            o = point 0, 0
+            e = point 1, 0
+            n = point 0, 1
+            axis = line n, o
+            middle = line o, e
+            rim = arc o, e, n
+            ball = domain axis, middle, rim
+            [mesh]
+            size = 0.2
+            [material.ball]
+            {material}
+            {physics}
+            [results]
+            {results}"
+        ))
+    };
+    let results = ball(
+        "remanence = 1\nremanence_direction = 0, 1",
+        "[magnetic]\n[magnetic.rim]\nexterior",
+        "inside = at(0.3, 0.2): Bz",
+    );
+    check(&results, "inside", 2.0 / 3.0, 1e-3);
+    // Heat Q leaves with the temperature Q/(4 pi k r).
+    let results = ball(
+        "conductivity = 2",
+        "[heat]\nsource = 3\n[heat.rim]\nexterior = 0.5\ndistant_temperature = 300",
+        "surface = average(rim): T\ncenter = at(0, 0): T",
+    );
+    check(&results, "surface", 302.0, 1e-4);
+    check(&results, "center", 302.25, 1e-4);
+    // Two wires in a plane with the distance 4 and the radius 1.
+    let results = solve(
+        "
+        [geometry]
+        [sketch]
+        left = circle -2, 0, 1
+        right = circle 2, 0, 1
+        first = domain left
+        second = domain right
+        [mesh]
+        size = 0.4
+        [material.air]
+        relative_permittivity = 1
+        [electric]
+        kind = static
+        [electric.left]
+        potential = 0.5
+        exterior = 1
+        [electric.right]
+        potential = -0.5
+        exterior = 1
+        [results]
+        capacitance = reaction(left): V",
+    );
+    let exact = PI * 8.854_187_8e-12 / 2.0_f64.acosh();
+    check(&results, "capacitance", exact, 1e-3);
+}
+
+/// Conditions that the space around a model cannot have.
+#[test]
+fn wrong_exteriors_are_refused() {
+    let model = |geometry: &str, physics: &str| {
+        format!(
+            "
+            [geometry]
+            {geometry}
+            [mesh]
+            size = 0.5
+            [material.m]
+            conductivity = 1
+            {physics}"
+        )
+    };
+    let plane = "rectangle = 0, 0, 1, 1";
+    let all = "boundaries = x_min, x_max, y_min, y_max";
+    for (text, expected) in [
+        (
+            model("interval = 0, 1", "[heat]\n[heat.x_max]\nexterior = 1"),
+            "1D",
+        ),
+        (
+            model(
+                "box = 0, 0, 0, 1, 1, 1",
+                "[magnetic]\n[magnetic.x_max]\nexterior",
+            ),
+            "3D",
+        ),
+        (
+            model(
+                plane,
+                &format!("[heat]\n[heat.a]\n{all}\nexterior = 1\ndistant_temperature = 3"),
+            ),
+            "planar",
+        ),
+        (
+            model(plane, "[heat]\n[heat.x_max]\ndistant_temperature = 3"),
+            "\"exterior\" required",
+        ),
+    ] {
+        let error = Simulation::new(&text, Path::new(""), &[]).err().unwrap();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
 /// The voltages of coils around the same flux are as their numbers of turns.
 #[test]
 fn coils_are_connected() {

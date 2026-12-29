@@ -602,6 +602,7 @@ impl RateFormula {
 
 impl System {
     pub fn new(problem: &Problem) -> Result<Self, Error> {
+        problem.prepare_exteriors()?;
         let kernels = problem.compile_kernels(true)?;
         let mut symbols = kernels.iter().flat_map(|kernel| kernel.program.symbols());
         let has_delay = symbols.any(|&symbol| symbol == Symbol::Approach);
@@ -633,6 +634,7 @@ impl System {
 impl System {
     /// Calculates the rates of a state and solves the equations that only matter in a cell.
     fn settle(&self, problem: &Problem, state: &mut State, rates: &RateFormula) {
+        problem.update_outer_slopes(&mut state.values);
         rates.update(problem, state);
         // The resistance is not part of these equations.
         if let Some(locals) = self.locals.as_ref().filter(|_| self.hold.is_none()) {
@@ -861,8 +863,8 @@ impl Problem {
         // Large problems are solved in another way, which depends on the unknowns that remain.
         let rest = system.locals.as_ref().map(|locals| locals.rest.clone());
         let core = rest.as_deref().unwrap_or(self);
-        let target = target.values;
-        let gap_to_target = |state: &State, fixed: &[bool]| -> Vec<f64> {
+        let mut target = target.values;
+        let gap_to_target = |state: &State, target: &[f64], fixed: &[bool]| -> Vec<f64> {
             (0..fixed.len())
                 .map(|i| {
                     if fixed[i] {
@@ -873,7 +875,7 @@ impl Problem {
                 })
                 .collect()
         };
-        let mut gap = gap_to_target(state, &fixed);
+        let mut gap = gap_to_target(state, &target, &fixed);
         system.settle(self, state, rates);
         let mut linear_iterations = 0;
         // Size of the terms `J x` before they cancel, from the previous iteration.
@@ -1343,6 +1345,10 @@ impl Problem {
                 }
             };
             let remaining = norm(&next_step);
+            // Slopes outside have no equation either, but follow from the solution.
+            for range in self.outer_slope_unknowns() {
+                target[range.clone()].copy_from_slice(&state.values[range]);
+            }
             if damping == 1.0 {
                 // Without rounding errors, so that the gap vanishes exactly. This
                 // includes unknowns without an equation, which must not drift.
@@ -1364,7 +1370,7 @@ impl Problem {
                     residual: size,
                 });
             }
-            gap = gap_to_target(state, &fixed);
+            gap = gap_to_target(state, &target, &fixed);
             let first = *first_step.get_or_insert(current);
             let is_constrained = gap.iter().all(|&gap| gap == 0.0);
             if is_constrained && damping == 1.0 && remaining < options.roughness * first {

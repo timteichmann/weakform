@@ -223,6 +223,8 @@ flux | Heat flux | n W/m² | | Positive: inward
 convection | Convection | c W/(m²·K), K: h T_ext
 radiation | Radiation to ambient | c -, K: ε T_amb
 contact_conductance | Thermal contact conductance | n W/(m²·K)
+exterior | Unbounded exterior | given n W/(m·K) | | Thermal conductivity
+distant_temperature | Distant temperature | given n K | | Not for planar models
 [heat@d]
 source | Heat source | n W/m³
 [radiation.*] Surface-to-Surface Radiation | physics | form
@@ -441,6 +443,7 @@ current_density | Normal current density | n A/m²
 contact_conductance | Electrical contact conductance | n S/m²
 charge | Electrode charge | n C
 charge_density | Surface charge density | n C/m²
+exterior | Unbounded exterior | given n | | Relative permittivity; currents: conductivity in S/m
 [electric@d]
 current_density | Current source | n A/m³
 charge_density | Space charge density | n C/m³
@@ -492,6 +495,7 @@ order | Element order | one: 1 2 | 2
 typical_size | Vector potential scale | given n Wb/m
 [magnetic@b]
 insulated | Magnetic insulation | sw
+exterior @2 | Unbounded exterior | sw
 current_density | Surface current density | n A/m | | 3D: one value per axis
 phase | Phase | given n ° | 0
 [magnetic@d]
@@ -593,6 +597,7 @@ typical_size | Solution scale | given n
 [equation.*@b]
 value | Value | given n
 inflow | Normal inflow | n
+exterior | Unbounded exterior | given n | | Factor of the gradient
 [equation.*@d]
 flux | Flux | v
 source | Source | n

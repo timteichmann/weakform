@@ -1,8 +1,8 @@
 //! Factorization of dense matrices stored by rows.
 
 use weakform_kernels::{
-    Left, Real, Right, add_scaled, for_each_chunk, subtract_product, subtract_symmetric_product,
-    thread_count,
+    Left, Real, Right, add_scaled, for_each_chunk, map, subtract_product,
+    subtract_symmetric_product, thread_count,
 };
 
 /// Number of pivots eliminated before the rest of the matrix is updated.
@@ -82,6 +82,80 @@ pub fn schur_complement(mut matrix: Vec<f64>, size: usize, eliminated: usize) ->
     factorize(&mut matrix, size, &mut labels, &pivoting);
     let rows = matrix.chunks_exact(size).skip(eliminated);
     rows.flat_map(|row| &row[eliminated..]).copied().collect()
+}
+
+/// The same for a symmetric matrix, of which only the diagonal and what is above it are given,
+/// and in the result as well. The pivots must not vanish, in whatever order. Gives `None` if
+/// some do.
+pub fn symmetric_schur_complement(
+    mut matrix: Vec<f64>,
+    size: usize,
+    eliminated: usize,
+) -> Option<Vec<f64>> {
+    let weak = factorize_symmetric(&mut matrix, size, eliminated, f64::ROUNDING, true);
+    if weak.replaced > 0 {
+        return None;
+    }
+    Some(remainder(matrix, size, eliminated))
+}
+
+/// The same, together with the solution for the first unknowns: `A⁻¹ B`, row by row.
+pub fn symmetric_elimination(
+    mut matrix: Vec<f64>,
+    size: usize,
+    eliminated: usize,
+) -> Option<[Vec<f64>; 2]> {
+    /// Columns that a thread solves for at a time.
+    const COLUMNS: usize = 32;
+    let weak = factorize_symmetric(&mut matrix, size, eliminated, f64::ROUNDING, true);
+    if weak.replaced > 0 {
+        return None;
+    }
+    let rest = size - eliminated;
+    // The rows of the pivots contain their factors times the diagonal.
+    let parts = map(rest.div_ceil(COLUMNS), |part| {
+        let first = eliminated + part * COLUMNS;
+        let last = (first + COLUMNS).min(size);
+        let count = last - first;
+        let mut solution = vec![0.0; eliminated * count];
+        for row in (0..eliminated).rev() {
+            let line = &matrix[row * size..][..size];
+            let (above, below) = solution.split_at_mut((row + 1) * count);
+            let own = &mut above[row * count..];
+            own.copy_from_slice(&line[first..last]);
+            for (factor, known) in line[row + 1..eliminated]
+                .iter()
+                .zip(below.chunks_exact(count))
+            {
+                add_scaled(own, -factor, known);
+            }
+            let inverse = 1.0 / line[row];
+            own.iter_mut().for_each(|value| *value *= inverse);
+        }
+        solution
+    });
+    let mut solution = vec![0.0; eliminated * rest];
+    for (part, values) in parts.iter().enumerate() {
+        let first = part * COLUMNS;
+        let count = COLUMNS.min(rest - first);
+        for (row, values) in values.chunks_exact(count).enumerate() {
+            solution[row * rest + first..][..count].copy_from_slice(values);
+        }
+    }
+    Some([remainder(matrix, size, eliminated), solution])
+}
+
+/// The part of a matrix behind the first rows and columns.
+fn remainder(mut matrix: Vec<f64>, size: usize, eliminated: usize) -> Vec<f64> {
+    let rest = size - eliminated;
+    // In place, since the matrix may take most of the memory
+    for row in 0..rest {
+        let start = (row + eliminated) * size + eliminated;
+        matrix.copy_within(start..start + rest, row * rest);
+    }
+    matrix.truncate(rest * rest);
+    matrix.shrink_to_fit();
+    matrix
 }
 
 /// Partially factorizes a square matrix in place, eliminating the first unknowns.

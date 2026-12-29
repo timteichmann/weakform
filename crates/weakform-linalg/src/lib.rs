@@ -24,7 +24,7 @@ pub use block_ilu::BlockIlu0;
 pub use border::Border;
 pub use condensation::{Condensation, Condensed, invert};
 pub use csr::{CsrMatrix, RowBlock};
-pub use dense::schur_complement;
+pub use dense::{schur_complement, symmetric_elimination, symmetric_schur_complement};
 pub use direct::{Analysis, SparseLu};
 pub use gmres::{GmresOptions, GmresOutcome, gmres};
 pub use ilu::{Ilu0, ZeroPivot};

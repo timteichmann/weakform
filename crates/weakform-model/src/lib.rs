@@ -11,6 +11,7 @@ mod couplings;
 mod document;
 mod electrolyte;
 mod equation;
+mod exterior;
 mod far_field;
 mod fatigue;
 mod film;

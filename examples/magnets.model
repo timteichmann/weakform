@@ -1,0 +1,56 @@
+# The force between two disc magnets, which attract each other, at different distances. Only
+# the magnets have a mesh, as the empty space around them continues to infinity.
+
+[parameters]
+gap = 5e-3
+radius = 10e-3
+height = 5e-3
+
+[geometry]
+axisymmetric
+
+[sketch]
+a = point 0, 0
+b = point radius, 0
+c = point radius, height
+d = point 0, height
+e = point 0, height + gap
+f = point radius, height + gap
+g = point radius, 2*height + gap
+h = point 0, 2*height + gap
+lower_surface = line a, b, c, d
+lower_axis = line d, a
+upper_surface = line e, f, g, h
+upper_axis = line h, e
+lower = domain lower_surface, lower_axis
+upper = domain upper_surface, upper_axis
+
+[mesh]
+size = 1e-3
+
+[material.neodymium]
+remanence = 1.3
+remanence_direction = 0, 1
+relative_permeability = 1.05
+
+[magnetic]
+
+[magnetic.surfaces]
+boundaries = lower_surface, upper_surface
+exterior
+
+[study]
+
+[sweep]
+gap = 1e-3, 2e-3, 3e-3, 5e-3, 7e-3, 10e-3, 15e-3, 20e-3
+
+[results]
+force = force(upper): z
+flux_density = at(0, height): Bz
+
+[output]
+table = magnets.csv
+
+[plot.field]
+title = Flux density
+color = B

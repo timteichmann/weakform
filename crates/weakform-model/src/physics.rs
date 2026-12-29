@@ -20,6 +20,7 @@ use crate::couplings::find_couplings;
 use crate::document::{Entry, Section};
 use crate::electrolyte::{Surroundings, add_electrolyte, create_electrolyte};
 use crate::equation::{add_equations, create_equations};
+use crate::exterior::{DISTANT, Space, create_exterior};
 use crate::fatigue::add_fatigue;
 use crate::film::{Fields, add_films};
 use crate::formula::{constant, split_list};
@@ -661,6 +662,16 @@ pub(crate) fn add_physics(
     }
     add_equations(setup, &equations, has_rates, &mut initial)?;
     add_states(setup, &states, study, &mut initial)?;
+    let mut surroundings = Vec::new();
+    let open = open_physics(
+        (heat.as_ref(), electric.as_ref()),
+        magnetic.as_ref(),
+        &equations,
+    );
+    for (active, fields, space) in open {
+        let found = create_exterior(setup, active, &fields, space, study)?;
+        surroundings.extend(found.map(|found| (active, found)));
+    }
     if let Some(solid) = &solid {
         add_forces_of_fields(setup, solid)?;
     }
@@ -713,6 +724,9 @@ pub(crate) fn add_physics(
         add_source(&mut setup.problem, region, field, &supply);
     }
     add_periodic_boundaries(setup)?;
+    for (active, surroundings) in surroundings {
+        surroundings.add(setup, active)?;
+    }
     setup.couplings = find_couplings(setup);
     if let Some(gas) = &gas {
         let species = species.iter().filter(|_| is_mixture);
@@ -724,6 +738,35 @@ pub(crate) fn add_physics(
         connect_meshes(setup, gas, &carried)?;
     }
     Ok(initial)
+}
+
+/// The physics whose fields can continue in the space around the model, with their fields.
+fn open_physics<'s, 'a>(
+    (heat, electric): (Option<&'s Active<'a>>, Option<&'s Electric<'a>>),
+    magnetic: Option<&'s Magnetic<'a>>,
+    equations: &'s [Active<'a>],
+) -> Vec<(&'s Active<'a>, Vec<Field>, Space)> {
+    let mut all = Vec::new();
+    all.extend(heat.map(|heat| (heat, vec![heat.field], Space::Heat)));
+    all.extend(electric.map(|electric| {
+        let space = match electric.is_conducting {
+            true => Space::Conductor,
+            false => Space::Dielectric,
+        };
+        let active = &electric.potential;
+        (active, vec![active.field], space)
+    }));
+    all.extend(magnetic.map(|magnetic| {
+        let fields = magnetic.parts.iter().map(|part| part.potential.field);
+        (
+            &magnetic.parts[0].potential,
+            fields.collect(),
+            Space::Magnetic,
+        )
+    }));
+    let equations = equations.iter();
+    all.extend(equations.map(|equation| (equation, vec![equation.field], Space::Equation)));
+    all
 }
 
 /// Whatever fluids push at: solids, including shells on boundaries of volumes.
@@ -1504,8 +1547,11 @@ fn add_heat(
                 }
             }
         }
+        any |= ["exterior", DISTANT]
+            .iter()
+            .any(|key| section.peek(key).is_some());
         if !any {
-            let known = "temperature, flux, convection, radiation, source and contact_conductance";
+            let known = "temperature, flux, convection, radiation, exterior, source and contact_conductance";
             return Err(no_condition(section, known));
         }
     }
@@ -2101,6 +2147,14 @@ fn add_forces_of_fields(setup: &mut Setup<'_>, solid: &Active<'_>) -> Result<(),
         for boundary in boundaries {
             let side = Region::Side(boundary, *domain);
             add_outer_field_forces(&mut setup.problem, side, solid.field, stress);
+        }
+    }
+    // Here, the normal points away from the solid.
+    for (boundary, domain, stress) in setup.outer_stresses.clone() {
+        if solid.domains.contains(&domain) {
+            let stress = stress.map(|row| row.map(|value| -value));
+            let side = Region::Side(boundary, domain);
+            add_outer_field_forces(&mut setup.problem, side, solid.field, &stress);
         }
     }
     Ok(())
@@ -2745,8 +2799,10 @@ fn add_electric(
                 add_charge(&mut setup.problem, region, active.field, &density);
             }
         }
+        any |= section.peek("exterior").is_some();
         if !any {
-            let known = format!("potential, floating, circuit, contact_conductance and {key}");
+            let known =
+                format!("potential, floating, circuit, contact_conductance, exterior and {key}");
             return Err(no_condition(section, &known));
         }
     }
@@ -3157,8 +3213,10 @@ fn add_magnetic_part(
                 add_current(&mut setup.problem, region, active.field, &density);
             }
         }
+        any |= section.peek("exterior").is_some();
         if !any {
-            return Err(no_condition(section, "insulated and current_density"));
+            let known = "insulated, exterior and current_density";
+            return Err(no_condition(section, known));
         }
     }
     if let Some(gauge) = gauge {
