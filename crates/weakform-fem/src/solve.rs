@@ -963,13 +963,9 @@ impl Problem {
                 self.assemble(&system.kernels, state, &rates.factors, Some(matrix))
             });
             system.remote = assembled.remote;
-            if let Some(field) = self.undefined_field(matrix) {
-                return Err(Error::NotConverged {
-                    iterations: iteration,
-                    field,
-                    residual: f64::NAN,
-                });
-            }
+            let is_defined =
+                matrix.map_rows(|_, _, values| values.iter().all(|value| value.is_finite()));
+            self.check_defined(iteration, |row| is_defined[row])?;
             if let Some(hold) = &system.hold {
                 for (row, diagonal) in hold.diagonal.iter().enumerate() {
                     if *diagonal > 0.0 {
@@ -1894,15 +1890,21 @@ impl Problem {
         scale
     }
 
-    /// The name of a field whose equations contain something that is not a finite number.
-    fn undefined_field(&self, matrix: &CsrMatrix) -> Option<String> {
-        let is_defined =
-            matrix.map_rows(|_, _, values| values.iter().all(|value| value.is_finite()));
-        let field = self
-            .fields
-            .iter()
-            .find(|field| !self.dof_range(field).all(|row| is_defined[row]));
-        field.map(|field| field.name.clone())
+    /// Refuses equations that contain something that is not a finite number.
+    pub(crate) fn check_defined(
+        &self,
+        iterations: usize,
+        is_defined: impl Fn(usize) -> bool,
+    ) -> Result<(), Error> {
+        let mut fields = self.fields.iter();
+        match fields.find(|field| !self.dof_range(field).all(&is_defined)) {
+            Some(field) => Err(Error::NotConverged {
+                iterations,
+                field: field.name.clone(),
+                residual: f64::NAN,
+            }),
+            None => Ok(()),
+        }
     }
 
     /// Name and relative residual of the field that is furthest from convergence.

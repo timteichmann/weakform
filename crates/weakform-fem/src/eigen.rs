@@ -436,6 +436,11 @@ impl Problem {
         // The rates enter linearly, so any factor will do. This one makes both
         // parts similar in size, which keeps the difference accurate.
         let unit = assemble(1.0);
+        for matrix in [&stiffness, &unit] {
+            self.check_defined(0, |row| {
+                matrix.row(row).1.iter().all(|value| value.is_finite())
+            })?;
+        }
         let size = |matrix: &CsrMatrix| {
             (0..matrix.size())
                 .map(|row| norm(matrix.row(row).1))

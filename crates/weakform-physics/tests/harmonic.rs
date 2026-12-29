@@ -88,6 +88,34 @@ fn nonlinear_equations_are_rejected() {
     assert!(matches!(result, Err(Error::NotLinear)));
 }
 
+/// The unit of another field must not hide what is not linear.
+#[test]
+fn nonlinear_equations_beside_stiff_ones_are_rejected() {
+    let mut problem = Problem::new(interval_mesh(0.0, 1.0, 4));
+    let start = problem.mesh().boundary("x_min").unwrap();
+    for (name, conductivity, cube) in [("stiff", 1e12, 0.0), ("soft", 1.0, 10.0)] {
+        let u = problem.add_field(name, 1, Element::Linear);
+        add_heat_conduction(&mut problem, Region::Volume, u, &conductivity.into());
+        let source = 100.0 - cube * u.value(0).pow(3.0);
+        add_source(&mut problem, Region::Volume, u, &source);
+        problem.constrain(u, 0, start, 0.0);
+    }
+    let result = problem.solve_harmonic(1.0);
+    assert!(matches!(result, Err(Error::NotLinear)));
+}
+
+#[test]
+fn undefined_equations_are_rejected() {
+    let mut problem = Problem::new(interval_mesh(0.0, 1.0, 4));
+    let u = problem.add_field("u", 1, Element::Linear);
+    add_heat_conduction(&mut problem, Region::Volume, u, &1.0.into());
+    add_source(&mut problem, Region::Volume, u, &(1.0 / u.value(0)));
+    let start = problem.mesh().boundary("x_min").unwrap();
+    problem.constrain(u, 0, start, 0.0);
+    let result = problem.solve_harmonic(1.0);
+    assert!(matches!(result, Err(Error::NotConverged { residual, .. }) if residual.is_nan()));
+}
+
 /// Sound from a vibrating wall meets an elastic bar that is fixed at its end.
 #[test]
 fn sound_shakes_a_bar() {

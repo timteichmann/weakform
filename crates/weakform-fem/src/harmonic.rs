@@ -1,5 +1,6 @@
 //! Solutions that oscillate with a given frequency.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use weakform_kernels::add_scaled;
@@ -72,16 +73,21 @@ fn weighted_sum(samples: &[Vec<f64>], weights: [f64; 7]) -> Vec<f64> {
     result
 }
 
-/// Real and imaginary part of the samples of a quantity.
-fn complex_parts(samples: &[Vec<f64>]) -> Result<[Vec<f64>; 2], Error> {
+/// Real and imaginary part of the samples of a quantity. The values of each part have the same
+/// unit, so that only they are compared with each other.
+fn complex_parts(
+    samples: &[Vec<f64>],
+    parts: impl Iterator<Item = Range<usize>>,
+) -> Result<[Vec<f64>; 2], Error> {
     let largest = |values: &[f64]| values.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
-    let size = samples
-        .iter()
-        .map(|sample| largest(sample))
-        .fold(0.0, f64::max);
-    let is_excessive = |weights| largest(&weighted_sum(samples, weights)) > 1e-9 * size;
-    if EXCESSES.into_iter().any(is_excessive) {
-        return Err(Error::ImaginaryUnit);
+    let excesses = EXCESSES.map(|weights| weighted_sum(samples, weights));
+    for part in parts {
+        let sizes = samples.iter().map(|sample| largest(&sample[part.clone()]));
+        let size = sizes.fold(0.0, f64::max);
+        let is_excessive = |excess: &Vec<f64>| largest(&excess[part.clone()]) > 1e-9 * size;
+        if excesses.iter().any(is_excessive) {
+            return Err(Error::ImaginaryUnit);
+        }
     }
     Ok([REAL, IMAGINARY].map(|weights| weighted_sum(samples, weights)))
 }
@@ -146,6 +152,11 @@ impl Problem {
         }
     }
 
+    /// The unknowns of each field.
+    fn field_ranges(&self) -> impl Iterator<Item = Range<usize>> {
+        self.fields.iter().map(|field| self.dof_range(field))
+    }
+
     /// Assembles the matrix and the sources at rest, each with a real and an imaginary part.
     fn sample_harmonic(
         &self,
@@ -187,8 +198,16 @@ impl Problem {
                 .into_iter()
                 .map(|[matrix, source]| (matrix, source))
                 .unzip();
-            for (sum, samples) in sums.iter_mut().zip([matrices, sources]) {
-                for (sum, part) in sum.iter_mut().zip(complex_parts(&samples)?) {
+            let mut end = 0;
+            let rows = (0..self.dof_count()).map(|row| {
+                let start = end;
+                end += pattern.row(row).1.len();
+                start..end
+            });
+            let matrix = complex_parts(&matrices, rows)?;
+            let source = complex_parts(&sources, self.field_ranges())?;
+            for (sum, parts) in sums.iter_mut().zip([matrix, source]) {
+                for (sum, part) in sum.iter_mut().zip(parts) {
                     add_scaled(sum, 1.0, &part);
                 }
             }
@@ -218,7 +237,7 @@ impl Problem {
             fixed = self.apply_constraints(&mut state)?;
             prescribed.push(state.values);
         }
-        let prescribed = complex_parts(&prescribed)?;
+        let prescribed = complex_parts(&prescribed, self.field_ranges())?;
         // Kernels that are linear in the imaginary unit, which are nearly all, need no more
         // than two samples, and only those with rates depend on the frequency.
         let is_special = !self.distant.is_empty();
@@ -258,6 +277,13 @@ impl Problem {
         for (index, value) in imaginary.values_mut().iter_mut().enumerate() {
             *value = stiffness[1][index] + rates[0][index];
         }
+
+        for part in [&real, &imaginary] {
+            self.check_defined(0, |row| {
+                part.row(row).1.iter().all(|value| value.is_finite())
+            })?;
+        }
+        self.check_defined(0, |row| source.iter().all(|part| part[row].is_finite()))?;
 
         for (row, fixed) in fixed.iter_mut().enumerate() {
             let entries = real.row(row).1.iter().chain(imaginary.row(row).1);
@@ -372,12 +398,23 @@ impl Problem {
                 pattern.values().to_vec()
             };
             let reference = matrix_at(&self.zero_state());
-            let size = reference.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
             for phase in [0.0, 1.0] {
-                let changed = matrix_at(&result.at_phase(phase));
-                let mut pairs = changed.iter().zip(&reference);
-                if pairs.any(|(a, b)| (a - b).abs() > 1e-6 * size) {
-                    return Err(Error::NotLinear);
+                let mut changes = matrix_at(&result.at_phase(phase));
+                add_scaled(&mut changes, -1.0, &reference);
+                // Scaled entries have no unit, so that equations of all sizes count.
+                let mut rest = changes.as_slice();
+                for row in 0..size {
+                    let columns = real.row(row).0;
+                    let (changes, others) = rest.split_at(columns.len());
+                    rest = others;
+                    let is_small = |(&column, change): (&u32, &f64)| {
+                        let column = column as usize;
+                        let is_free = !fixed[2 * row] && !fixed[2 * column];
+                        !is_free || (change * single[row] * single[column]).abs() <= 1e-6
+                    };
+                    if !columns.iter().zip(changes).all(is_small) {
+                        return Err(Error::NotLinear);
+                    }
                 }
             }
         }
