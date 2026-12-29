@@ -108,6 +108,15 @@ youngs_modulus = 160e9
 poisson_ratio = 0.22
 expansion = 2.55e-6          # ref. Swenson1983
 relative_permittivity = 11.7 # ref. Young1973
+# Single crystals. Mobilities are up to 20 % lower than those measured at 1e24 impurities per m^3.
+band_gap = 1.124
+electron_affinity = 4.05
+conduction_states = 2.86e25
+valence_states = 3.1e25
+electron_mobility = 0.0088 + 0.1252/(1 + impurities/1.432e23)
+hole_mobility = 0.00543 + 0.0407/(1 + impurities/2.67e23)
+radiative_recombination = 4.73e-21
+auger_recombination = 2.8e-43, 9.9e-44
 
 [glass]                      # soda-lime
 conductivity = 1
@@ -710,6 +719,11 @@ y = 323, 321, 317, 314, 311, 304, 298, 291, 284, 277, 270, 255
 [silicon.temperature_dependent]
 conductivity = silicon_conductivity(T)
 heat_capacity = silicon_heat_capacity(T)
+band_gap = 1.17 - 4.73e-4*T^2/(T + 636)
+conduction_states = 2.86e25*(T/300)^1.58
+valence_states = 3.1e25*(T/300)^1.85
+electron_mobility = 0.0088*(T/300)^-0.57 + 0.1252*(T/300)^-2.33/(1 + impurities/(1.432e23*(T/300)^2.546)) # 200 to 500 K
+hole_mobility = 0.00543*(T/300)^-0.57 + 0.0407*(T/300)^-2.23/(1 + impurities/(2.67e23*(T/300)^2.546))
 
 [table.silicon_conductivity] # ref. Ho1972
 x = 200, 250, 300, 350, 400, 500, 600, 700, 800, 900, 1000, 1200, 1500

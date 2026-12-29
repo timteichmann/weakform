@@ -243,7 +243,7 @@ pub fn section_icon(root: &str) -> (Icon, usize) {
         "heat" | "radiation" => (Icon::Flame, 2),
         "solid" | "plate" | "beam" | "shell" | "remote" | "bolt" | "fatigue" => (Icon::Beam, 2),
         "flow" | "gas" | "phases" => (Icon::Waves, 2),
-        "electric" | "waves" | "far_field" => (Icon::Bolt, 2),
+        "electric" | "semiconductor" | "waves" | "far_field" => (Icon::Bolt, 2),
         "magnetic" | "coil" => (Icon::Magnet, 2),
         "sound" => (Icon::Sound, 2),
         "porous" | "species" | "electrolyte" | "electrode" | "reaction" => (Icon::Drops, 2),

@@ -88,6 +88,9 @@ pub enum Symbol {
     /// The size of a cell of a surface in space, or of a facet where a field lives that only
     /// exists on boundaries. The following ones belong to the same places.
     SurfaceSize,
+    /// What passes a face between two control volumes per area for a difference of one between
+    /// their values and a diffusivity of one, according to linear elements.
+    Conductance,
     /// Curvature of the surface at a cell, from the angles to the adjacent ones.
     CellBend,
     /// A component of one of the two axes of a cell of a surface in space. The first index is
@@ -111,6 +114,8 @@ pub enum Symbol {
     TimeStep,
     /// 1 during a gradual approach to a stationary solution and 0 otherwise.
     Approach,
+    /// The part of loads on a path along which they rise, or 1.
+    LoadShare,
     /// 1 in the domain with this index and 0 elsewhere.
     Domain(usize),
     /// The same for the cell on the other side of a facet.

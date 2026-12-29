@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use weakform_fem::{Coordinates, Field, Goal, Oscillation, Problem, Region, State};
+use weakform_fem::{Coordinates, Field, Goal, Oscillation, Passage, Problem, Region, State};
 use weakform_kernels::map;
 use weakform_mesh::{BoundaryId, DomainId, Point};
 use weakform_physics::Tensor;
@@ -32,6 +32,8 @@ enum Operation {
     At(Point, Expr, Option<Vec<DomainId>>),
     /// Boundaries, a component of a field, and further supplies per area.
     Reaction(Vec<BoundaryId>, Field, usize, Vec<(Region, Expr)>),
+    /// What enters a semiconductor through some contacts, and the other ones.
+    Current(Box<Passage>, Vec<BoundaryId>, Vec<BoundaryId>),
     /// The wave that leaves through a port, and the power that enters through all of them.
     Port(Box<Port>, PortValue, f64),
     /// The waves far away, in a direction or where they are strongest.
@@ -230,6 +232,18 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             .collect::<Result<Vec<_>, _>>()?;
         if boundaries.is_empty() {
             return Err(entry.error("Boundaries required, e.g. \"reaction(left): T\""));
+        }
+        if let Some(passage) = &setup.passage
+            && formula == "current"
+        {
+            let known = |id: &BoundaryId| setup.terminals.contains(id);
+            if !boundaries.iter().all(known) {
+                return Err(entry.error("Boundary with \"voltage\" or \"gate\" required"));
+            }
+            let others = setup.terminals.iter().copied();
+            let others = others.filter(|id| !boundaries.contains(id)).collect();
+            let passage = Box::new(passage.clone());
+            return Ok(Operation::Current(passage, boundaries, others));
         }
         let unknowns = &setup.unknowns;
         let Some((_, field, component)) = unknowns.iter().find(|(name, ..)| name == formula) else {
@@ -932,6 +946,7 @@ impl Operation {
             | Operation::Integral(parts)
             | Operation::Average(parts, _) => parts.iter().any(|(_, expr)| is_rate(expr)),
             Operation::Around(_, flux, _) => flux.iter().any(is_rate),
+            Operation::Current(..) => true,
             Operation::Reaction(..) | Operation::Port(..) | Operation::FarField(..) => false,
         }
     }
@@ -955,7 +970,10 @@ impl Operation {
                 Operation::Reaction(boundaries, field, component, supplies) => Some(
                     Goal::Reaction(boundaries.clone(), *field, *component, supplies.clone()),
                 ),
-                Operation::Around(..) | Operation::Port(..) | Operation::FarField(..) => None,
+                Operation::Around(..)
+                | Operation::Current(..)
+                | Operation::Port(..)
+                | Operation::FarField(..) => None,
             };
         Ok(goal.map(|goal| (1.0, goal)))
     }
@@ -992,6 +1010,9 @@ impl Operation {
             Operation::Around(domains, flux, outer) => {
                 let around = problem.integrate_around(state, domains, flux, DEGREE)?;
                 Ok(Some(around + integrate(outer)?))
+            }
+            Operation::Current(passage, inside, others) => {
+                passage.evaluate(problem, state, inside, others).map(Some)
             }
             Operation::Port(port, kind, entering) => {
                 port.evaluate(problem, state, (*kind, *entering)).map(Some)

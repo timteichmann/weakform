@@ -28,6 +28,7 @@ Early development. Implemented so far:
   - Electrostatics, electric currents and Joule heating, with electrodes in circuits
   - Thermocouples and Peltier coolers
   - Electrodes and electrolytes: lithium-ion cells, plating and corrosion
+  - Semiconductors: diodes, transistors and solar cells, also while they become warm
   - Magnetic fields and eddy currents
   - Forces and torques of electric and magnetic fields, also on deformable solids
   - Microwaves, antennas and light, with ports of waveguides, radiation patterns,

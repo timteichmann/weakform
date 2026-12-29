@@ -181,6 +181,16 @@ remanence_direction | Remanence direction | v
 hysteresis_loss | Hysteresis loss | c: Factor Exponent
 lamination_thickness | Lamination thickness | n m
 excess_loss | Excess loss factor | n
+band_gap | Band gap | n eV
+electron_affinity | Electron affinity | n eV
+conduction_states | Density of states, conduction band | n 1/m³
+valence_states | Density of states, valence band | n 1/m³
+electron_mobility | Electron mobility | n m²/(V·s)
+hole_mobility | Hole mobility | n m²/(V·s)
+electron_lifetime | Electron lifetime | n s
+hole_lifetime | Hole lifetime | n s
+radiative_recombination | Radiative recombination coefficient | n m³/s
+auger_recombination | Auger coefficients | c m⁶/s: Electrons Holes
 ionic_conductivity | Ionic conductivity | n S/m
 transference_number | Transference number (cations) | n
 thermodynamic_factor | Thermodynamic factor | n | 1
@@ -449,6 +459,24 @@ exterior | Unbounded exterior | given n | | Relative permittivity; currents: con
 [electric@d]
 current_density | Current source | n A/m³
 charge_density | Space charge density | n C/m³
+[semiconductor] Semiconductors | physics | form
+domains | Domains | domains | all
+donors | Donor density | given n 1/m³ | 0
+acceptors | Acceptor density | given n 1/m³ | 0
+generation | Optical generation rate | n 1/(m³·s) | 0
+temperature | Temperature | given n K | 300 | Without heat transfer
+statistics | Carrier statistics | one: boltzmann fermi | boltzmann
+[semiconductor@b]
+voltage | Contact voltage | given n V
+schottky | Schottky barrier | given n eV | | With contact voltage
+gate | Gate voltage | given n V
+work_function | Gate work function | given n eV
+surface_recombination | Surface recombination velocities | c m/s: Electrons Holes
+charge_density | Surface charge | n C/m²
+[semiconductor@d]
+donors | Donor density | given n 1/m³
+acceptors | Acceptor density | given n 1/m³
+generation | Optical generation rate | n 1/(m³·s)
 [electrolyte] Electrolyte | physics | form
 domains | Domains | domains | all
 initial | Initial salt concentration | given n mol/m³ | | Empty: uniform concentration

@@ -1923,7 +1923,7 @@ impl Model {
 
     /// The quantity that matters most for the physics of the model.
     pub(crate) fn main_quantity(&self) -> String {
-        const MAIN: [(&str, &str); 16] = [
+        const MAIN: [(&str, &str); 17] = [
             ("solid", "von_mises"),
             ("shell", "von_mises"),
             ("shell", "shell_von_mises"),
@@ -1936,6 +1936,7 @@ impl Model {
             ("waves", "E"),
             ("sound", "p"),
             ("electrolyte", "Ve"),
+            ("semiconductor", "V"),
             ("electric", "V"),
             ("heat", "T"),
             ("porous", "pp"),

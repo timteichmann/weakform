@@ -70,6 +70,19 @@ impl Kernel {
         self.tests.len() + self.jacobian.len() + self.ahead.len()
     }
 
+    /// Whether the Jacobian neglects something: how derivatives in control volumes, or what
+    /// passes between them, depend on neighbors.
+    pub fn leaves_out(&self) -> bool {
+        let is_unknown = |symbol: &Symbol| match symbol {
+            Symbol::Field(slot) | Symbol::Neighbor(slot) => {
+                !matches!(slot.part, Part::Value | Part::Rate)
+            }
+            Symbol::Exchange(_) | Symbol::Moved(_) => true,
+            _ => false,
+        };
+        self.volumes.is_some() && self.program.symbols().iter().any(is_unknown)
+    }
+
     /// Whether something depends on the rates of the fields.
     pub fn uses_rates(&self) -> bool {
         let is_rate = |symbol: &Symbol| match symbol {
@@ -699,6 +712,7 @@ impl Problem {
             }
             Symbol::CellSize => location.cell_size,
             Symbol::SurfaceSize => location.surface_size,
+            Symbol::Conductance => unreachable!("only exists between volumes"),
             Symbol::CellBend => location.cell_bend,
             Symbol::CellAxis(index, axis) => location.cell_axes[index][axis],
             Symbol::CornerSlope(axis, other) => location.corner_slopes[axis][other],
@@ -707,6 +721,7 @@ impl Problem {
             Symbol::AngularFrequency => state.angular_frequency,
             Symbol::ImaginaryUnit => unreachable!("has no value"),
             Symbol::Disturbance => 0.0,
+            Symbol::LoadShare => 1.0,
             Symbol::TimeStep => state.time_step,
             Symbol::Approach => f64::from(u8::from(state.is_approaching)),
             Symbol::Domain(index) => {
@@ -757,7 +772,9 @@ impl Problem {
                     )
                 }
                 Symbol::SecondNormal(_) => matches!(region, Region::Meeting(..)),
-                Symbol::Exchange(_) => matches!(region, Region::VolumeFaces(_)),
+                Symbol::Exchange(_) | Symbol::Conductance => {
+                    matches!(region, Region::VolumeFaces(_))
+                }
                 Symbol::Moved(slot) => {
                     let is_vector = (self.fields.get(slot.field.0))
                         .is_some_and(|field| field.components >= self.mesh.dimension());

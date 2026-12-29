@@ -1,0 +1,91 @@
+# Field-effect transistor in silicon with a gate 1 um long, per meter of width.
+# weakform run examples/transistor.model
+
+[parameters]
+gate = 2
+drain = 0.1
+junction = 0.2e-6            # depth of source and drain
+oxide = 20e-9
+
+[geometry]
+
+[sketch]
+a = point 0, 0
+b = point 3e-6, 0
+c = point 3e-6, 2e-6
+d = point 2.6e-6, 2e-6
+e = point 2.1e-6, 2e-6
+f = point 0.9e-6, 2e-6
+g = point 0.4e-6, 2e-6
+h = point 0, 2e-6
+i = point 2.1e-6, 2e-6 + oxide
+j = point 0.9e-6, 2e-6 + oxide
+bulk = line a, b
+sides = line b, c
+wall = line h, a
+drain_contact = line c, d
+drain_surface = line d, e
+channel = line e, f
+source_surface = line f, g
+source_contact = line g, h
+oxide_right = line e, i
+gate_contact = line i, j
+oxide_left = line j, f
+silicon = domain bulk, sides, drain_contact, drain_surface, channel, source_surface, source_contact, wall
+insulator = domain channel, oxide_right, gate_contact, oxide_left
+
+[mesh]
+size = 0.15e-6
+
+[mesh.curves]
+channel = 0.015e-6
+gate_contact = 0.015e-6
+drain_surface = 0.03e-6
+source_surface = 0.03e-6
+drain_contact = 0.03e-6
+source_contact = 0.03e-6
+
+[mesh.layers]
+boundaries = channel
+first = 1e-9
+
+[material.silicon]
+like = silicon
+domains = silicon
+electron_lifetime = 1e-6
+hole_lifetime = 1e-6
+
+[material.oxide]
+domains = insulator
+relative_permittivity = 3.9
+
+[semiconductor]
+
+[semiconductor.silicon]
+acceptors = 1e23
+# Phosphorus below both contacts, which reaches a little below the gate
+donors = 1e26*exp(-((2e-6 - y)/(junction/3))^2)*(step(1e-6 - x, 0.05e-6) + step(x - 2e-6, 0.05e-6))
+
+[semiconductor.source_contact]
+voltage = 0
+
+[semiconductor.drain_contact]
+voltage = drain
+
+[semiconductor.bulk]
+voltage = 0
+
+[semiconductor.gate_contact]
+gate = gate
+work_function = 4.1
+
+[sweep]
+gate = 0, 0.5, 1, 1.5, 2, 2.5, 3
+
+[results]
+drain_current = reaction(drain_contact): current
+source_current = reaction(source_contact): current
+electrons_in_channel = at(1.5e-6, 1.9999e-6): electrons
+
+[graph.transfer]
+results = drain_current

@@ -125,7 +125,13 @@ mod tests {
     /// The names that formulas of the library may use.
     fn names(temperature: f64, library: &Document) -> Names {
         let mut names = Names::new();
-        for (name, value) in [("T", temperature), ("B", 1.0), ("pi", std::f64::consts::PI)] {
+        let pi = std::f64::consts::PI;
+        for (name, value) in [
+            ("T", temperature),
+            ("B", 1.0),
+            ("pi", pi),
+            ("impurities", 0.0),
+        ] {
             names.insert(name.to_owned(), value.into());
         }
         define_functions(library, &mut names, Path::new("")).unwrap();
@@ -142,7 +148,11 @@ mod tests {
                 for entry in &section.entries {
                     let place = format!("{}: {}", section.name(), entry.key);
                     assert!(PROPERTIES.contains(&&entry.key[..]), "{place}");
-                    assert!(entry.positive(&names).is_ok(), "{place}");
+                    let is_valid = match entry.key.as_str() {
+                        "auger_recombination" => entry.formulas(&names, 2).is_ok(),
+                        _ => entry.positive(&names).is_ok(),
+                    };
+                    assert!(is_valid, "{place}");
                 }
             }
         }

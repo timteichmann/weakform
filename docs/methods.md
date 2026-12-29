@@ -82,6 +82,9 @@ Files without a directory are in that of the row above.
 | Ions | `species.rs` | - | `ions_gather_where_their_energy_is_low` |
 | Reactions at electrodes, concentrated electrolytes | `electrochemistry.rs`, `weakform-model/src/electrolyte.rs` | limits of the exponential function, first potentials | `porous_electrodes_share_a_reaction`, `currents_need_a_difference_in_concentration`, `oxygen_limits_corrosion` |
 | Diffusion in particles of electrodes | `electrochemistry.rs` `Spheres` | seven points along the radius | `particles_run_empty`, `lithium_moves_through_a_cell` (against own finite volumes) |
+| Electrons and holes in semiconductors | `semiconductor.rs`, `weakform-model/src/semiconductor.rs` | the currents between vertices in a form that vanishes exactly in equilibrium | `the_current_of_a_diode`, `a_gate_on_an_insulator`, `emission_over_a_barrier` |
+| Loads that rise along a path | `path.rs`, `solve.rs` `limit_changes` | steps for unknowns in exponential functions as if the densities were the unknowns | `strong_light_and_its_end` |
+| Currents through contacts | `passage.rs` | balance with weights that only change where little is conducted | `the_current_of_a_diode` |
 | Ports of waveguides | `weakform-model/src/port.rs` | recognition of the shape from the mesh | `ports_give_the_exact_transmission`, `ports_fit_round_waveguides` |
 | Waves far from antennas | `weakform-model/src/far_field.rs` | number of directions in the search for the largest value | `dipoles_radiate_into_the_distance`, `antennas_have_their_directivity` |
 | Sizes of cells at walls | `weakform-model/src/sizing.rs` | numbers of cells for each accuracy | `waves_limit_the_size` |
@@ -186,6 +189,7 @@ Files without a directory are in that of the row above.
 | Conductivity of oxide ceramics, diamond and special glasses | library of materials | Powell1966 | recommended values at 300 K. Oxides: 99.5 % pure and 98 % dense |
 | Conductivity of graphite | library of materials | Ho1968 | grade ATJ at 300 K. Along the direction of pressing 98 W/(m K) |
 | Permittivity of inorganic crystals | library of materials | Young1973 | static values, most near room temperature. Alumina: mean of 9.34, 9.34 and 11.54 along the axes of a crystal |
+| Bands, mobilities and recombination of silicon | library of materials | typical values, Thurber1981 for the comparison | 300 K. The mobilities agree with the resistivities of Thurber1981 (NBS) within 3 % up to 2e23 impurities per m³; with 7e23 of boron, they are 17 % lower |
 | Heat capacity of plastics | library of materials | Gaur1981, GaurWunderlich1981, Gaur1982, GaurLau1982, Gaur1983, GaurLau1983, GaurLauWunderlich1983, VarmaNair1991 | recommended values at 293 K, PEEK at 298 K. Polyethylene and polypropylene: mean of crystals and amorphous parts with the given fractions. Densities are those of samples |
 | Expansion of pipes of ABS and PVC | library of materials | Tryon1975 (NBS) | 20 to 60 °C |
 | Heat capacity of rubber and silica glass, expansion of other plastics and glasses | library of materials | Corruccini1960, Corruccini1961 (NBS) | tables at 293 K; acrylic between 70 and 77e-6 1/K |
@@ -265,6 +269,7 @@ Files without a directory are in that of the row above.
 - **Stephan1985**: K. Stephan, A. Laesecke, "The thermal conductivity of fluid air", J. Phys. Chem. Ref. Data 14 (1985) 227-234, doi:10.1063/1.555749
 - **Swanson1953**: H. E. Swanson et al., "Standard X-ray diffraction powder patterns", National Bureau of Standards, Circular 539, volumes 1 to 5 (1953-1955), doi:10.6028/nbs.circ.539v1
 - **Swenson1983**: C. A. Swenson, "Recommended values for the thermal expansivity of silicon from 0 to 1000 K", J. Phys. Chem. Ref. Data 12 (1983) 179-182, doi:10.1063/1.555681
+- **Thurber1981**: W. R. Thurber, R. L. Mattis, Y. M. Liu, J. J. Filliben, "The relationship between resistivity and dopant density for phosphorus- and boron-doped silicon", NBS Special Publication 400-64 (1981), doi:10.6028/nbs.sp.400-64
 - **Tryon1975**: M. Tryon, "Thermal properties of selected plastic piping used in housing", National Bureau of Standards, NBSIR 74-629 (1975), doi:10.6028/nbs.ir.74-629
 - **Turek2006**: S. Turek, J. Hron, "Proposal for numerical benchmarking of fluid-structure interaction between an elastic object and laminar incompressible flow", in Fluid-Structure Interaction, Springer (2006) 371-385, doi:10.1007/3-540-34596-5_15
 - **Turek2010**: S. Turek, J. Hron, M. Razzaq, H. Wobker, M. Schäfer, "Numerical benchmarking of fluid-structure interaction: a comparison of different discretization and solution approaches", in Fluid Structure Interaction II, Springer (2010) 413-424, doi:10.1007/978-3-642-14206-2_15

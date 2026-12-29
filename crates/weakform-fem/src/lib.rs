@@ -24,6 +24,8 @@ mod meeting;
 mod moved;
 mod output;
 mod overlap;
+mod passage;
+mod path;
 mod problem;
 mod quadrature;
 mod refine;
@@ -45,9 +47,11 @@ pub use error::Error;
 pub use exterior::{Exterior, Horizon, Mirror, OuterWaves, outer_slope, outer_slopes};
 pub use harmonic::{Amplitude, Oscillation, disturbance, imaginary_unit};
 pub use output::{Output, write_mesh_vtu, write_vtu};
+pub use passage::Passage;
+pub use path::load_share;
 pub use problem::{
     Coordinates, Field, Problem, Region, State, cell_axis, cell_bend, cell_metric, cell_size,
-    corner_slope, offset, surface_size,
+    corner_slope, edge_conductance, offset, surface_size,
 };
 pub use quadrature::gauss_points;
 pub use refine::{ErrorEstimate, Measure};

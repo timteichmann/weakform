@@ -32,7 +32,7 @@ macro_rules! example {
 }
 
 /// Examples in the order of their physics.
-const EXAMPLES: [Example; 39] = [
+const EXAMPLES: [Example; 40] = [
     example!(
         "cantilever",
         "solid",
@@ -164,6 +164,12 @@ const EXAMPLES: [Example; 39] = [
         "electrolyte",
         "Lithium-Ion Cell",
         "Porous electrodes, discharge"
+    ),
+    example!(
+        "transistor",
+        "semiconductor",
+        "Field-Effect Transistor",
+        "Current over gate voltage"
     ),
     example!(
         "antenna",

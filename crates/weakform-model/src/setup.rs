@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use weakform_fem::{Element, Field, Measure, Problem, Region, disturbance, imaginary_unit, time};
+use weakform_fem::{
+    Element, Field, Measure, Passage, Problem, Region, disturbance, imaginary_unit, time,
+};
 use weakform_mesh::{BoundaryId, DomainId, Mesh, Meshes};
 use weakform_physics::{LinearFlow, MovingDomains, Tensor, VolumeFlow, diagonal, turned};
 use weakform_symbolic::{Expr, Symbol, sum};
@@ -21,7 +23,7 @@ use crate::physics::{Streamlines, TurbulenceStart};
 use crate::port::Port;
 
 /// Properties that materials may have.
-pub(crate) const PROPERTIES: [&str; 48] = [
+pub(crate) const PROPERTIES: [&str; 58] = [
     "conductivity",
     "density",
     "heat_capacity",
@@ -70,10 +72,27 @@ pub(crate) const PROPERTIES: [&str; 48] = [
     "fluid_density",
     "fluid_heat_capacity",
     "diffusivity",
+    "band_gap",
+    "electron_affinity",
+    "conduction_states",
+    "valence_states",
+    "electron_mobility",
+    "hole_mobility",
+    "electron_lifetime",
+    "hole_lifetime",
+    "radiative_recombination",
+    "auger_recombination",
 ];
 
 /// Properties that must be larger than zero.
-const POSITIVE: [&str; 5] = [
+const POSITIVE: [&str; 12] = [
+    "band_gap",
+    "conduction_states",
+    "valence_states",
+    "electron_mobility",
+    "hole_mobility",
+    "electron_lifetime",
+    "hole_lifetime",
     "youngs_modulus",
     "bulk_modulus",
     "sound_speed",
@@ -225,6 +244,8 @@ pub(crate) struct Setup<'a> {
     /// Whether the equations allow to approach a stationary solution step by step,
     /// see [`Problem::solve_gradually`].
     pub can_approach: bool,
+    /// Whether solutions are found by raising loads, see [`Problem::solve_along_path`].
+    pub has_path: bool,
     /// What the turbulence needs before the solution starts.
     pub turbulence: Vec<TurbulenceStart>,
     /// What conditions supply that are similar to prescribed values, per initial area.
@@ -233,6 +254,10 @@ pub(crate) struct Setup<'a> {
     pub current_supplies: Vec<(Field, BoundaryId, Region, Expr)>,
     /// Where the temperature of a wall differs from that of the fluid next to it.
     pub wall_layers: Vec<WallLayer>,
+    /// Boundaries of semiconductors with a voltage.
+    pub terminals: Vec<BoundaryId>,
+    /// The current between them.
+    pub passage: Option<Passage>,
     /// Stresses of electric and magnetic fields.
     pub field_stresses: Vec<(DomainId, Tensor)>,
     /// The same on the outside of boundaries where fields continue without a mesh, with the
@@ -457,6 +482,7 @@ impl<'a> Setup<'a> {
             is_transient: false,
             has_operating_point: has_operating_point(document)?,
             can_approach: false,
+            has_path: false,
             mesh_displacement: None,
             mesh_volume: None,
             turbulence: Vec::new(),
@@ -464,6 +490,8 @@ impl<'a> Setup<'a> {
             current_supplies: Vec::new(),
             wall_layers: Vec::new(),
             sliding: Vec::new(),
+            terminals: Vec::new(),
+            passage: None,
             field_stresses: Vec::new(),
             outer_stresses: Vec::new(),
             conductors: Vec::new(),

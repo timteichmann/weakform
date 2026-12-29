@@ -44,6 +44,7 @@ mod remeshing;
 mod remote;
 mod results;
 mod rotation;
+mod semiconductor;
 mod setup;
 mod shape;
 mod shapes;
@@ -124,6 +125,7 @@ pub struct Simulation {
     mesh_volume: Option<(Vec<DomainId>, Expr)>,
     /// Whether a stationary solution can be approached step by step.
     can_approach: bool,
+    has_path: bool,
     outputs: Vec<Output>,
     results: Vec<Quantity>,
     plots: Vec<Plot>,
@@ -449,6 +451,7 @@ impl Simulation {
             mesh_displacement: setup.mesh_displacement,
             mesh_volume: setup.mesh_volume.take(),
             can_approach: setup.can_approach,
+            has_path: setup.has_path,
             results,
             plots,
             quantities: Quantities::new(&setup),
@@ -1137,12 +1140,19 @@ impl Simulation {
         if is_new && has_turbulence && self.can_approach {
             return stage.solve_gradually(state, &self.solver, progress);
         }
+        if is_new && self.has_path {
+            return stage.solve_along_path(state, &self.solver, progress);
+        }
         let options = SolveOptions {
-            patience: self.can_approach.then_some(3),
+            patience: (self.can_approach || self.has_path).then_some(3),
             ..self.solver
         };
         let first = state.clone();
         match stage.solve(state, &options) {
+            Err(error) if self.has_path && error.is_failed_search() => {
+                *state = self.initial_state().map_err(|_| error)?;
+                stage.solve_along_path(state, &self.solver, progress)
+            }
             Err(error)
                 if self.can_approach
                     && (error.is_failed_search() || matches!(error, Error::Memory { .. })) =>

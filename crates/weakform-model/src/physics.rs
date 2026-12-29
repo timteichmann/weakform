@@ -39,6 +39,7 @@ use crate::pulses::{add_pulses, create_pulses};
 use crate::radiation::add_surface_radiation;
 use crate::remote::{Remote, create_remotes};
 use crate::rotation::create_joints;
+use crate::semiconductor::{add_semiconductor, create_semiconductor};
 use crate::setup::{Check, MainField, Setup, Target, components, magnitude};
 use crate::shell::{ActiveShell, add_shell, check_surface, create_shell, define_surface_normal};
 use crate::species::{Drift, add_species, create_species};
@@ -294,6 +295,8 @@ fn add_equations_of_all(
     // What a flow with linear elements carries along would not be more accurate.
     let flow_element = match setup.document.section("flow") {
         Some(section) => read_flow_method(setup, section)?.0,
+        // The heat of currents is balanced in control volumes.
+        None if setup.document.section("semiconductor").is_some() => Element::Linear,
         None => Element::Quadratic,
     };
     setup.reads_for("heat");
@@ -374,6 +377,9 @@ fn add_equations_of_all(
     setup.reads_for("electrolyte");
     let electrolyte = create_electrolyte(setup, study)?;
     setup.own("electrolyte");
+    setup.reads_for("semiconductor");
+    let semiconductor = create_semiconductor(setup)?;
+    setup.own("semiconductor");
     setup.reads_for("");
     let equations = create_equations(setup)?;
     let states = create_states(setup, study)?;
@@ -633,6 +639,11 @@ fn add_equations_of_all(
         };
         add_electrolyte(setup, electrolyte, &others, has_rates, &mut initial)?;
         setup.own("electrolyte");
+    }
+    setup.reads_for("semiconductor");
+    if let Some(semiconductor) = &semiconductor {
+        add_semiconductor(setup, semiconductor, heat.as_ref(), &mut initial)?;
+        setup.own("semiconductor");
     }
     setup.reads_for("heat");
     if let Some(heat) = &heat {

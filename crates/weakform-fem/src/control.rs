@@ -35,6 +35,8 @@ struct Face {
     area: Point,
     /// What the difference of the values contributes to the gradient.
     slope: Point,
+    /// The entry of the matrix of linear elements for diffusion, with the opposite sign.
+    conductance: f64,
 }
 
 impl Face {
@@ -87,13 +89,14 @@ impl ControlVolumes {
         // Both volumes, the way between them, the area and the slopes at both ends of each
         // edge of a cell, with the place of the cell, the edge and the end.
         type Origin = (u32, u8, u8);
-        let mut parts: Vec<([u32; 2], Point, Point, Point, Origin)> = Vec::new();
+        let mut parts: Vec<([u32; 2], Point, Point, (Point, f64), Origin)> = Vec::new();
         for (place, cell) in cells.enumerate() {
             let shape = Shape::new(mesh, cell);
             let (_, slopes) = shape.volume_and_slopes();
             let metric = shape.metric();
             let divided = MovedCell::unmoved(problem, cell);
             let shares: Vec<f64> = (0..corners).map(|i| divided.share(i).amount).collect();
+            let amount: f64 = shares.iter().sum();
             let mut members = [0; 4];
             for (corner, member) in members[..corners].iter_mut().enumerate() {
                 let position = mesh.vertices()[mesh.cell_vertices(cell)[corner]];
@@ -125,7 +128,8 @@ impl ControlVolumes {
                 }
                 let area = divided.face(edge).area;
                 let [first, second] = [a, b].map(|corner| members[corner]);
-                let along = |corner: usize, factor: f64| slopes[corner].map(|x| x * factor);
+                let along_edge = |corner: usize, factor: f64| slopes[corner].map(|x| x * factor);
+                let conductance = -amount * along(slopes[a], slopes[b]);
                 let ends = [a, b].map(|corner| mesh.vertices()[mesh.cell_vertices(cell)[corner]]);
                 let offset: Point = std::array::from_fn(|i| ends[1][i] - ends[0][i]);
                 let back = |vector: Point| vector.map(|x| -x);
@@ -134,14 +138,14 @@ impl ControlVolumes {
                     [first, second],
                     offset,
                     area,
-                    along(b, shares[a]),
+                    (along_edge(b, shares[a]), conductance),
                     origin(0),
                 ));
                 parts.push((
                     [second, first],
                     back(offset),
                     back(area),
-                    along(a, shares[b]),
+                    (along_edge(a, shares[b]), conductance),
                     origin(1),
                 ));
             }
@@ -155,7 +159,7 @@ impl ControlVolumes {
         let mut last = None;
         // The first face of the current pair.
         let mut first = 0;
-        for (pair, offset, area, slope, (place, edge, end)) in parts {
+        for (pair, offset, area, (slope, conductance), (place, edge, end)) in parts {
             if last != Some(pair) {
                 last = Some(pair);
                 first = volumes.faces.len();
@@ -176,10 +180,12 @@ impl ControlVolumes {
                     ways: [offset; 2],
                     area: [0.0; 3],
                     slope: [0.0; 3],
+                    conductance: 0.0,
                 });
             }
             volumes.edge_faces[place as usize][edge as usize][end as usize] = index as u32;
             let face = &mut volumes.faces[index];
+            face.conductance += conductance;
             for i in 0..3 {
                 face.area[i] += area[i];
                 face.slope[i] += slope[i] / volumes.sizes[pair[0] as usize];
@@ -319,6 +325,7 @@ enum Input {
     /// The place among the displacements.
     Moved(usize, Slot),
     CellSize,
+    Conductance,
     CellMetric(usize, usize),
     Constant(f64),
     /// The place of the field, the component, whether it is the rate, and the side.
@@ -558,11 +565,13 @@ impl Problem {
                     Input::Moved(place, slot)
                 }
                 Symbol::CellSize => Input::CellSize,
+                Symbol::Conductance => Input::Conductance,
                 Symbol::CellMetric(row, column) => Input::CellMetric(row, column),
                 Symbol::Time => Input::Constant(state.time),
                 Symbol::AngularFrequency => Input::Constant(state.angular_frequency),
                 Symbol::ImaginaryUnit => unreachable!("has no value"),
                 Symbol::Disturbance => Input::Constant(0.0),
+                Symbol::LoadShare => Input::Constant(1.0),
                 Symbol::TimeStep => Input::Constant(state.time_step),
                 Symbol::Approach => Input::Constant(f64::from(u8::from(state.is_approaching))),
                 // All volumes belong to the same domain.
@@ -969,6 +978,7 @@ impl Balance<'_> {
                         };
                         amount / volumes.sizes[volume]
                     }
+                    Input::Conductance => face.map_or(0.0, |face| face.conductance / face.size()),
                     Input::CellSize if face.is_some() => length(offset),
                     Input::CellSize => volumes.sizes[volume].powf(1.0 / 3.0),
                     Input::CellMetric(row, column) => {

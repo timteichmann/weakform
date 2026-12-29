@@ -30,6 +30,7 @@ mod plasticity;
 mod plate;
 mod porous;
 mod rubber;
+mod semiconductor;
 mod shell;
 mod sound;
 mod species;
@@ -90,6 +91,9 @@ pub use plasticity::{Plasticity, Relaxation, stress_without};
 pub use plate::{Plate, PlateForces, PlateStiffness};
 pub use porous::{add_consolidation, add_porous_flow, add_seepage_contact, seepage_velocity};
 pub use rubber::{RubberEnergy, rubber_deviator};
+pub use semiconductor::{
+    ELEMENTARY_CHARGE, Potentials, Recombination, Semiconductor, add_dielectric, thermal_voltage,
+};
 pub use shell::{Shell, ShellForces, ShellStiffness};
 pub use sound::{add_sound, add_sound_absorption, add_sound_contact, add_sound_source};
 pub use species::{FARADAY, GAS_CONSTANT, diffusive_flux, migration_flux};

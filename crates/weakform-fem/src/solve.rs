@@ -93,6 +93,9 @@ const SIMILAR_RATES: f64 = 0.4;
 /// several iterations. Errors of the discretization are much larger.
 const TINY_STEP: f64 = 1e-5;
 const MOST_WITHOUT_PROGRESS: usize = 4;
+/// Relative change of a density in a step after which the next one hardly changes it, see
+/// [`Problem::set_exponent`].
+const SMALL_GROWTH: f64 = 1e-2;
 /// Smallest fraction of a Newton step that is taken.
 const SMALLEST_DAMPING: f64 = 1.0 / 64.0;
 /// How much longer the next step may be than this one at the end of such a range.
@@ -419,6 +422,8 @@ struct Known {
     residual: Option<Residual>,
     /// The step before, if all of it was taken.
     taken: Option<Vec<f64>>,
+    /// Largest relative change of a density in it.
+    growth: Option<f64>,
 }
 
 /// Improves steps with old factors by what the last ones have changed.
@@ -609,7 +614,7 @@ impl System {
         let meetings = problem.overlapping_cells(&kernels);
         Ok(System {
             has_delay,
-            leaves_out: kernels.iter().any(|kernel| kernel.volumes.is_some()),
+            leaves_out: kernels.iter().any(Kernel::leaves_out),
             guide: None,
             residual_kernels: problem.compile_kernels(false)?,
             matrix: Arc::new(problem.create_matrix(&kernels, &meetings)),
@@ -888,6 +893,7 @@ impl Problem {
         let mut residual = self.residual(system, state, &rates.factors, &fixed);
         // Relative size of the last step if its linear system was solved accurately.
         let mut last_step = f64::INFINITY;
+        let mut last_growth = self.unknown_growth();
         // Changes in time are mostly local, so few iterations are needed for them.
         let changes_locally = (core.is_discontinuous() || core.has_carried_part())
             && rates.factors.iter().any(|&factor| factor != 0.0)
@@ -937,7 +943,8 @@ impl Problem {
             }
             let (field, size) = self.worst_field(&residual, &cancelling, &mut peaks);
             let is_constrained = gap.iter().all(|&gap| gap == 0.0);
-            if is_constrained && (size <= options.tolerance || last_step <= NEGLIGIBLE_STEP) {
+            let is_small = size <= options.tolerance || last_step <= NEGLIGIBLE_STEP;
+            if is_constrained && is_small && last_growth <= SMALL_GROWTH {
                 return Ok(SolveReport {
                     newton_iterations: iteration,
                     linear_iterations,
@@ -1268,6 +1275,7 @@ impl Problem {
                 delays.improve(&mut step, &scale, &old);
             }
             let is_limited = self.limit_changes(&mut step, &scale);
+            last_growth = self.largest_growth(&step, &scale);
             if self.loses_bodies(state, &step, &scale) {
                 return Err(Error::Unsupported);
             }
@@ -1389,7 +1397,8 @@ impl Problem {
             } else {
                 without_progress += 1;
             }
-            if is_constrained && without_progress >= MOST_WITHOUT_PROGRESS && relative < TINY_STEP {
+            let is_stuck = without_progress >= MOST_WITHOUT_PROGRESS && relative < TINY_STEP;
+            if is_constrained && is_stuck && last_growth <= SMALL_GROWTH {
                 return Ok(SolveReport {
                     newton_iterations: iteration + 1,
                     linear_iterations,
@@ -1416,6 +1425,7 @@ impl Problem {
                     step: (is_exact && damping == 1.0).then_some(next_step),
                     residual: (damping == 1.0).then(|| residual.numbers()),
                     taken: (damping == 1.0 && !is_limited).then_some(step),
+                    growth: Some(last_growth),
                 };
                 match self.reuse_factors(system, state, rates, options, known)? {
                     Reuse::Converged(report) => {
@@ -1472,7 +1482,9 @@ impl Problem {
             step: mut known_step,
             residual,
             taken,
+            growth,
         } = known;
+        let mut growth = growth.unwrap_or_else(|| self.unknown_growth());
         let slow_convergence = match factors.solver {
             Solver::Direct(_) => SLOW_CONVERGENCE,
             Solver::Iterative(_) => SLOW_ITERATIVE_CONVERGENCE,
@@ -1485,7 +1497,7 @@ impl Problem {
             .unwrap_or_else(|| self.residual(system, state, &rates.factors, &factors.fixed));
         for iteration in 0.. {
             let (_, size) = self.worst_field(&residual, &factors.cancelling, &mut peaks);
-            if size <= options.tolerance {
+            if size <= options.tolerance && growth <= SMALL_GROWTH {
                 return Ok(Reuse::Converged(SolveReport {
                     newton_iterations: 0,
                     linear_iterations: 0,
@@ -1518,10 +1530,12 @@ impl Problem {
             let convergence = last.map_or(slow_convergence, |last| current / last);
             let rest = convergence / (1.0 - convergence);
             last = Some(current);
+            growth = self.largest_growth(&step, &factors.scale);
             let old = state.values.clone();
             advance(state, &old, &step, &factors.scale, 1.0);
             system.settle(self, state, rates);
-            if self.is_accepted(&step, &factors.scale, rest, &rates.accepted) {
+            let is_accepted = self.is_accepted(&step, &factors.scale, rest, &rates.accepted);
+            if is_accepted && rest * growth <= SMALL_GROWTH {
                 return Ok(Reuse::Converged(SolveReport {
                     newton_iterations: 0,
                     linear_iterations: 0,
@@ -1556,7 +1570,61 @@ impl Problem {
                 step[i] = step[i].clamp(-limit, limit);
             }
         }
+        // The densities would grow by these factors if they were the unknowns. The part that is
+        // too much is left out of both fields as far as they have caused it, the base first.
+        let excess = |growth: f64| match growth > 1.0 {
+            true => growth - 1.0 - growth.ln(),
+            false => 0.0,
+        };
+        for is_for_base in [true, false] {
+            for field in &self.fields {
+                let Some((base, unit)) = field.exponent else {
+                    continue;
+                };
+                let base = &self.fields[base.0];
+                for (own, base) in self.dof_range(field).zip(self.dof_range(base)) {
+                    let by_own = -step[own] * scale[own] / unit;
+                    let by_base = step[base] * scale[base] / unit;
+                    let excess = excess(by_own + by_base);
+                    let part = match is_for_base {
+                        true => (excess - by_own.max(0.0)).max(0.0),
+                        false => excess.min(by_own.max(0.0)),
+                    };
+                    is_limited |= part > 0.0;
+                    if is_for_base {
+                        step[base] -= part * unit / scale[base];
+                    } else {
+                        step[own] += part * unit / scale[own];
+                    }
+                }
+            }
+        }
         is_limited
+    }
+
+    /// The largest relative change of a density in a scaled step, see
+    /// [`Problem::set_exponent`].
+    fn largest_growth(&self, step: &[f64], scale: &[f64]) -> f64 {
+        let mut largest: f64 = 0.0;
+        for field in &self.fields {
+            let Some((base, unit)) = field.exponent else {
+                continue;
+            };
+            let base = self.dof_range(&self.fields[base.0]);
+            for (own, base) in self.dof_range(field).zip(base) {
+                let change = step[base] * scale[base] - step[own] * scale[own];
+                largest = largest.max((change / unit).abs());
+            }
+        }
+        largest
+    }
+
+    /// The same before the first step.
+    fn unknown_growth(&self) -> f64 {
+        match self.fields.iter().any(|field| field.exponent.is_some()) {
+            true => f64::INFINITY,
+            false => 0.0,
+        }
     }
 
     /// Whether a scaled step moves bodies that may touch others by more than the size of the

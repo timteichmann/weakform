@@ -253,6 +253,8 @@ pub(crate) struct FieldData {
     pub reference: f64,
     /// Limits changes in an iteration of the solver.
     pub largest_change: f64,
+    /// Another field and a number, by which the difference to it is divided in an exponential.
+    pub exponent: Option<(FieldId, f64)>,
     /// Boundaries across which the field may jump.
     pub gaps: Vec<BoundaryId>,
     /// Nodes in addition to those of the mesh, one on each further side of a gap,
@@ -552,6 +554,7 @@ impl Problem {
             typical_size: 0.0,
             reference: 0.0,
             largest_change: f64::INFINITY,
+            exponent: None,
             gaps: Vec::new(),
             copies: Vec::new(),
             moved: HashMap::new(),
@@ -563,6 +566,20 @@ impl Problem {
             id: FieldId(self.fields.len() - 1),
             components,
         }
+    }
+
+    /// Adds a field with the same nodes as another one, and tells where its unknowns begin.
+    pub(crate) fn add_twin(&mut self, field: Field) -> (Field, usize) {
+        let offset = self.dof_count();
+        self.fields.push(FieldData {
+            offset,
+            exponent: None,
+            typical_size: 0.0,
+            reference: 0.0,
+            ..self.data(field).clone()
+        });
+        let id = FieldId(self.fields.len() - 1);
+        (Field { id, ..field }, offset)
     }
 
     /// The element that a field uses.
@@ -1328,6 +1345,16 @@ impl Problem {
         self.fields[field.id.0].largest_change = change;
     }
 
+    /// Tells that a density grows with `exp((base - field) / unit)`.
+    ///
+    /// Equations for densities are close to linear in them, but not in the potentials
+    /// that they follow from. Steps towards the solution take this into account. Both fields
+    /// need the same element.
+    pub fn set_exponent(&mut self, field: Field, base: Field, unit: f64) {
+        assert_eq!(self.data(field).element, self.data(base).element);
+        self.fields[field.id.0].exponent = Some((base.id, unit));
+    }
+
     /// The value of a degree of freedom that belongs to the typical size of a field.
     pub(crate) fn typical_value(&self, field: &FieldData) -> f64 {
         if field.typical_size > 0.0 && field.element.is_edge() {
@@ -1501,7 +1528,6 @@ impl Problem {
         self.with_equations(terms.cloned().collect(), constraints.cloned().collect())
     }
 
-    /// The same mesh and fields with other equations.
     /// The terms of this problem and of those that it is a part of.
     pub(crate) fn all_terms(&self) -> impl Iterator<Item = &Term> {
         match self.given_terms.is_empty() {
@@ -1510,6 +1536,7 @@ impl Problem {
         }
     }
 
+    /// The same mesh and fields with other equations.
     pub(crate) fn with_equations(&self, terms: Vec<Term>, constraints: Vec<Constraint>) -> Problem {
         let has_equation = |field: Field| terms.iter().any(|term| term.test.field == field.id());
         let exteriors = self.exteriors.iter();
@@ -1730,10 +1757,17 @@ pub(crate) struct PointFunction {
     program: Program,
 }
 
+/// What passes a face between two control volumes per area for a difference of one between their
+/// values, as linear elements describe diffusion. Fluxes of this kind along the edges of the mesh
+/// suit all cells, while the area of the face and the distance only do so for regular ones.
+pub fn edge_conductance() -> Expr {
+    Expr::symbol(Symbol::Conductance)
+}
+
 impl PointFunction {
     pub fn new(expr: &Expr) -> Result<Self, Error> {
         let mut graph = Graph::default();
-        let root = graph.insert(expr);
+        let root = graph.insert(&crate::path::at_share(expr, 1.0));
         let program = graph.compile(&[root]);
         for symbol in program.symbols() {
             if !matches!(symbol, Symbol::Coordinate(_) | Symbol::Time) {

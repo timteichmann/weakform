@@ -240,6 +240,7 @@ impl Model {
                 "heat" => "T".to_owned(),
                 "solid" | "shell" => format!("u{axis}"),
                 "electric" => "V".to_owned(),
+                "semiconductor" => "current".to_owned(),
                 "flow" => format!("v{axis}"),
                 "plate" | "beam" => "w".to_owned(),
                 "sound" => "p".to_owned(),

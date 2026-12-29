@@ -412,6 +412,7 @@ domains. With an empty list it is not used.
 | `viscosity` | Dynamic viscosity, in Pa s |
 | `sound_speed` | Speed of sound, in m/s |
 | `electrical_conductivity` | In S/m, for `[electric]` also one value for each axis |
+| `band_gap`, ... | For `[semiconductor]`, see [semiconductors](#semiconductors) |
 | `ionic_conductivity`, ... | For `[electrolyte]`, see [electrolytes](#electrolytes-and-electrodes) |
 | `relative_permittivity` | Relative to vacuum, 1 by default, for `[electric]` also one value for each axis |
 | `relative_permeability` | Relative to vacuum, 1 by default |
@@ -923,6 +924,80 @@ oscillations and natural frequencies. They need two properties:
 `youngs_modulus` and the other elastic properties are those without a field, and
 `relative_permittivity` is that without stress. A boundary without a condition
 carries no charge, as if it was not connected.
+
+### Semiconductors
+
+`[semiconductor]` describes electrons and holes in diodes, transistors, detectors and solar cells
+together with the electric field. Unknowns: the electric potential `V` and, where materials have a
+`band_gap`, the potentials `phi_n` and `phi_p` of electrons and holes, whose difference to `V` gives
+their densities. Other domains are insulators such as oxides. A diode:
+
+```
+[material.silicon]
+like = silicon
+electron_lifetime = 1e-6
+hole_lifetime = 1e-6
+
+[semiconductor]
+
+[semiconductor.p]
+acceptors = 1e23
+
+[semiconductor.n]
+donors = 1e22
+
+[semiconductor.anode]
+voltage = 0.6
+
+[semiconductor.cathode]
+voltage = 0
+
+[results]
+current = reaction(anode): current
+```
+
+| Property of materials | Meaning |
+|---|---|
+| `band_gap` | In eV |
+| `electron_affinity` | Energy from the conduction band to the vacuum, in eV |
+| `conduction_states`, `valence_states` | Effective densities of states of both bands, in 1/m³ |
+| `electron_mobility`, `hole_mobility` | In m²/(V s) |
+| `electron_lifetime`, `hole_lifetime` | Recombination at traps in the middle of the band gap, in s. Without them, there is none |
+| `radiative_recombination` | Rate per product of both densities, in m³/s |
+| `auger_recombination` | Two factors for collisions with a second electron and a second hole, in m⁶/s |
+| `relative_permittivity` | Also for insulators |
+
+Properties may depend on `T`, the density of `impurities` (donors and acceptors together), the
+position and all unknowns. `electron_mobility = 0.1/(1 + 0.1*E/1e5)` saturates in strong fields, for
+example. `like = silicon` has all but the lifetimes, which depend on how pure the crystal is.
+
+| Entry | Where | Meaning |
+|---|---|---|
+| `donors`, `acceptors` | `[semiconductor]`, domains | Densities of ionized impurities in 1/m³, formulas of the position. Those of the section itself and of a domain add up |
+| `generation` | `[semiconductor]`, domains | Pairs that light creates, in 1/(m³ s) |
+| `temperature` | `[semiconductor]` | 300 K by default, or `T` where `[heat]` is active |
+| `statistics` | `[semiconductor]` | `boltzmann`, or `fermi` for densities close to those of the states, above about 1e24 1/m³ |
+| `voltage` | boundaries | Contact with a metal at this voltage, where nothing is charged |
+| `schottky` | with `voltage` | Barrier for electrons from the metal in eV instead |
+| `gate`, `work_function` | boundaries | Voltage and work function in eV of a metal on an insulator |
+| `surface_recombination = 10, 10` | boundaries | Velocities at which electrons and holes disappear at a surface, in m/s |
+| `charge_density` | boundaries | Fixed charge, such as between silicon and its oxide, in C/m² |
+
+At least one boundary needs a `voltage`. At all others, no current leaves. Derived: the densities
+`electrons` and `holes`, the field `Ex`, ... and `E`, the current densities `Jnx`, ... of
+electrons, `Jpx`, ... of holes and `Jx`, ... of both, and `recombination`.
+
+`reaction(anode): current` is the current into the device through contacts and gates. In time and with
+a `frequency`, it includes that of changing electric fields. It is much more accurate than
+an integral of `Jx`, also for the smallest currents in the reverse direction. With `frequency` and
+`operating_point`, `voltage = 0.6 + oscillating(1e-3)` gives conductances and capacitances.
+
+A solution is found by raising all voltages and the light together, and `[sweep]` starts from the
+last one. The mesh must be fine where densities change: across junctions and below gates, a few
+nanometers. With `[heat]`, currents and recombination heat the device; light then only adds the energy
+that pairs still have when they recombine. A temperature gradient alone drives no current. Avalanches,
+tunneling and the confinement of electrons in very thin layers are not included. An example is
+`examples/transistor.model`.
 
 ### Electrolytes and electrodes
 
@@ -1989,6 +2064,7 @@ Entries of `[results]` are printed at the end.
 | `average(steel): T` | Mean value |
 | `at(0.1, 0.2): T` | Value at a point |
 | `reaction(left): T` | What a prescribed value supplies: heat, force, current |
+| `reaction(anode): current` | Current through contacts of a `[semiconductor]` |
 | `force(magnet): x` | Force of magnetic and static electric fields on domains |
 | `port(output): decibel` | The wave that leaves through a port, see [waves](#electromagnetic-waves) |
 | `far_field(max): decibel` | Radiation far from an antenna, see [waves](#electromagnetic-waves) |
