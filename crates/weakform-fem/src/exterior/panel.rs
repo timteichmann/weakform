@@ -22,6 +22,9 @@ pub(super) struct Panel {
     pub side: f64,
     /// Factor of all functions, for images.
     pub sign: f64,
+    /// Whether the integral of a function of the flux does not depend on the shape of the
+    /// panel, as for the flux of a curl. The function is divided by the size then.
+    pub has_forms: bool,
 }
 
 /// A point on a panel.
@@ -36,6 +39,7 @@ pub(super) struct Place {
     /// The normal times the gradient of each function of the trace.
     pub curls: [Point; TRACES],
     pub fluxes: [f64; FLUXES],
+    pub shares: Shares,
 }
 
 pub(super) fn cross(a: Point, b: Point) -> Point {
@@ -140,6 +144,18 @@ impl Panel {
         point
     }
 
+    /// The derivatives of the position by the shares of the second and of the third corner of
+    /// a triangle.
+    pub fn tangents(&self, shares: Shares) -> [Point; 2] {
+        let [_, first, second] = functions(false, self.nodes.len(), shares);
+        [first, second].map(|slopes| {
+            std::array::from_fn(|axis| {
+                let parts = self.nodes.iter().zip(slopes);
+                parts.map(|(node, slope)| slope * node[axis]).sum()
+            })
+        })
+    }
+
     /// The point with some shares of the corners. The weight is that for the reference panel.
     pub fn place(&self, shares: Shares, weight: f64) -> Place {
         let is_line = self.is_line();
@@ -170,13 +186,19 @@ impl Panel {
             2 => [shares[0], shares[1], 0.0],
             _ => shares,
         };
+        let flux_factor = if self.has_forms {
+            self.sign / size
+        } else {
+            self.sign
+        };
         Place {
             point,
             normal: normal.map(|x| x * self.side / size),
             weight: weight * size,
             traces: values.map(|value| value * self.sign),
             curls,
-            fluxes: fluxes.map(|value| value * self.sign),
+            fluxes: fluxes.map(|value| value * flux_factor),
+            shares,
         }
     }
 }

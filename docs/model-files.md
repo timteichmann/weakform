@@ -1032,7 +1032,7 @@ and its strength `B`, field strength `Hx`, ...
 | Entry | Where | Meaning |
 |---|---|---|
 | `insulated` | boundary | No flux passes |
-| `exterior` | outer boundary, two dimensions | Empty space without end around the model, see [below](#unbounded-exterior) |
+| `exterior` | outer boundary | Empty space without end around the model, see [below](#unbounded-exterior) |
 | `current_density` | anywhere | Current per area in a domain or per length on a boundary, with one or three components |
 | `frequency` | `[magnetic]` | The field oscillates, see below |
 | `phase = 90` | with `current_density` | Phase of an oscillating current in degrees |
@@ -1533,7 +1533,7 @@ exterior
 
 | Condition | Meaning |
 |---|---|
-| `exterior` in `[magnetic.BOUNDARY]` | Empty space, in two dimensions |
+| `exterior` in `[magnetic.BOUNDARY]` | Empty space |
 | `exterior = 1` in `[electric.BOUNDARY]` | Relative permittivity for `static`, conductivity for `currents` |
 | `exterior = 0.5` in `[heat.BOUNDARY]` | Thermal conductivity, for stationary studies |
 | `distant_temperature = 293` | Temperature far away, needed with `[heat]` except in a plane |
@@ -1545,15 +1545,17 @@ exterior
 - Potentials are zero far away. In a plane, the potential or temperature far away follows from the
   balance of all charges, currents or heat instead, which add up to zero.
 - Boundaries where the space ends are symmetry planes and must be perpendicular to an axis. Their
-  own condition, or none, holds for the whole plane.
+  own condition, or none, holds for the whole plane. For magnetic fields in space, `insulated`
+  keeps the field along the plane, and it is perpendicular to a plane without a condition.
 - `force(BODY)`, `torque(BODY)` and `field_forces` include the space outside.
 - `at(x, y): p` gives a result at any place outside as well, such as the sound pressure in some
-  distance. Places closer to the surface than the size of its cells are not possible.
+  distance. Places closer to the surface than the size of its cells are only possible for
+  magnetic fields in space.
 - Sound leaves without reflection at every frequency. `p` is the whole pressure, also with an
   `incoming` wave, whose phase is that at the origin.
 - Each part of the surface acts on all others, so the memory grows with the square of their number.
   Quadratic elements in space reach the limit with about 2,400 triangles, linear ones with
-  about four times as many.
+  about four times as many. For magnetic fields, it is about 1,600, or three times as many.
 
 `examples/magnets.model` calculates the force between two magnets, and
 `examples/horn.model` the sound of a horn in the open air.

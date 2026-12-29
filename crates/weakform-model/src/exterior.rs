@@ -5,9 +5,12 @@ use std::collections::HashSet;
 
 use weakform_fem::{
     BoundaryId, Exterior, Field, Horizon, Mirror, OuterWaves, Region, imaginary_unit, outer_slope,
+    outer_slopes,
 };
 use weakform_mesh::{Mesh, facet_vertices};
-use weakform_physics::{Tensor, VACUUM_PERMEABILITY, VACUUM_PERMITTIVITY, field_stress};
+use weakform_physics::{
+    Tensor, VACUUM_PERMEABILITY, VACUUM_PERMITTIVITY, field_stress, flux_density,
+};
 use weakform_symbolic::{Expr, Symbol, sum};
 
 use crate::ModelError;
@@ -80,9 +83,6 @@ pub(crate) fn create_exterior<'a>(
         if setup.problem.dimension() == 1 {
             return Err(entry.error("Not available for 1D models"));
         }
-        if setup.problem.dimension() == 3 && space == Space::Magnetic {
-            return Err(entry.error("Not available for 3D magnetic fields"));
-        }
         let target = setup.target(section)?;
         ids.extend(boundaries(entry, &target)?);
         let values = read(setup, section, entry, space)?;
@@ -120,7 +120,8 @@ pub(crate) fn create_exterior<'a>(
     let fields = fields.iter().map(|&field| {
         let slope = has_forces.then(|| {
             let name = format!("{} outside", setup.problem.field_name(field));
-            let slope = setup.problem.add_outer_slope(&name, &facets);
+            let count = field.components();
+            let slope = setup.problem.add_outer_slope(&name, &facets, count);
             setup.owners.add(slope, &active.section.name());
             let mean = if fields.len() > 1 { 0.5 } else { 1.0 };
             let stress = outer_stress(setup, field, slope, (space, coefficient * mean));
@@ -170,6 +171,17 @@ fn outer_stress(
     (space, coefficient): (Space, f64),
 ) -> Tensor {
     let axes = 0..setup.problem.dimension();
+    if field.components() == 3 {
+        // The flux through the surface is the same on both sides, and that along it is known.
+        let flux = flux_density(&setup.problem, field);
+        let through = sum(axes.map(|axis| &flux[axis] * Expr::normal(axis)));
+        let along = outer_slopes(slope, 3).into_iter().enumerate();
+        let flux: Vec<Expr> = along
+            .map(|(axis, value)| value + &through * Expr::normal(axis))
+            .collect();
+        let strength: Vec<Expr> = flux.iter().map(|value| coefficient * value).collect();
+        return field_stress(&strength, &flux);
+    }
     let inside = sum(axes
         .clone()
         .map(|axis| field.derivative(0, axis) * Expr::normal(axis)));
@@ -448,10 +460,17 @@ fn mirrors(
             }
             prescribed = Some(value);
         }
+        let is_opposite = match active.field.components() {
+            // A magnetic field in space passes through the plane, or stays along it.
+            3 => !setup
+                .problem
+                .has_tangential_values(active.field, facet.boundary),
+            _ => value.is_some(),
+        };
         let mirror = Mirror {
             axis,
             position,
-            is_opposite: value.is_some(),
+            is_opposite,
         };
         match mirrors.iter().find(|other| other.axis == axis) {
             None => mirrors.push(mirror),

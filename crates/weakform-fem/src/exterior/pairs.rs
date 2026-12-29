@@ -2,12 +2,27 @@
 
 use super::kernel::{Kernel, Values};
 use super::panel::{FLUXES, Panel, Place, Shares, TRACES, dot};
+use std::f64::consts::PI;
+
 use crate::quadrature::{gauss_points, simplex};
 
 /// Integrals over two panels.
 pub(super) trait Sum {
     /// Adds the values for a point on each panel.
     fn add(&mut self, x: &Place, y: &Place);
+
+    /// Adds the values for all pairs of points on both panels.
+    fn add_all(&mut self, x: &[Place], y: &[Place]) {
+        add_each(self, x, y);
+    }
+}
+
+fn add_each(sum: &mut (impl Sum + ?Sized), x: &[Place], y: &[Place]) {
+    for x in x {
+        for y in y {
+            sum.add(x, y);
+        }
+    }
 }
 
 /// The part of the operators for two panels: rows belong to the first one.
@@ -91,6 +106,34 @@ impl Rules {
             .collect()
     }
 
+    /// Points for integrals over a panel seen from a position, more of them close to it. Fails
+    /// at the panel itself.
+    pub fn around(&self, panel: &Panel, position: [f64; 3]) -> Option<Vec<Place>> {
+        let mut places = Vec::new();
+        let mut parts = vec![(whole(panel.is_line()), 0)];
+        while let Some((part, depth)) = parts.pop() {
+            let (distance, size) = Ball::of_part(panel, part).distance(position);
+            if distance > NEAR * size {
+                let points = if distance > FAR * size {
+                    &self.far
+                } else {
+                    &self.near
+                };
+                let share = share_of(panel.is_line(), part);
+                let points = points.iter();
+                places.extend(
+                    points.map(|&(shares, weight)| panel.place(mix(part, shares), weight * share)),
+                );
+            } else if depth == DEEPEST {
+                return None;
+            } else {
+                let halves = halves(panel.is_line(), part).into_iter();
+                parts.extend(halves.map(|part| (part, depth + 1)));
+            }
+        }
+        Some(places)
+    }
+
     /// Integrates over a pair, given the points of both panels for a large distance.
     pub fn integrate(
         &self,
@@ -100,11 +143,7 @@ impl Rules {
     ) {
         let gap = center_x.gap(center_y);
         if gap > FAR {
-            for x in x.1 {
-                for y in y.1 {
-                    block.add(x, y);
-                }
-            }
+            block.add_all(x.1, y.1);
             return;
         }
         let (x, y) = (x.0, y.0);
@@ -153,11 +192,7 @@ impl Rules {
                     .map(|&(shares, weight)| panel.place(mix(part, shares), weight * size))
                     .collect()
             });
-            for x in &x {
-                for y in &y {
-                    block.add(x, y);
-                }
-            }
+            block.add_all(&x, &y);
             return;
         }
         let larger = usize::from(balls[1].radius > balls[0].radius);
@@ -184,6 +219,14 @@ impl Block {
 }
 
 impl Sum for Block {
+    fn add_all(&mut self, x: &[Place], y: &[Place]) {
+        match (self.kernel, y.len()) {
+            (Kernel::Space, ..=8) => self.add_points(x, &Points::<8>::new(y)),
+            (Kernel::Space, ..=16) => self.add_points(x, &Points::<16>::new(y)),
+            _ => add_each(self, x, y),
+        }
+    }
+
     fn add(&mut self, x: &Place, y: &Place) {
         let (kernel, (traces, fluxes)) = (self.kernel, self.counts);
         let values = kernel.at(x, y);
@@ -213,7 +256,111 @@ impl Sum for Block {
     }
 }
 
+/// The points of a panel, with one array for each quantity. The last ones may have no weight.
+struct Points<const POINTS: usize> {
+    weight: [f64; POINTS],
+    point: [[f64; POINTS]; 3],
+    normal: [[f64; POINTS]; 3],
+    fluxes: [[f64; POINTS]; FLUXES],
+    traces: [[f64; POINTS]; TRACES],
+    curls: [[[f64; POINTS]; 3]; TRACES],
+}
+
+impl<const POINTS: usize> Points<POINTS> {
+    fn new(places: &[Place]) -> Self {
+        /// Points without a weight must not meet others.
+        const FAR_AWAY: f64 = 1e100;
+        let mut all = Points {
+            weight: [0.0; POINTS],
+            point: [[FAR_AWAY; POINTS]; 3],
+            normal: [[0.0; POINTS]; 3],
+            fluxes: [[0.0; POINTS]; FLUXES],
+            traces: [[0.0; POINTS]; TRACES],
+            curls: [[[0.0; POINTS]; 3]; TRACES],
+        };
+        for (i, place) in places.iter().enumerate() {
+            all.weight[i] = place.weight;
+            for axis in 0..3 {
+                all.point[axis][i] = place.point[axis];
+                all.normal[axis][i] = place.normal[axis];
+                for (all, own) in all.curls.iter_mut().zip(&place.curls) {
+                    all[axis][i] = own[axis];
+                }
+            }
+            for (all, own) in all.fluxes.iter_mut().zip(place.fluxes) {
+                all[i] = own;
+            }
+            for (all, own) in all.traces.iter_mut().zip(place.traces) {
+                all[i] = own;
+            }
+        }
+        all
+    }
+}
+
+fn product<const POINTS: usize>(a: &[f64; POINTS], b: &[f64; POINTS]) -> f64 {
+    // Four sums at a time, which the compiler turns into vectors
+    let mut sums = [0.0; 4];
+    for (a, b) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+        for (sum, (a, b)) in sums.iter_mut().zip(a.iter().zip(b)) {
+            *sum += a * b;
+        }
+    }
+    sums[0] + sums[1] + sums[2] + sums[3]
+}
+
 impl Block {
+    /// Adds pairs of points in space. The functions depend on one point and the kernel on both,
+    /// so that the sums over one panel are the same for all functions on the other one.
+    fn add_points<const POINTS: usize>(&mut self, x: &[Place], y: &Points<POINTS>) {
+        let (traces, fluxes) = self.counts;
+        let mut single = [[0.0; POINTS]; FLUXES];
+        let mut double = [[0.0; POINTS]; FLUXES];
+        let mut steep = [[[0.0; POINTS]; 3]; TRACES];
+        for x in x {
+            let mut potential = [0.0; POINTS];
+            let mut dipole = [0.0; POINTS];
+            for j in 0..POINTS {
+                let way = [0, 1, 2].map(|axis| x.point[axis] - y.point[axis][j]);
+                let square = way[0] * way[0] + way[1] * way[1] + way[2] * way[2];
+                let along =
+                    way[0] * y.normal[0][j] + way[1] * y.normal[1][j] + way[2] * y.normal[2][j];
+                let value = x.weight * y.weight[j] / (4.0 * PI * square.sqrt());
+                potential[j] = value;
+                dipole[j] = value * along / square;
+            }
+            for i in 0..fluxes {
+                for j in 0..POINTS {
+                    single[i][j] += x.fluxes[i] * potential[j];
+                    double[i][j] += x.fluxes[i] * dipole[j];
+                }
+            }
+            for i in 0..traces {
+                for axis in 0..3 {
+                    let factor = x.curls[i][axis];
+                    for j in 0..POINTS {
+                        steep[i][axis][j] += factor * potential[j];
+                    }
+                }
+            }
+        }
+        for i in 0..fluxes {
+            for j in 0..fluxes {
+                self.single[i][j] += product(&single[i], &y.fluxes[j]);
+            }
+            for j in 0..traces {
+                self.double[i][j] += product(&double[i], &y.traces[j]);
+            }
+        }
+        for i in 0..traces {
+            for j in 0..traces {
+                self.steep[i][j] += (0..3)
+                    .map(|axis| product(&steep[i][axis], &y.curls[j][axis]))
+                    .sum::<f64>();
+            }
+        }
+    }
+
     /// The flux of dipoles for a vector around the axis. The curl of its part along a fixed
     /// direction has a component around the axis and one along the surface.
     fn add_swirl(&mut self, weight: f64, values: &Values, places: [&Place; 2], traces: usize) {

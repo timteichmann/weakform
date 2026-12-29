@@ -1673,13 +1673,59 @@ fn magnets_attract_each_other_in_empty_space() {
         exterior
         [results]
         up = force(lower): z
-        down = force(upper): z",
+        down = force(upper): z
+        middle = at(0.001, 0.75): Bz
+        beside = at(2, 0.25): Bz",
     );
     // Rigid magnets are sheets of current. This is the integral of the force between two
     // loops over both of them.
     let force = 1.243_499e5;
     check(&results, "up", force, 0.01);
     check(&results, "down", -force, 0.01);
+    // On the axis, the ends of both magnets count by the angle at which they are seen.
+    let middle = 0.75 / 1.25 - 0.25 / 1.0625_f64.sqrt();
+    check(&results, "middle", middle, 1e-3);
+    let beside = find(&results, "beside");
+    // The same in space, as a quarter
+    let results = solve(
+        "
+        [geometry]
+        revolve = 90
+        [sketch]
+        a = point 0, 0
+        b = point 1, 0
+        c = point 1, 0.5
+        d = point 0, 0.5
+        e = point 0, 1
+        f = point 1, 1
+        g = point 1, 1.5
+        h = point 0, 1.5
+        surface = line a, b, c, d
+        axis = line d, a
+        other_surface = line e, f, g, h
+        other_axis = line h, e
+        lower = domain surface, axis
+        upper = domain other_surface, other_axis
+        [mesh]
+        size = 0.3
+        [material.magnet]
+        remanence = 1
+        remanence_direction = 0, 0, 1
+        [magnetic]
+        [magnetic.surfaces]
+        boundaries = surface, other_surface
+        exterior
+        [magnetic.planes]
+        boundaries = start, end
+        insulated
+        [results]
+        up = force(lower): z
+        middle = at(0, 0, 0.75): Bz
+        beside = at(1.2, 1.6, 0.25): Bz",
+    );
+    check(&results, "up", force / 4.0, 0.01);
+    check(&results, "middle", middle, 1e-3);
+    check(&results, "beside", beside, 0.01);
 }
 
 #[test]
@@ -1864,6 +1910,67 @@ fn sound_is_scattered_by_a_cylinder() {
     assert!(results[4].1[0].abs() < 1e-3 * power);
 }
 
+/// A closed ring with a current around an iron core, in space and with axial symmetry. Neither
+/// the flux through the hole nor the current around the ring can be missed.
+#[test]
+fn a_ring_surrounds_a_core_in_empty_space() {
+    let model = |geometry: &str, size: f64, current: &str, results: &str| {
+        solve(&format!(
+            "
+            [geometry]
+            {geometry}
+            [sketch]
+            a = point 1, -0.3
+            b = point 1.5, -0.3
+            c = point 1.5, 0.3
+            d = point 1, 0.3
+            e = point 0, -0.2
+            f = point 0.6, -0.2
+            g = point 0.6, 0.2
+            h = point 0, 0.2
+            rim = line a, b, c, d, a
+            side = line e, f, g, h
+            axis = line h, e
+            winding = domain rim
+            core = domain side, axis
+            [mesh]
+            size = {size}
+            [material.copper]
+            domains = winding
+            [material.iron]
+            domains = core
+            relative_permeability = 50
+            [magnetic]
+            [magnetic.around]
+            boundaries = rim, side
+            exterior
+            [magnetic.winding]
+            current_density = {current}
+            [results]
+            {results}"
+        ))
+    };
+    let flat = model(
+        "axisymmetric",
+        0.06,
+        "1e6",
+        "linkage = integral(winding): A
+        core = integral(core): Bz
+        beside = at(2, 0.1): Bz",
+    );
+    let solid = model(
+        "revolve = 360",
+        0.4,
+        "-1e6*y/sqrt(x^2+y^2), 1e6*x/sqrt(x^2+y^2), 0",
+        "linkage = integral(winding): (Ay*x - Ax*y)/sqrt(x^2 + y^2)
+        core = integral(core): Bz
+        beside = at(0, 2, 0.1): Bz",
+    );
+    for name in ["linkage", "core", "beside"] {
+        check(&solid, name, find(&flat, name), 0.02);
+    }
+}
+
 /// Conditions that the space around a model cannot have.
 #[test]
 fn wrong_exteriors_are_refused() {
@@ -1892,13 +1999,6 @@ fn wrong_exteriors_are_refused() {
         (
             model("interval = 0, 1", "[heat]\n[heat.x_max]\nexterior = 1"),
             "1D",
-        ),
-        (
-            model(
-                "box = 0, 0, 0, 1, 1, 1",
-                "[magnetic]\n[magnetic.x_max]\nexterior",
-            ),
-            "3D",
         ),
         (
             model(

@@ -488,6 +488,14 @@ impl Problem {
             })
     }
 
+    /// Whether a condition prescribes a field on edges along a boundary.
+    pub fn has_tangential_values(&self, field: Field, boundary: BoundaryId) -> bool {
+        self.constraints.iter().any(|constraint| {
+            matches!(constraint, Constraint::Tangential { field: own, boundary: place, .. }
+                if own.id() == field.id() && *place == boundary)
+        })
+    }
+
     pub fn mesh(&self) -> &Mesh {
         &self.mesh
     }

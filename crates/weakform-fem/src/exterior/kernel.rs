@@ -202,6 +202,7 @@ mod tests {
             traces: [0.0; TRACES],
             curls: [[0.0; 3]; TRACES],
             fluxes: [0.0; FLUXES],
+            shares: [0.0; 3],
         }
     }
 

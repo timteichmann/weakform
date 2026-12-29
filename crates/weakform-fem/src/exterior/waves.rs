@@ -409,6 +409,7 @@ pub(super) mod tests {
             traces: [0.0; TRACES],
             curls: [[0.0; 3]; TRACES],
             fluxes: [0.0; FLUXES],
+            shares: [0.0; 3],
         };
         for (r, s, height, k) in [
             (1.0, 1.1, 0.2, 5.0),

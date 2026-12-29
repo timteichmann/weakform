@@ -9,6 +9,7 @@ mod kernel;
 mod outside;
 mod pairs;
 mod panel;
+mod sheet;
 mod waves;
 
 use std::collections::HashMap;
@@ -26,6 +27,7 @@ use crate::{Coordinates, Element, Error, Field, Problem, State};
 use kernel::Kernel;
 use pairs::{Ball, Block, Rules};
 use panel::{Panel, Place};
+use sheet::Sheet;
 
 /// Largest size of the dense matrix, which needs 1.2 GB.
 const MOST_UNKNOWNS: usize = 12_000;
@@ -63,7 +65,7 @@ pub struct Exterior {
     /// The potential far away, in space.
     pub distant: f64,
     /// Whether the potential is a vector: the one perpendicular to the plane or around the
-    /// axis, of which the curl is a flux density.
+    /// axis, of which the curl is a flux density. In space, it is a field on edges.
     pub is_vector: bool,
     /// A field that gets the derivative of the potential along the normal, see
     /// [`Problem::add_outer_slope`].
@@ -87,6 +89,8 @@ pub(crate) struct PreparedExterior {
     /// Nodes of the field in ascending order.
     nodes: Vec<usize>,
     surface: Surface,
+    /// For a vector potential in space.
+    sheet: Option<Sheet>,
     horizon: Horizon,
     /// For each pair of nodes, row by row, what leaves at one of them for a potential at the
     /// other one. It is symmetric. This takes a while, so that it waits until it is needed.
@@ -166,8 +170,22 @@ impl PreparedExterior {
         self.slope.as_ref().map(|(field, _)| *field)
     }
 
+    /// The unknowns of a vector potential in space, and the potentials and loops of the current
+    /// on the surface that follow from them.
+    fn sheet_values(&self, problem: &Problem, values: &[f64]) -> [Vec<f64>; 2] {
+        let data = problem.data(self.field);
+        let nodes = self.nodes.iter();
+        let known = nodes.map(|node| values[data.offset + node * data.stride]);
+        let known: Vec<f64> = known.collect();
+        let factors = self.factors().expect("it was computed for the matrix");
+        let rows = factors.slopes[0].chunks_exact(known.len());
+        let currents = rows.map(|row| dot(row, &known)).collect();
+        [known, currents]
+    }
+
     fn factors(&self) -> Option<&Factors> {
         let compute = || match self.wavenumber {
+            _ if self.sheet.is_some() => self.surface.sheet_operator(self.sheet.as_ref()?),
             Some(wavenumber) => self.surface.wave_operator(wavenumber, self.slope.is_some()),
             None => self.surface.operator(self.horizon, self.slope.is_some()),
         };
@@ -245,6 +263,43 @@ impl Surface {
         let is_opposite = self.images.iter().any(|image| image.sign < 0.0);
         // A constant outside needs no flux, but contradicts mirrors that change the sign.
         let is_closed = is_plane && horizon == Horizon::Closed && !is_opposite;
+        let (mut matrix, size) = self.matrix(is_closed, 0.5);
+        let first = size - self.unknown_count;
+        let flux_count = first - usize::from(is_closed);
+        let scale = scale(&mut matrix, size, flux_count, first);
+        let [mut factors, mut slopes] = match has_slopes || is_closed {
+            true => symmetric_elimination(matrix, size, first)?,
+            false => [symmetric_schur_complement(matrix, size, first)?, Vec::new()],
+        };
+        let count = self.unknown_count;
+        for (line, own) in slopes.chunks_exact_mut(count).zip(&scale) {
+            for (value, other) in line.iter_mut().zip(&scale[first..]) {
+                *value *= -own / other;
+            }
+        }
+        let constant = match is_closed {
+            true => slopes.split_off(flux_count * count),
+            false => Vec::new(),
+        };
+        for row in 0..count {
+            for column in row..count {
+                let value = -factors[row * count + column];
+                let value = value / (scale[first + row] * scale[first + column]);
+                factors[row * count + column] = value;
+                factors[column * count + row] = value;
+            }
+        }
+        Some(Factors {
+            leaving: [factors, Vec::new()],
+            slopes: [slopes, Vec::new()],
+            constant,
+        })
+    }
+
+    /// The matrix for the functions of the flux, the constant in the plane if the surface is
+    /// closed, and those of the trace. The products of the first and last ones at the same place
+    /// count with a factor.
+    fn matrix(&self, is_closed: bool, share: f64) -> (Vec<f64>, usize) {
         let fluxes = self.panels[0].flux_count();
         let flux_count = self.panels.len() * fluxes;
         let first = flux_count + usize::from(is_closed);
@@ -290,7 +345,7 @@ impl Surface {
                     &rules.own(&self.panels[row]),
                     row,
                     first,
-                    is_closed,
+                    (is_closed, share),
                     (single, size),
                 );
                 own
@@ -309,43 +364,16 @@ impl Surface {
             }
         }
         self.balance(&mut matrix, size);
-        let scale = scale(&mut matrix, size, flux_count, first);
-        let [mut factors, mut slopes] = match has_slopes || is_closed {
-            true => symmetric_elimination(matrix, size, first)?,
-            false => [symmetric_schur_complement(matrix, size, first)?, Vec::new()],
-        };
-        let count = self.unknown_count;
-        for (line, own) in slopes.chunks_exact_mut(count).zip(&scale) {
-            for (value, other) in line.iter_mut().zip(&scale[first..]) {
-                *value *= -own / other;
-            }
-        }
-        let constant = match is_closed {
-            true => slopes.split_off(flux_count * count),
-            false => Vec::new(),
-        };
-        for row in 0..count {
-            for column in row..count {
-                let value = -factors[row * count + column];
-                let value = value / (scale[first + row] * scale[first + column]);
-                factors[row * count + column] = value;
-                factors[column * count + row] = value;
-            }
-        }
-        Some(Factors {
-            leaving: [factors, Vec::new()],
-            slopes: [slopes, Vec::new()],
-            constant,
-        })
+        (matrix, size)
     }
 
-    /// Adds half of the products of the functions of a panel, and the integral of the flux.
+    /// Adds a share of the products of the functions of a panel, and the integral of the flux.
     fn add_mass(
         &self,
         points: &[Place],
         row: usize,
         first: usize,
-        is_closed: bool,
+        (is_closed, share): (bool, f64),
         (lines, size): (&mut [f64], usize),
     ) {
         let panel = &self.panels[row];
@@ -354,7 +382,7 @@ impl Surface {
             for (k, line) in lines.chunks_exact_mut(size).enumerate() {
                 let factor = weight * place.fluxes[k];
                 for (&unknown, value) in panel.unknowns.iter().zip(&place.traces) {
-                    line[first + unknown] += 0.5 * factor * value;
+                    line[first + unknown] += share * factor * value;
                 }
                 if is_closed {
                     line[first - 1] -= factor;
@@ -461,8 +489,18 @@ fn gap(kernel: Kernel, panels: &[Panel], extent: f64) -> Option<Point> {
 
 /// The value of a field from [`Problem::add_outer_slope`].
 pub fn outer_slope(field: Field) -> Expr {
-    let along = (1..field.components()).map(|i| field.value(i) * Expr::coordinate(i - 1));
-    field.value(0) + sum(along)
+    outer_slopes(field, 1).remove(0)
+}
+
+/// The values of a field from [`Problem::add_outer_slope`] with a number of them.
+pub fn outer_slopes(field: Field, count: usize) -> Vec<Expr> {
+    let parts = field.components() / count;
+    let slopes = (0..count).map(|index| {
+        let first = index * parts;
+        let along = (1..parts).map(|i| field.value(first + i) * Expr::coordinate(i - 1));
+        field.value(first) + sum(along)
+    });
+    slopes.collect()
 }
 
 impl Problem {
@@ -476,9 +514,19 @@ impl Problem {
         let dimension = self.mesh.dimension();
         let data = self.data(field);
         let element = data.element;
-        assert!(field.components() == 1 && element.is_nodal() && dimension > 1);
+        let has_edges = exterior.is_vector && dimension == 3;
+        if has_edges {
+            assert!(element.is_edge() && exterior.waves.is_none());
+        } else {
+            assert!(field.components() == 1 && element.is_nodal() && dimension > 1);
+        }
         let nodes_of = |(cell, facet): (usize, usize)| -> Vec<usize> {
-            let locals = element.facet_nodes(dimension, facet).into_iter();
+            let mut locals = element.facet_nodes(dimension, facet);
+            if element == Element::QuadraticEdge {
+                // The second functions of the edges are gradients, without a flux.
+                locals.drain(3..6);
+            }
+            let locals = locals.into_iter();
             locals.map(|local| self.node(data, cell, local)).collect()
         };
         let facets = exterior.facets.iter();
@@ -486,9 +534,20 @@ impl Problem {
         nodes.sort_unstable();
         nodes.dedup();
         let number = |node: usize| nodes.binary_search(&node).expect("it is listed");
-        let panels = facets.map(|&facet| {
+        let on_facets = facets.clone().map(|&facet| -> Vec<usize> {
             let unknowns = nodes_of(facet).into_iter().map(number);
-            self.panel(facet, unknowns.collect())
+            unknowns.collect()
+        });
+        let on_facets: Vec<Vec<usize>> = on_facets.collect();
+        let traces = if has_edges {
+            self.potentials_on(&exterior.facets, element)
+        } else {
+            on_facets.clone()
+        };
+        let panels = facets.zip(traces).map(|(&facet, unknowns)| {
+            let mut panel = self.panel(facet, unknowns);
+            panel.has_forms = has_edges;
+            panel
         });
         let panels: Vec<Panel> = panels.collect();
         if panels.is_empty() {
@@ -498,6 +557,13 @@ impl Problem {
         let size = match exterior.waves {
             // Complex numbers and an additional unknown
             Some(_) => (2 * nodes.len() + flux_count) * 7 / 5,
+            // Two matrices
+            None if has_edges => {
+                let potentials = panels.iter().flat_map(|panel| &panel.unknowns);
+                let potentials = potentials.max().map_or(0, |last| last + 1);
+                let sizes = [flux_count, nodes.len()].map(|count| (count + potentials) as f64);
+                sizes[0].hypot(sizes[1]) as usize
+            }
             None => nodes.len() + flux_count,
         };
         if size > MOST_UNKNOWNS {
@@ -518,6 +584,8 @@ impl Problem {
         let surface = Surface::new(kernel, panels, &exterior.mirrors);
         let surface = surface
             .map_err(|[x, y, z]| format!("Surface not closed at ({x:.3e}, {y:.3e}, {z:.3e})"))?;
+        let sheet = has_edges.then(|| Sheet::new(&surface.panels, &on_facets, &exterior.mirrors));
+        let sheet = sheet.transpose()?;
         let wavenumber = exterior.waves.as_ref().map(|waves| waves.wavenumber);
         let wave = exterior.waves.and_then(|waves| waves.incoming);
         let wave = wave.map(|wave| PointFunction::parts(&wave)).transpose();
@@ -534,6 +602,7 @@ impl Problem {
             field,
             nodes,
             surface,
+            sheet,
             horizon: exterior.horizon,
             factors: OnceLock::new(),
             slope: exterior.slope.map(|slope| (slope, exterior.facets)),
@@ -545,6 +614,28 @@ impl Problem {
         });
         self.exteriors.push(ExteriorPart { whole, part: 0 });
         Ok(())
+    }
+
+    /// Numbers for the nodes of the potential that goes with a field on edges, for each facet.
+    fn potentials_on(&self, facets: &[(usize, usize)], element: Element) -> Vec<Vec<usize>> {
+        let nodal = match element {
+            Element::QuadraticEdge => Element::Quadratic,
+            _ => Element::Linear,
+        };
+        let on_facets = facets.iter().map(|&(cell, facet)| -> Vec<usize> {
+            let locals = nodal.facet_nodes(3, facet).into_iter();
+            locals
+                .map(|local| nodal.node(&self.mesh, cell, local))
+                .collect()
+        });
+        let mut on_facets: Vec<Vec<usize>> = on_facets.collect();
+        let mut all = on_facets.concat();
+        all.sort_unstable();
+        all.dedup();
+        for node in on_facets.iter_mut().flatten() {
+            *node = all.binary_search(node).expect("it is listed");
+        }
+        on_facets
     }
 
     fn panel(&self, (cell, facet): (usize, usize), unknowns: Vec<usize>) -> Panel {
@@ -569,6 +660,7 @@ impl Problem {
             unknowns,
             side: 1.0,
             sign: 1.0,
+            has_forms: false,
         };
         let shares = [1.0 / dimension as f64; 3];
         let place = panel.place(shares, 1.0);
@@ -623,9 +715,16 @@ impl Problem {
     }
 
     /// Adds a field for the derivative of a potential along the normal, on the outside of
-    /// facets, for [`Exterior::slope`]. Its value is that of [`outer_slope`].
-    pub fn add_outer_slope(&mut self, name: &str, facets: &[(usize, usize)]) -> Field {
-        let field = self.add_field(name, 1 + self.mesh.dimension(), Element::Facet);
+    /// facets, for [`Exterior::slope`]. Its value is that of [`outer_slope`]. For a vector
+    /// potential in space, there are three of them: the flux density along the surface.
+    pub fn add_outer_slope(
+        &mut self,
+        name: &str,
+        facets: &[(usize, usize)],
+        count: usize,
+    ) -> Field {
+        let components = count * (1 + self.mesh.dimension());
+        let field = self.add_field(name, components, Element::Facet);
         self.limit_to_facets(field, facets);
         field
     }
@@ -641,6 +740,22 @@ impl Problem {
             let Some((slope, facets)) = &exterior.slope else {
                 continue;
             };
+            if let Some(sheet) = &exterior.sheet {
+                let [_, currents] = exterior.sheet_values(self, values);
+                let data = self.data(*slope);
+                let panels = exterior.surface.panels.iter().enumerate();
+                for ((index, panel), &(cell, facet)) in panels.zip(facets) {
+                    let first = data.offset + self.node(data, cell, facet) * data.stride;
+                    let fields = sheet.along(index, panel, &currents);
+                    for axis in 0..3 {
+                        let own: Vec<f64> = fields.iter().map(|field| field[axis]).collect();
+                        let linear = panel.linear(&own);
+                        values[first + axis * linear.len()..][..linear.len()]
+                            .copy_from_slice(&linear);
+                    }
+                }
+                continue;
+            }
             let factors = exterior.factors().expect("it was computed for the matrix");
             let data = self.data(exterior.field);
             let nodes = exterior.nodes.iter();
@@ -868,7 +983,7 @@ mod tests {
         let mut problem = Problem::new(round(&mesh, [0.0; 3]));
         let field = problem.add_field("u", 1, Element::Quadratic);
         let facets = outside(&problem);
-        let slope = problem.add_outer_slope("slope", &facets);
+        let slope = problem.add_outer_slope("slope", &facets, 1);
         let exterior = Exterior {
             slope: Some(slope),
             ..exterior(field, facets)

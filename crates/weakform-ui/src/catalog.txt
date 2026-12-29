@@ -495,7 +495,7 @@ order | Element order | one: 1 2 | 2
 typical_size | Vector potential scale | given n Wb/m
 [magnetic@b]
 insulated | Magnetic insulation | sw
-exterior @2 | Unbounded exterior | sw
+exterior | Unbounded exterior | sw
 current_density | Surface current density | n A/m | | 3D: one value per axis
 phase | Phase | given n ° | 0
 [magnetic@d]

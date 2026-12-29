@@ -8,6 +8,7 @@ use weakform_symbolic::{Expr, Graph, Part, Slot, Symbol};
 use super::kernel::Kernel;
 use super::pairs::{Ball, Rules};
 use super::panel::{FLUXES, Panel, Place, TRACES};
+use super::sheet::Sheet;
 use super::{PreparedExterior, Surface, extent, waves};
 use crate::{Error, Problem, State};
 
@@ -30,6 +31,7 @@ fn place(point: Point) -> Place {
         traces: [0.0; TRACES],
         curls: [[0.0; 3]; TRACES],
         fluxes: [0.0; FLUXES],
+        shares: [0.0; 3],
     }
 }
 
@@ -229,6 +231,9 @@ impl Problem {
         let Some(exterior) = exteriors.find(|exterior| exterior.field.id() == slot.field) else {
             return Ok(None);
         };
+        if let Some(sheet) = &exterior.sheet {
+            return self.curl_outside(state, slot, position, (exterior, sheet));
+        }
         let value = |point: Point| exterior.value(self, state, point);
         let result = match slot.part {
             Part::Value => value(position).map(|parts| parts[0]),
@@ -259,6 +264,37 @@ impl Problem {
                 "Position too close to the surface; minimum distance {distance:.2e} m"
             ))),
         }
+    }
+
+    /// The derivatives of a vector potential on edges. Only their differences count, so that
+    /// each of them has half of the flux density.
+    fn curl_outside(
+        &self,
+        state: &State,
+        slot: Slot,
+        position: Point,
+        (exterior, sheet): (&PreparedExterior, &Sheet),
+    ) -> Result<Option<f64>, Error> {
+        let (Part::Derivative(axis) | Part::DerivativeRate(axis)) = slot.part else {
+            return Ok(None);
+        };
+        let values = match slot.part.is_rate() {
+            true => &state.rates,
+            false => &state.values,
+        };
+        if axis == slot.component {
+            return Ok(Some(0.0));
+        }
+        let [known, currents] = exterior.sheet_values(self, values);
+        let flux = exterior
+            .surface
+            .flux_density(sheet, [&known, &currents], position);
+        let sign = if (axis + 1) % 3 == slot.component {
+            0.5
+        } else {
+            -0.5
+        };
+        Ok(flux.map(|flux| sign * flux[3 - axis - slot.component]))
     }
 }
 
