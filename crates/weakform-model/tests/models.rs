@@ -3,7 +3,7 @@
 use std::f64::consts::{PI, TAU};
 use std::path::Path;
 
-use weakform_model::{Cut, Display, OscillatingResult, Progress, Simulation};
+use weakform_model::{Cut, Cutaway, Display, OscillatingResult, Progress, Simulation};
 use weakform_render::{Map, Picture, Scene};
 
 fn solve(text: &str) -> Vec<(String, f64)> {
@@ -12189,13 +12189,92 @@ fn plots_show_values_as_they_are_asked_to() {
         });
         let display = Display {
             name: "T",
-            cut,
+            cutaway: Cutaway {
+                cut,
+                ..Cutaway::default()
+            },
             ..Display::default()
         };
         near(
             largest(&scene(simulation.picture_of(display, state).unwrap())),
             limits,
         );
+    }
+}
+
+#[test]
+fn plane_models_with_an_axis_are_shown_as_bodies() {
+    let model = |axis: &str, plot: &str| {
+        format!(
+            "[geometry]
+             {axis}
+             rectangle = 1, 0, 2, 1
+             [mesh]
+             divisions = 3, 3
+             [material.any]
+             conductivity = 1
+             [heat]
+             source = 0
+             [heat.x_min]
+             temperature = 0
+             [heat.x_max]
+             temperature = 1
+             [plot.T]
+             color = T
+             arrows = qr, qz
+             streamlines = qr, qz
+             {plot}"
+        )
+    };
+    let read = |text: &str| Simulation::new(text, Path::new(""), &[]);
+    for (axis, plot, expected) in [
+        ("", "revolve = 90", "Axisymmetric 2D model required"),
+        ("axisymmetric", "revolve = 0", "1 to 360"),
+        ("axisymmetric", "cut = x, 0", "\"revolve\" required"),
+        (
+            "axisymmetric",
+            "revolve = 90\ncut = r, 0",
+            "Axis and position",
+        ),
+    ] {
+        let mut text = model(axis, plot);
+        if axis.is_empty() {
+            text = text.replace("qr, qz", "qx, qy");
+        }
+        let message = read(&text).err().expect(plot).message;
+        assert!(message.contains(expected), "{plot}: {message}");
+    }
+    let mut simulation = read(&model("axisymmetric", "revolve = 270\ncut = z, 0.4")).unwrap();
+    simulation.write_no_files();
+    let (solutions, _) = simulation.run(None, |_| {}).unwrap();
+    let Picture::Scene(scene) = simulation.pictures(&solutions[0].state).unwrap().remove(0) else {
+        panic!("no scene");
+    };
+    assert_eq!(scene.axes, ["x", "y", "z"]);
+    let corners = scene.triangles.iter();
+    for (corner, value) in corners.flat_map(|t| t.corners.into_iter().zip(t.values)) {
+        let [x, y, z] = corner;
+        assert!(z < 0.4 + 1e-12 && !(x < -1e-9 && y < -1e-9), "{corner:?}");
+        // The solution between two cylinders, which a coarse mesh nearly has
+        assert!(
+            (value - x.hypot(y).log2()).abs() < 2e-3,
+            "{corner:?} {value}"
+        );
+    }
+    // Heat flows towards the axis.
+    assert!(scene.arrows.len() > 50 && !scene.streamlines.is_empty());
+    for arrow in &scene.arrows {
+        let ([x, y, _], [u, v, w]) = (arrow.position, arrow.vector);
+        let (inwards, around) = (x * u + y * v, x * v - y * u);
+        assert!(inwards < 0.0, "{arrow:?}");
+        // Between two positions around the axis, a side of the body is flat.
+        assert!(
+            around.abs() < 0.05 * inwards.abs() && w.abs() < 0.01 * inwards.abs(),
+            "{arrow:?}"
+        );
+    }
+    for (point, _) in scene.streamlines.iter().flatten() {
+        assert!(point[2] <= 0.4 && point[0].abs().min(point[1].abs()) < 1e-9);
     }
 }
 

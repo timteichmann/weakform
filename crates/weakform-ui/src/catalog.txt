@@ -8,7 +8,7 @@
 # are "form" with all settings, "list" where settings are added one by one, and names of
 # tables. Inputs: n = expression, v = vector, c = components with names, one = choice,
 # sw = switch, with the unit behind. A default after ! is written when the section is added.
-# With a space (1, 2, 3, plane, axisymmetric or surface), something is only offered for such models.
+# With a space (1, 2, 3, plane, axisymmetric, surface or body), something is only offered for such models.
 
 [parameters] Parameters | definitions | parameters
 [functions] Functions | definitions | functions
@@ -679,8 +679,9 @@ density @surface | Arrow, line density | n | 1 | 0.1 to 5
 wireframe @surface | Wireframe | sw
 deformation | Deformation scale | n | | Factor or "auto"
 mesh | Mesh edges | sw
-view @3 | Camera | c °: Azimuth Elevation
-cut @3 | Clip plane | text | | Axis, position[, flipped]
+revolve @axisymmetric | 3D revolution | n ° | | 1 to 360
+view @body | Camera | c °: Azimuth Elevation
+cut @body | Clip plane | text | | Axis, position[, flipped]
 file | Image file | text | NAME.png
 size | Image size | c px: Width Height | 1600, 1100
 [graph.*] Graph | results | form

@@ -333,7 +333,8 @@ fn point_text(curves: &Curves, index: usize, [x, y]: [f64; 2]) -> String {
 }
 
 fn place(scene: &mut Scene, camera: &Camera) {
-    if let Some(view) = camera.view {
+    // A camera may still be that of a body when the plane is already there.
+    if let Some(view) = camera.view.filter(|_| scene.view != View::Plane) {
         scene.view = view;
     }
     scene.placement = camera.placement.unwrap_or(Placement::Fitting);

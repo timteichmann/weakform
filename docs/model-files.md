@@ -2013,8 +2013,9 @@ axial symmetry, integrals and reactions are those of the full circumference.
 | `wireframe` | Only the edges of the shape, so that lines inside of bodies are visible |
 | `deformation = 50` | Exaggerates the displacement by a factor, or by `auto`: a round factor that makes it visible, 1 if it is large. The title shows the factor. Domains without a displacement follow the solids next to them, only in the picture |
 | `mesh` | Shows the cells |
-| `view = -35, 25` | Angles in degrees around the axis `z` and above the horizon |
-| `cut = x, 0.1` | Removes what is in front of the plane `x = 0.1`, or what is behind it with `x, 0.1, flipped` |
+| `revolve = 270` | Shows an axisymmetric model as a body in space with the coordinates `x`, `y` and `z`, revolved by an angle in degrees up to 360 |
+| `view = -35, 25` | Angles in degrees around the axis `z` and above the horizon, in three dimensions or with `revolve` |
+| `cut = x, 0.1` | Removes what is in front of the plane `x = 0.1`, or what is behind it with `x, 0.1, flipped`, in three dimensions or with `revolve` |
 | `size = 1200, 800` | In pixels |
 
 `[graph.NAME]` draws up to eight curves as an image `NAME.png`:

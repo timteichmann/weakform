@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use weakform_model::{Cut, DENSITIES};
+use weakform_model::{Cutaway, DENSITIES};
 use weakform_render::{Coloring, Look, Map, Picture, Scale, Scene, View};
 
 use crate::app::{Model, Tab};
@@ -14,7 +14,6 @@ use crate::list::Row;
 use crate::paint::Rect;
 use crate::popup::Popup;
 use crate::quantities::vectors;
-use crate::steady::{decimals, decimals_of};
 use crate::worker::{PHASES, Wish, number};
 
 /// Where the limits of the colors come from.
@@ -46,7 +45,8 @@ pub struct Display {
     pub is_deformed: bool,
     /// The factor of the displacement, unless a suitable one is chosen.
     pub deformation: Option<f64>,
-    pub cut: Option<Cut>,
+    /// Also of the mesh.
+    pub cutaway: Cutaway,
     /// The vectors for arrows and for streamlines.
     pub arrows: Option<String>,
     pub streamlines: Option<String>,
@@ -170,7 +170,7 @@ fn centered(limits: [Option<f64>; 2], coloring: Coloring) -> [Option<f64>; 2] {
 }
 
 /// A title above some settings.
-fn group(ui: &mut Ui, rows: &mut Rect, title: &str) {
+pub(crate) fn group(ui: &mut Ui, rows: &mut Rect, title: &str) {
     let line = Rect::new(rows.left, rows.top + 5.0, rows.width(), 1.0);
     ui.paint.fill(line, ui.theme.edge);
     rows.take_top(10.0);
@@ -192,7 +192,7 @@ impl Model {
             quantity: self.quantity.clone(),
             is_deformed: self.display.is_deformed,
             deformation: self.display.deformation,
-            cut: self.display.cut,
+            cutaway: self.display.cutaway,
             arrows: self.display.arrows.clone(),
             streamlines: self.display.streamlines.clone(),
             density: self.display.density,
@@ -385,9 +385,7 @@ impl Model {
             if self.solved.as_ref().is_some_and(|solved| solved.can_deform) {
                 self.deformation_rows(ui, &mut rows);
             }
-            if self.mesh_dimension() == 3 {
-                self.cut_rows(ui, &mut rows);
-            }
+            self.cutaway_rows(ui, &mut rows);
         }
         self.display_height = rows.top - start + 16.0;
         ui.paint.set_clip(clip);
@@ -410,7 +408,7 @@ impl Model {
         Self::number_text_field(ui, area, name, (&text, entry), is_possible)
     }
 
-    fn number_text_field(
+    pub(crate) fn number_text_field(
         ui: &mut Ui,
         area: Rect,
         name: &str,
@@ -570,7 +568,7 @@ impl Model {
                 self.popup = Some(Popup::menu(rows.collect(), at, move |model, name| {
                     let name = Some(name.to_owned()).filter(|name| !name.is_empty());
                     // Lines in a body are behind its surface.
-                    if label == "Streamlines" && model.mesh_dimension() == 3 {
+                    if label == "Streamlines" && model.is_closed() {
                         model.display.look.is_wireframe = name.is_some();
                     }
                     *part(&mut model.display) = name;
@@ -625,68 +623,6 @@ impl Model {
         let value = self.display.deformation;
         if let Some(new) = self.number_field(ui, field, "factor", (value, entry), |_| true) {
             self.display.deformation = new;
-            self.complaint = None;
-        }
-    }
-
-    fn cut_rows(&mut self, ui: &mut Ui, rows: &mut Rect) {
-        const NONE: &str = "None";
-        group(ui, rows, "Clip Plane");
-        let Some(limits) = self.visible_mesh().map(|mesh| mesh.limits) else {
-            return;
-        };
-        let axes = self.axes();
-        let row = rows.take_top(LINE);
-        let field = self.labelled(ui, row, "Normal");
-        let cut = self.display.cut;
-        let name = cut.map_or(NONE, |cut| axes[cut.axis]);
-        if let Some(at) = ui.drop_down(id("cut axis"), inner(field), plain(name)) {
-            let names = [NONE].iter().chain(axes);
-            let names = names.map(|name| Row::new(name, "")).collect();
-            self.popup = Some(Popup::menu(names, at, move |model, name| {
-                let axis = axes.iter().position(|axis| *axis == name);
-                model.display.cut = axis.map(|axis| Cut {
-                    axis,
-                    position: (limits[0][axis] + limits[1][axis]) / 2.0,
-                    is_flipped: false,
-                });
-                model.complaint = None;
-            }));
-        }
-        let Some(mut cut) = cut else { return };
-        let [low, high] = [0, 1].map(|i| limits[i][cut.axis]);
-        let row = rows.take_top(LINE);
-        let field = self.labelled(ui, row, "Position");
-        let entry = Entry {
-            unit: "m",
-            ..Entry::default()
-        };
-        /// Positions of the slider.
-        const STEPS: f64 = 200.0;
-        let digits = decimals_of((high - low).max(1e-12) / STEPS) + 1;
-        let mut text = number(cut.position);
-        if !text.contains('e') && decimals(&text) < digits {
-            // As long as the others that the slider reaches.
-            text = format!("{:.digits$}", cut.position);
-        }
-        let place = (text.as_str(), entry);
-        if let Some(Some(position)) = Self::number_text_field(ui, field, "cut", place, |_| true) {
-            cut.position = position;
-        }
-        let row = rows.take_top(LINE);
-        let part = (cut.position - low) / (high - low).max(1e-300);
-        if let Some(part) = ui.slider(id("cut position"), row, part) {
-            // At the ends, the plane would touch a side, which hides all or nothing.
-            let part = ((part * STEPS).round() / STEPS).clamp(0.5 / STEPS, 1.0 - 0.5 / STEPS);
-            let position = format!("{:.digits$}", low + part * (high - low));
-            cut.position = position.parse().unwrap_or(cut.position);
-        }
-        let row = rows.take_top(LINE);
-        if ui.check_box(id("cut side"), row, "Flip side", cut.is_flipped) {
-            cut.is_flipped = !cut.is_flipped;
-        }
-        if self.display.cut != Some(cut) {
-            self.display.cut = Some(cut);
             self.complaint = None;
         }
     }
@@ -750,10 +686,14 @@ impl Model {
                 add("deformation", factor.map_or("auto".to_owned(), number));
             }
         }
-        if self.mesh_dimension() == 3 {
-            if let Some(cut) = self.display.cut {
+        if let Some((axes, _)) = self.body() {
+            let Cutaway { cut, revolution } = self.display.cutaway;
+            if let Some(angle) = revolution.filter(|_| self.can_revolve()) {
+                add("revolve", number(angle));
+            }
+            if let Some(cut) = cut {
                 let side = if cut.is_flipped { ", flipped" } else { "" };
-                let axis = self.axes()[cut.axis];
+                let axis = axes[cut.axis];
                 add("cut", format!("{axis}, {}{side}", number(cut.position)));
             }
             if let Some(View::Angles { around, above }) = self.mesh_camera.view {

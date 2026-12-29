@@ -31,6 +31,8 @@ pub enum Space {
     Axisymmetric,
     /// More than one dimension.
     Surface,
+    /// What is or can become a body in space.
+    Body,
 }
 
 impl Space {
@@ -40,6 +42,7 @@ impl Space {
             "plane" => Space::Plane,
             "axisymmetric" => Space::Axisymmetric,
             "surface" => Space::Surface,
+            "body" => Space::Body,
             _ => Space::Dimension(name.parse().expect("a number of dimensions")),
         }
     }
@@ -51,6 +54,7 @@ impl Space {
             Space::Plane => dimension < 3 && !is_axisymmetric,
             Space::Axisymmetric => is_axisymmetric,
             Space::Surface => dimension > 1,
+            Space::Body => dimension == 3 || is_axisymmetric,
         }
     }
 }

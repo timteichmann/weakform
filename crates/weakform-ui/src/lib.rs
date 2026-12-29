@@ -12,6 +12,7 @@ mod change;
 mod completion;
 mod controls;
 mod couplings;
+mod cutaway;
 mod display;
 mod drawing;
 mod editor;

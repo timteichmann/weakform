@@ -1,8 +1,10 @@
 //! Images of solutions, described by sections like `[plot.temperature]`.
 
+mod revolved;
+
 use std::collections::HashMap;
 
-use weakform_fem::{Problem, Region, State, Turn};
+use weakform_fem::{Coordinates, Problem, Region, State, Turn};
 use weakform_mesh::{BoundaryId, DomainId, EDGE_VERTICES, Mesh, Point, facet_vertices};
 use weakform_render::{
     Arrow, Coloring, Curves, Image, InnerFace, Look, Map, Picture, Scene, Series, Side, Style,
@@ -28,6 +30,9 @@ const LINE_COUNTS: [f64; 2] = [36.0, 14.0];
 /// What the density of arrows and lines can be.
 pub const DENSITIES: std::ops::RangeInclusive<f64> = 0.1..=5.0;
 
+/// The coordinates of bodies, also of those that a plane model with an axis stands for.
+const BODY_AXES: [&str; 3] = ["x", "y", "z"];
+
 /// How bodies are seen unless a `view` is given.
 const DEFAULT_VIEW: View = View::Angles {
     around: -35.0,
@@ -43,6 +48,31 @@ pub struct Cut {
     pub is_flipped: bool,
 }
 
+/// Which body is shown of a model, and which part of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cutaway {
+    /// Only for bodies.
+    pub cut: Option<Cut>,
+    /// The angle in degrees by which a plane model with an axis is revolved around it. Without
+    /// one, the plane is shown.
+    pub revolution: Option<f64>,
+}
+
+impl Cutaway {
+    /// What is possible for a mesh, whose first coordinate may be the distance from an axis.
+    fn suited(self, mesh: &Mesh, is_axisymmetric: bool) -> Self {
+        let is_plane = is_axisymmetric && mesh.dimension() == 2 && mesh.axes() == 2;
+        let revolution = self.revolution.filter(|_| is_plane);
+        let revolution =
+            revolution.map(|angle| angle.clamp(*revolved::ANGLES.start(), *revolved::ANGLES.end()));
+        let is_body = mesh.dimension() == 3 || revolution.is_some();
+        Cutaway {
+            cut: self.cut.filter(|_| is_body),
+            revolution,
+        }
+    }
+}
+
 /// What to show of a solution besides the plots that a model asks for.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Display<'a> {
@@ -51,8 +81,7 @@ pub struct Display<'a> {
     pub is_deformed: bool,
     /// The factor of the displacement. Without it, a suitable one is chosen.
     pub deformation: Option<f64>,
-    /// Only for bodies.
-    pub cut: Option<Cut>,
+    pub cutaway: Cutaway,
     /// The beginning of the names of the components of a vector, such as `v`, for arrows
     /// and for streamlines.
     pub arrows: Option<&'a str>,
@@ -89,6 +118,8 @@ pub(crate) struct Plot {
     faces: Vec<Face>,
     look: Look,
     cut: Option<Cut>,
+    /// The angle in degrees by which a plane model is revolved around its axis.
+    revolution: Option<f64>,
     view: View,
     size: [usize; 2],
     axes: [String; 3],
@@ -214,28 +245,50 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         });
     }
     let look = read_look(setup, section)?;
+    let revolution = match section.get("revolve") {
+        Some(entry) => {
+            if dimension != 2 || !setup.is_axisymmetric() {
+                return Err(entry.error("Axisymmetric 2D model required"));
+            }
+            let angle = entry.number(&setup.given)?;
+            if !revolved::ANGLES.contains(&angle) {
+                return Err(entry.error("Valid range: 1 to 360"));
+            }
+            Some(angle)
+        }
+        None => None,
+    };
+    let only_of_bodies = |entry: &Entry| match revolution {
+        Some(_) => Ok(()),
+        None if setup.is_axisymmetric() => Err(entry.error("\"revolve\" required")),
+        None => only_in(entry, &[3]),
+    };
+    let names: &[&str] = match revolution {
+        Some(_) => &BODY_AXES,
+        None => setup.axes(),
+    };
     let cut = match section.get("cut") {
         Some(entry) => {
-            only_in(entry, &[3])?;
-            Some(read_cut(setup, entry)?)
+            only_of_bodies(entry)?;
+            Some(read_cut(setup, names, entry)?)
         }
         None => None,
     };
     let view = match section.get("view") {
         Some(entry) => {
-            only_in(entry, &[3])?;
+            only_of_bodies(entry)?;
             let angles = entry.numbers(&setup.given, 2)?;
             View::Angles {
                 around: angles[0],
                 above: angles[1],
             }
         }
-        None if dimension == 3 => DEFAULT_VIEW,
+        None if dimension == 3 || revolution.is_some() => DEFAULT_VIEW,
         None => View::Plane,
     };
     let size = read_size(setup, section)?;
     let mut axes = [const { String::new() }; 3];
-    for (name, axis) in axes.iter_mut().zip(setup.axes()) {
+    for (name, axis) in axes.iter_mut().zip(names) {
         (*axis).clone_into(name);
     }
     // The finest cells in which everything is known
@@ -267,6 +320,7 @@ fn read_plot(setup: &Setup<'_>, section: &Section) -> Result<Plot, ModelError> {
         faces,
         look,
         cut,
+        revolution,
         view,
         size,
         axes,
@@ -375,11 +429,11 @@ fn displacement(setup: &Setup<'_>, known: &Names) -> Option<Vec<Expr>> {
 
 /// Reads a plane such as `x = 0.1`, written as `x, 0.1`, or `x, 0.1, flipped` to keep the
 /// other side.
-fn read_cut(setup: &Setup<'_>, entry: &Entry) -> Result<Cut, ModelError> {
+fn read_cut(setup: &Setup<'_>, axes: &[&str], entry: &Entry) -> Result<Cut, ModelError> {
     let parts = split_list(&entry.value);
     let axis = parts
         .first()
-        .and_then(|name| setup.axes().iter().position(|axis| axis == name));
+        .and_then(|name| axes.iter().position(|axis| axis == name));
     let (Some(axis), Some(position)) = (axis, parts.get(1)) else {
         return Err(entry.error("Axis and position required, e.g. \"x, 0.1\""));
     };
@@ -604,24 +658,46 @@ fn section(
     if (0..samples.len()).all(is_above) || !(0..samples.len()).any(is_above) {
         return;
     }
+    let mesh = nodes.mesh;
+    let faces = [0, 1, 2, 3].map(|facet| match mesh.neighbor(cell, facet) {
+        Some(other) if mesh.cell_domain(other) == mesh.cell_domain(cell) => Side::Mesh,
+        _ => Side::Outline,
+    });
+    // Whether a node is a corner or on an edge that ends there.
+    let is_next_to = |node: usize, corner: usize| match node.checked_sub(4) {
+        None => node == corner,
+        Some(edge) => EDGE_VERTICES[edge].contains(&corner),
+    };
     for part in PARTS {
         let (above, below): (Vec<usize>, Vec<usize>) = part.iter().partition(|&&i| is_above(i));
         let cross = |a: usize, b: usize| {
-            between(
-                samples[a],
-                samples[b],
-                heights[a] / (heights[a] - heights[b]),
-            )
+            let part = heights[a] / (heights[a] - heights[b]);
+            (between(samples[a], samples[b], part), [a, b])
         };
-        let polygon: Vec<Sample> = match (above.as_slice(), below.as_slice()) {
+        let polygon: Vec<(Sample, [usize; 2])> = match (above.as_slice(), below.as_slice()) {
             (&[a], rest) | (rest, &[a]) if rest.len() == 3 => {
                 rest.iter().map(|&b| cross(a, b)).collect()
             }
             (&[a, b], &[c, d]) => vec![cross(a, c), cross(a, d), cross(b, d), cross(b, c)],
             _ => continue,
         };
-        for i in 2..polygon.len() {
-            add([polygon[0], polygon[i - 1], polygon[i]], [Side::Hidden; 3]);
+        // The line between two corners may be on a face of the whole cell.
+        let side = |i: usize, j: usize| {
+            let nodes = [polygon[i].1, polygon[j].1];
+            let nodes = nodes.as_flattened();
+            let facet = (0..4).find(|corner| nodes.iter().all(|node| !is_next_to(*node, *corner)));
+            facet.map_or(Side::Hidden, |facet| faces[facet])
+        };
+        let last = polygon.len() - 1;
+        for i in 2..=last {
+            let first = if i == 2 { side(0, 1) } else { Side::Hidden };
+            let end = if i == last {
+                side(last, 0)
+            } else {
+                Side::Hidden
+            };
+            let corners = [polygon[0], polygon[i - 1], polygon[i]].map(|(sample, _)| sample);
+            add(corners, [side(i - 1, i), end, first]);
         }
     }
 }
@@ -646,11 +722,19 @@ impl Plot {
             components.collect::<Result<Vec<_>, _>>()
         };
         let mut surface = Surface::default();
-        let mut borders = boundary_lines(mesh);
+        let mut borders = match self.revolution {
+            Some(_) => Vec::new(),
+            None => boundary_lines(mesh),
+        };
         let mut arrows = Vec::new();
         let mut parts = Vec::new();
         let mut curves = Vec::new();
-        let spacing = extent(mesh).into_iter().fold(0.0, f64::max) / (ARROW_COUNT * self.density);
+        let size = match self.revolution {
+            Some(_) => revolved::size(mesh),
+            None => extent(mesh).into_iter().fold(0.0, f64::max),
+        };
+        let spacing = size / (ARROW_COUNT * self.density);
+        let has_plane = mesh.axes() == 2 && self.revolution.is_none();
         let around = match &self.deformation {
             Some((displacement, _)) => self.surroundings(problem, state, displacement)?,
             None => None,
@@ -676,13 +760,16 @@ impl Plot {
             }
             match mesh.dimension() {
                 1 => curves.extend(curve(&nodes, domain)),
+                2 if let Some(angle) = self.revolution => {
+                    self.add_revolved(&nodes, domain, angle, &mut surface);
+                }
                 2 => {
                     self.add_plane(&nodes, domain, &mut surface);
                     move_borders(&nodes, domain, &mut borders);
                 }
                 _ => self.add_surface(&nodes, domain, &mut surface),
             }
-            if self.arrows.is_some() && mesh.axes() == 2 {
+            if self.arrows.is_some() && has_plane {
                 add_arrows(&nodes, domain, spacing, &mut arrows);
             }
             if let Some(vector) = &self.streamlines {
@@ -690,7 +777,7 @@ impl Plot {
                 parts.push((domain, nodes));
             }
         }
-        if self.arrows.is_some() && mesh.axes() == 3 {
+        if self.arrows.is_some() && mesh.axes() > 1 && !has_plane {
             surface.add_arrows(spacing, &mut arrows);
         }
         if mesh.dimension() == 1 {
@@ -711,6 +798,10 @@ impl Plot {
         let lines = match parts.is_empty() {
             true => Vec::new(),
             false => lines_along(mesh, &parts, self.density),
+        };
+        let lines = match self.revolution {
+            Some(angle) => self.revolved_lines(&lines, angle),
+            None => lines,
         };
         let mut scene = self.scene(surface, (arrows, 0.9 * spacing), lines, mesh);
         scene.exaggeration = self.exaggeration(factor);
@@ -906,10 +997,7 @@ impl Plot {
         let mesh = nodes.mesh;
         let parts = if mesh.cell_count() > 20_000 { 2 } else { 4 };
         for cell in cells_of(mesh, domain) {
-            let sides = [0, 1, 2].map(|side| match mesh.neighbor(cell, side) {
-                Some(other) if mesh.cell_domain(other) == domain => Side::Mesh,
-                _ => Side::Outline,
-            });
+            let sides = sides_in_plane(mesh, cell);
             let own = nodes.of_cell(cell);
             let own = std::array::from_fn(|i| own[i]);
             subdivide(nodes, own, sides, parts, &mut |corners, sides| {
@@ -1017,6 +1105,17 @@ impl Plot {
         })
     }
 
+    /// Whether a point of the shape without deformation is cut away.
+    fn hides(&self, point: Point) -> bool {
+        let sample = Sample {
+            origin: point,
+            position: point,
+            value: 0.0,
+            vector: [0.0; 3],
+        };
+        self.height().is_some_and(|height| height(&sample) > 0.0)
+    }
+
     /// Draws facets, given by a cell, the number in it and their edges.
     fn add_facets(
         &self,
@@ -1063,11 +1162,19 @@ impl Plot {
     }
 }
 
+/// How the sides of a triangle are drawn.
+fn sides_in_plane(mesh: &Mesh, cell: usize) -> [Side; 3] {
+    [0, 1, 2].map(|side| match mesh.neighbor(cell, side) {
+        Some(other) if mesh.cell_domain(other) == mesh.cell_domain(cell) => Side::Mesh,
+        _ => Side::Outline,
+    })
+}
+
 /// Draws the surface of a mesh with the names of its faces.
 ///
 /// The angles in degrees are those around the third axis and above the horizon.
 pub fn draw_mesh(mesh: &Mesh, title: &str, [around, above]: [f64; 2]) -> Image {
-    let mut scene = mesh_scene(mesh, title);
+    let mut scene = mesh_scene(mesh, title, &BODY_AXES, Cutaway::default());
     scene.view = View::Angles { around, above };
     scene.draw()
 }
@@ -1077,28 +1184,33 @@ const STRIP: f64 = 0.05;
 
 /// The parts of a mesh with the names of its boundaries. An interval becomes a strip.
 ///
-/// The tags of triangles are the numbers of boundaries, or [`NO_BOUNDARY`].
-pub fn mesh_scene(mesh: &Mesh, title: &str) -> Scene {
+/// The tags of triangles are the numbers of boundaries, or [`NO_BOUNDARY`]. The first one of
+/// the axes is called `r` if the mesh can be revolved.
+pub fn mesh_scene(mesh: &Mesh, title: &str, axes: &[&str], cutaway: Cutaway) -> Scene {
     let meshes = GasMesh::find(mesh);
     let is_visible = |domain: DomainId| !meshes.is_hidden(domain);
-    scene_of(mesh, title, &meshes, &is_visible)
+    scene_of(mesh, title, (axes, cutaway), (&meshes, &is_visible))
 }
 
 /// The mesh that all physics share, if a gas has another one.
-pub fn shared_mesh_scene(mesh: &Mesh) -> Option<Scene> {
+pub fn shared_mesh_scene(mesh: &Mesh, axes: &[&str], cutaway: Cutaway) -> Option<Scene> {
     let meshes = GasMesh::find(mesh);
     let is_visible = |domain: DomainId| meshes.original(domain) == domain;
-    (meshes.exists()).then(|| scene_of(mesh, "", &meshes, &is_visible))
+    let shape = (axes, cutaway);
+    (meshes.exists()).then(|| scene_of(mesh, "", shape, (&meshes, &is_visible)))
 }
 
 fn scene_of(
     mesh: &Mesh,
     title: &str,
-    meshes: &GasMesh,
-    is_visible: &dyn Fn(DomainId) -> bool,
+    (axes, cutaway): (&[&str], Cutaway),
+    (meshes, is_visible): (&GasMesh, &dyn Fn(DomainId) -> bool),
 ) -> Scene {
     /// With more faces, their names would cover the picture.
     const MOST_LABELS: usize = 60;
+    let Cutaway { cut, revolution } = cutaway.suited(mesh, axes.first() == Some(&"r"));
+    let is_body = mesh.axes() == 3 || revolution.is_some();
+    let names = if is_body { &BODY_AXES } else { axes };
     let domains = (0..mesh.domain_names().len()).map(DomainId);
     let plot = Plot {
         file: String::new(),
@@ -1115,14 +1227,11 @@ fn scene_of(
             has_mesh: true,
             ..Look::default()
         },
-        cut: None,
-        view: if mesh.axes() == 3 {
-            DEFAULT_VIEW
-        } else {
-            View::Plane
-        },
+        cut,
+        revolution,
+        view: if is_body { DEFAULT_VIEW } else { View::Plane },
         size: [1600, 1100],
-        axes: ["x", "y", "z"].map(str::to_owned),
+        axes: std::array::from_fn(|i| names.get(i).unwrap_or(&BODY_AXES[i]).to_string()),
     };
     let mut surface = Surface::default();
     for &domain in &plot.domains {
@@ -1137,6 +1246,9 @@ fn scene_of(
         };
         match mesh.dimension() {
             1 => add_strip(mesh, domain, &mut surface),
+            2 if let Some(angle) = revolution => {
+                plot.add_revolved(&nodes, domain, angle, &mut surface);
+            }
             2 => plot.add_plane(&nodes, domain, &mut surface),
             _ => plot.add_surface(&nodes, domain, &mut surface),
         }
@@ -1145,7 +1257,12 @@ fn scene_of(
     if mesh.boundary_names().len() <= MOST_LABELS {
         let names = mesh.boundary_names().iter().enumerate();
         for (index, name) in names.filter(|(_, name)| !is_repeated(name)) {
-            if let Some(position) = middle(mesh, BoundaryId(index)) {
+            let boundary = BoundaryId(index);
+            let position = match revolution {
+                Some(angle) => plot.revolved_middle(mesh, boundary, angle),
+                None => middle(mesh, boundary, &|point| !plot.hides(point)),
+            };
+            if let Some(position) = position {
                 labels.push((position, name.clone()));
             }
         }
@@ -1159,7 +1276,10 @@ fn scene_of(
         tag_names: mesh.boundary_names().to_vec(),
         part_names: mesh.domain_names().to_vec(),
         inner: surface.inner,
-        borders: boundary_lines(mesh),
+        borders: match revolution {
+            Some(_) => Vec::new(),
+            None => boundary_lines(mesh),
+        },
         labels,
         look: plot.look,
         size: plot.size,
@@ -1255,8 +1375,8 @@ fn move_borders(nodes: &Nodes<'_>, domain: DomainId, borders: &mut [(u32, [Point
     }
 }
 
-/// A point on a boundary close to its middle.
-fn middle(mesh: &Mesh, boundary: BoundaryId) -> Option<Point> {
+/// A visible point on a boundary close to its middle.
+fn middle(mesh: &Mesh, boundary: BoundaryId, is_visible: &dyn Fn(Point) -> bool) -> Option<Point> {
     let facets = mesh.boundary_facets().iter();
     let centers: Vec<Point> = facets
         .filter(|facet| facet.boundary == boundary)
@@ -1268,6 +1388,7 @@ fn middle(mesh: &Mesh, boundary: BoundaryId) -> Option<Point> {
                 values.sum::<f64>() / corners.len() as f64
             })
         })
+        .filter(|center: &Point| is_visible(*center))
         .collect();
     let mean: Point = std::array::from_fn(|axis| {
         centers.iter().map(|center| center[axis]).sum::<f64>() / centers.len() as f64
@@ -1594,7 +1715,7 @@ impl Quantities {
             name,
             is_deformed,
             deformation,
-            cut,
+            cutaway,
             arrows,
             streamlines,
             density,
@@ -1655,6 +1776,9 @@ impl Quantities {
             };
             axes.map(component).collect()
         };
+        let is_axisymmetric = problem.coordinates() == Coordinates::Axisymmetric;
+        let Cutaway { cut, revolution } = cutaway.suited(mesh, is_axisymmetric);
+        let is_body = mesh.axes() == 3 || revolution.is_some();
         Ok(Some(Plot {
             file: String::new(),
             title: name.to_owned(),
@@ -1667,14 +1791,14 @@ impl Quantities {
             domains,
             faces,
             look: Look::default(),
-            cut: cut.filter(|_| problem.dimension() == 3),
-            view: if mesh.axes() == 3 {
-                DEFAULT_VIEW
-            } else {
-                View::Plane
-            },
+            cut,
+            revolution,
+            view: if is_body { DEFAULT_VIEW } else { View::Plane },
             size: [1200, 800],
-            axes: self.axes.clone(),
+            axes: match revolution {
+                Some(_) => BODY_AXES.map(str::to_owned),
+                None => self.axes.clone(),
+            },
         }))
     }
 

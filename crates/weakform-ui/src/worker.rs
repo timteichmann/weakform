@@ -6,13 +6,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use weakform_fem::State;
 use weakform_mesh::Mesh;
 use weakform_model::{
-    Coupling, Cut, Display, History, ImportedDrawing, InactiveCoupling, Meshes, ModelError, Need,
-    OscillatingResult, Progress, Simulation, Solution, Suggestion, TimeSteps, known_names,
+    Coupling, Cutaway, Display, History, ImportedDrawing, InactiveCoupling, Meshes, ModelError,
+    Need, OscillatingResult, Progress, Simulation, Solution, Suggestion, TimeSteps, known_names,
     mesh_scene, plain_results, read_drawing, read_mesh, read_needs, read_optimization,
     read_quantities, read_sweep, shared_mesh_scene,
 };
@@ -61,6 +62,39 @@ pub struct MeshView {
     pub limits: [[f64; 3]; 2],
     /// Names that formulas can use, if the model has no mistakes.
     pub quantities: Vec<String>,
+    /// Whether it consists of cells with a volume.
+    pub is_solid: bool,
+    /// Whether it is in a plane next to an axis, whatever the text says meanwhile.
+    pub can_revolve: bool,
+    /// What is cut away in the pictures.
+    pub cutaway: Cutaway,
+    /// For other pictures.
+    mesh: Arc<Mesh>,
+    axes: &'static [&'static str],
+}
+
+/// Pictures of a mesh: the usual one, and that of the mesh that all other physics share if a gas
+/// has one of its own.
+struct Scenes {
+    scene: Scene,
+    shared: Option<Scene>,
+}
+
+impl Scenes {
+    fn new(mesh: &Mesh, axes: &[&str], cutaway: Cutaway) -> Self {
+        Scenes {
+            scene: mesh_scene(mesh, "", axes, cutaway),
+            shared: shared_mesh_scene(mesh, axes, cutaway),
+        }
+    }
+}
+
+/// Another picture of a mesh.
+pub struct Redrawn {
+    mesh: Arc<Mesh>,
+    cutaway: Cutaway,
+    /// Nothing if this was impossible.
+    scenes: Option<Scenes>,
 }
 
 /// Something that is wrong with a model.
@@ -123,7 +157,7 @@ pub struct Wish {
     pub is_deformed: bool,
     /// The factor of the displacement, unless a suitable one is chosen.
     pub deformation: Option<f64>,
-    pub cut: Option<Cut>,
+    pub cutaway: Cutaway,
     /// The vectors for arrows and for streamlines.
     pub arrows: Option<String>,
     pub streamlines: Option<String>,
@@ -154,6 +188,7 @@ pub enum Message {
     /// Other results of the last solution, if they can be evaluated.
     Evaluated(Source, Option<Box<Solved>>),
     Shown(Wish, Result<Box<Picture>, Problem>),
+    Redrawn(Box<Redrawn>),
 }
 
 enum Task {
@@ -169,10 +204,16 @@ enum Task {
     Evaluate(Source),
 }
 
-/// Two threads that work on models.
+/// A mesh of which another picture is needed.
+type Order = (Arc<Mesh>, &'static [&'static str], Cutaway);
+
+/// Three threads that work on models.
 pub struct Worker {
     checks: Sender<Source>,
     tasks: Sender<Task>,
+    orders: Sender<Order>,
+    /// What is cut away in the pictures of new meshes.
+    cutaway: Arc<Mutex<Cutaway>>,
     pub messages: Receiver<Message>,
     /// Number of solutions so far, and what stops the last one.
     count: u64,
@@ -188,19 +229,38 @@ impl Worker {
         // Checking and solving a model need the same mesh.
         let meshes = Meshes::default();
         let known = meshes.clone();
+        let cutaway = Arc::new(Mutex::new(Cutaway::default()));
+        let present = {
+            let cutaway = cutaway.clone();
+            move || *cutaway.lock().unwrap_or_else(PoisonError::into_inner)
+        };
         let send = move |sender: &Sender<Message>, message: Message| {
             // Without a receiver, the program is about to end.
             let _ = sender.send(message);
             wake();
         };
+        let (drawings, wanted) = channel::<Order>();
+        let drawer = (sender.clone(), send.clone());
+        std::thread::spawn(move || {
+            while let Ok((mesh, axes, cutaway)) = wanted.recv() {
+                let scenes = guarded(|| Scenes::new(&mesh, axes, cutaway)).ok();
+                let redrawn = Redrawn {
+                    mesh,
+                    cutaway,
+                    scenes,
+                };
+                drawer.1(&drawer.0, Message::Redrawn(Box::new(redrawn)));
+            }
+        });
         let checker = (sender.clone(), send.clone());
+        let checked_cutaway = present.clone();
         std::thread::spawn(move || {
             while let Ok(mut source) = sources.recv() {
                 // Only the latest text matters.
                 while let Ok(newer) = sources.try_recv() {
                     source = newer;
                 }
-                let result = guarded(|| check(source.clone(), &known));
+                let result = guarded(|| check(source.clone(), &known, &checked_cutaway));
                 let message = result.unwrap_or_else(|problem| Message::Checked {
                     source,
                     view: None,
@@ -223,7 +283,7 @@ impl Worker {
                     } => {
                         state = None;
                         match guarded(|| {
-                            solve(&source, signal, &meshes, &|news| {
+                            solve(&source, signal, (&meshes, &present), &|news| {
                                 report(match news {
                                     News::Text(text) => Message::Progress(number, text),
                                     News::Mesh(view) => Message::Refined(number, view),
@@ -248,7 +308,7 @@ impl Worker {
                     }
                     Task::Mesh(number, outcome) => {
                         let Some(kept) = &state else { continue };
-                        let view = guarded(|| Box::new(kept.mesh_of(outcome)));
+                        let view = guarded(|| Box::new(kept.mesh_of(outcome, present())));
                         if let Ok(view) = view {
                             report(Message::Refined(number, view));
                         }
@@ -265,6 +325,8 @@ impl Worker {
         Worker {
             checks,
             tasks,
+            orders: drawings,
+            cutaway,
             messages,
             count: 0,
             signal: None,
@@ -274,6 +336,18 @@ impl Worker {
     pub fn check(&self, source: Source) {
         // The threads live as long as the worker.
         let _ = self.checks.send(source);
+    }
+
+    /// Decides what is cut away in the pictures of meshes from now on.
+    pub fn set_cutaway(&self, cutaway: Cutaway) {
+        let mut known = self.cutaway.lock().unwrap_or_else(PoisonError::into_inner);
+        *known = cutaway;
+    }
+
+    /// Asks for another picture of a mesh with what is cut away now.
+    pub fn cut(&self, view: &MeshView) {
+        let cutaway = *self.cutaway.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = self.orders.send((view.mesh.clone(), view.axes, cutaway));
     }
 
     /// Starts to solve a model, after stopping what is still being solved. Returns the
@@ -341,14 +415,8 @@ fn limits(mesh: &Mesh) -> [[f64; 3]; 2] {
 }
 
 impl MeshView {
-    fn new(mesh: &Mesh, axes: &[&str]) -> Self {
-        let mut scene = mesh_scene(mesh, "");
-        let mut hidden = shared_mesh_scene(mesh);
-        for scene in [&mut scene].into_iter().chain(&mut hidden) {
-            for (known, name) in scene.axes.iter_mut().zip(axes) {
-                (*name).clone_into(known);
-            }
-        }
+    fn new(mesh: Mesh, axes: &'static [&'static str], cutaway: Cutaway) -> Self {
+        let Scenes { scene, shared } = Scenes::new(&mesh, axes, cutaway);
         MeshView {
             scene,
             boundaries: known_names(mesh.boundary_names()),
@@ -360,14 +428,19 @@ impl MeshView {
             inactive: Vec::new(),
             needs: Vec::new(),
             has_all_needs: false,
-            hidden,
+            hidden: shared,
             is_shared: false,
             suggestions: Vec::new(),
             error: None,
             dimension: mesh.axes(),
-            sides: sides(mesh),
-            limits: limits(mesh),
+            sides: sides(&mesh),
+            limits: limits(&mesh),
             quantities: Vec::new(),
+            is_solid: mesh.dimension() == 3,
+            can_revolve: mesh.dimension() == 2 && mesh.axes() == 2 && axes[0] == "r",
+            cutaway,
+            mesh: Arc::new(mesh),
+            axes,
         }
     }
 }
@@ -376,6 +449,21 @@ impl MeshView {
     /// Whether a gas has a mesh of its own.
     pub fn has_gas_mesh(&self) -> bool {
         self.hidden.is_some()
+    }
+
+    /// Takes other pictures. Returns whether they are of this mesh.
+    pub fn redraw(&mut self, redrawn: Redrawn) -> bool {
+        if !Arc::ptr_eq(&self.mesh, &redrawn.mesh) {
+            return false;
+        }
+        self.cutaway = redrawn.cutaway;
+        if let Some(Scenes { scene, shared }) = redrawn.scenes {
+            (self.scene, self.hidden) = match (shared, self.is_shared) {
+                (Some(shared), true) => (shared, Some(scene)),
+                (shared, _) => (scene, shared),
+            };
+        }
+        true
     }
 
     /// Shows the mesh that other physics share or that of the gas. Returns whether this is new.
@@ -461,10 +549,20 @@ fn quantities_in_spite_of(
     Vec::new()
 }
 
-fn check(source: Source, meshes: &Meshes) -> Message {
+/// Whether a text says that the first coordinate is the distance from an axis.
+fn is_axisymmetric(text: &str) -> bool {
+    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let parts = outline::read(&lines).into_iter();
+    let mut items = parts
+        .filter(|part| part.name() == "geometry")
+        .flat_map(|part| part.items);
+    items.any(|item| item.key == "axisymmetric")
+}
+
+fn check(source: Source, meshes: &Meshes, cutaway: &dyn Fn() -> Cutaway) -> Message {
     let Source { text, directory } = &source;
     let simulation = Simulation::with_meshes(text, directory, &[], meshes);
-    let mut axes: &[&str] = &["x", "y", "z"];
+    let mut axes: &'static [&'static str] = &["x", "y", "z"];
     let mut quantities = Vec::new();
     let mut notes = Vec::new();
     let mut methods = Vec::new();
@@ -491,6 +589,9 @@ fn check(source: Source, meshes: &Meshes) -> Message {
             if let Some(mesh) = &mesh {
                 quantities = quantities_in_spite_of(&error, text, directory, mesh);
                 needs = read_needs(text, directory, mesh).unwrap_or_default();
+                if is_axisymmetric(text) {
+                    axes = &["r", "z"];
+                }
             }
             (mesh, Some(error.into()), 0)
         }
@@ -505,7 +606,7 @@ fn check(source: Source, meshes: &Meshes) -> Message {
             has_all_needs: problem.is_none(),
             suggestions,
             quantities,
-            ..MeshView::new(&mesh, axes)
+            ..MeshView::new(mesh, axes, cutaway())
         })
     });
     let drawing = read_drawing(text, directory);
@@ -592,7 +693,7 @@ impl Kept {
             name: &wish.quantity,
             is_deformed: wish.is_deformed,
             deformation: wish.deformation,
-            cut: wish.cut,
+            cutaway: wish.cutaway,
             arrows: wish.arrows.as_deref(),
             streamlines: wish.streamlines.as_deref(),
             density: wish.density,
@@ -600,10 +701,11 @@ impl Kept {
         simulation.picture_at(display, state, moment.as_ref().unwrap_or(state))
     }
 
-    fn mesh_of(&self, outcome: usize) -> MeshView {
+    fn mesh_of(&self, outcome: usize, cutaway: Cutaway) -> MeshView {
         let (case, index) = self.states[outcome];
         let simulation = self.cases[case].at(index);
-        MeshView::new(simulation.problem().mesh(), simulation.axes())
+        let mesh = simulation.problem().mesh().clone();
+        MeshView::new(mesh, simulation.axes(), cutaway)
     }
 
     /// Evaluates the results that another text asks for.
@@ -874,7 +976,7 @@ enum News {
 fn solve(
     source: &Source,
     signal: &'static AtomicBool,
-    meshes: &Meshes,
+    (meshes, cutaway): (&Meshes, &dyn Fn() -> Cutaway),
     report: &impl Fn(News),
 ) -> Result<(Solved, Kept), Problem> {
     /// How often meshes are shown that change in time.
@@ -940,7 +1042,7 @@ fn solve(
         };
         let mut show = |mesh: &Mesh, error: Option<f64>| {
             if count(mesh) != std::mem::replace(&mut shown, count(mesh)) || error.is_some() {
-                let view = MeshView::new(mesh, axes);
+                let view = MeshView::new(mesh.clone(), axes, cutaway());
                 report(News::Mesh(Box::new(MeshView { error, ..view })));
                 has_changed = true;
             }

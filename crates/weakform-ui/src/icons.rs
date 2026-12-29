@@ -55,6 +55,8 @@ pub enum Icon {
     Domain,
     Grid,
     Link,
+    Clip,
+    Revolve,
 }
 
 impl Icon {
@@ -63,6 +65,12 @@ impl Icon {
     fn path(self) -> &'static str {
         match self {
             Icon::Link => "O 8.5 12 5.5 5.5 0 360 O 15.5 12 5.5 5.5 0 360",
+            Icon::Clip => {
+                "M 7 10.5 L 7 6 L 12 3.5 L 17 6 L 17 8 M 7 14 L 7 18 L 12 20.5 L 17 18 L 17 11.5 M 2.5 15 L 21.5 7.5"
+            }
+            Icon::Revolve => {
+                "M 12 2.5 L 12 8 M 12 11 L 12 21.5 O 12 12 8.5 4 -50 235 M 7 5.5 L 7.2 8.8 L 4 9.6"
+            }
             Icon::Add => "M 12 5 L 12 19 M 5 12 L 19 12",
             Icon::Cross => "M 7 7 L 17 17 M 17 7 L 7 17",
             Icon::Down => "M 7 10 L 12 15 L 17 10",

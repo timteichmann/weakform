@@ -248,6 +248,8 @@ pub(crate) struct Model {
     has_settings: bool,
     /// How the mesh is drawn.
     mesh_look: Look,
+    /// Whether another picture of the mesh is on its way.
+    pub(crate) is_cutting: bool,
     pub(crate) note: Option<(String, bool)>,
     has_quit: bool,
     decoration: Decoration,
@@ -333,6 +335,7 @@ impl App {
             bottom_height: 150.0,
             theme: &LIGHT,
             has_settings: false,
+            is_cutting: false,
             mesh_look: Look {
                 has_mesh: true,
                 ..Look::default()
@@ -839,6 +842,13 @@ impl Model {
                         if self.has_tab(wanted) {
                             self.tab = wanted;
                         }
+                    }
+                }
+                Message::Redrawn(redrawn) => {
+                    self.is_cutting = false;
+                    let mesh = self.refined.as_mut().or(self.mesh.as_mut());
+                    if mesh.is_some_and(|mesh| mesh.redraw(*redrawn)) {
+                        self.number += 1;
                     }
                 }
                 Message::Shown(wish, picture) => {
@@ -1880,6 +1890,9 @@ impl Model {
         if self.tab == Tab::Mesh {
             self.mesh_choice(ui, &mut area);
         }
+        if matches!(self.tab, Tab::Mesh | Tab::Quantity) {
+            self.cutaway_row(ui, &mut area);
+        }
         if let Some(mesh) = self.refined.as_ref().filter(|_| self.tab == Tab::Mesh) {
             let mut row = area.take_top(30.0);
             row.take_left(14.0);
@@ -1888,6 +1901,7 @@ impl Model {
             ui.short_label(&text, row, ui.theme.soft);
         }
         self.request_mesh();
+        self.request_cutaway();
         self.request();
         let look = match self.tab {
             Tab::Mesh => Some(self.mesh_look),
@@ -2044,6 +2058,14 @@ impl Model {
         }
         if tool(ui, Icon::Grid, "Toggle Grid") {
             self.toggle_look("grid", |look| &mut look.has_grid);
+        }
+        if matches!(self.tab, Tab::Mesh | Tab::Quantity) {
+            if self.can_revolve() && tool(ui, Icon::Revolve, "3D Revolution") {
+                self.toggle_revolution();
+            }
+            if self.body().is_some() && tool(ui, Icon::Clip, "Clip Plane") {
+                self.toggle_cut(view);
+            }
         }
         if !self.pins.is_empty() && tool(ui, Icon::Cross, "Remove Markers") {
             self.pins = Pins::default();
@@ -2805,6 +2827,59 @@ mod tests {
     }
 
     #[test]
+    fn meshes_and_solutions_are_revolved_and_cut_alike() {
+        let mut user = plate();
+        assert!(!has_text(&user, "3D Revolution") && !has_text(&user, "Clip Plane"));
+        let text = user
+            .text()
+            .replace("[geometry]", "[geometry]\naxisymmetric");
+        let lines = text.lines().map(str::to_owned).collect();
+        user.app.model.editor.set_lines(lines);
+        wait(&mut user.app, |app| app.model.can_revolve());
+        wait(&mut user.app, |app| app.model.check_start.is_none());
+        user.app.frame([], SIZE, 1.0);
+        let highest = |scene: &weakform_render::Scene, axis: usize| scene.bounds()[axis][1];
+        let is_drawn = |app: &App| {
+            let mesh = app.model.visible_mesh();
+            mesh.is_some_and(|mesh| mesh.cutaway == app.model.display.cutaway)
+        };
+
+        user.click("3D Revolution");
+        wait(&mut user.app, is_drawn);
+        user.click("Clip Plane");
+        wait(&mut user.app, is_drawn);
+        let scene = &user.app.model.visible_mesh().unwrap().scene;
+        assert_eq!(scene.axes, ["x", "y", "z"]);
+        // The viewer sees the plane at y = 0 from the front.
+        assert!((highest(scene, 0) - 1.0).abs() < 1e-9 && scene.bounds()[1][0].abs() < 1e-9);
+
+        // A new mesh and the solution are cut in the same way.
+        user.app
+            .model
+            .edit(|draft| draft.set("mesh", "accuracy", Some("normal")));
+        wait(&mut user.app, |app| {
+            app.model.checked == app.model.editor.text()
+        });
+        wait(&mut user.app, |app| app.model.check_start.is_none());
+        assert!(is_drawn(&user.app));
+        solve(&mut user);
+        let Some(Picture::Scene(scene)) = user.app.model.visible_picture() else {
+            panic!("no scene");
+        };
+        assert!(scene.view != View::Plane && scene.bounds()[1][0].abs() < 1e-9);
+        user.click("Add as Field Plot");
+        let text = user.text();
+        assert!(text.contains("\nrevolve = 270\ncut = y, 0\n"), "{text}");
+
+        // Back in the plane, nothing is left of it.
+        user.click("Mesh");
+        user.click("3D Revolution");
+        wait(&mut user.app, is_drawn);
+        let mesh = user.app.model.visible_mesh().unwrap();
+        assert_eq!((mesh.scene.view, mesh.cutaway.cut), (View::Plane, None));
+    }
+
+    #[test]
     fn the_solution_is_shown_as_it_is_asked_for() {
         let mut user = plate();
         solve(&mut user);
@@ -3549,7 +3624,7 @@ mod tests {
         wait(&mut user.app, |app| app.model.shown.is_some());
         user.app.frame([], SIZE, 1.0);
         assert!((area(&user) - 6.0 * 0.04).abs() < 1e-9);
-        user.app.model.display.cut = Some(weakform_model::Cut {
+        user.app.model.display.cutaway.cut = Some(weakform_model::Cut {
             axis: 0,
             position: 0.5,
             is_flipped: false,
