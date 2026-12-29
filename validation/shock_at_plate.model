@@ -150,7 +150,8 @@ state = 1.4, speed_ratio, 0, 1
 state = 1.4*(1 + (denser - 1)*behind), speed_ratio - slower*sine*behind, -slower*cosine*behind, 1 + (step_of_pressure - 1)*behind
 
 [gas.outlet]
-state = rho, vx, vy, p
+# Behind the reflected shock. The layer at the plate is slower than sound, so the flow needs it.
+pressure = step_of_pressure^2
 
 [gas.plate]
 boundaries = front, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30, rear

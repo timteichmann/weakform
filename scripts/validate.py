@@ -70,6 +70,18 @@ CASES = {
         {"degrees": 10},
         {"values": {"lift": (1.0910, 0.02), "drag": (0.01227, 0.05)}},
     ),
+    # The same at Mach 0.15, for which the values on the website are.
+    "airfoil_in_gas": (
+        "validation/airfoil_in_gas.model",
+        {"degrees": 10},
+        {
+            "values": {
+                "lift": (1.0900, 0.01),
+                "drag": (0.01227, 0.01),
+                "friction": (0.0062, 0.01),
+            }
+        },
+    ),
     # Same model of turbulence on a fine mesh, website of ref. NasaTurbulence2026.
     "supersonic_plate_2": (
         "validation/supersonic_plate.model",
@@ -106,23 +118,25 @@ CASES = {
     ),
     # Figure 6(b) of ref. Hakkinen1959, read from the printed plot. Where the layer separates and
     # attaches is compared with a computation by Lusher that ref. Lui2022 shows, as the measured
-    # part is shorter than in all laminar computations, see docs/methods.md.
+    # part is shorter than in all laminar computations. These differ among each other by up to 0.05
+    # in, see docs/methods.md.
     "strong_shock_at_plate": (
         "validation/shock_at_plate.model",
         {},
         {
-            "values": {"separation": (1.553, 0.05), "attachment": (2.390, 0.05)},
-            "measured": ("shock_at_plate.csv", {"pressure": 0.05, "friction": None}),
+            "values": {"separation": (1.553, 0.04), "attachment": (2.390, 0.01)},
+            "measured": ("shock_at_plate.csv", {"pressure": 0.02, "friction": None}),
         },
     ),
     # Measurements by Degrez and others, from the drawing in figure 2 of ref. Bugeat2022. Places
-    # there are multiples of the distance to the shock, which is 1.96 here.
+    # there are multiples of the distance to the shock, which is 1.96 here. Computations differ from
+    # these by up to 6 %, see docs/methods.md.
     "separated_layer": (
         "validation/shock_at_plate.model",
         {"speed_ratio": 2.15, "step_of_pressure": 1.247291, "reynolds": 1e5, "outside": 157},
         {
             "values": {"separation": (0.780 * 1.96, 0.05), "attachment": (1.280 * 1.96, 0.05)},
-            "measured": ("separated_layer.csv", 0.05),
+            "measured": ("separated_layer.csv", 0.03),
         },
     ),
     # Figure 6(a), a shock too weak to separate the layer. The measured friction differs from
@@ -130,7 +144,7 @@ CASES = {
     "weak_shock_at_plate": (
         "validation/shock_at_plate.model",
         {"step_of_pressure": 1.096412, "shock": 1.927, "reynolds": 2.84e5},
-        {"measured": ("weak_shock_at_plate.csv", {"pressure": 0.05, "friction": None})},
+        {"measured": ("weak_shock_at_plate.csv", {"pressure": 0.02, "friction": None})},
     ),
     **{
         # Exact solution, table for three phases in the description of problem 30 of the TEAM
