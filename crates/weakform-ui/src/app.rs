@@ -2996,6 +2996,46 @@ mod tests {
     }
 
     #[test]
+    fn a_material_gets_a_memory() {
+        let mut user = plate();
+        user.app.model.edit(|draft| {
+            draft.set("study", "end", Some("1"));
+            draft.set("material.solid", "density", Some("1"));
+            draft.set("material.solid", "heat_capacity", Some("1"));
+        });
+        user.show("Physics");
+        user.click("Add: physics");
+        user.write("State Variable");
+        user.fill("Value", "max(state1_old, T)");
+        user.fill("Name", "hottest");
+        let law = "[state.hottest]\nvalue = max(hottest_old, T)\n";
+        assert!(user.text().contains(law), "{}", user.text());
+        let remark = |user: &User, name: &str| {
+            let rows = user.app.model.names(crate::library::Wanted::Formula(None));
+            let row = rows.into_iter().find(|row| row.value == name);
+            row.map(|row| row.remark)
+        };
+        assert_eq!(remark(&user, "hottest").as_deref(), Some("State variable"));
+        let old = remark(&user, "hottest_old");
+        assert_eq!(old.as_deref(), Some("hottest, previous time step"));
+        wait(&mut user.app, |app| !app.model.has_mistakes());
+        user.key(Key::Function(5));
+        wait(&mut user.app, |app| app.model.shown.is_some());
+        let solved = user.app.model.solved.as_ref().unwrap();
+        assert!(solved.quantities.iter().any(|name| name == "hottest"));
+        // Laws of rates know no value from before.
+        user.app.model.edit(|draft| {
+            draft.set("state.hottest", "value", None);
+            draft.set("state.hottest", "rate", Some("T"));
+        });
+        user.app.frame([], SIZE, 1.0);
+        assert_ne!(
+            remark(&user, "hottest_old").as_deref(),
+            Some("hottest, previous time step")
+        );
+    }
+
+    #[test]
     fn a_typed_name_replaces_the_suggested_one() {
         let mut user = User::new();
         user.app.model.directory = std::env::temp_dir();

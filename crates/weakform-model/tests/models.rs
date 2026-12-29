@@ -11557,6 +11557,10 @@ fn contradicting_conditions_are_refused() {
             "[plate]\nthickness = 1\n[plate.domain_1]\nthickness = 1",
             "already defined in [plate]",
         ),
+        (
+            "[state.a]\nvalue = 1\n[state.a.domain_1]\nvalue = 2",
+            "already defined in [state.a]",
+        ),
         // Loads that change nothing
         (
             "[heat]\n[heat.x_min]\ntemperature = 1\n[heat.b]\nboundaries = x_min\nflux = 2",

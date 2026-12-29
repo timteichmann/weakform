@@ -318,6 +318,23 @@ impl Model {
         ] {
             own.extend(names.iter().map(|name| Row::new(name, remark)));
         }
+        // Laws of rates know no value from before.
+        if self.keys("study").iter().any(|key| key == "end") {
+            let laws = parts.iter().filter(|part| part.path[0] == "state");
+            let is_rate = |name: &String| {
+                let mut laws = laws.clone().filter(|part| part.path.get(1) == Some(name));
+                laws.any(|part| part.items.iter().any(|item| item.key == "rate"))
+            };
+            let mut names = part_names("state");
+            names.dedup();
+            let olds = names.iter().filter(|name| !is_rate(name));
+            own.extend(olds.map(|name| {
+                Row::new(
+                    &format!("{name}_old"),
+                    &format!("{name}, previous time step"),
+                )
+            }));
+        }
         for name in part_names("coil") {
             for (quantity, remark) in COIL_QUANTITIES {
                 own.push(Row::new(&format!("{quantity}_{name}"), remark));

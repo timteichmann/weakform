@@ -52,12 +52,13 @@ const SINGLE: [(&str, &str, &str); 47] = [
 ];
 
 /// Those with a letter for each axis, or two for tensors.
-const COMPONENTS: [(&str, usize, &str, &str); 19] = [
+const COMPONENTS: [(&str, usize, &str, &str); 20] = [
     ("u", 1, "Displacement", "m"),
     ("v", 1, "Velocity", "m/s"),
     ("r", 1, "Rotation", "rad"),
     ("q", 1, "Heat flux", "W/m²"),
     ("s", 2, "Stress", "Pa"),
+    ("e", 2, "Strain", "1"),
     ("J", 1, "Current density", "A/m²"),
     ("Je", 1, "Electrolyte current density", "A/m²"),
     ("D", 1, "Electric displacement", "C/m²"),
@@ -198,6 +199,8 @@ mod tests {
             format!("{label} [{unit}]")
         };
         assert_eq!(text("sxy"), "Stress, xy component [Pa]");
+        assert_eq!(text("exy"), "Strain, xy component [1]");
+        assert_eq!(text("ep"), "Equivalent plastic strain [1]");
         assert_eq!(
             text("Hz_im"),
             "Magnetic field, z component, imaginary part [A/m]"

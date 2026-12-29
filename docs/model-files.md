@@ -1522,7 +1522,8 @@ between cells. All properties of materials and all other formulas can use it by 
 | `order` | `1` for values that are linear in each cell (default), or `0` for one value per cell |
 | `typical_size` | Size below which values count as zero |
 
-`[state.NAME.DOMAIN]` gives another `value` or `rate` in a domain. `rate` and `NAME_old` need a
+`[state.NAME.DOMAIN]` gives the `value` or `rate` in a domain, instead of one for all domains.
+`rate` and `NAME_old` need a
 study with an `end`. The law may contain every unknown, also the value itself, and is solved
 together with everything that depends on it.
 

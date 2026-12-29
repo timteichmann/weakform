@@ -115,7 +115,6 @@ pub(crate) fn add_states(
             let own = parts
                 .iter()
                 .filter(|(_, domains)| domains.contains(&domain));
-            // What is given for a domain takes the place of what holds for all of them.
             let sections = own.map(|(section, _)| *section).chain([state.section]);
             let mut laws = sections.filter_map(|section| law(section).transpose());
             let Some(found) = laws.next() else {

@@ -101,7 +101,7 @@ const RULES: [Rule; 20] = [
 ];
 
 /// Entries that do not add up, so that each of them can be there only once for a place.
-const UNIQUE: [(&str, &[&str]); 11] = [
+const UNIQUE: [(&str, &[&str]); 12] = [
     ("heat", &["contact_conductance"]),
     ("radiation", &["emissivity"]),
     ("plate", &["thickness", "tension", "temperature_difference"]),
@@ -123,10 +123,11 @@ const UNIQUE: [(&str, &[&str]); 11] = [
     ("phases", &["contact_angle"]),
     ("species", &["membrane"]),
     ("equation", &["flux", "storage"]),
+    ("state", &["value", "rate"]),
 ];
 
 /// Physics whose sections have a name of their own, such as `[equation.u]`.
-const NAMED: [&str; 2] = ["equation", "radiation"];
+const NAMED: [&str; 3] = ["equation", "radiation", "state"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
