@@ -153,7 +153,7 @@ pub(crate) fn create_exterior<'a>(
 /// Whether anything depends on the forces of fields. In a plane, they cost nothing.
 fn needs_forces(setup: &Setup<'_>) -> bool {
     let is_force = |entry: &Entry| {
-        entry.key == "field_forces"
+        ["field_forces", "energy"].contains(&&entry.key[..])
             || ["force(", "torque("]
                 .iter()
                 .any(|kind| entry.value.contains(kind))

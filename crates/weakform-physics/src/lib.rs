@@ -13,6 +13,7 @@ mod contact;
 mod elasticity;
 mod electric;
 mod electrochemistry;
+mod energy;
 mod field_stress;
 mod film;
 mod flow;
@@ -63,6 +64,9 @@ pub use electric::{
     joule_heating, lorentz_force, motional_field,
 };
 pub use electrochemistry::{Electrolyte, Kinetics, Salt, Spheres};
+pub use energy::{
+    FreeEnergy, elastic_energy, magnetic_energy, missing_strain, symbols, total_rate,
+};
 pub use field_stress::{add_field_forces, add_outer_field_forces, field_stress};
 pub use film::{Film, add_film_conduction, tangential};
 pub use flow::{

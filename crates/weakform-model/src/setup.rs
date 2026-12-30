@@ -14,6 +14,7 @@ use crate::ModelError;
 use crate::contact::SlidingContact;
 use crate::couplings::{Coupling, Owners};
 use crate::document::{Document, Entry, Section};
+use crate::energy::Material;
 use crate::far_field::FarField;
 use crate::formula::{Names, function_key, split_list};
 use crate::functions::{argument, define_functions};
@@ -24,7 +25,8 @@ use crate::port::Port;
 use crate::streams::Stream;
 
 /// Properties that materials may have.
-pub(crate) const PROPERTIES: [&str; 60] = [
+pub(crate) const PROPERTIES: [&str; 61] = [
+    "energy",
     "conductivity",
     "density",
     "heat_capacity",
@@ -287,6 +289,10 @@ pub(crate) struct Setup<'a> {
     pub couplings: Vec<Coupling>,
     /// Which properties of materials the physics need.
     pub notes: Notes,
+    /// Materials whose equations follow from an energy.
+    pub energies: Vec<Material>,
+    /// Fields that follow from all others at the start of a study in time.
+    pub following: Vec<Field>,
 }
 
 /// Names of the coordinates.
@@ -512,6 +518,8 @@ impl<'a> Setup<'a> {
             owners: Owners::default(),
             couplings: Vec::new(),
             notes: Notes::default(),
+            energies: Vec::new(),
+            following: Vec::new(),
         };
         setup.check_materials()?;
         Ok(setup)

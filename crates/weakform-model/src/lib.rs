@@ -10,6 +10,7 @@ mod core_loss;
 mod couplings;
 mod document;
 mod electrolyte;
+mod energy;
 mod equation;
 mod exterior;
 mod far_field;
@@ -126,6 +127,8 @@ pub struct Simulation {
     turbulence: Vec<TurbulenceStart>,
     /// How the mesh moves if a section says so.
     mesh_displacement: Option<Field>,
+    /// Fields that follow from all others at the start of a study in time.
+    following: Vec<Field>,
     /// Where the mesh moves, and how much larger its cells are than initially.
     mesh_volume: Option<(Vec<DomainId>, Expr)>,
     /// Whether a stationary solution can be approached step by step.
@@ -455,6 +458,7 @@ impl Simulation {
             contacts: std::mem::take(&mut setup.contacts),
             turbulence: std::mem::take(&mut setup.turbulence),
             mesh_displacement: setup.mesh_displacement,
+            following: std::mem::take(&mut setup.following),
             mesh_volume: setup.mesh_volume.take(),
             can_approach: setup.can_approach,
             has_path: setup.has_path,
@@ -1204,6 +1208,10 @@ impl Simulation {
             self.solve_at_rest(&self.problem, &mut state, true, &mut |_, _| ())?;
         } else {
             begin_streams(&self.problem, &self.streams, &mut state)?;
+        }
+        for &field in &self.following {
+            let only = self.problem.restricted_to(field);
+            only.solve(&mut state, &self.solver).map_err(failed)?;
         }
         let mut recorder = Recorder::new(self);
         recorder.record(self, &state)?;

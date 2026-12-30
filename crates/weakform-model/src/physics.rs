@@ -19,6 +19,7 @@ use crate::core_loss::{Change, core_loss, is_laminated};
 use crate::couplings::find_couplings;
 use crate::document::{Entry, Section};
 use crate::electrolyte::{Surroundings, add_electrolyte, create_electrolyte};
+use crate::energy::{self, create_energies};
 use crate::equation::{add_equations, create_equations};
 use crate::exterior::{DISTANT, Space, create_exterior};
 use crate::fatigue::add_fatigue;
@@ -468,6 +469,19 @@ fn add_equations_of_all(
     if let Some(moving) = &moving {
         add_moving_mesh(setup, moving, structure_of(shell.as_ref(), solid.as_ref()))?;
     }
+    let fluids = [
+        flow.as_ref().map(|flow| &flow.velocity),
+        gas.as_ref().map(|gas| &gas.active),
+        porous.as_ref(),
+    ];
+    let partners = energy::Partners {
+        solid: solid.as_ref(),
+        heat: heat.as_ref(),
+        magnetic: magnetic.as_ref().map(|field| &field.parts[0].potential),
+        states: &states,
+        fluids: fluids.into_iter().flatten().collect(),
+    };
+    create_energies(setup, &partners, study)?;
     let mut initial = Vec::new();
     let known_names: HashSet<String> = setup.names.keys().cloned().collect();
     let first_output = setup.outputs.len();
@@ -1517,7 +1531,14 @@ fn add_heat(
         }
         add_flux(&mut setup.problem, region, temperature, 0, &flow);
         let is_seeping = stream.is_some_and(|stream| stream.is_seeping);
-        if has_rates || (stream.is_some() && !is_seeping) {
+        let material = setup.energy(domain).filter(|_| has_rates);
+        if let Some(material) = &material {
+            material.add_heat(setup, temperature);
+        }
+        // An energy can contain the heat capacity.
+        let is_complete = material.is_some_and(|material| material.has_heat_capacity(temperature))
+            && !setup.has_property(domain, "heat_capacity")?;
+        if !is_complete && (has_rates || (stream.is_some() && !is_seeping)) {
             let capacity =
                 setup.property(domain, "density")? * setup.property(domain, "heat_capacity")?;
             // Without a study in time, this helps to find the stationary flow.
@@ -1864,6 +1885,28 @@ fn add_solid(
     let mut charges = Vec::new();
     for &domain in &solid.domains {
         let region = Region::Domain(domain);
+        if let Some(material) = setup.energy(domain) {
+            if bolts.iter().any(|bolt| bolt.domains.contains(&domain)) {
+                let message = "Bolts not compatible with \"energy\" of a material";
+                return Err(ModelError::new(solid.section.line, message));
+            }
+            let mut stress = material.energy.stress(&setup.problem, displacement);
+            if material.is_thin() {
+                for (axis, row) in stress.iter_mut().enumerate().skip(dimension) {
+                    row[axis] = 0.0.into();
+                }
+            }
+            damp(setup, solid, domain, &stress, None, study)?;
+            balance(setup, region, displacement, None, &stress);
+            if let Some(motion) = motion {
+                let density = setup.property(domain, "density")?;
+                motion.add_inertia(&mut setup.problem, region, displacement, &density);
+            }
+            materials.push((domain, stress.clone(), material.stiffness(displacement)));
+            stresses.push((domain, stress.iter().flatten().cloned().collect()));
+            equivalent.push((domain, von_mises(&stress)));
+            continue;
+        }
         if is_directional(setup, domain)? {
             let inelastic = inelastic.as_ref().filter(|i| i.contains(domain));
             let place = (domain, out_of_plane, deformation.as_ref());
@@ -2227,12 +2270,21 @@ fn read_springs(
 
 /// Lets electric and magnetic fields pull at a solid.
 fn add_forces_of_fields(setup: &mut Setup<'_>, solid: &Active<'_>) -> Result<(), ModelError> {
-    let Some(entry) = solid.section.get("field_forces") else {
-        return Ok(());
-    };
-    entry.switch()?;
-    if setup.field_stresses.is_empty() {
-        return Err(entry.error("[magnetic] or [electric] with \"kind = static\" required"));
+    match solid.section.get("field_forces") {
+        Some(entry) => {
+            entry.switch()?;
+            if setup.field_stresses.is_empty() {
+                let message = "[magnetic] or [electric] with \"kind = static\" required";
+                return Err(entry.error(message));
+            }
+        }
+        // They belong to the energy.
+        None => {
+            let mut energies = setup.energies.iter();
+            if !energies.any(|material| solid.domains.contains(&material.domain)) {
+                return Ok(());
+            }
+        }
     }
     let stresses = setup.field_stresses.clone();
     let outside: Vec<DomainId> = stresses.iter().map(|(domain, _)| *domain).collect();
@@ -3190,7 +3242,7 @@ fn add_core_losses(
 
 /// The flux density that a magnet has without a field, from its `remanence` or its
 /// `magnetization`.
-fn remanence(
+pub(crate) fn remanence(
     setup: &Setup<'_>,
     domain: DomainId,
     count: usize,
@@ -3280,8 +3332,14 @@ fn add_magnetic_part(
                 *h = &*h - b / &permeability;
             }
         }
+        let material = setup.energy(domain);
+        if let Some(material) = &material {
+            strength = material.energy.magnetic_field(&setup.problem, active.field);
+        }
         add_magnetic_field(&mut setup.problem, region, active.field, &strength);
-        let mut stress = if dimension == 1 {
+        let mut stress = if let Some(material) = &material {
+            material.energy.field_stress(&setup.problem, active.field)
+        } else if dimension == 1 {
             // The field is perpendicular to the axis.
             let along_second = |value: &Expr| [0.0.into(), value.clone()];
             field_stress(&along_second(&strength[0]), &along_second(&flux_density[0]))

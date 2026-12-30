@@ -399,6 +399,7 @@ domains. With an empty list it is not used.
 
 | Property | Meaning |
 |---|---|
+| `energy` | Free energy per volume, in J/m³, see [below](#materials-with-an-energy) |
 | `like = steel` | Takes all other properties from a library |
 | `temperature_dependent` | Takes curves over the temperature `T` from the library where it has them |
 | `density` | Mass per volume, in kg/m³ |
@@ -466,6 +467,54 @@ incompressible: a `density` that varies only changes weight and inertia. Values 
 `like` can use the tables too, such as `yield_stress = 355e6*steel_strength(T)`.
 
 `like = magnetic_steel` is mild steel that saturates in `[magnetic]`.
+
+### Materials with an energy
+
+`energy` couples `[solid]`, `[heat]` and `[magnetic]` in a material through a single formula, the
+free energy per volume. Everything else follows from its derivatives:
+
+| Derivative by | Gives |
+|---|---|
+| strain | stress |
+| flux density | magnetic field |
+| temperature | entropy, and with it the heat that all changes take up or release |
+| `[state.NAME]` | heat that is released when the material remembers something else |
+
+```
+[material.rod]
+youngs_modulus = 60e9
+poisson_ratio = 0.3
+expansion = 12e-6
+relative_permeability = 10
+density = 7800
+heat_capacity = 460
+conductivity = 50
+energy = -10e6*(exx*Bx^2 + eyy*By^2 + 2*exy*Bx*By)
+```
+
+This rod changes its length in a field, and its permeability under load.
+
+- The energies of elasticity with thermal expansion and of the magnetic field with
+  `relative_permeability` and `remanence` are included. `energy` adds to them; `energy = 0` only
+  adds the counterparts of the usual effects, such as cooling when a body is stretched.
+- `youngs_modulus` and `poisson_ratio` can be left out if the formula contains squares of the
+  strain, and `heat_capacity` if it is nonlinear in `T`. The energy of the field in vacuum is
+  always included.
+- The formula may contain the strains `exx`, `exy`, ..., the flux density `Bx`, ..., `B`, the
+  temperature `T`, states, the position and `t`. In a plane, `ezz` is the strain across it.
+- `T` must be absolute. `heat_capacity` is that at constant stress and field.
+- Forces of the field act on solids as with `field_forces`.
+- Properties may depend on the unknowns, except on those whose law they are: a permeability that
+  depends on `B` has to become part of the formula. For iron that saturates at a magnetization
+  `M`, that is `-M*a*log((exp(B/a) + exp(-B/a))/2)`.
+- A coupling that is too strong leaves no stable state, for example if strains make the
+  permeability negative. The study then does not converge.
+- `free_energy` is the sum, without the part of `heat_capacity`.
+
+Studies are stationary or in time. Large deformations, plasticity, creep, relaxation, rubber,
+properties that depend on the direction, bolts, plates, shells, `[porous]`, fluids, `[moving_mesh]` and a
+`frequency` of `[magnetic]` are not supported together with it. Losses of states are as accurate as
+the steps in time; a smaller `tolerance` of the study improves them.
 
 ## Physics
 

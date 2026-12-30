@@ -165,6 +165,7 @@ relaxation_fractions | Relaxation moduli (relative) | text
 relaxation_times | Relaxation times | text s
 mooney_rivlin | Mooney-Rivlin | c Pa: C10 C01
 yeoh | Yeoh | c Pa: C1 C2 C3
+energy | Free energy | f J/m³
 loss_factor | Structural loss factor | n
 mass_damping | Mass damping | n 1/s
 stiffness_damping | Stiffness damping | n s
