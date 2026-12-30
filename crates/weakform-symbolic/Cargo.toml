@@ -3,6 +3,7 @@ name = "weakform-symbolic"
 description = "Scalar expressions with exact differentiation and compiled evaluation"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]

@@ -3,6 +3,7 @@ name = "weakform-model"
 description = "Simulation models described by text files"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]

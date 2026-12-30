@@ -3,6 +3,7 @@ name = "weakform-mesh"
 description = "Tetrahedral meshes and mesh generation"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]

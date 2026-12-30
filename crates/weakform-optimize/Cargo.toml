@@ -3,6 +3,7 @@ name = "weakform-optimize"
 description = "Optimization of functions that are expensive to evaluate"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]

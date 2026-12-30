@@ -3,6 +3,7 @@ name = "weakform-physics"
 description = "Physics expressed as weak form contributions"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]

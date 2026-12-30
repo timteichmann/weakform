@@ -3,6 +3,7 @@ name = "weakform-ui"
 description = "The graphical interface, independent of the platform that shows it"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]

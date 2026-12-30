@@ -149,3 +149,13 @@ build and the one before.
 `scripts/validate.py` solves larger models and compares them with published results. It
 takes more than half an hour, or a few minutes for a single case like `scripts/validate.py bubble`, and is
 not part of the tests. Their models are in `validation` and `examples`.
+
+## License
+Copyright (C) 2026 Tim Teichmann
+
+Weakform is free software: you can redistribute it and/or modify it under the terms of the
+GNU Affero General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version. It comes without any
+warranty. See [LICENSE](LICENSE).
+
+The license does not extend to your own models and results.

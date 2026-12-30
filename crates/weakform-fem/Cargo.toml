@@ -3,6 +3,7 @@ name = "weakform-fem"
 description = "Discretization with finite elements and control volumes, assembly and nonlinear solution"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]
