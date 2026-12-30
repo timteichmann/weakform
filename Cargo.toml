@@ -34,3 +34,7 @@ unsafe_code = "forbid"
 # Finite element code is unusably slow without optimization, so tests get it too.
 [profile.dev]
 opt-level = 2
+# Every test program contains all of this. Complete information for debuggers and files for
+# faster builds take five times the space; places in the source remain known.
+debug = "line-tables-only"
+incremental = false
