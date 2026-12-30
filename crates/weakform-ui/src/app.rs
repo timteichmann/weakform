@@ -3536,6 +3536,12 @@ mod tests {
         assert!(!has_text(&user, "Shared with: air"));
 
         // Another material takes the place of the present one, which remains without a use.
+        // The check adds where its properties are used, which moves what is below.
+        wait(&mut user.app, |app| {
+            app.model.checked == app.model.editor.text()
+        });
+        wait(&mut user.app, |app| app.model.check_start.is_none());
+        user.app.frame([], SIZE, 1.0);
         user.click("Material");
         // The library has one with the same name.
         let texts = user.app.texts().iter();
