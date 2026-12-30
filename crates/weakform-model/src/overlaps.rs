@@ -116,7 +116,10 @@ const RULES: [Rule; 23] = [
 /// Entries that do not add up, so that each of them can be there only once for a place.
 const UNIQUE: [(&str, &[&str]); 12] = [
     ("heat", &["contact_conductance"]),
-    ("radiation", &["emissivity"]),
+    (
+        "radiation",
+        &["emissivity", "surroundings", "absorption", "scattering"],
+    ),
     ("plate", &["thickness", "tension", "temperature_difference"]),
     (
         "beam",
@@ -135,7 +138,7 @@ const UNIQUE: [(&str, &[&str]); 12] = [
     ("moving_mesh", &["displacement"]),
     ("phases", &["contact_angle"]),
     ("species", &["membrane"]),
-    ("equation", &["flux", "storage"]),
+    ("equation", &["flux", "inner_flux", "storage"]),
     ("state", &["value", "rate"]),
 ];
 

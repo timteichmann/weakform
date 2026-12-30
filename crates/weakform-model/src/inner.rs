@@ -96,6 +96,16 @@ impl Functions {
 }
 
 impl Inner {
+    pub fn new(name: String, index: usize, kind: Kind, points: Weighted<[f64; 3]>) -> Self {
+        Inner {
+            name,
+            index,
+            kind,
+            points,
+            fields: Vec::new(),
+        }
+    }
+
     fn coordinate(&self, axis: usize) -> Expr {
         Expr::symbol(Symbol::Coordinate(FIRST_COORDINATE + 4 * self.index + axis))
     }
@@ -354,13 +364,7 @@ pub(crate) fn create_inners(setup: &mut Setup<'_>) -> Result<(), ModelError> {
                 return Err(ModelError::new(section.line, message));
             }
         };
-        inners.push(Inner {
-            name,
-            index,
-            kind,
-            points,
-            fields: Vec::new(),
-        });
+        inners.push(Inner::new(name, index, kind, points));
     }
     let all = Inners(Arc::new(inners));
     setup.names.inner = all.clone();

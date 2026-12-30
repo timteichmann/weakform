@@ -29,6 +29,7 @@ mod inelastic;
 mod inner;
 mod inner_equation;
 mod materials;
+mod medium;
 mod mixture;
 mod moving_mesh;
 mod needs;

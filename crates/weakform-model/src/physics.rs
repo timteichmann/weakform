@@ -31,6 +31,7 @@ use crate::gas_mesh::connect_meshes;
 use crate::global::{add_globals, create_globals};
 use crate::inelastic::{Inelastic, Law, create_inelastic};
 use crate::inner::create_inners;
+use crate::medium::{add_media, create_media};
 use crate::mixture::add_mixture;
 use crate::moving_mesh::{add_moving_mesh, convert_names, create_moving_mesh};
 use crate::particles::{Feelings, add_particles, create_particles};
@@ -390,6 +391,7 @@ fn add_equations_of_all(
     setup.own("semiconductor");
     setup.reads_for("");
     let equations = create_equations(setup)?;
+    let mut media = create_media(setup, heat.as_ref(), study)?;
     let states = create_states(setup, study)?;
     let particles = create_particles(setup)?;
     let rays = create_rays(setup)?;
@@ -751,6 +753,9 @@ fn add_equations_of_all(
     }
     setup.reads_for("");
     add_equations(setup, &equations, has_rates, &mut initial)?;
+    setup.reads_for("heat");
+    add_media(setup, &mut media, heat.as_ref(), &mut initial)?;
+    setup.reads_for("");
     add_states(setup, &states, study, &mut initial)?;
     let mut surroundings = Vec::new();
     let open = open_physics(

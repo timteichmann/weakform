@@ -969,12 +969,20 @@ impl Problem {
         let mut inner_regions = Vec::new();
         let tests = kernels.iter().flat_map(|kernel| &kernel.tests);
         let solved: HashSet<usize> = tests.map(|test| test.field.0).collect();
+        // Which components depend on each other in fields where most of them do not, in the same
+        // cell and beyond its facets.
+        let mut pairs: Vec<[HashSet<(usize, usize)>; 2]> = vec![Default::default(); field_count];
         // Facets of boundaries across which fields are connected.
         let mut crossings: HashMap<(usize, usize), usize> = HashMap::new();
         for kernel in kernels {
             let mut has_neighbors = false;
             for &(test, trial) in &kernel.jacobian {
                 let (row, column) = (kernel.tests[test].field.0, trial.slot.field.0);
+                if row == column && self.fields[row].is_swept {
+                    let side = usize::from(trial.neighbor);
+                    let row_component = kernel.tests[test].component;
+                    pairs[row][side].insert((row_component, trial.slot.component));
+                }
                 // Neighboring control volumes belong to a common cell.
                 if trial.neighbor && kernel.volumes.is_none() {
                     has_neighbors = true;
@@ -1077,11 +1085,29 @@ impl Problem {
                             false => &cells[starts[node]..starts[node + 1]],
                         };
                         columns_of(row_field, node, cells, &mut dofs);
-                        for _ in 0..data.stride {
-                            columns.extend(dofs.iter().map(|&dof| {
+                        let own = self.dof_range(data);
+                        let mut near = Vec::new();
+                        if data.is_swept {
+                            for &cell in cells {
+                                self.cell_dofs(data, cell as usize, &mut near);
+                            }
+                            near.sort_unstable();
+                        }
+                        for row in 0..data.stride {
+                            let is_needed = |dof: usize| {
+                                if !data.is_swept || !own.contains(&dof) {
+                                    return true;
+                                }
+                                let column = (dof - data.offset) % data.stride;
+                                let side = usize::from(near.binary_search(&dof).is_err());
+                                row == column || pairs[row_field][side].contains(&(row, column))
+                            };
+                            let first = columns.len();
+                            let needed = dofs.iter().filter(|&&dof| is_needed(dof));
+                            columns.extend(needed.map(|&dof| {
                                 u32::try_from(dof).expect("too many degrees of freedom")
                             }));
-                            lengths.push(dofs.len());
+                            lengths.push(columns.len() - first);
                         }
                     }
                     (lengths, columns)

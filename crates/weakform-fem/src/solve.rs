@@ -5,7 +5,7 @@ use std::sync::{Arc, PoisonError};
 use weakform_kernels::add_scaled;
 use weakform_linalg::{
     Analysis, BlockIlu0, Border, Condensed, CsrMatrix, GmresOptions, Inner, Multigrid,
-    MultigridOptions, Nested, Operator, Overlay, Phase, Preconditioner, Schwarz, SparseLu,
+    MultigridOptions, Nested, Operator, Overlay, Phase, Preconditioner, Schwarz, SparseLu, Sweep,
     TwoLevel, dot, gmres, norm, timed,
 };
 use weakform_symbolic::Symbol;
@@ -24,6 +24,8 @@ const ROUNDING: f64 = 1e-13;
 const NEGLIGIBLE_STEP: f64 = 1e-12;
 /// Three-dimensional problems above this size are solved iteratively.
 const DIRECT_LIMIT: usize = 60_000;
+/// The same for fields whose components are carried in many directions.
+const SWEPT_DIRECT_LIMIT: usize = 5_000;
 /// The same for linear elements, for which iterations are fastest.
 const LINEAR_DIRECT_LIMIT: usize = 15_000;
 /// Differences between opposite entries of a scaled matrix that are rounding errors.
@@ -285,6 +287,13 @@ impl Solver {
 struct Exact {
     factors: SparseLu,
     condensed: Option<Condensed>,
+}
+
+/// Stands for a solver that does not exist.
+struct Unchanged;
+
+impl Preconditioner for Unchanged {
+    fn apply(&self, _: &mut [f64]) {}
 }
 
 impl Preconditioner for Exact {
@@ -904,6 +913,9 @@ impl Problem {
             LinearSolver::Iterative => false,
             LinearSolver::Automatic if system.lacks_room => false,
             LinearSolver::Automatic if changes_locally => system.needs_direct,
+            LinearSolver::Automatic if core.has_swept() && self.mesh.dimension() > 1 => {
+                core.unknown_count() < SWEPT_DIRECT_LIMIT
+            }
             LinearSolver::Automatic => {
                 // Without rates, changes spread over all cells, which takes many
                 // iterations for discontinuous fields.
@@ -925,6 +937,7 @@ impl Problem {
             && !is_direct
             && !changes_locally
             && !core.is_discontinuous()
+            && !core.has_swept()
             && !has_grids;
         let reference = self.reference_values();
         // Number of short steps in a row.
@@ -1675,6 +1688,31 @@ impl Problem {
             && self.terms.iter().any(is_tested)
     }
 
+    fn has_swept(&self) -> bool {
+        self.solved_fields().any(|field| field.is_swept)
+    }
+
+    /// The unknowns of each cell for each component of all swept fields, numbered without
+    /// those of other fields.
+    fn lines(&self) -> Vec<Vec<Vec<u32>>> {
+        let mut lines = Vec::new();
+        let mut first = 0;
+        for field in self.fields.iter().filter(|field| field.is_swept) {
+            let mut all = vec![Vec::new(); field.stride];
+            for cell in 0..self.mesh.cell_count() {
+                let mut dofs = Vec::new();
+                self.cell_dofs(field, cell, &mut dofs);
+                for (component, line) in all.iter_mut().enumerate() {
+                    let own = dofs.iter().skip(component).step_by(field.stride);
+                    line.push(own.map(|dof| (dof - field.offset + first) as u32).collect());
+                }
+            }
+            lines.extend(all);
+            first += self.dof_range(field).len();
+        }
+        lines
+    }
+
     /// Whether only some of the fields are carried from cell to cell.
     fn has_carried_part(&self) -> bool {
         let mut fields = self.solved_fields();
@@ -1746,6 +1784,36 @@ impl Problem {
         let solve_exactly = |matrix: CsrMatrix| -> Box<dyn Preconditioner> {
             Box::new(SparseLu::for_iterations(&matrix))
         };
+        if self.has_swept() {
+            let (_, swept) = self.part(|field| field.is_swept);
+            let (rest, first) = self.part(|field| !field.is_swept);
+            let failed = std::cell::Cell::new(false);
+            let sweep = |matrix: CsrMatrix| -> Box<dyn Preconditioner> {
+                match Sweep::new(&matrix, &self.lines()) {
+                    Ok(sweep) => Box::new(sweep),
+                    Err(_) => {
+                        failed.set(true);
+                        Box::new(Unchanged)
+                    }
+                }
+            };
+            let solver: Box<dyn Preconditioner> = if first.is_empty() {
+                sweep(CsrMatrix::clone(matrix))
+            } else {
+                let solve_first = |matrix: CsrMatrix| {
+                    if rest.mesh.dimension() < 3 || rest.unknown_count() < DIRECT_LIMIT {
+                        solve_exactly(matrix)
+                    } else {
+                        solve_part(&rest, &first, matrix)
+                    }
+                };
+                let groups = ((first.clone(), solve_first), (swept, sweep));
+                Box::new(Overlay::new(matrix.clone(), groups.0, groups.1))
+            };
+            if !failed.get() {
+                return solver;
+            }
+        }
         if self.has_carried_part() {
             let (carried, second) = self.part(|field| self.is_carried(field));
             let (rest, first) = self.part(|field| !self.is_carried(field));

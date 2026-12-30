@@ -258,6 +258,8 @@ pub(crate) struct Setup<'a> {
     pub turbulence: Vec<TurbulenceStart>,
     /// What conditions supply that are similar to prescribed values, per initial area.
     pub supplies: Vec<(Field, BoundaryId, Region, Expr)>,
+    /// Unknowns that also depend on an inner coordinate.
+    pub inner_unknowns: Vec<InnerUnknown>,
     /// Others, per current area, as if nothing moved.
     pub current_supplies: Vec<(Field, BoundaryId, Region, Expr)>,
     /// Where the temperature of a wall differs from that of the fluid next to it.
@@ -507,6 +509,7 @@ impl<'a> Setup<'a> {
             mesh_volume: None,
             turbulence: Vec::new(),
             supplies: Vec::new(),
+            inner_unknowns: Vec::new(),
             current_supplies: Vec::new(),
             wall_layers: Vec::new(),
             sliding: Vec::new(),
@@ -1071,6 +1074,17 @@ impl<'a> Setup<'a> {
             })
             .collect()
     }
+}
+
+/// An unknown that also depends on an inner coordinate.
+pub(crate) struct InnerUnknown {
+    pub name: String,
+    pub field: Field,
+    pub component_count: usize,
+    /// The size of the range of the coordinate, by which its equations are divided.
+    pub size: f64,
+    /// Whether it may jump between cells, so that no value is prescribed exactly.
+    pub is_carried: bool,
 }
 
 /// One in some domains and zero in others.

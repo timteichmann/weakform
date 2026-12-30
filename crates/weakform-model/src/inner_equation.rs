@@ -19,7 +19,7 @@ use crate::inner::{Functions, Inner, Kind, Place};
 use crate::physics::{
     Active, Initial, boundaries, create_field, no_condition, prescribe, read_element,
 };
-use crate::setup::{Setup, Target};
+use crate::setup::{InnerUnknown, Setup, Target};
 
 /// Whether a formula contains a name.
 fn contains(formula: &str, name: &str) -> bool {
@@ -85,20 +85,58 @@ pub(crate) fn create_inner_equation<'a>(
         read_element(section, Element::Quadratic)?
     };
     let unknown = create_field(setup, section, name, functions.count(), element)?;
+    let is_swept = matches!(
+        (element, &functions),
+        (
+            Element::Constant | Element::DiscontinuousLinear,
+            Functions::Single(_)
+        )
+    );
+    if is_swept {
+        setup.problem.set_swept(unknown.field);
+    }
     setup.define_inner_unknown(name, unknown.field, coordinate, functions)?;
     Ok(unknown)
 }
 
 /// Everything about an equation that its terms need.
-struct Equation {
-    inner: Inner,
+pub(crate) struct Equation {
+    pub inner: Inner,
     field: Field,
-    functions: Functions,
+    pub functions: Functions,
     /// The size of the range, by which equations are divided.
-    size: f64,
+    pub size: f64,
 }
 
 impl Equation {
+    pub fn new(inner: Inner, field: Field, functions: Functions) -> Self {
+        Equation {
+            size: inner.size(),
+            inner,
+            field,
+            functions,
+        }
+    }
+
+    /// The integral of a quantity that is known at each point.
+    pub fn total(&self, value: impl Fn(usize) -> Expr) -> Expr {
+        let points = self.inner.points.iter().enumerate();
+        sum(points.map(|(index, (_, weight))| *weight * value(index)))
+    }
+
+    /// Adds a value for each direction times its test function and a part of it in space.
+    pub fn add_each(
+        &self,
+        setup: &mut Setup<'_>,
+        region: Region,
+        part: Part,
+        value: impl Fn(usize) -> Expr,
+    ) {
+        let points = self.inner.points.iter().enumerate();
+        let terms = points.map(|(index, (_, weight))| *weight / self.size * value(index));
+        self.add_terms(setup, region, part, terms.collect());
+    }
+
     /// Adds the integral over the inner coordinate of a value times one of the test functions
     /// and a part of it in space.
     fn add(&self, setup: &mut Setup<'_>, region: Region, part: Part, value: &Expr) {
@@ -162,7 +200,7 @@ impl Equation {
             }
             // Cells below and above.
             let below = (index > 0).then(|| Place::Within(index - 1, position));
-            let above = (index < last).then(|| Place::Within(index, position));
+            let above = (index < last).then_some(Place::Within(index, position));
             let value = |place: Place| self.inner.at(&unknown, place);
             let end = ends[usize::from(index == last)].as_ref();
             let any = below.or(above).expect("a range has a cell");
@@ -236,12 +274,8 @@ pub(crate) fn add_inner_equation(
         .inner(&entry.value)
         .expect("it was found before")
         .clone();
-    let equation = Equation {
-        field,
-        functions: inner.functions(field).clone(),
-        size: inner.size(),
-        inner,
-    };
+    let functions = inner.functions(field).clone();
+    let equation = Equation::new(inner, field, functions);
     let mut parts: Vec<(&Section, Target)> = Vec::new();
     let mut ends = [None, None];
     for section in setup.document.sections_below(&unknown.section.path) {
@@ -319,6 +353,13 @@ pub(crate) fn add_inner_equation(
     let name = &unknown.section.path[1];
     let mean = mean / equation.size;
     setup.output(&format!("mean_{name}"), vec![mean]);
+    setup.inner_unknowns.push(InnerUnknown {
+        name: name.clone(),
+        field,
+        component_count: equation.functions.count(),
+        size: equation.size,
+        is_carried,
+    });
     if is_carried {
         add_transport_between_cells(setup, &equation, unknown, &fluxes);
     }
@@ -423,13 +464,13 @@ fn add_ends(
 }
 
 /// The part of a flux along the normal.
-fn through(flux: &[Expr]) -> Expr {
+pub(crate) fn through(flux: &[Expr]) -> Expr {
     let parts = flux.iter().enumerate();
     sum(parts.map(|(axis, value)| value * Expr::normal(axis)))
 }
 
 /// Boundaries between two domains of an equation, and those with only one on one side.
-fn borders(setup: &Setup<'_>, domains: &[DomainId]) -> [Vec<BoundaryId>; 2] {
+pub(crate) fn borders(setup: &Setup<'_>, domains: &[DomainId]) -> [Vec<BoundaryId>; 2] {
     let mesh = setup.problem.mesh();
     let mut result = [Vec::new(), Vec::new()];
     for facet in mesh.boundary_facets() {
@@ -518,6 +559,14 @@ fn add_conditions(
             closed.extend(targets);
             for region in regions {
                 equation.add(setup, region, Part::Value, &-&inflow);
+                if is_carried {
+                    let supply = equation.inner.integral(&inflow);
+                    setup.supplies.extend(
+                        targets
+                            .iter()
+                            .map(|id| (equation.field, *id, region, supply.clone())),
+                    );
+                }
             }
         }
         if !any {
@@ -550,6 +599,10 @@ fn add_entering(
         let passing = equation.between(&through(flux), &here, outside);
         let region = Region::Side(boundary, *domain);
         equation.add(setup, region, Part::Value, &passing);
+        let supply = -equation.inner.integral(&passing);
+        setup
+            .supplies
+            .push((equation.field, boundary, region, supply));
     }
 }
 

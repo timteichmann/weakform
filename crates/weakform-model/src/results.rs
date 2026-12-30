@@ -33,6 +33,9 @@ enum Operation {
     At(Point, Expr, Option<Vec<DomainId>>),
     /// Boundaries, a component of a field, and further supplies per area.
     Reaction(Vec<BoundaryId>, Field, usize, Vec<(Region, Expr)>),
+    /// The same for an unknown along an inner coordinate: the factor for the sum of what its
+    /// components need.
+    InnerReaction(Vec<BoundaryId>, Field, usize, f64, Vec<(Region, Expr)>),
     /// What enters a semiconductor through some contacts, and the other ones.
     Current(Box<Passage>, Vec<BoundaryId>, Vec<BoundaryId>),
     /// The sum of a formula over the particles that arrive at boundaries per time.
@@ -256,17 +259,35 @@ fn read_operation(setup: &Setup<'_>, entry: &Entry) -> Result<Operation, ModelEr
             let passage = Box::new(passage.clone());
             return Ok(Operation::Current(passage, boundaries, others));
         }
+        let supplies = |field: Field| {
+            let supplies = setup.supplies.iter();
+            let own = supplies
+                .filter(|(other, id, ..)| other.id() == field.id() && boundaries.contains(id));
+            own.map(|(_, _, region, supply)| (*region, supply.clone()))
+                .collect()
+        };
+        let mut inner = setup.inner_unknowns.iter();
+        if let Some(inner) = inner.find(|inner| inner.name == formula) {
+            let supplies = supplies(inner.field);
+            return Ok(match inner.is_carried {
+                true => Operation::Integral(supplies),
+                false => Operation::InnerReaction(
+                    boundaries,
+                    inner.field,
+                    inner.component_count,
+                    inner.size,
+                    supplies,
+                ),
+            });
+        }
         let unknowns = &setup.unknowns;
         let Some((_, field, component)) = unknowns.iter().find(|(name, ..)| name == formula) else {
-            let names: Vec<String> = unknowns.iter().map(|(name, ..)| name.clone()).collect();
+            let names = unknowns.iter().map(|(name, ..)| name.clone());
+            let inner = setup.inner_unknowns.iter().map(|inner| inner.name.clone());
+            let names: Vec<String> = names.chain(inner).collect();
             return Err(entry.error(unknown("unknown", formula, &names)));
         };
-        let supplies = setup
-            .supplies
-            .iter()
-            .filter(|(other, id, ..)| other.id() == field.id() && boundaries.contains(id));
-        let supplies = supplies.map(|(_, _, region, supply)| (*region, supply.clone()));
-        let supplies = supplies.collect();
+        let supplies = supplies(*field);
         return Ok(Operation::Reaction(
             boundaries, *field, *component, supplies,
         ));
@@ -981,7 +1002,7 @@ impl Operation {
             | Operation::Average(parts, _) => parts.iter().any(|(_, expr)| is_rate(expr)),
             Operation::Around(_, flux, _) => flux.iter().any(is_rate),
             Operation::Current(..) => true,
-            Operation::Arriving(..) => false,
+            Operation::Arriving(..) | Operation::InnerReaction(..) => false,
             Operation::Reaction(..) | Operation::Port(..) | Operation::FarField(..) => false,
         }
     }
@@ -1008,6 +1029,7 @@ impl Operation {
                 Operation::Around(..)
                 | Operation::Current(..)
                 | Operation::Arriving(..)
+                | Operation::InnerReaction(..)
                 | Operation::Port(..)
                 | Operation::FarField(..) => None,
             };
@@ -1060,6 +1082,15 @@ impl Operation {
             }
             Operation::FarField(far, direction, kind) => {
                 far.evaluate(problem, state, *direction, *kind).map(Some)
+            }
+            Operation::InnerReaction(boundaries, field, count, size, supplies) => {
+                let mut prescribed = 0.0;
+                for &id in boundaries {
+                    for component in 0..*count {
+                        prescribed += size * problem.reaction(state, *field, component, id)?;
+                    }
+                }
+                Ok(Some(prescribed + integrate(supplies)?))
             }
             Operation::Reaction(boundaries, field, component, supplies) => {
                 let prescribed: f64 = boundaries

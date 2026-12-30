@@ -55,6 +55,7 @@ impl Problem {
             .iter()
             .map(|field| {
                 field.element.is_cellwise()
+                    && !field.is_kept
                     && field.united.is_empty()
                     && field.copies.is_empty()
                     && field.facets.is_none()

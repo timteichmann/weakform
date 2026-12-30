@@ -13,6 +13,7 @@ use weakform_physics::{
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
+use crate::medium::is_medium;
 use crate::physics::{Active, StudyKind, boundaries};
 use crate::setup::{Setup, Target};
 
@@ -50,12 +51,14 @@ pub(crate) fn add_surface_radiation(
             let message = "Radiation requires a stationary or time-dependent study, or \"operating_point\" with a frequency";
             return failed(message);
         }
-        add_exchange(setup, heat, section)?;
+        if !is_medium(setup, section) {
+            add_exchange(setup, heat, section)?;
+        }
     }
     Ok(())
 }
 
-fn emissivity(setup: &Setup<'_>, entry: &Entry) -> Result<f64, ModelError> {
+pub(crate) fn emissivity(setup: &Setup<'_>, entry: &Entry) -> Result<f64, ModelError> {
     let value = entry.number(&setup.given)?;
     if (0.0..=1.0).contains(&value) {
         Ok(value)
@@ -65,7 +68,7 @@ fn emissivity(setup: &Setup<'_>, entry: &Entry) -> Result<f64, ModelError> {
 }
 
 /// The corners of a facet.
-fn corners(setup: &Setup<'_>, (cell, facet): (usize, usize)) -> Vec<Point> {
+pub(crate) fn corners(setup: &Setup<'_>, (cell, facet): (usize, usize)) -> Vec<Point> {
     let mesh = setup.problem.mesh();
     let vertices = mesh.cell_vertices(cell);
     let corners = facet_vertices(mesh.dimension(), facet).iter();
@@ -73,7 +76,7 @@ fn corners(setup: &Setup<'_>, (cell, facet): (usize, usize)) -> Vec<Point> {
 }
 
 /// A direction perpendicular to a facet, which side depends on the order of its corners.
-fn perpendicular(corners: &[Point]) -> Point {
+pub(crate) fn perpendicular(corners: &[Point]) -> Point {
     let normal = match corners {
         [a, b] => cross(sub(*b, *a), [0.0, 0.0, 1.0]),
         [a, b, c] => cross(sub(*b, *a), sub(*c, *a)),

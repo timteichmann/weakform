@@ -241,7 +241,7 @@ exterior | Unbounded exterior | given n W/(m·K) | | Thermal conductivity
 distant_temperature | Distant temperature | given n K | | Not for planar models
 [heat@d]
 source | Heat source | n W/m³
-[radiation.*] Surface-to-Surface Radiation | physics | form
+[radiation.*] Heat Radiation | physics | form
 boundaries | Boundaries | boundaries
 emissivity | Emissivity | n | !0.8
 surroundings | Ambient temperature | n K
@@ -249,8 +249,18 @@ domains | Transparent domains | domains
 mirror_x | Symmetry plane x | n m
 mirror_y | Symmetry plane y | n m
 mirror_z @3 | Symmetry plane z | n m
+absorption | Absorption coefficient | n 1/m | | Participating medium
+scattering | Scattering coefficient | n 1/m | | Participating medium, isotropic
+refractive_index | Refractive index | given n | 1 | Participating medium
+directions | Number of directions | given n | | Participating medium; multiple of 4
+order | Element order | one: 0 1 | 1 | Participating medium
 [radiation.*@b]
 emissivity | Emissivity | n | !0.8
+surroundings | Ambient temperature | n K | | Participating medium
+symmetry | Symmetry | sw | | Participating medium
+[radiation.*@d]
+absorption | Absorption coefficient | n 1/m
+scattering | Scattering coefficient | n 1/m
 [solid] Solid Mechanics | physics | form
 domains | Domains | domains | all
 force | Body force | v N/m³ | 0

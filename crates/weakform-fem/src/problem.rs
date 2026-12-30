@@ -247,6 +247,10 @@ pub(crate) struct FieldData {
     pub domains: Option<Vec<DomainId>>,
     /// Whether rates may jump, so that they are taken from the last step alone.
     pub is_sudden: bool,
+    /// Whether each component is carried from cell to cell on its own.
+    pub is_swept: bool,
+    /// Whether it stays part of linear systems though its equations hold in each cell.
+    pub is_kept: bool,
     /// Smaller values count as almost zero.
     pub typical_size: f64,
     /// Size of what equations add to the values, which rounding errors depend on.
@@ -571,6 +575,8 @@ impl Problem {
             stride,
             domains: None,
             is_sudden: false,
+            is_swept: false,
+            is_kept: false,
             typical_size: 0.0,
             reference: 0.0,
             largest_change: f64::INFINITY,
@@ -586,6 +592,22 @@ impl Problem {
             id: FieldId(self.fields.len() - 1),
             components,
         }
+    }
+
+    /// Tells that each component of a discontinuous field is carried from cell to cell in a
+    /// direction of its own, and hardly depends on the others directly. Large linear systems
+    /// are then solved along these directions.
+    pub fn set_swept(&mut self, field: Field) {
+        assert!(self.fields[field.id.0].element.is_cellwise());
+        self.fields[field.id.0].is_swept = true;
+    }
+
+    /// Keeps a field in linear systems even if its equations hold in each cell on their own.
+    ///
+    /// This suits a sum over many components of another field on which all of them depend:
+    /// without it, each of them would depend on all others.
+    pub fn keep(&mut self, field: Field) {
+        self.fields[field.id.0].is_kept = true;
     }
 
     /// Adds a field with the same nodes as another one, and tells where its unknowns begin.

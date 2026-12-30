@@ -1,0 +1,63 @@
+# Burning gas in a chamber glows. A part of the radiation leaves through a window, the rest
+# heats a steel wall that is cooled from outside. The gas absorbs some of it on its way.
+# The chamber is symmetric, so that only its upper half is computed.
+
+[parameters]
+absorption = 1.5
+power = 2e6
+
+[geometry]
+rectangle = 0, 0, 1.2, 0.55
+
+[domains]
+gas = 0, 0, 1.2, 0.5
+
+[mesh]
+size = 0.05
+
+[material.gas]
+domains = gas
+# Mostly due to turbulence
+conductivity = 20
+
+[material.wall]
+domains = rest
+conductivity = 25
+
+[heat]
+initial = 1200
+
+[heat.gas]
+source = power*exp(-((x - 0.4)^2/0.05 + y^2/0.02))
+
+[heat.y_max]
+convection = 500, 320
+
+[radiation.flame]
+domains = gas
+absorption = absorption
+# The window is far away from the flame, and few directions lead there.
+directions = 16
+emissivity = 0.8
+
+[radiation.flame.y_min]
+symmetry
+
+[radiation.flame.x_max]
+surroundings = 300
+
+[results]
+hottest = max: T
+wall = max(rest): T
+at_wall = reaction(rest/gas): flame
+at_window = reaction(x_max): flame
+lost = at_window/(at_window + at_wall)
+
+[plot.temperature]
+title = Temperature
+color = T
+
+[plot.radiation]
+title = Radiation from all directions
+color = flame
+arrows = flame_qx, flame_qy

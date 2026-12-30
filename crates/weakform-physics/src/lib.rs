@@ -79,7 +79,9 @@ pub use heat::{
     Melting, STEFAN_BOLTZMANN, WallHeat, add_convection, add_heat_conduction, add_heat_source,
     add_heat_storage, add_radiation,
 };
-pub use inner::{Polynomials, Shape, Weighted, directions, range_points};
+pub use inner::{
+    Polynomials, Shape, Weighted, directions, directions_inside, range_points, reflectance,
+};
 pub use large_strain::Deformation;
 pub use magnetic::{
     VACUUM_PERMEABILITY, add_current, add_eddy_currents, add_gauge, add_magnetic_field, curl,

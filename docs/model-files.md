@@ -652,6 +652,49 @@ Surfaces may move, with `large_deformation` in `[solid]` or with `[moving_mesh]`
 see of each other and their areas then follow from their current places. This takes about as
 long in each time step as it does once for surfaces at rest.
 
+**Radiation in media:** hot gases, flames, foams and glass absorb, emit and scatter radiation
+on its way. With `absorption` or `scattering`, a section `[radiation.NAME]` describes this
+instead of the exchange between surfaces:
+
+```
+[radiation.fire]
+domains = gas
+absorption = 2
+emissivity = 0.8
+
+[radiation.fire.window]
+surroundings = 293
+
+[radiation.fire.middle]
+symmetry
+```
+
+| Entry | Meaning |
+|---|---|
+| `domains` | Where the medium is, everywhere by default; needs `[heat]` |
+| `absorption`, `scattering` | Parts of the radiation per length, in 1/m, that turn into heat or into another direction. Formulas, also of `T`; those in sections of domains take the place of the general ones |
+| `emissivity` | All around the medium or for a boundary: an opaque surface, which reflects the rest in all directions |
+| `surroundings = 293` | The same for an open side, which lets all radiation out, and that of black surroundings with this temperature in |
+| `symmetry` | A plane of symmetry perpendicular to an axis |
+| `directions` | As for [inner coordinates](#inner-coordinates): 12 by default, 8 in three dimensions |
+| `order` | 1 (default) or 0 in each cell |
+| `refractive_index` | 1 by default. The medium emits more by its square, and open sides reflect a part, which is only supported in one dimension |
+
+`fire` is the radiation from all directions together per area, `fire_qx`, ... its heat flux.
+`reaction(window): fire` is the heat that enters the medium as radiation, negative if it leaves.
+What surfaces absorb and emit is part of `[heat]`, so that `reaction(wall): T` contains it, and all heat
+is balanced exactly. Properties are the same for all wavelengths. Glass, which only lets a part of them
+through, needs a mean value, and `radiation` in `[heat]` for the part that its surface emits. Temperatures
+must be absolute. Axial symmetry, oscillations and moving meshes are not supported.
+
+More `directions` matter more than a finer mesh: for a hot square with walls as far apart as light
+gets on average, the heat to a wall is about 1 % off with 8 and 0.3 % with 12. Small openings far away from what glows
+need more: that in the example `combustion_chamber.model` is 12 % off with 8, 2 % with 12 and 0.3 %
+with 16.
+In a gas that hardly conducts heat, the temperature changes within a thin layer at walls,
+which needs flat cells there or conduction by turbulence.
+Thick media, in which light only gets through a small part of a cell, take more iterations.
+
 ### Solids
 
 Unknowns: displacement `ux`, ... Derived: stress `sxx`, `sxy`, ... (`srr`,
@@ -1870,7 +1913,7 @@ equation with `inner = NAME` has an unknown that depends on it as well.
 | `range = 0, 1e-3` | The coordinate goes from one value to another |
 | `shape` | `line` (default), `cylinder` or `sphere`, for which the coordinate is the radius |
 | `divisions`, `order` | Cells along the range, 8, and order of the polynomials in them, 2, up to 12 |
-| `directions = 16` | Instead of `range`: directions in space, a multiple of 4. This is the number in one dimension, half its square in two and four times as many in three dimensions |
+| `directions = 16` | Instead of `range`: directions in space, a multiple of 4. This is the number in one dimension, a quarter of its square in two and half of its square in three dimensions |
 
 With `[inner.a]` and `[equation.c]`, `c` follows
 
@@ -1913,8 +1956,9 @@ source = -0.6*k*mean_a(c)
 ```
 
 With `[inner.s]` and `directions`, the parts of the direction along the axes are `sx`, `sy` and
-`sz`, also in one and two dimensions. This is heat radiation in a medium that absorbs it, with a
-wall that emits 80 % and reflects the rest in all directions:
+`sz`, also in one and two dimensions. This is light in a medium that absorbs and scatters
+it, with a wall that reflects 20 % in all directions. For heat, there is a
+[ready-made form](#heat):
 
 ```
 [inner.s]
@@ -1923,13 +1967,13 @@ directions = 16
 [equation.I]
 inner = s
 flux = sx*I, sy*I
-source = absorption*(5.67e-8*T^4/pi - I)
+source = scattering*(mean_s(I) - I) - absorption*I
 
 [equation.I.wall]
-value = 0.8*5.67e-8*T^4/pi + 0.2/pi*integral_s(max(sx*nx + sy*ny, 0)*I)
+value = 0.2/pi*integral_s(max(sx*nx + sy*ny, 0)*I)
 
-[heat]
-source = absorption*(integral_s(I) - 4*5.67e-8*T^4)
+[equation.I.lamp]
+value = 100/pi
 ```
 
 If no `flux` contains a slope such as `I_x`, the unknown is carried along and may jump between
@@ -1937,6 +1981,8 @@ cells. Then `value` is what enters through a boundary, where nothing enters with
 `order` is 1 (default) or 0. In two and three dimensions, few directions cause stripes that a
 finer mesh does not remove; `directions` must be raised together with the divisions of the mesh.
 Every value along the coordinate is an unknown at each place, so memory limits their number.
+`reaction(BOUNDARY): c` is what enters through a boundary, integrated over the coordinate.
+What leaves is part of it, so it balances the sources exactly, unlike an integral of `I`.
 `directions` are not available with axial symmetry, and unknowns that are carried along not with
 `[moving_mesh]`.
 

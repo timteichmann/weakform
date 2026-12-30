@@ -3,7 +3,7 @@
 //!
 //! A field has one component for each function along such a coordinate.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 use weakform_fem::gauss_points;
 
@@ -176,6 +176,19 @@ fn lobatto_places(degree: usize) -> Vec<f64> {
     places
 }
 
+/// The part of unpolarized light that returns from the surface of a medium with a refractive
+/// index to empty space, for the cosine of the angle inside.
+pub fn reflectance(index: f64, cosine: f64) -> f64 {
+    let sine = index * (1.0 - cosine * cosine).max(0.0).sqrt();
+    if sine >= 1.0 {
+        return 1.0;
+    }
+    let outside = (1.0 - sine * sine).sqrt();
+    let across = (index * cosine - outside) / (index * cosine + outside);
+    let along = (cosine - index * outside) / (cosine + index * outside);
+    (across * across + along * along) / 2.0
+}
+
 /// Directions in space with the solid angles that they stand for.
 ///
 /// In models with one or two dimensions, those that only differ in what the model leaves out
@@ -193,26 +206,60 @@ pub fn directions(dimension: usize, count: usize) -> Weighted<[f64; 3]> {
             .map(|&(x, weight)| ([-x, 0.0, 0.0], TAU * weight));
         return forth.chain(back).collect();
     }
-    // The part of the direction along the third axis.
+    // The part of the direction along the third axis. As between quadrants, light may change
+    // suddenly between both sides, which walls often separate.
+    let above = gauss_points(count.div_ceil(4));
     let along: Vec<(f64, f64)> = match dimension {
         2 => {
-            let points = gauss_points(count.div_ceil(4)).into_iter();
-            points.map(|(z, weight)| (z, 2.0 * weight)).collect()
-        }
-        _ => {
-            let points = gauss_points(count.div_ceil(2)).into_iter();
-            points
-                .map(|(z, weight)| (2.0 * z - 1.0, 2.0 * weight))
+            // Points for the angle instead, on which what passes a wall depends smoothly. The
+            // sum of all solid angles stays exact.
+            let angles = above.iter().map(|&(x, weight)| (FRAC_PI_2 * x, weight));
+            let parts = angles.map(|(angle, weight)| (angle.cos(), weight * angle.sin()));
+            let parts: Vec<(f64, f64)> = parts.collect();
+            let sum: f64 = parts.iter().map(|(_, weight)| weight).sum();
+            parts
+                .iter()
+                .map(|(z, weight)| (*z, 2.0 * weight / sum))
                 .collect()
         }
+        _ => {
+            let below = above.iter().map(|&(z, weight)| (-z, weight));
+            below.chain(above.iter().copied()).collect()
+        }
     };
+    let quadrant = gauss_points(count.div_ceil(4));
     let mut result = Vec::new();
     for (z, weight) in along {
         let across = (1.0 - z * z).sqrt();
-        for step in 0..count {
-            let angle = TAU * (step as f64 + 0.5) / count as f64;
-            let direction = [across * angle.cos(), across * angle.sin(), z];
-            result.push((direction, weight * 2.0 * PI / count as f64));
+        for turn in 0..4 {
+            for &(place, share) in &quadrant {
+                let angle = FRAC_PI_2 * (f64::from(turn) + place);
+                let direction = [across * angle.cos(), across * angle.sin(), z];
+                result.push((direction, FRAC_PI_2 * weight * share));
+            }
+        }
+    }
+    result
+}
+
+/// The [`directions`] in a medium with a refractive index. In one dimension, none of them stands
+/// for light on both sides of the angle of total reflection.
+pub fn directions_inside(dimension: usize, count: usize, index: f64) -> Weighted<[f64; 3]> {
+    if dimension > 1 || index <= 1.0 {
+        return directions(dimension, count);
+    }
+    let critical = (1.0 - 1.0 / (index * index)).sqrt();
+    let mut result = Vec::new();
+    for side in [1.0, -1.0] {
+        for (start, end) in [(0.0, critical), (critical, 1.0)] {
+            result.extend(
+                gauss_points(count.div_ceil(4))
+                    .into_iter()
+                    .map(|(x, weight)| {
+                        let cosine = start + (end - start) * x;
+                        ([side * cosine, 0.0, 0.0], TAU * weight * (end - start))
+                    }),
+            );
         }
     }
     result
@@ -220,7 +267,30 @@ pub fn directions(dimension: usize, count: usize) -> Weighted<[f64; 3]> {
 
 #[cfg(test)]
 mod tests {
+    use std::f64::consts::PI;
+
     use super::*;
+
+    #[test]
+    fn surfaces_reflect_light() {
+        // Perpendicular, at the angle of Brewster for one of the polarizations, and beyond the
+        // critical angle.
+        assert!((reflectance(1.5, 1.0) - 0.04).abs() < 1e-12);
+        let cosine = 1.5 / (1.0_f64 + 1.5 * 1.5).sqrt();
+        let across = (1.25_f64 / 3.25).powi(2);
+        assert!((reflectance(1.5, cosine) - across / 2.0).abs() < 1e-12);
+        assert_eq!(reflectance(1.5, 0.7), 1.0);
+        assert!(reflectance(1.0, 0.3) < 1e-12);
+        // The part of diffuse light that returns, integrated with a million points.
+        let all = directions_inside(1, 64, 1.5);
+        let part = |part: &dyn Fn(f64) -> f64| -> f64 {
+            all.iter()
+                .map(|(s, weight)| weight * s[0].abs() * part(s[0].abs()))
+                .sum()
+        };
+        let returning = part(&|cosine| reflectance(1.5, cosine)) / part(&|_| 1.0);
+        assert!((returning - 0.59635).abs() < 1e-3);
+    }
 
     #[test]
     fn functions_represent_polynomials() {
@@ -248,7 +318,7 @@ mod tests {
     #[test]
     fn directions_fill_the_sphere() {
         for dimension in 1..=3 {
-            let all = directions(dimension, 8);
+            let all = directions(dimension, 16);
             let integral = |f: &dyn Fn([f64; 3]) -> f64| -> f64 {
                 all.iter().map(|&(s, weight)| weight * f(s)).sum()
             };
@@ -256,7 +326,10 @@ mod tests {
             for axis in 0..dimension {
                 assert!(integral(&|s| s[axis]).abs() < 1e-12);
                 let square = integral(&|s| s[axis] * s[axis]);
-                assert!((square - 4.0 / 3.0 * PI).abs() < 1e-12);
+                assert!((square - 4.0 / 3.0 * PI).abs() < 1e-3);
+                // What passes a wall, if light is the same in all directions.
+                let passing = integral(&|s| s[axis].max(0.0));
+                assert!((passing / PI - 1.0).abs() < 1e-2);
             }
         }
     }

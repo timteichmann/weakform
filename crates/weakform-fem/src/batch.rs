@@ -97,6 +97,8 @@ pub(crate) struct Block {
 /// All blocks between two fields.
 pub(crate) struct Coupling {
     pub neighbor: bool,
+    /// Whether each component of a node has columns of its own.
+    pub is_sparse: bool,
     pub rows: Unknowns,
     pub columns: Unknowns,
     pub blocks: Vec<Block>,
@@ -281,6 +283,7 @@ impl Problem {
             let place = couplings.iter().position(is_same).unwrap_or_else(|| {
                 couplings.push(Coupling {
                     neighbor: trial.neighbor,
+                    is_sparse: self.fields[test_slot.field.0].is_swept,
                     rows,
                     columns,
                     blocks: Vec::new(),
@@ -736,6 +739,20 @@ impl Worker {
                             continue;
                         }
                         let (pattern, entries) = target.row_mut(row);
+                        if coupling.is_sparse {
+                            let start = block.offset + i * padded(columns.count);
+                            for (j, value) in values[start..][..columns.count].iter().enumerate() {
+                                let column = others[columns.first + j * columns.stride];
+                                if plan.voids.contains(&(column as usize)) {
+                                    continue;
+                                }
+                                let place = pattern
+                                    .binary_search(&(column + block.column_component as u32))
+                                    .expect("the pattern contains all couplings");
+                                entries[place] += value;
+                            }
+                            continue;
+                        }
                         // All unknowns of a node are coupled to the same columns, and
                         // those of another node have consecutive columns.
                         if !is_located {
