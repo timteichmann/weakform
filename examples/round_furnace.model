@@ -1,0 +1,66 @@
+# A burner heats a round furnace from below. The flame glows, and its radiation heats the wall
+# or leaves through the opening at the top. The hot gas also heats a steel rod on the axis,
+# which emits more radiation than it absorbs, because it sees the opening.
+
+[parameters]
+absorption = 0.8
+power = 1.5e6
+
+[geometry]
+rectangle = 0, 0, 0.6, 1.5
+axisymmetric
+
+[domains]
+rod = 0, 0.9, 0.08, 1.3
+wall = 0.5, 0, 0.6, 1.5
+
+[mesh]
+size = 0.05
+
+[material.gas]
+domains = rest
+# Mostly due to turbulence
+conductivity = 15
+
+[material.steel]
+domains = rod
+conductivity = 28
+
+[material.brick]
+domains = wall
+conductivity = 2
+
+[heat]
+initial = 1200
+
+[heat.rest]
+source = power*exp(-(r^2/0.02 + (z - 0.4)^2/0.06))
+
+[heat.x_max]
+convection = 15, 300
+
+[radiation.flame]
+domains = rest
+absorption = absorption
+directions = 16
+emissivity = 0.8
+
+[radiation.flame.y_max]
+surroundings = 300
+
+[results]
+hottest = max(rest): T
+rod = average(rod): T
+wall = max(wall): T
+from_rod = reaction(rest/rod): flame
+to_wall = reaction(rest/wall): flame
+to_opening = reaction(y_max): flame
+
+[plot.temperature]
+title = Temperature
+color = T
+
+[plot.radiation]
+title = Radiation from all directions
+color = flame
+arrows = flame_qr, flame_qz

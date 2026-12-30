@@ -82,7 +82,8 @@ pub use heat::{
     add_heat_storage, add_radiation,
 };
 pub use inner::{
-    Polynomials, Shape, Weighted, directions, directions_inside, range_points, reflectance,
+    Polynomials, Shape, Weighted, directions, directions_around, directions_inside, range_points,
+    reflectance,
 };
 pub use large_strain::Deformation;
 pub use magnetic::{

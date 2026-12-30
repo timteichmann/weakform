@@ -242,6 +242,117 @@ pub fn directions(dimension: usize, count: usize) -> Weighted<[f64; 3]> {
     result
 }
 
+/// Directions in a model with axial symmetry, with the parts away from the axis, along it and
+/// around it.
+///
+/// Along a straight way, the direction turns outwards as seen from the axis, so that a part of
+/// what each direction stands for passes on to the next one.
+pub struct Around {
+    pub directions: Weighted<[f64; 3]>,
+    /// For each direction: others and factors, whose sum divided by the distance from the axis is
+    /// what it loses by turning. It is exactly zero for all together, and balances what comes
+    /// from the shape of the cells if radiation is the same in all directions.
+    pub turning: Vec<Vec<(usize, f64)>>,
+    /// Groups of directions that depend on each other, in one list for each angle to the axis
+    /// and its opposite.
+    pub groups: Vec<Vec<Vec<usize>>>,
+}
+
+/// The [`Around`] for a number of directions as in [`directions`].
+///
+/// The angle around the axis is divided into two halves, outwards and inwards, with polynomials
+/// that jump between them. What passes on follows from the directions themselves, as with the usual
+/// coefficients for differences.
+pub fn directions_around(count: usize) -> Around {
+    let nodes = gauss_points(count.div_ceil(4));
+    let size = nodes.len();
+    // Values of the polynomials that are one at one node and zero at the others.
+    let basis = |i: usize, x: f64| -> f64 {
+        let others = nodes.iter().enumerate().filter(|(k, _)| *k != i);
+        let factors = others.map(|(_, (place, _))| (x - place) / (nodes[i].0 - place));
+        factors.product()
+    };
+    let slope = |i: usize, x: f64| -> f64 {
+        let others = || nodes.iter().enumerate().filter(|(k, _)| *k != i);
+        let terms = others().map(|(k, (place, _))| {
+            let rest = others().filter(|(l, _)| *l != k);
+            let rest = rest.map(|(_, (other, _))| (x - other) / (nodes[i].0 - other));
+            rest.product::<f64>() / (nodes[i].0 - place)
+        });
+        terms.sum()
+    };
+    let angles = nodes.iter().flat_map(|&(x, weight)| {
+        let angle = FRAC_PI_2 * x;
+        let weight = weight * angle.sin();
+        [
+            (angle.cos(), angle.sin(), weight),
+            (-angle.cos(), angle.sin(), weight),
+        ]
+    });
+    let angles: Vec<(f64, f64, f64)> = angles.collect();
+    let all: f64 = angles.iter().map(|(.., weight)| weight).sum();
+    let mut result = Around {
+        directions: Vec::new(),
+        turning: Vec::new(),
+        groups: Vec::new(),
+    };
+    for (along, across, share) in angles {
+        let first = result.directions.len();
+        // The part away from the axis at an angle, and how much turns there: an integral of the
+        // polynomial through the values at the nodes, which starts from zero.
+        let outwards =
+            |half: usize, node: usize| across * (FRAC_PI_2 * (half as f64 + nodes[node].0)).cos();
+        let turned = |half: usize, x: f64| -> f64 {
+            let part = |half: usize, x: f64| -> f64 {
+                let inner = nodes.iter().map(|&(place, weight)| {
+                    let values = (0..size).map(|i| outwards(half, i) * basis(i, x * place));
+                    x * weight * values.sum::<f64>()
+                });
+                FRAC_PI_2 * inner.sum::<f64>()
+            };
+            match half {
+                0 => part(0, x),
+                _ => part(0, 1.0) + part(1, x),
+            }
+        };
+        for half in 0..2 {
+            for (node, (place, weight)) in nodes.iter().enumerate() {
+                let angle = FRAC_PI_2 * (half as f64 + place);
+                let around = across * angle.sin();
+                // Both sides of the plane through the axis are the same.
+                let weight = TAU * share / all * weight;
+                result
+                    .directions
+                    .push(([outwards(half, node), along, around], weight));
+                let mut losses: Vec<(usize, f64)> = Vec::new();
+                for (other, (place, weight)) in nodes.iter().enumerate() {
+                    // From the inside of this half, and what leaves at its lower end.
+                    let inside = weight * turned(half, *place) * slope(node, *place);
+                    let below = turned(half, 0.0) * basis(other, 0.0) * basis(node, 0.0);
+                    losses.push((first + half * size + other, inside + below));
+                }
+                if half == 0 {
+                    // What comes from the other half.
+                    let arriving = turned(0, 1.0) * basis(node, 1.0);
+                    let others = (0..size).map(|i| (first + size + i, -arriving * basis(i, 0.0)));
+                    losses.extend(others);
+                }
+                let factor = 1.0 / (FRAC_PI_2 * nodes[node].1);
+                losses.iter_mut().for_each(|(_, loss)| *loss *= factor);
+                result.turning.push(losses);
+            }
+        }
+        let group = |half: usize| (first + half * size..first + (half + 1) * size).collect();
+        // Planes of symmetry across the axis turn each angle into its opposite, the next one.
+        if along > 0.0 {
+            result.groups.push(Vec::new());
+        }
+        let line = result.groups.last_mut().expect("begins with a new one");
+        line.extend([group(0), group(1)]);
+    }
+    result
+}
+
 /// The [`directions`] in a medium with a refractive index. In one dimension, none of them stands
 /// for light on both sides of the angle of total reflection.
 pub fn directions_inside(dimension: usize, count: usize, index: f64) -> Weighted<[f64; 3]> {
@@ -270,6 +381,34 @@ mod tests {
     use std::f64::consts::PI;
 
     use super::*;
+
+    #[test]
+    fn turning_conserves_light() {
+        for count in [4, 12, 24] {
+            let Around {
+                directions,
+                turning,
+                ..
+            } = directions_around(count);
+            let sum: f64 = directions.iter().map(|(_, weight)| weight).sum();
+            assert!((sum - 4.0 * PI).abs() < 1e-12);
+            // Uniform light stays the same.
+            for ((direction, _), losses) in directions.iter().zip(&turning) {
+                let sum: f64 = losses.iter().map(|(_, factor)| factor).sum();
+                assert!((sum + direction[0]).abs() < 1e-12);
+            }
+            // Any other light is only passed on.
+            let light = |i: usize| (i as f64 * 1.7).sin() + 2.0;
+            let losses = directions
+                .iter()
+                .zip(&turning)
+                .map(|((_, weight), losses)| {
+                    let sum: f64 = losses.iter().map(|&(i, factor)| factor * light(i)).sum();
+                    weight * sum
+                });
+            assert!(losses.sum::<f64>().abs() < 1e-12);
+        }
+    }
 
     #[test]
     fn surfaces_reflect_light() {

@@ -249,6 +249,9 @@ pub(crate) struct FieldData {
     pub is_sudden: bool,
     /// Whether each component is carried from cell to cell on its own.
     pub is_swept: bool,
+    /// Lists of groups of components of such a field that depend on each other. Without any, each
+    /// one is on its own.
+    pub groups: Vec<Vec<Vec<usize>>>,
     /// Whether it stays part of linear systems though its equations hold in each cell.
     pub is_kept: bool,
     /// Smaller values count as almost zero.
@@ -576,6 +579,7 @@ impl Problem {
             domains: None,
             is_sudden: false,
             is_swept: false,
+            groups: Vec::new(),
             is_kept: false,
             typical_size: 0.0,
             reference: 0.0,
@@ -600,6 +604,13 @@ impl Problem {
     pub fn set_swept(&mut self, field: Field) {
         assert!(self.fields[field.id.0].element.is_cellwise());
         self.fields[field.id.0].is_swept = true;
+    }
+
+    /// The same if components depend on others. Those of a group depend on each other in a cell,
+    /// and groups in the same list on each other without a circle.
+    pub fn set_swept_in_groups(&mut self, field: Field, groups: Vec<Vec<Vec<usize>>>) {
+        self.set_swept(field);
+        self.fields[field.id.0].groups = groups;
     }
 
     /// Keeps a field in linear systems even if its equations hold in each cell on their own.

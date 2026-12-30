@@ -685,7 +685,11 @@ symmetry
 `fire` is the radiation from all directions together per area, `fire_qx`, ... its heat flux.
 `reaction(window): fire` is the heat that enters the medium as radiation, negative if it leaves.
 What surfaces absorb and emit is part of `[heat]`, so that `reaction(wall): T` contains it, and all heat
-is balanced exactly. Temperatures must be absolute. Axial symmetry, oscillations and moving meshes are not supported.
+is balanced exactly. Temperatures must be absolute. Oscillations and moving meshes are not supported.
+
+With `axisymmetric`, light also travels around the axis, as in the example
+`round_furnace.model`. The axis needs no condition, and `symmetry` is only for planes across it.
+A long cylinder is a short piece between two such planes.
 
 **Bands:** most media are clear for some wavelengths and nearly opaque for others. With `bands` or
 `weights`, `absorption`, `scattering` and `emissivity` are either one value for all or a list with one
@@ -1932,7 +1936,7 @@ equation with `inner = NAME` has an unknown that depends on it as well.
 | `range = 0, 1e-3` | The coordinate goes from one value to another |
 | `shape` | `line` (default), `cylinder` or `sphere`, for which the coordinate is the radius |
 | `divisions`, `order` | Cells along the range, 8, and order of the polynomials in them, 2, up to 12 |
-| `directions = 16` | Instead of `range`: directions in space, a multiple of 4. This is the number in one dimension, a quarter of its square in two and half of its square in three dimensions |
+| `directions = 16` | Instead of `range`: directions in space, a multiple of 4. This is the number in one dimension, a quarter of its square in two dimensions or with axial symmetry, and half of its square in three dimensions |
 
 With `[inner.a]` and `[equation.c]`, `c` follows
 
@@ -2002,7 +2006,7 @@ finer mesh does not remove; `directions` must be raised together with the divisi
 Every value along the coordinate is an unknown at each place, so memory limits their number.
 `reaction(BOUNDARY): c` is what enters through a boundary, integrated over the coordinate.
 What leaves is part of it, so it balances the sources exactly, unlike an integral of `I`.
-`directions` are not available with axial symmetry, and unknowns that are carried along not with
+`directions` are not available with axial symmetry, except in the ready-made form, and unknowns that are carried along not with
 `[moving_mesh]`.
 
 ### Unbounded exterior

@@ -68,6 +68,121 @@ fn media_lose_no_heat() {
     }
 }
 
+/// The same around an axis, where directions turn into each other.
+#[test]
+fn round_media_lose_no_heat() {
+    let results = solve(
+        "[geometry]
+        rectangle = 0, 0, 1, 1
+        axisymmetric
+        [domains]
+        wall = 0.6, 0, 1, 1
+        [mesh]
+        divisions = 5, 5
+        [material.m]
+        conductivity = 1
+        [heat]
+        initial = 700
+        source = 1000
+        [heat.x_max]
+        temperature = 500
+        [radiation.gas]
+        domains = rest
+        absorption = 1.5
+        scattering = 1 + T/1000
+        directions = 8
+        emissivity = 0.7
+        [radiation.gas.y_max]
+        surroundings = 300
+        [radiation.gas.y_min]
+        symmetry
+        [results]
+        wall = reaction(x_max): T
+        window = reaction(y_max): gas
+        symmetry = reaction(y_min): gas",
+    );
+    assert!(results[1] < -100.0);
+    let supplied = 1000.0 * std::f64::consts::PI;
+    assert!((results[0] + results[1] + supplied).abs() < 1e-3);
+    assert!(results[2].abs() < 1e-6);
+}
+
+/// A ball with the same temperature everywhere, whose surface is oblique to the axis.
+#[test]
+fn a_hot_ball_glows() {
+    let results = solve(
+        "[geometry]
+        axisymmetric
+        [sketch]
+        c = point 0, 0
+        a = point 0, -0.5
+        b = point 0, 0.5
+        round = arc c, a, b
+        axis = line b, a
+        ball = domain round, axis
+        [mesh]
+        size = 0.06
+        [material.m]
+        conductivity = 1e9
+        [heat]
+        [heat.round]
+        temperature = 1000
+        [radiation.gas]
+        absorption = 2
+        surroundings = 0
+        [results]
+        q = reaction(round): gas",
+    );
+    let depth: f64 = 2.0;
+    let part = 1.0 - 2.0 / depth.powi(2) * (1.0 - (1.0 + depth) * (-depth).exp());
+    check(
+        results[0],
+        -SIGMA * 1e12 * std::f64::consts::PI * part,
+        1e-3,
+    );
+}
+
+/// Long gray cylinders inside of each other with nearly nothing between them. The inner one
+/// hides a part of the outer one from itself.
+#[test]
+fn round_walls_exchange_heat() {
+    let results = solve(
+        "[geometry]
+        rectangle = 0.2, 0, 0.5, 0.1
+        axisymmetric
+        [mesh]
+        divisions = 20, 2
+        [material.m]
+        conductivity = 1e-9
+        [heat]
+        initial = 800
+        [heat.x_min]
+        temperature = 1000
+        [heat.x_max]
+        temperature = 500
+        [radiation.gas]
+        absorption = 1e-6
+        directions = 8
+        [radiation.gas.x_min]
+        emissivity = 0.4
+        [radiation.gas.x_max]
+        emissivity = 0.7
+        [radiation.gas.y_min]
+        symmetry
+        [radiation.gas.y_max]
+        symmetry
+        [results]
+        q = reaction(x_min): gas",
+    );
+    let resistance = 1.0 / 0.4 + 0.2 / 0.5 * (1.0 / 0.7 - 1.0);
+    let area = 2.0 * std::f64::consts::PI * 0.2 * 0.1;
+    check(
+        results[0],
+        SIGMA * (1e12 - 500_f64.powi(4)) * area / resistance,
+        1e-3,
+    );
+}
+
 /// A slab with the same temperature everywhere.
 #[test]
 fn a_hot_slab_glows() {
@@ -181,6 +296,10 @@ fn nothing_flows_in_equilibrium() {
         (
             "[geometry]\nbox = 0, 0, 0, 1, 1, 1\n[mesh]\ndivisions = 2, 2, 2",
             "x_min",
+        ),
+        (
+            "[geometry]\nrectangle = 0, 0, 1, 1\naxisymmetric\n[mesh]\ndivisions = 3, 3",
+            "x_max",
         ),
     ];
     for (shape, wall) in shapes {
@@ -315,6 +434,9 @@ fn incomplete_media_are_refused() {
     assert!(message("emissivity = 1\nbands = 3e-6, 2e-6").contains("Ascending"));
     assert!(message("emissivity = 1, 0.5, 1\nbands = 3e-6").contains("2 comma-separated"));
     assert!(message("emissivity = 1\nweights = 0.3, 0.3").contains("0.600 instead of 1"));
+    let text = "[geometry]\nrectangle = 0, 0, 1, 1\naxisymmetric\n[mesh]\ndivisions = 2, 2\n[material.m]\nconductivity = 1\n[heat]\n[radiation.g]\nabsorption = 1\nemissivity = 1\n[radiation.g.x_max]\nsymmetry";
+    let error = Simulation::new(text, Path::new(""), &[]).err();
+    assert!(error.unwrap().to_string().contains("perpendicular"));
     assert!(message("emissivity = 1\nmirror_x = 0").contains("Not compatible"));
     assert!(message("emissivity = 1\n[radiation.g.x_max]").contains("without effect"));
 }

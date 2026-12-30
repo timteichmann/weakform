@@ -32,7 +32,7 @@ macro_rules! example {
 }
 
 /// Examples in the order of their physics.
-const EXAMPLES: [Example; 46] = [
+const EXAMPLES: [Example; 47] = [
     example!(
         "cantilever",
         "solid",
@@ -92,6 +92,12 @@ const EXAMPLES: [Example; 46] = [
         "heat",
         "Combustion Chamber",
         "Radiation in a participating medium"
+    ),
+    example!(
+        "round_furnace",
+        "heat",
+        "Round Furnace",
+        "Radiation around an axis"
     ),
     example!(
         "glass_plate",

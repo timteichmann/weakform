@@ -10,9 +10,10 @@ use std::f64::consts::PI;
 use weakform_fem::{Element, Field, Region, cell_size};
 use weakform_mesh::{BoundaryId, DomainId};
 use weakform_physics::{
-    STEFAN_BOLTZMANN, add_heat_source, black_part, directions_inside, reflectance,
+    STEFAN_BOLTZMANN, add_heat_source, black_part, directions_around, directions_inside,
+    reflectance,
 };
-use weakform_symbolic::{Expr, Part, Symbol};
+use weakform_symbolic::{Expr, Part, Symbol, sum as sum_of};
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
@@ -39,6 +40,8 @@ pub(crate) struct Medium<'a> {
     shares: Shares,
     /// The field to which results assign what boundaries supply to all bands.
     supplied: Field,
+    /// What directions lose to others around the axis, see [`weakform_physics::Around`].
+    turning: Option<Vec<Vec<(usize, f64)>>>,
 }
 
 /// How the radiation of black bodies is divided into parts with different properties.
@@ -142,9 +145,6 @@ pub(crate) fn create_media<'a>(
         if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
             return failed("Radiation in media requires a stationary or time-dependent study");
         }
-        if setup.is_axisymmetric() {
-            return failed("Radiation in media not supported with axial symmetry");
-        }
         if setup.document.section("moving_mesh").is_some() {
             return failed("Radiation in media not compatible with [moving_mesh]");
         }
@@ -181,7 +181,11 @@ pub(crate) fn create_media<'a>(
             None => 12,
         };
         let shares = read_bands(setup, section)?;
-        let points = directions_inside(setup.problem.dimension(), count, index);
+        let around = setup.is_axisymmetric().then(|| directions_around(count));
+        let points = match &around {
+            Some(around) => around.directions.clone(),
+            None => directions_inside(setup.problem.dimension(), count, index),
+        };
         let points_count = points.len();
         let mut fluxes = vec![Expr::constant(0.0); setup.problem.dimension()];
         let mut total = Expr::constant(0.0);
@@ -196,7 +200,13 @@ pub(crate) fn create_media<'a>(
             let field_name = format!("{label}_intensity");
             let intensity = create_field(setup, section, &field_name, points_count, element)?;
             let supplied = *supplied.get_or_insert(intensity.field);
-            setup.problem.set_swept(intensity.field);
+            match &around {
+                Some(around) => {
+                    let groups = around.groups.clone();
+                    setup.problem.set_swept_in_groups(intensity.field, groups);
+                }
+                None => setup.problem.set_swept(intensity.field),
+            }
             // The sum over all directions, which couples them, is an unknown of its own.
             let irradiation = setup.problem.add_field(&label, 1, element);
             setup.owners.add(irradiation, &section.name());
@@ -239,6 +249,7 @@ pub(crate) fn create_media<'a>(
                 band,
                 shares: shares.clone(),
                 supplied,
+                turning: around.as_ref().map(|around| around.turning.clone()),
             });
         }
         setup.define(&name, total.clone())?;
@@ -386,6 +397,10 @@ impl Medium<'_> {
         }
         let mut walls = Vec::new();
         for id in outer {
+            // Nothing passes the axis, which has no area.
+            if setup.is_axisymmetric() && is_on_axis(setup, id) {
+                continue;
+            }
             let own = special.iter().find(|(other, _)| *other == id);
             let Some(wall) = own.map(|(_, wall)| wall).or(general.as_ref()) else {
                 let name = &mesh.boundary_names()[id.0];
@@ -418,6 +433,15 @@ impl Medium<'_> {
             };
             self.equation
                 .add_each(setup, region, Part::Value, |direction| -gain(direction));
+            if let Some(turning) = &self.turning {
+                let distance = Expr::coordinate(0);
+                self.equation
+                    .add_each(setup, region, Part::Value, |direction| {
+                        let losses = turning[direction].iter();
+                        let losses = losses.map(|&(other, factor)| factor * field.value(other));
+                        sum_of(losses) / &distance
+                    });
+            }
             for axis in 0..dimension {
                 self.equation
                     .add_each(setup, region, Part::Derivative(axis), |direction| {
@@ -570,8 +594,10 @@ impl Medium<'_> {
                 (0..3).find(|&axis| normal[axis].abs() > 1.0 - 1e-9)
             });
         let first = axes.next().flatten();
+        // Around an axis, only planes across it are flat.
+        let is_flat = first != Some(0) || !setup.is_axisymmetric();
         match first {
-            Some(axis) if axes.all(|other| other == first) => Ok(axis),
+            Some(axis) if is_flat && axes.all(|other| other == first) => Ok(axis),
             _ => {
                 let name = &mesh.boundary_names()[boundary.0];
                 let message = format!(
@@ -581,6 +607,19 @@ impl Medium<'_> {
             }
         }
     }
+}
+
+/// Whether a boundary is a part of the axis of a model with axial symmetry.
+fn is_on_axis(setup: &Setup<'_>, boundary: BoundaryId) -> bool {
+    let mesh = setup.problem.mesh();
+    let facets = mesh.boundary_facets().iter();
+    let mut facets = facets.filter(|facet| facet.boundary == boundary);
+    let size = mesh.vertices().iter().map(|vertex| vertex[0].abs());
+    let size = size.fold(0.0, f64::max);
+    facets.all(|facet| {
+        let corners = corners(setup, (facet.cell, facet.facet));
+        corners.iter().all(|corner| corner[0].abs() <= 1e-9 * size)
+    })
 }
 
 fn read_wall(

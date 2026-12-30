@@ -1692,19 +1692,29 @@ impl Problem {
         self.solved_fields().any(|field| field.is_swept)
     }
 
-    /// The unknowns of each cell for each component of all swept fields, numbered without
+    /// The unknowns of each cell for each group of components of all swept fields, numbered without
     /// those of other fields.
     fn lines(&self) -> Vec<Vec<Vec<u32>>> {
         let mut lines = Vec::new();
         let mut first = 0;
         for field in self.fields.iter().filter(|field| field.is_swept) {
-            let mut all = vec![Vec::new(); field.stride];
+            let single = || (0..field.stride).map(|component| vec![vec![component]]);
+            let groups = match field.groups.is_empty() {
+                true => single().collect(),
+                false => field.groups.clone(),
+            };
+            let mut all = vec![Vec::new(); groups.len()];
             for cell in 0..self.mesh.cell_count() {
                 let mut dofs = Vec::new();
                 self.cell_dofs(field, cell, &mut dofs);
-                for (component, line) in all.iter_mut().enumerate() {
-                    let own = dofs.iter().skip(component).step_by(field.stride);
-                    line.push(own.map(|dof| (dof - field.offset + first) as u32).collect());
+                for (groups, line) in groups.iter().zip(&mut all) {
+                    line.extend(groups.iter().map(|group| -> Vec<u32> {
+                        let own = group.iter().flat_map(|&component| {
+                            let own = dofs.iter().skip(component);
+                            own.step_by(field.stride)
+                        });
+                        own.map(|dof| (dof - field.offset + first) as u32).collect()
+                    }));
                 }
             }
             lines.extend(all);
