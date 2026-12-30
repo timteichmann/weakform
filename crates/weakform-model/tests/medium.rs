@@ -207,6 +207,99 @@ fn nothing_flows_in_equilibrium() {
     }
 }
 
+/// The part of black radiation at a temperature below a wavelength, from Planck's law.
+fn part_below(wavelength: f64, temperature: f64) -> f64 {
+    let start = 1.438_776_877e-2 / (wavelength * temperature);
+    // The variable is the inverse of the one in Planck's law.
+    let law = |y: f64| match y > 1e-3 {
+        true => (start / y).powi(3) / (start / y).exp_m1() * start / (y * y),
+        false => 0.0,
+    };
+    15.0 / std::f64::consts::PI.powi(4) * integral(law)
+}
+
+fn hot_slab(properties: &str) -> Vec<f64> {
+    solve(&format!(
+        "[geometry]
+        interval = 0, 0.5
+        [mesh]
+        divisions = 60
+        [material.m]
+        conductivity = 1e9
+        [heat]
+        [heat.x_min]
+        temperature = 1200
+        [radiation.gas]
+        {properties}
+        directions = 16
+        [results]
+        q = reaction(x_max): gas"
+    ))
+}
+
+/// Each band and each gray gas glows on its own, and surroundings send their own share of each.
+#[test]
+fn bands_of_a_slab_glow() {
+    let emitted = |absorption: f64| {
+        1.0 - integral(|cosine| 2.0 * cosine * (-0.5 * absorption / cosine).exp())
+    };
+    let black = |temperature: f64| SIGMA * f64::powi(temperature, 4);
+    // Three bands in front of surroundings that are nearly as hot.
+    let results = hot_slab("bands = 2e-6, 4e-6\nabsorption = 0.2, 1, 5\nsurroundings = 900");
+    let shares = |temperature: f64| {
+        let [a, b] = [2e-6, 4e-6].map(|limit| part_below(limit, temperature));
+        [a, b - a, 1.0 - b]
+    };
+    let parts = shares(1200.0).into_iter().zip(shares(900.0));
+    let parts = parts
+        .zip([0.2, 1.0, 5.0])
+        .map(|((own, other), absorption)| {
+            (own * black(1200.0) - other * black(900.0)) * emitted(absorption)
+        });
+    check(results[0], -parts.sum::<f64>(), 1e-3);
+    // Two gases and a clear part.
+    let results =
+        hot_slab("weights = 0.3, T/4000, 0.7 - T/4000\nabsorption = 0, 0.5, 4\nsurroundings = 0");
+    let expected = black(1200.0) * (0.3 * emitted(0.5) + 0.4 * emitted(4.0));
+    check(results[0], -expected, 1e-3);
+    // The limits do not matter if all bands have the same properties.
+    let gray = hot_slab("absorption = 2\nscattering = 1\nemissivity = 0.6");
+    let bands = hot_slab("bands = 3e-6\nabsorption = 2\nscattering = 1, 1\nemissivity = 0.6, 0.6");
+    assert!((gray[0] - bands[0]).abs() < 1e-6 * black(1200.0));
+}
+
+/// Bands exchange heat only through the temperature, and all of it arrives somewhere.
+#[test]
+fn bands_lose_no_heat() {
+    let results = solve(
+        "[geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 5, 5
+        [material.m]
+        conductivity = 1
+        [heat]
+        initial = 900
+        source = 20000
+        [heat.x_min]
+        temperature = 500
+        [radiation.gas]
+        bands = 3e-6, 6e-6
+        absorption = 0.1, 1 + T/1000, 20
+        scattering = 0.5
+        directions = 8
+        emissivity = 0.7, 0.8, 0.9
+        [radiation.gas.x_max]
+        surroundings = 300
+        [results]
+        wall = reaction(x_min): T
+        window = reaction(x_max): gas
+        sum = integral(domain_1): gas - gas_1 - gas_2 - gas_3",
+    );
+    assert!((results[0] + results[1] + 20_000.0).abs() < 1e-2);
+    assert!(results[2].abs() < 1e-3);
+}
+
 #[test]
 fn incomplete_media_are_refused() {
     let message = |rest: &str| {
@@ -219,6 +312,9 @@ fn incomplete_media_are_refused() {
     assert!(message("").contains("\"y_min\": \"emissivity\""));
     assert!(message("emissivity = 1\nsurroundings = 300").contains("Only one of"));
     assert!(message("surroundings = 300\nrefractive_index = 1.5").contains("only supported in 1D"));
+    assert!(message("emissivity = 1\nbands = 3e-6, 2e-6").contains("Ascending"));
+    assert!(message("emissivity = 1, 0.5, 1\nbands = 3e-6").contains("2 comma-separated"));
+    assert!(message("emissivity = 1\nweights = 0.3, 0.3").contains("0.600 instead of 1"));
     assert!(message("emissivity = 1\nmirror_x = 0").contains("Not compatible"));
     assert!(message("emissivity = 1\n[radiation.g.x_max]").contains("without effect"));
 }

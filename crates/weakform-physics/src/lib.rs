@@ -6,6 +6,7 @@
 //! unless they state otherwise.
 
 mod anisotropic;
+mod black;
 mod buckling;
 mod caloric;
 mod compressible;
@@ -44,6 +45,7 @@ mod volumes;
 mod waves;
 
 pub use anisotropic::{Orthotropic, Piezoelectric, diagonal, turned};
+pub use black::black_part;
 pub use buckling::{add_buckling, linear_rate};
 pub use caloric::{PureGas, StoredHeat};
 pub use compressible::{

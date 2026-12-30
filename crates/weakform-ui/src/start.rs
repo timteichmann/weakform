@@ -32,7 +32,7 @@ macro_rules! example {
 }
 
 /// Examples in the order of their physics.
-const EXAMPLES: [Example; 45] = [
+const EXAMPLES: [Example; 46] = [
     example!(
         "cantilever",
         "solid",
@@ -86,6 +86,18 @@ const EXAMPLES: [Example; 45] = [
         "heat",
         "Vacuum Oven",
         "Surface-to-surface radiation"
+    ),
+    example!(
+        "combustion_chamber",
+        "heat",
+        "Combustion Chamber",
+        "Radiation in a participating medium"
+    ),
+    example!(
+        "glass_plate",
+        "heat",
+        "Cooling Glass Plate",
+        "Radiation in bands of wavelengths"
     ),
     example!("thermostat", "heat", "Room with Thermostat", "Control loop"),
     example!(
@@ -215,12 +227,6 @@ const EXAMPLES: [Example; 45] = [
         "equation",
         "Reaction-Diffusion Pattern",
         "User-defined PDE"
-    ),
-    example!(
-        "combustion_chamber",
-        "heat",
-        "Combustion Chamber",
-        "Radiation in a participating medium"
     ),
     example!(
         "pellets",

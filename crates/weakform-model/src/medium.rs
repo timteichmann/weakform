@@ -9,16 +9,18 @@ use std::f64::consts::PI;
 
 use weakform_fem::{Element, Field, Region, cell_size};
 use weakform_mesh::{BoundaryId, DomainId};
-use weakform_physics::{STEFAN_BOLTZMANN, add_heat_source, directions_inside, reflectance};
-use weakform_symbolic::{Expr, Part};
+use weakform_physics::{
+    STEFAN_BOLTZMANN, add_heat_source, black_part, directions_inside, reflectance,
+};
+use weakform_symbolic::{Expr, Part, Symbol};
 
 use crate::ModelError;
 use crate::document::{Entry, Section};
-use crate::formula::constant;
+use crate::formula::{Names, constant, split_list};
 use crate::inner::{Functions, Inner, Kind};
 use crate::inner_equation::{Equation, borders, through};
 use crate::physics::{Active, Initial, StudyKind, create_field};
-use crate::radiation::{corners, emissivity, perpendicular};
+use crate::radiation::{corners, perpendicular};
 use crate::setup::{InnerUnknown, Setup, Target, is_name};
 
 /// Radiation in some domains, one of the sections `[radiation.NAME]`.
@@ -32,6 +34,70 @@ pub(crate) struct Medium<'a> {
     scattering: Vec<Expr>,
     /// The refractive index.
     index: f64,
+    /// Which part of all wavelengths this is.
+    band: usize,
+    shares: Shares,
+    /// The field to which results assign what boundaries supply to all bands.
+    supplied: Field,
+}
+
+/// How the radiation of black bodies is divided into parts with different properties.
+#[derive(Clone)]
+enum Shares {
+    All,
+    /// The wavelengths between two bands each, ascending.
+    Bands(Vec<f64>),
+    /// Gray gases whose parts depend on the temperature, given by formulas. These are only known
+    /// after [`Medium::read`].
+    Weights(usize, Vec<Expr>),
+}
+
+impl Shares {
+    fn count(&self) -> usize {
+        match self {
+            Shares::All => 1,
+            Shares::Bands(limits) => limits.len() + 1,
+            Shares::Weights(count, _) => *count,
+        }
+    }
+}
+
+/// Reads what divides the wavelengths.
+fn read_bands(setup: &Setup<'_>, section: &Section) -> Result<Shares, ModelError> {
+    /// More than this are hardly affordable.
+    const MOST: usize = 12;
+    let shares = match [section.get("bands"), section.get("weights")] {
+        [None, None] => Shares::All,
+        [Some(_), Some(entry)] => return Err(entry.error("Not compatible with \"bands\"")),
+        [Some(entry), None] => {
+            let limits = entry.numbers(&setup.given, split_list(&entry.value).len())?;
+            let ascends = limits.windows(2).all(|pair| pair[0] < pair[1]);
+            if !ascends || limits[0] <= 0.0 {
+                return Err(entry.error("Ascending wavelengths > 0 required"));
+            }
+            Shares::Bands(limits)
+        }
+        [None, Some(entry)] => Shares::Weights(split_list(&entry.value).len(), Vec::new()),
+    };
+    if shares.count() > MOST {
+        return Err(ModelError::new(
+            section.line,
+            format!("At most {MOST} bands supported"),
+        ));
+    }
+    Ok(shares)
+}
+
+/// One of several values, or the only one for all bands.
+fn of_band(
+    entry: &Entry,
+    names: &Names,
+    (band, count): (usize, usize),
+) -> Result<Expr, ModelError> {
+    match split_list(&entry.value).len() {
+        1 => entry.formula(names),
+        _ => Ok(entry.formulas(names, count)?.swap_remove(band)),
+    }
 }
 
 /// What radiation meets at a boundary.
@@ -114,49 +180,73 @@ pub(crate) fn create_media<'a>(
             None if setup.problem.dimension() == 3 => 8,
             None => 12,
         };
+        let shares = read_bands(setup, section)?;
         let points = directions_inside(setup.problem.dimension(), count, index);
         let points_count = points.len();
-        let functions = Functions::Single(points_count);
-        let field_name = format!("{name}_intensity");
-        let intensity = create_field(setup, section, &field_name, points_count, element)?;
-        setup.problem.set_swept(intensity.field);
-        // The sum over all directions, which couples them, is an unknown of its own.
-        let irradiation = setup.problem.add_field(&name, 1, element);
-        setup.owners.add(irradiation, &section.name());
-        setup.problem.restrict(irradiation, &intensity.domains);
-        setup.problem.keep(irradiation);
-        let is_heated = |id: &DomainId| heat.domains.contains(id);
-        if let Some(cold) = intensity.domains.iter().find(|id| !is_heated(id)) {
-            let cold = &setup.problem.mesh().domain_names()[cold.0];
-            return failed(&format!("[heat] not active in \"{cold}\""));
+        let mut fluxes = vec![Expr::constant(0.0); setup.problem.dimension()];
+        let mut total = Expr::constant(0.0);
+        let mut supplied = None;
+        for band in 0..shares.count() {
+            let is_single = shares.count() == 1;
+            let label = match is_single {
+                true => name.clone(),
+                false => format!("{name}_{}", band + 1),
+            };
+            let functions = Functions::Single(points_count);
+            let field_name = format!("{label}_intensity");
+            let intensity = create_field(setup, section, &field_name, points_count, element)?;
+            let supplied = *supplied.get_or_insert(intensity.field);
+            setup.problem.set_swept(intensity.field);
+            // The sum over all directions, which couples them, is an unknown of its own.
+            let irradiation = setup.problem.add_field(&label, 1, element);
+            setup.owners.add(irradiation, &section.name());
+            setup.problem.restrict(irradiation, &intensity.domains);
+            setup.problem.keep(irradiation);
+            let is_heated = |id: &DomainId| heat.domains.contains(id);
+            if let Some(cold) = intensity.domains.iter().find(|id| !is_heated(id)) {
+                let cold = &setup.problem.mesh().domain_names()[cold.0];
+                return failed(&format!("[heat] not active in \"{cold}\""));
+            }
+            let directions = format!("{name} directions");
+            let inner = Inner::new(directions, 0, Kind::Directions, points.clone());
+            let equation = Equation::new(inner, intensity.field, functions);
+            for (axis, flux) in fluxes.iter_mut().enumerate() {
+                *flux = &*flux
+                    + equation.total(|direction| {
+                        equation.inner.points[direction].0[axis] * intensity.field.value(direction)
+                    });
+            }
+            total = total + irradiation.value(0);
+            if !is_single {
+                setup.define(&label, irradiation.value(0))?;
+            }
+            if band == 0 {
+                setup.inner_unknowns.push(InnerUnknown {
+                    name: name.clone(),
+                    field: supplied,
+                    component_count: points_count,
+                    size: equation.size,
+                    is_carried: true,
+                });
+            }
+            media.push(Medium {
+                intensity,
+                irradiation,
+                equation,
+                absorption: Vec::new(),
+                scattering: Vec::new(),
+                index,
+                band,
+                shares: shares.clone(),
+                supplied,
+            });
         }
-        let inner = Inner::new(format!("{name} directions"), 0, Kind::Directions, points);
-        let equation = Equation::new(inner, intensity.field, functions);
-        setup.define(&name, irradiation.value(0))?;
-        let axes = 0..setup.problem.dimension();
-        let flux = axes.map(|axis| {
-            equation.total(|direction| {
-                equation.inner.points[direction].0[axis] * intensity.field.value(direction)
-            })
-        });
-        let flux: Vec<Expr> = flux.collect();
-        setup.define_vector(&format!("{name}_q"), &flux)?;
-        setup.output(&format!("{name}_q"), flux);
-        setup.inner_unknowns.push(InnerUnknown {
-            name,
-            field: intensity.field,
-            component_count: points_count,
-            size: equation.size,
-            is_carried: true,
-        });
-        media.push(Medium {
-            intensity,
-            irradiation,
-            equation,
-            absorption: Vec::new(),
-            scattering: Vec::new(),
-            index,
-        });
+        setup.define(&name, total.clone())?;
+        if shares.count() > 1 {
+            setup.output(&name, vec![total]);
+        }
+        setup.define_vector(&format!("{name}_q"), &fluxes)?;
+        setup.output(&format!("{name}_q"), fluxes);
     }
     Ok(media)
 }
@@ -170,13 +260,13 @@ pub(crate) fn add_media(
 ) -> Result<(), ModelError> {
     for medium in media {
         let heat = heat.expect("media require heat");
-        let walls = medium.read(setup)?;
+        let walls = medium.read(setup, heat)?;
         medium.add_volume(setup, heat);
         medium.add_walls(setup, heat, &walls)?;
         // Radiation starts in equilibrium.
         if let Some(entry) = heat.section.peek("initial") {
             let start = entry.formula(&setup.given)?;
-            let start = medium.black(&start);
+            let start = medium.black(heat, &start);
             let count = medium.equation.functions.count();
             initial.push((medium.irradiation, 0, 4.0 * PI * &start));
             initial.extend((0..count).map(|i| (medium.intensity.field, i, start.clone())));
@@ -186,16 +276,61 @@ pub(crate) fn add_media(
 }
 
 impl Medium<'_> {
-    /// The intensity in equilibrium with a temperature.
-    fn black(&self, temperature: &Expr) -> Expr {
-        self.index * self.index * STEFAN_BOLTZMANN / PI * temperature.pow(4.0)
+    /// The intensity in equilibrium with a temperature, in this band.
+    fn black(&self, heat: &Active<'_>, temperature: &Expr) -> Expr {
+        let all = self.index * self.index * STEFAN_BOLTZMANN / PI * temperature.pow(4.0);
+        let share = match &self.shares {
+            Shares::All => return all,
+            Shares::Bands(limits) => {
+                let below = |limit: Option<&f64>, other: f64| match limit {
+                    Some(&wavelength) => black_part(wavelength, temperature),
+                    None => other.into(),
+                };
+                let start = self.band.checked_sub(1).map(|band| &limits[band]);
+                below(limits.get(self.band), 1.0) - below(start, 0.0)
+            }
+            Shares::Weights(_, weights) => {
+                let own = Symbol::Field(heat.field.value_slot(0));
+                weights[self.band]
+                    .substitute(&|symbol| (symbol == own).then(|| temperature.clone()))
+            }
+        };
+        all * share
+    }
+
+    fn read_weights(&mut self, setup: &Setup<'_>, heat: &Active<'_>) -> Result<(), ModelError> {
+        let Shares::Weights(count, weights) = &mut self.shares else {
+            return Ok(());
+        };
+        let entry = self.intensity.section.require("weights")?;
+        *weights = entry.formulas(&setup.names, *count)?;
+        // At some temperatures, if they depend on nothing else.
+        let own = Symbol::Field(heat.field.value_slot(0));
+        for temperature in [500.0, 1000.0, 2000.0] {
+            let at = |weight: &Expr| {
+                let known = |symbol| (symbol == own).then(|| Expr::constant(temperature));
+                constant(&weight.substitute(&known))
+            };
+            let sum: Option<f64> = weights.iter().map(at).sum();
+            if let Some(sum) = sum.filter(|sum| (sum - 1.0).abs() > 0.01) {
+                let message = format!("Sum of weights at {temperature} K is {sum:.3} instead of 1");
+                return Err(entry.error(message));
+            }
+        }
+        Ok(())
     }
 
     /// Reads the properties of all domains, and returns what is at each boundary around them.
-    fn read(&mut self, setup: &Setup<'_>) -> Result<Vec<(BoundaryId, Wall)>, ModelError> {
+    fn read(
+        &mut self,
+        setup: &Setup<'_>,
+        heat: &Active<'_>,
+    ) -> Result<Vec<(BoundaryId, Wall)>, ModelError> {
+        self.read_weights(setup, heat)?;
         let section = self.intensity.section;
+        let band = (self.band, self.shares.count());
         let mesh = setup.problem.mesh();
-        let general = read_wall(setup, section)?;
+        let general = read_wall(setup, section, band)?;
         let [_, outer] = borders(setup, &self.intensity.domains);
         let mut special: Vec<(BoundaryId, Wall)> = Vec::new();
         let mut inside: Vec<(&Section, Vec<DomainId>)> = Vec::new();
@@ -211,7 +346,7 @@ impl Medium<'_> {
                     inside.push((part, domains));
                 }
                 Target::Boundaries(targets) => {
-                    let Some(wall) = read_wall(setup, part)? else {
+                    let Some(wall) = read_wall(setup, part, band)? else {
                         let message =
                             "without effect; available: emissivity, surroundings and symmetry";
                         return failed(format!("[{}] {message}", part.name()));
@@ -240,7 +375,7 @@ impl Medium<'_> {
                 };
                 // Every entry counts as used.
                 entries.for_each(drop);
-                let value = entry.formula(&setup.names)?;
+                let value = of_band(entry, &setup.names, band)?;
                 match constant(&value) {
                     Some(value) if value < 0.0 => Err(entry.error("Value ≥ 0 required")),
                     _ => Ok(value),
@@ -267,7 +402,7 @@ impl Medium<'_> {
     fn add_volume(&self, setup: &mut Setup<'_>, heat: &Active<'_>) {
         let dimension = setup.problem.dimension();
         let field = self.intensity.field;
-        let emitted = self.black(&heat.field.value(0));
+        let emitted = self.black(heat, &heat.field.value(0));
         let irradiation = self.irradiation.value(0);
         let sum = self.equation.total(|direction| field.value(direction));
         let mean = &irradiation / (4.0 * PI);
@@ -333,7 +468,7 @@ impl Medium<'_> {
                     // With this one, exactly what a wall does not absorb returns.
                     let share = self.equation.total(out);
                     let arriving = self.equation.total(|i| out(i) * field.value(i));
-                    let mut value = *emissivity * self.black(&heat.field.value(0));
+                    let mut value = *emissivity * self.black(heat, &heat.field.value(0));
                     if *emissivity < 1.0 {
                         let mean = self.add_mean(setup, (number, *boundary), &arriving, &share);
                         value = value + (1.0 - emissivity) * mean;
@@ -341,7 +476,7 @@ impl Medium<'_> {
                     vec![value; count]
                 }
                 Wall::Open(temperature) => {
-                    let black = self.black(temperature);
+                    let black = self.black(heat, temperature);
                     if self.index == 1.0 {
                         vec![black; count]
                     } else {
@@ -371,7 +506,7 @@ impl Medium<'_> {
             for &domain in &self.intensity.domains {
                 let region = Region::Side(*boundary, domain);
                 self.equation.add_each(setup, region, Part::Value, passing);
-                let supply = (field, *boundary, region, -&leaving);
+                let supply = (self.supplied, *boundary, region, -&leaving);
                 setup.supplies.push(supply);
                 if matches!(wall, Wall::Opaque(_)) {
                     add_heat_source(&mut setup.problem, region, heat.field, &leaving);
@@ -396,7 +531,7 @@ impl Medium<'_> {
         const REST: f64 = 1e-12;
         let section = self.intensity.section;
         let element = setup.problem.element(self.intensity.field);
-        let name = format!("{}_arriving_{number}", section.path[1]);
+        let name = format!("{}_{}_arriving_{number}", section.path[1], self.band + 1);
         let problem = &mut setup.problem;
         let mean = problem.add_field(&name, 1, element);
         problem.restrict(mean, &self.intensity.domains);
@@ -448,14 +583,24 @@ impl Medium<'_> {
     }
 }
 
-fn read_wall(setup: &Setup<'_>, section: &Section) -> Result<Option<Wall>, ModelError> {
+fn read_wall(
+    setup: &Setup<'_>,
+    section: &Section,
+    band: (usize, usize),
+) -> Result<Option<Wall>, ModelError> {
     let entries = ["emissivity", "surroundings", "symmetry"].map(|key| section.get(key));
     let mut given = entries.iter().flatten();
     if let (Some(_), Some(second)) = (given.next(), given.next()) {
         return Err(second.error("Only one of \"emissivity\", \"surroundings\", \"symmetry\""));
     }
     Ok(match entries {
-        [Some(entry), ..] => Some(Wall::Opaque(emissivity(setup, entry)?)),
+        [Some(entry), ..] => {
+            let value = of_band(entry, &setup.given, band)?;
+            match constant(&value).filter(|value| (0.0..=1.0).contains(value)) {
+                Some(value) => Some(Wall::Opaque(value)),
+                None => return Err(entry.error("Valid range: 0 to 1")),
+            }
+        }
         [_, Some(entry), _] => Some(Wall::Open(surroundings(setup, entry)?)),
         [.., Some(_)] => Some(Wall::Symmetry),
         _ => None,

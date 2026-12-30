@@ -1,0 +1,52 @@
+# A plate of window glass leaves the furnace and cools down in air. Glass is nearly clear for
+# short waves, so that its hot core glows through the surface, while long waves only leave from
+# the surface. This decides about the differences of temperature that cause stress.
+# The values are typical ones; measured ones depend on the content of iron.
+
+[parameters]
+thickness = 0.01
+hot = 900
+ambient = 300
+
+[geometry]
+interval = 0, thickness
+
+[mesh]
+divisions = 40
+
+[material.glass]
+conductivity = 1.2
+density = 2500
+heat_capacity = 1200
+
+[heat]
+initial = hot
+
+[heat.surfaces]
+boundaries = x_min, x_max
+convection = 15, ambient
+
+[radiation.glass]
+# Up to 2.7 and 4.5 micrometers, and beyond
+bands = 2.7e-6, 4.5e-6
+absorption = 20, 500, 1e5
+refractive_index = 1.5
+directions = 32
+surroundings = ambient
+
+[study]
+end = 60
+tolerance = 1e-4
+
+[results]
+core = at(thickness/2): T
+surface = at(0): T
+difference = core - surface
+glow = reaction(x_min): glass
+
+[graph.cooling]
+results = core, surface
+
+[graph.profile]
+values = T
+line = 0, thickness

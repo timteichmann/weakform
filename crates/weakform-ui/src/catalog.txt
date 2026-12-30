@@ -249,8 +249,10 @@ domains | Transparent domains | domains
 mirror_x | Symmetry plane x | n m
 mirror_y | Symmetry plane y | n m
 mirror_z @3 | Symmetry plane z | n m
-absorption | Absorption coefficient | n 1/m | | Participating medium
+absorption | Absorption coefficient | n 1/m | | Participating medium; one value or one per band
 scattering | Scattering coefficient | n 1/m | | Participating medium, isotropic
+bands | Band limits | given n m | | Participating medium; ascending wavelengths
+weights | Weights of gray gases | n | | Participating medium; instead of bands
 refractive_index | Refractive index | given n | 1 | Participating medium
 directions | Number of directions | given n | | Participating medium; multiple of 4
 order | Element order | one: 0 1 | 1 | Participating medium

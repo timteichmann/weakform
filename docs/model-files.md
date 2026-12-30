@@ -678,14 +678,33 @@ symmetry
 | `symmetry` | A plane of symmetry perpendicular to an axis |
 | `directions` | As for [inner coordinates](#inner-coordinates): 12 by default, 8 in three dimensions |
 | `order` | 1 (default) or 0 in each cell |
+| `bands = 2.7e-6, 4.5e-6` | Limits between bands of wavelengths in vacuum, in m |
+| `weights = 0.3, 0.7 - T/5000, T/5000` | Instead of `bands`: a sum of gray gases, each with its share of the emission, which add up to 1 |
 | `refractive_index` | 1 by default. The medium emits more by its square, and open sides reflect a part, which is only supported in one dimension |
 
 `fire` is the radiation from all directions together per area, `fire_qx`, ... its heat flux.
 `reaction(window): fire` is the heat that enters the medium as radiation, negative if it leaves.
 What surfaces absorb and emit is part of `[heat]`, so that `reaction(wall): T` contains it, and all heat
-is balanced exactly. Properties are the same for all wavelengths. Glass, which only lets a part of them
-through, needs a mean value, and `radiation` in `[heat]` for the part that its surface emits. Temperatures
-must be absolute. Axial symmetry, oscillations and moving meshes are not supported.
+is balanced exactly. Temperatures must be absolute. Axial symmetry, oscillations and moving meshes are not supported.
+
+**Bands:** most media are clear for some wavelengths and nearly opaque for others. With `bands` or
+`weights`, `absorption`, `scattering` and `emissivity` are either one value for all or a list with one
+for each: two limits make three bands.
+
+```
+[radiation.glass]
+bands = 2.7e-6, 4.5e-6
+absorption = 20, 500, 1e5
+refractive_index = 1.5
+surroundings = 300
+```
+
+A large absorption stands for an opaque band, whose radiation comes from the surface. Then
+`radiation` in `[heat]` would count it twice. `glass` is the sum of all bands, and `glass_1`, `glass_2`, ... are the
+single ones. Without `bands`, properties are the same for all wavelengths. For flames, tables of
+`weights` and absorption for mixtures of steam and carbon dioxide are found in the literature
+(weighted sum of gray gases); one of the gases is usually clear, with an absorption of 0. Time and
+memory grow with the number of bands.
 
 More `directions` matter more than a finer mesh: for a hot square with walls as far apart as light
 gets on average, the heat to a wall is about 1 % off with 8 and 0.3 % with 12. Small openings far away from what glows
