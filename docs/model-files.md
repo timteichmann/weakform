@@ -1,7 +1,7 @@
 # Model files
 
-A model file describes a simulation as text. `weakform run FILE` solves it. The
-directory `examples` contains complete models.
+A model file is a plain-text definition of a simulation. `weakform run FILE` solves it.
+Complete models are in `examples`.
 
 A file consists of sections with entries, one per line. `#` starts a comment.
 File names that contain it need quotes: `step = "part #2.step"`.
@@ -29,42 +29,41 @@ temperature = 293.15
 hottest = max: T
 ```
 
-All quantities are in SI units. Every entry that is misspelled or has no effect
-is an error, except for unused properties of materials.
+All quantities are in SI units. Unknown entries and entries without effect are errors, except
+for unused material properties.
 
 ## Formulas
 
-Every number may be a formula with `+ - * / ^`, parentheses, `pi` and the
-functions `sin cos tan tanh exp log sqrt abs min max`. `derivative(f, x)` is the exact
-derivative of a formula of the coordinates and `t` by one of them. `step(a, w)` rises
-smoothly from 0 to 1 around `a = 0` over a distance of about `w`.
+Numerical values may be formulas with `+ - * / ^`, parentheses, `pi` and the functions
+`sin cos tan tanh exp log sqrt abs min max`. `derivative(f, x)` is the symbolic derivative of
+a formula of the coordinates and `t` with respect to one of them. `step(a, w)` is a smoothed
+step from 0 to 1 at `a = 0` with a transition width of about `w`.
 
 Formulas may refer to
 
 - parameters
 - the coordinates `x`, `y`, `z`, or `r`, `z` with axial symmetry
 - the time `t`
-- unknowns and quantities derived from them, listed with each physics below,
-  for sources, loads, materials and results. This couples physics; the
-  dependence is taken into account exactly by the nonlinear solver. Derivatives
-  of an unknown `T` are called `T_x`, `T_y`, ...
+- unknowns and derived quantities, listed with each physics below, in sources, loads, material
+  properties and results. These dependencies couple the physics and enter the Jacobian
+  exactly. Derivatives of an unknown `T` are named `T_x`, `T_y`, ...
 - the outward normal `nx`, `ny`, `nz` (`nr`, `nz`) on boundaries
 
 Prescribed and initial values may only depend on parameters, position and time.
 
-Vectors are lists with one value for each dimension of the model.
+Vectors are lists with one component per space dimension.
 
 ### Functions and tables
 
-`[functions]` defines functions of any number of values. They may use parameters,
-coordinates and functions above them, but unknowns only as their arguments:
+`[functions]` defines functions of any number of arguments. They may use parameters,
+coordinates and previously defined functions; unknowns must be passed as arguments:
 
 ```
 [functions]
 arrhenius(T, E) = exp(-E/(8.314*T))
 ```
 
-`[table.NAME]` makes a function of one value from measured points:
+`[table.NAME]` defines a function of one variable by interpolation of tabulated data:
 
 ```
 [table.k]
@@ -77,18 +76,19 @@ conductivity = k(T)
 | Entry | Meaning |
 |---|---|
 | `file` | Text file with columns separated by commas, semicolons, tabs or spaces. Lines that do not start with a number are skipped |
-| `columns = 1, 2` | Which columns contain the points and their values |
-| `x`, `y` | The points and their values as lists instead of a file |
-| `interpolation` | `smooth` (default), which does not rise or fall where the points do not, or `linear` |
-| `outside` | `constant` (default) keeps the last value beyond the points, `linear` goes on with the last slope |
+| `columns = 1, 2` | Columns of the abscissae and the ordinates |
+| `x`, `y` | Abscissae and ordinates as lists instead of a file |
+| `interpolation` | `smooth` (default), which preserves monotonicity, or `linear` |
+| `outside` | Extrapolation: `constant` (default) or `linear` with the slope at the end |
 
-With a table `h` of the magnetic field strength for each flux density, which should be
-`outside = linear`, iron has `relative_permeability = (B + 1e-6)/(4e-7*pi*h(B + 1e-6))`.
+Example: with a table `h` of the magnetic field strength over the flux density
+(`outside = linear` recommended), the permeability of iron is
+`relative_permeability = (B + 1e-6)/(4e-7*pi*h(B + 1e-6))`.
 
 ## Parameters
 
-Entries of `[parameters]` define names. `weakform run FILE --set NAME=VALUE`
-changes them for one run.
+Entries of `[parameters]` define named constants. `weakform run FILE --set NAME=VALUE`
+overrides them for one run.
 
 ## Geometry and mesh
 
@@ -106,64 +106,64 @@ changes them for one run.
 | `foam = case` | A polyhedral mesh in the format of OpenFOAM, see below |
 | `shapes = part, air` | Solids described by sections `[shape.NAME]` |
 
-or is followed by a `[sketch]`. Sketches and drawings can also be turned into solids. With
-`axisymmetric`, a rectangle, sketch or drawing is rotated around the axis `x = 0`; formulas then use `r` and `z`.
+or is followed by a `[sketch]`. Sketches and drawings can be extruded or revolved.
+`axisymmetric` interprets a rectangle, sketch or drawing as the meridional plane of a body
+with the axis `x = 0`; formulas then use `r` and `z`.
 
 **Polyhedral meshes** in the format of OpenFOAM are directories. `foam` can name the case, its
 directory `constant/polyMesh`, or the file `points` in it. The files must be uncompressed text
 in the ASCII format, and their lengths are in meters unless `unit` is given. Patches become
 boundaries, and zones of cells domains. The remaining cells are the domain `rest`. A mesh with
-patches of the type `empty` consists of a single layer of cells and becomes two-dimensional.
-If the layer lies in the plane of `x` and `z`, `z` is called `y`. Cells are divided into
-tetrahedra or triangles, and all physics work as usual. Gases and flows with
-`method = volumes` use polyhedra around the points of the mesh. MSH files may also contain
-quadrilaterals, hexahedra, prisms and pyramids, which are divided in the same way.
+patches of the type `empty` must consist of a single layer of cells and is imported as
+two-dimensional. If the layer lies in the `x`-`z` plane, `z` is renamed to `y`. Cells are
+subdivided into tetrahedra or triangles; all physics are supported. Gases and flows with
+`method = volumes` use dual polyhedral control volumes around the mesh vertices. Quadrilaterals,
+hexahedra, prisms and pyramids in MSH files are subdivided in the same way.
 
-**Surfaces.** Thin parts such as tanks, pipes and car bodies need no mesh across their
-thickness. `surfaces = wall, lid` keeps nothing but these boundaries and interfaces of any
-solid, and `surfaces = all` all of them. Each becomes a domain with its name. The edges between
-two of them, or to a boundary that is left out, become boundaries like `wall/lid`. Any number
-of surfaces can meet at an edge. Interfaces between parts are walls inside, such as the web of
-a beam between two blocks of `[domains]`.
+**Surfaces.** Thin-walled parts can be modeled by surface meshes. `surfaces = wall, lid`
+reduces the geometry to the listed boundaries and interfaces, `surfaces = all` to all of them.
+Each surface becomes a domain with its name. Edges between two surfaces, or between a surface
+and an omitted boundary, become boundaries such as `wall/lid`. Any number of surfaces can meet
+at an edge. Interfaces between parts are internal walls, for example the web of a beam between
+two blocks of `[domains]`.
 
-On surfaces, `[shell]` describes thin solids, and `[heat]`, `[electric]`, `[species]`, `[sound]`,
-`[porous]` and `[equation.NAME]` work as usual along the surface; the others need a volume. What
-enters through both sides is a source per volume: `source = 25*(300 - T)/0.002` cools a sheet
-that is 2 mm thick. Derivatives such as `T_x` are those along the surface, and `nx`, `ny`, `nz`
-its normal, which points out of the solid.
+On surfaces, `[shell]` describes thin solids, and `[heat]`, `[electric]`, `[species]`,
+`[sound]`, `[porous]` and `[equation.NAME]` are solved in the tangential directions; all other
+physics require a volume. Exchange through the two faces is specified as a volumetric source,
+for example `source = 25*(300 - T)/0.002` for convection at a sheet 2 mm thick. Derivatives
+such as `T_x` are tangential, and `nx`, `ny`, `nz` is the normal pointing out of the solid.
 
-**STEP files** keep the names of their faces; `weakform mesh part.step` lists
-them. Each solid of an assembly becomes a domain with its name, and the contact
-of two solids is a boundary like `plate/pin`, across which temperature,
-displacement and other fields are continuous unless a condition below says
-otherwise. The names of faces then refer to
-what remains uncovered. Solids must not overlap, and gaps between them are not closed.
+**STEP files** keep the names of their faces; `weakform mesh part.step` lists them. Each solid
+of an assembly becomes a domain with its name, and the contact of two solids is a boundary
+like `plate/pin`, across which temperature, displacement and other fields are continuous
+unless a condition below says otherwise. Face names then refer to the remaining exposed part.
+Solids must not overlap, and gaps between them are not closed.
 
-Faces that miss each other are joined, by up to a thousandth of the size of the solid. Tiny
-edges and faces narrower than the gaps vanish, and plane faces called `closed_1`, ... close
-openings that remain. All of this is listed with the notes on the mesh. Files that only contain
-surfaces are read as well if these enclose a volume.
+Gaps between adjacent faces are healed with a tolerance of up to 1/1000 of the size of the
+solid. Edges and faces smaller than the gaps are removed, and remaining openings are closed by
+plane faces named `closed_1`, ... All repairs are reported with the mesh. Files that contain
+only surfaces are accepted if these enclose a volume.
 
-`wrap = 0.002` meshes STEP and STL files that cannot be repaired, with holes, overlaps or faces
-that cross. A surface is wrapped around everything in the file. It closes gaps up to twice this
-width and follows the original faces elsewhere, but sharp edges can have nicks of about the
-width. Details smaller than that are lost, narrow gaps between parts are filled, and everything
-becomes the single domain `domain_1`. Boundaries keep the names of STEP files. The notes on the
-mesh tell the volume, which should be checked, and the faces that were lost: parts thinner than
-three times the width can vanish where they have holes. A small width is accurate but takes
-longer; a hundredth of the size of the part is a good start.
+`wrap = 0.002` generates a closed surface around the content of STEP and STL files that cannot
+be repaired because of holes, overlaps or intersecting faces. The value is the resolution of
+the wrapped surface. Gaps up to twice this width are closed; elsewhere the surface follows the
+original faces, with deviations of about the width at sharp edges. Smaller details are lost,
+narrow gaps between parts are filled, and the result is a single domain `domain_1`. Boundary
+names of STEP files are preserved. The enclosed volume, which should be checked, and the lost
+faces are reported; parts thinner than three times the width can be lost where they have
+holes. Computing time increases with decreasing width. A recommended initial value is 1/100 of
+the part size.
 
-**STL files** describe the surface by triangles. Those in a common plane become one
-face, and faces at an angle of less than 30 degrees one boundary, such as all around a
-hole. Boundaries are called `face_1`, ..., and the bodies of a file with several ones
-`body_1`, ... Curved surfaces keep the corners of the file, and the mesh is fine where
-its triangles are narrow, so STEP files are better if there is a choice.
+**STL files** contain triangulated surfaces. Coplanar triangles are merged into faces, and
+faces that meet at less than 30 degrees into boundaries. Boundaries are named `face_1`, ...,
+and multiple bodies `body_1`, ... Curved surfaces retain the faceting of the file, and narrow
+triangles lead to local mesh refinement. STEP files are preferable where available.
 
-**DXF files** contain lines, arcs, ellipses, splines, polylines and blocks in any order.
-They are divided where they meet, and each region they enclose becomes a domain:
-`domain_1` is the largest one, and so on. Outlines inside of a region are holes. Curves
-have the names of their layers, with `_` instead of spaces. Texts, dimensions and
-hatches are ignored. The unit is taken from the file, or `unit = 0.001` tells it.
+**DXF files** may contain lines, arcs, ellipses, splines, polylines and blocks in any order.
+Curves are split at their intersections, and each enclosed region becomes a domain, numbered
+by decreasing area from `domain_1`. Closed outlines inside a region are holes. Curves are
+named after their layers, with `_` instead of spaces. Texts, dimensions and hatches are
+ignored. The unit is read from the file unless `unit = 0.001` is given.
 
 ```
 [geometry]
@@ -180,21 +180,21 @@ pin = 0, 0                 # what would be a hole otherwise
 left_hole = -0.01, 0
 ```
 
-A name in `[drawing.boundaries]` applies to one curve between two places where it meets
-others. Without `[drawing.domains]`, curves that enclose nothing are reported, as
-outlines often have small gaps; ends closer than 1e-5 of the size of the drawing are
-connected. `weakform mesh part.dxf` lists what was found.
+A name in `[drawing.boundaries]` applies to one curve segment between two intersections. End
+points closer than 1e-5 of the drawing size are connected. Without `[drawing.domains]`, curves
+that do not enclose a region are reported, since they usually indicate gaps.
+`weakform mesh part.dxf` lists the detected domains and boundaries.
 
-**MSH files** contain a finished mesh of segments, triangles or tetrahedra, straight or
-curved, as text in version 2 or 4.1 of the format. Physical groups give the domains and
-boundaries their names; without them they are `domain_1` and `face_1` with the numbers
-in the file. What belongs to no group is the boundary `outside`. A planar mesh can be
-used with `axisymmetric`, `extrude`, `revolve` and layers.
+**MSH files** contain a mesh of straight or curved segments, triangles or tetrahedra in the
+ASCII format, version 2 or 4.1. Domains and boundaries are named after physical groups,
+otherwise `domain_1` and `face_1` with the numbers in the file. Boundary facets without a
+group form the boundary `outside`. A planar mesh can be combined with `axisymmetric`,
+`extrude`, `revolve` and layers.
 
-**Simple shapes** have a regular mesh with the `size` in `[mesh]`, by default an automatic
-one, or with `divisions`, one number per dimension. Their
-boundaries are `x_min`, `x_max`, `y_min` and so on, also with axial symmetry.
-`[domains]` divides them into blocks, which must line up with `divisions` if they are given:
+**Intervals, rectangles and boxes** have a structured mesh, defined by `size` in `[mesh]`
+(automatic by default) or by `divisions`, one number per dimension. Their boundaries are
+`x_min`, `x_max`, `y_min` and so on, also with axial symmetry. `[domains]` partitions them
+into blocks, which must be aligned with `divisions` if these are given:
 
 ```
 [domains]
@@ -204,8 +204,8 @@ chip = 0.01, 0, 0.02, 0.005
 The remainder is the domain `rest`. The boundary between two domains is named
 after both, in the order of the file with `rest` first: `rest/chip`.
 
-**Shapes** are solids that can be combined, also with imported ones. This cuts the air
-around a part out of a box:
+**Shapes** are solids for constructive solid geometry and can be combined with imported parts.
+Example: a part in a box of air:
 
 ```
 [geometry]
@@ -231,19 +231,19 @@ Each `[shape.NAME]` contains one of
 | `sphere = x, y, z, r` | Center and radius | `NAME_surface` |
 | `torus = x, y, z, ax, ay, az, R, r` | Center, axis, radii of the ring and of its tube | `NAME_surface` |
 | `step = part.step` | An imported part; also `stl` with `unit` | `NAME_` and the name in the file |
-| `copy = other` | Another shape again, to `turn` and `move` it | as in the other one, with the new name |
-| `union = a, b` | What is in any of the shapes | those of the shapes |
-| `difference = a, b` | What is in the first shape but not in the others | those of the shapes |
-| `intersection = a, b` | What is in all shapes | those of the shapes |
+| `copy = other` | Copy of another shape, to be transformed by `turn` and `move` | as in the other one, with the new name |
+| `union = a, b` | Boolean union | those of the shapes |
+| `difference = a, b` | First shape minus all others | those of the shapes |
+| `intersection = a, b` | Boolean intersection | those of the shapes |
 
-Shapes listed in `[geometry]` become domains with their names. Where they overlap, the
-first one remains, so that `air` above surrounds the part. Their contact is a boundary
-like `part/air`. To leave the part out, use the `difference` of the box and the part,
-whose faces keep their names. An imported assembly has one domain per solid, such as
-`part_bolt`. Faces that only touch without crossing, such as a ball lying on a plate,
-should be moved apart or into each other a little.
+Shapes listed in `[geometry]` become domains with their names. In overlapping regions the
+first shape takes precedence, so `air` above surrounds the part. The interface is a boundary
+such as `part/air`. To exclude the part from the model, use the `difference` of box and part;
+the faces keep their names. An imported assembly has one domain per solid, such as
+`part_bolt`. Tangential contact, such as a ball on a plate, should be avoided by a small gap
+or overlap.
 
-**Sketches** draw curves between points and form domains from them:
+**Sketches** define points, curves between them, and domains bounded by the curves:
 
 ```
 [sketch]
@@ -257,19 +257,19 @@ hole = circle 0.5, 0.2, 0.1
 plate = domain ground, side, top; hole
 ```
 
-A line may connect more than two points. A domain is given by its outline and
-its holes, separated by semicolons. Neighboring domains share curves.
+A line may connect more than two points. A domain is defined by its outline and its holes,
+separated by semicolons. Adjacent domains share curves.
 
-**Parts of boundaries** get names of their own in `[boundaries]`. This selects what lies
-next to certain domains, such as the top of one part of an extruded sketch:
+**Boundary subsets** are defined in `[boundaries]`. They select the part of a boundary that is
+adjacent to given domains, such as the top of one part of an extruded sketch:
 
 ```
 [boundaries]
 pads = top of pad_1, pad_2
 ```
 
-The original boundary keeps the rest, if there is any. `all` stands for all outer faces
-that no earlier entry contains, such as those of an imported part in air:
+The remainder, if any, keeps the original name. `all` selects all outer faces not contained in
+a previous entry:
 
 ```
 [boundaries]
@@ -277,11 +277,11 @@ mount = face_3, face_4 of sink
 cooled = all of sink
 ```
 
-**Solids from sketches:** `extrude = 0.01` in `[geometry]` moves the sketch along
-`z`, and `revolve = 360` turns it around the axis `x = 0`, by an angle in degrees.
-`y` of the sketch becomes `z` of a turned solid. Sides are named after the curves,
-and the ends are `bottom` and `top`, or `start` and `end`. `divisions` in
-`[geometry]` sets the number of cells along the movement.
+**Extrusion and revolution:** `extrude = 0.01` in `[geometry]` extrudes the sketch along `z`;
+`revolve = 360` revolves it around the axis `x = 0` by an angle in degrees. The `y` coordinate
+of the sketch becomes `z` of the revolved solid. Lateral faces are named after the curves, end
+faces `bottom` and `top`, or `start` and `end`. `divisions` in `[geometry]` sets the number of
+cells in the direction of extrusion or revolution.
 
 Instead of `extrude`, sections `[layer.NAME]` stack layers from below:
 
@@ -297,119 +297,118 @@ names = copper, sink       # instead of those of the sketch
 divisions = 5
 ```
 
-Domains with the same name become one. The boundaries of a layer have its name in
-front: `pins_rim` for the curve `rim`, `pins_bottom` and `pins_top` where nothing
-follows. `weakform mesh FILE.model` lists all names.
+Domains with the same name are merged. Boundary names are prefixed with the name of the layer:
+`pins_rim` for the curve `rim`, `pins_bottom` and `pins_top` for exposed faces.
+`weakform mesh FILE.model` lists all names.
 
-**Sizes of cells** follow from the geometry and the physics unless they are given. There are
-enough cells across thin walls and gaps, along small domains, around holes and obstacles, and
-along each wave in studies with a `frequency`. Turbulent flows get thin layers at walls, and
-conductors in oscillating magnetic fields get them where currents only flow close to the
-surface. Flows with `order = 1` or `method = volumes` get them in narrow gaps where the other
-cells are worth less than 5, 7 or 10 across (`coarse`, `normal`, `fine`): too little passes
-through a wide gap by about 4, 2 or 1 %, and through a duct by twice that. `weakform run` and `weakform mesh` tell the reasons for the sizes. In `[mesh]`,
-`accuracy` is `coarse`, `normal` (default) or `fine`. The number of cells is limited, to about
-60000 in volumes with `normal` besides these layers, so details of very thin or intricate parts may remain coarse.
-Modes, and waves in volumes, need a direct solver with much memory. Their volumes get larger
-cells, and at most a quarter as many.
+**Automatic cell sizes** are derived from the geometry and the physics unless a size is given.
+The criteria are the resolution of thin walls and gaps, small domains, holes and obstacles,
+and of the wavelength in studies with a `frequency`. Boundary layer meshes are added at walls
+in turbulent flow and in conductors where the skin depth is small. Flows with `order = 1` or
+`method = volumes` get them in narrow gaps that would otherwise be resolved by fewer than the
+equivalent of 5, 7 or 10 cells (`coarse`, `normal`, `fine`). The flow rate is then
+underestimated by about 4, 2 or 1 % in a wide gap, and by twice that in a duct. `weakform run`
+and `weakform mesh` report the criteria that determined the sizes. `accuracy` in `[mesh]` is
+`coarse`, `normal` (default) or `fine`. The number of cells is limited, in 3D to about 60000
+with `normal`, excluding boundary layers; thin or intricate parts may therefore be
+under-resolved. Eigenvalue problems and 3D waves require a direct solver with high memory
+demand; in 3D they use larger cells and at most a quarter of this number.
 
 The following entries of `[mesh]` control the mesh of sketches, drawings, STEP and STL files.
-With `size`, no size is chosen automatically:
+`size` disables automatic sizing:
 
 | Entry | Meaning |
 |---|---|
 | `accuracy` | `coarse`, `normal` or `fine`, for automatic sizes |
 | `size` | Length of mesh edges |
-| `growth` | Growth of the size per distance from small features, 0.4 |
+| `growth` | Increase of the size per distance from small features, 0.4 |
 | `max_angle` | Largest angle in radians of an element on a curve, 0.4 |
 
-These entries are for the mesh that all physics share. `[mesh.gas]` describes another one
-that only a compressible gas uses, see `[gas]`.
+These entries apply to the mesh shared by all physics. `[mesh.gas]` defines a separate mesh
+for compressible gas, see `[gas]`.
 
-`[mesh.curves]` sets the size along curves of a sketch: `hole = 0.01`.
-`coefficient_degree` in `[mesh]` raises the accuracy of integrals for
-coefficients that vary strongly within an element; the default is 1.
+`[mesh.curves]` sets the size along curves of a sketch: `hole = 0.01`. `coefficient_degree` in
+`[mesh]` is the polynomial degree assumed for coefficients in the choice of the quadrature
+order. The default is 1; increase it for coefficients that vary strongly within an element.
 
-`[mesh.layers]` adds thin layers of cells along walls, which resolve the steep changes in
-flows, or of currents and heat close to a surface. They work with all geometries, and the
-other cells make room for them:
+`[mesh.layers]` adds boundary layer cells at walls to resolve steep normal gradients of
+velocity, temperature or current density. It is available for all geometries:
 
 | Entry | Meaning |
 |---|---|
 | `boundaries = floor, wing` | Walls |
-| `domains = air` | Where the layers are, by default on all sides of the walls |
-| `first` or `thickness` | Height of the layer at the wall, or of all layers together |
+| `domains = air` | Domains that contain the layers, by default on all sides of the walls |
+| `first` or `thickness` | Height of the first layer, or total height |
 | `count` | Number of layers, 8 |
-| `growth` | Height of a layer compared to that before, 1.3 |
+| `growth` | Ratio of the heights of successive layers, 1.3 |
 
-Layers become thinner in narrow gaps and at sharp edges.
+The layer height is reduced in narrow gaps and at sharp edges.
 
-`[refinement]` solves a model several times and makes a better mesh in between. Cells become
-small where the solution is least accurate, for example around sharp corners, thin layers and
-shocks, and larger elsewhere. They are long along layers and thin across them:
+`[refinement]` enables adaptive mesh refinement. The model is solved repeatedly, and the mesh
+is regenerated from an error estimate, with anisotropic cells aligned with layers and shocks:
 
 | Entry | Meaning |
 |---|---|
-| `goal` | What has to be accurate, see below |
-| `accuracy = 1 %` | The relative error that the `goal` may have, 1 % by default |
-| `steps` | Largest number of refinements: 12 with a `goal` or `tolerance`, otherwise 3 |
-| `tolerance` | Relative error of gradients that is accurate enough |
+| `goal` | Quantity of interest, see below |
+| `accuracy = 1 %` | Permissible relative error of the `goal`, 1 % by default |
+| `steps` | Maximum number of refinements: 12 with a `goal` or `tolerance`, otherwise 3 |
+| `tolerance` | Permissible relative error of gradients |
 | `cells` | No refinement beyond this number of cells, 200000 |
-| `fraction` | Divides cells instead, which have this part of the squared error |
-| `physics = heat, solid` | Sections whose errors count, by default all |
+| `fraction` | Subdivides the cells that contribute this fraction of the squared error, instead of remeshing |
+| `physics = heat, solid` | Sections included in the error estimate, by default all |
 | `meshes = gas` | With `[mesh.gas]`: only this mesh, or only the `shared` one. By default `all` |
 
-With a `goal`, the mesh is refined until it is known accurately enough, and only where
-it depends on the solution. This is usually the best choice, as nothing else has to be decided.
-A goal is one of these:
+With a `goal`, refinement is goal-oriented: it is restricted to regions that influence the
+goal and ends when the estimated error of the goal is below `accuracy`. This is the
+recommended mode. Possible goals:
 
 | Goal | Meaning |
 |---|---|
 | `goal = drag` | A name in `[results]` |
 | `goal = max: von_mises` | A value like those in `[results]`, with `max`, `min`, `average`, `integral` or `at` |
-| `goal = T` | A quantity or formula in the whole model. The error is relative to how much it varies |
+| `goal = T` | A field or formula in the whole model. The error is relative to its range |
 | `goal = frequency_1` | A natural frequency |
 
-The accuracy can also be in the same line: `goal = drag, 1 %`. A whole field is not possible
-with natural frequencies, nor with magnetic fields and waves in three-dimensional space.
-The error is estimated from the changes between meshes, of which there are at least three. The
-largest stress at a sharp inner corner has no limit; a warning tells if the goal does not
-settle. A `goal` is not possible in studies with an `end`.
+The accuracy can be given in the same line: `goal = drag, 1 %`. Field goals are not supported
+for natural frequencies, 3D magnetic fields and 3D waves. The error is estimated from the
+changes between at least three meshes. Goals at singularities, such as the maximum stress at a
+re-entrant corner, do not converge; a warning is issued in this case. A `goal` is not
+supported in studies with an `end`.
 
-Errors are estimated from jumps between cells. They refer to temperature gradients,
-strains, fields and so on, and to the values of pressures in flows and of gases. Quantities at a corner where the exact
-solution is infinite, such as the largest stress, never settle.
+Error indicators are based on jumps between cells of gradients (temperature gradient, strain,
+field strength), and of the values for flow pressure and gas variables.
 
-Cells are divided as well, with a `fraction` of 0.5, or 0.7 for a `goal`, in meshes with wall
-layers, in those that repeat themselves and on surfaces in space.
+Meshes with boundary layers, periodic meshes and surface meshes are always refined by
+subdivision, with a `fraction` of 0.5, or 0.7 for a `goal`.
 
-In a study with an `end`, the mesh follows the solution: it becomes fine where a front, a
-shock or a hot spot arrives, and as coarse as given by `[mesh]` again behind it. Steps whose
-error is above the `tolerance`, which is needed then, are repeated on a better mesh.
-`steps` limits how fine the cells become, `cells` is 50000 by default, and `fraction` has
-no effect. Errors are relative to the largest size of a field so far. A field that only
-begins to develop, such as the velocity of a fluid at rest, may demand many cells for
-this reason; its `typical_size` prevents this. The files of an `interval` have different
-meshes, and the interface shows each time on its own mesh. This is not possible for magnetic fields in three-dimensional space.
+In a study with an `end`, the mesh is adapted during time integration: it is refined at moving
+fronts, shocks and sources and coarsened to the size in `[mesh]` behind them. `tolerance` is
+required; time steps with a larger error are repeated on an adapted mesh. `steps` limits the
+refinement level, `cells` is 50000 by default, and `fraction` has no effect. Errors are
+relative to the maximum magnitude of a field up to the current time. Fields that start from
+zero, such as the velocity of a fluid at rest, can therefore cause excessive refinement, which
+`typical_size` prevents. The files of an `interval` have different meshes, and the interface
+displays each time on its own mesh. Time-dependent adaptation is not supported for 3D magnetic
+fields.
 
 ## Materials
 
-`[material.NAME]` lists the properties of a material. `domains = a, b` limits it to some
-domains. With an empty list it is not used.
+`[material.NAME]` defines material properties. `domains = a, b` restricts the material to
+these domains. A material with an empty list is not used.
 
 | Property | Meaning |
 |---|---|
-| `energy` | Free energy per volume, in J/m³, see [below](#materials-with-an-energy) |
-| `dissipation` | Half of the power that turns into heat per volume, in W/m³, see [below](#materials-with-a-dissipation) |
-| `like = steel` | Takes all other properties from a library |
-| `temperature_dependent` | Takes curves over the temperature `T` from the library where it has them |
-| `density` | Mass per volume, in kg/m³ |
+| `energy` | Free energy density, in J/m³, see [below](#free-energy) |
+| `dissipation` | Dissipation potential, half of the dissipated power density, in W/m³, see [below](#dissipation-potential) |
+| `like = steel` | Uses the library values for all properties not given |
+| `temperature_dependent` | Uses temperature-dependent library data where available |
+| `density` | Density, in kg/m³ |
 | `conductivity` | Thermal conductivity, in W/(m K), also one value for each axis |
-| `heat_capacity` | Heat per mass and temperature, in J/(kg K) |
-| `youngs_modulus` | Stiffness, in Pa, also one value for each axis |
-| `poisson_ratio` | Contraction across the direction of a stretch, relative to it |
-| `expansion` | Thermal expansion, in 1/K, also one value for each axis |
-| `yield_stress` | Stress at which plastic strain begins, in Pa |
+| `heat_capacity` | Specific heat capacity, in J/(kg K) |
+| `youngs_modulus` | Young's modulus, in Pa, also one value for each axis |
+| `poisson_ratio` | Poisson's ratio |
+| `expansion` | Coefficient of linear thermal expansion, in 1/K, also one value for each axis |
+| `yield_stress` | Yield stress, in Pa |
 | `ultimate_strength`, `fatigue_strength` | For `[fatigue]`, see [solids](#solids) |
 | `viscosity` | Dynamic viscosity, in Pa s |
 | `sound_speed` | Speed of sound, in m/s |
@@ -418,32 +417,31 @@ domains. With an empty list it is not used.
 | `ionic_conductivity`, ... | For `[electrolyte]`, see [electrolytes](#electrolytes-and-electrodes) |
 | `relative_permittivity` | Relative to vacuum, 1 by default, for `[electric]` also one value for each axis |
 | `relative_permeability` | Relative to vacuum, 1 by default |
-| `loss_tangent` | Dielectric losses at a single frequency |
-| `magnetization` | That of a permanent magnet, a vector in A/m |
-| `remanence`, `remanence_direction` | The flux density of a permanent magnet without a field in T, instead of `magnetization`, and a vector of any length along it |
+| `loss_tangent` | Dielectric loss tangent, for studies with a frequency |
+| `magnetization` | Permanent magnetization, a vector in A/m |
+| `remanence`, `remanence_direction` | Remanent flux density of a permanent magnet in T, instead of `magnetization`, and its direction as a vector of any length |
 
 Further properties are listed with the physics below.
 
-Which properties a model needs depends on its physics and on the study. The form of a material
-lists them for each physics: those that are required, those without which an effect is left out,
-and those that nothing uses. Without `expansion`, for example, `[heat]` does not act on `[solid]`;
-the interface shows this coupling as off, and `weakform run` prints a note.
+The required properties depend on the physics and the study. The material form of the
+graphical interface lists them for each physics as required, optional (the corresponding
+effect is neglected if missing) or unused. Without `expansion`, for example, thermal strain is
+neglected; the interface shows this coupling as inactive, and `weakform run` prints a note.
 
-Some properties can depend on the direction, as in wood, composites and crystals.
-They then have one value for each axis: `x`, `y`, `z`, or `r`, `z` and the
-circumference with axial symmetry.
+Orthotropic properties have one value per axis: `x`, `y`, `z`, or `r`, `z` and the
+circumferential direction with axial symmetry.
 
 | Property | Values |
 |---|---|
 | `conductivity`, `electrical_conductivity`, `relative_permittivity` | Along each axis. The third one can be left out in two dimensions. The last two only for `[electric]` |
 | `youngs_modulus`, `expansion` | Along each axis |
-| `poisson_ratio` | `xy, xz, yz`: contraction along the second axis if the first is stretched |
-| `angle = 30` | Turns the first two axes of the material, in degrees |
+| `poisson_ratio` | `xy, xz, yz`: contraction along the second axis under uniaxial stress along the first |
+| `angle = 30` | Rotation of the first two material axes, in degrees |
 | `shear_modulus` | `xy, xz, yz`, required if one of the previous two has several values |
 
-`weakform materials` lists the library for `like` with the sources of its values. Many
-materials only have some of the properties; others that a model needs have to be added.
-Properties given besides `like` take precedence:
+`weakform materials` lists the library used by `like` and the sources of its values. Not all
+properties are available for every material; missing ones must be specified. Properties given
+in addition to `like` take precedence:
 
 ```
 [material.shaft]
@@ -452,8 +450,8 @@ like = steel
 yield_stress = 355e6
 ```
 
-With the switch `temperature_dependent`, which needs a temperature `T`, for example from
-`[heat]`, the properties of some materials follow curves:
+`temperature_dependent` replaces constant values by curves over the temperature `T`, which
+must be available, for example from `[heat]`:
 
 ```
 [material.wire]
@@ -461,26 +459,27 @@ like = copper
 temperature_dependent
 ```
 
-They exist for aluminium_pure, copper, gold, iron, magnesium, molybdenum, silicon, silver,
-titanium_pure, tungsten, zinc, alumina and steel (stiffness and yield stress), and for air
-and water at 101325 Pa. Beyond the ends of a curve its last value holds. `[flow]` stays
-incompressible: a `density` that varies only changes weight and inertia. Values given besides
-`like` can use the tables too, such as `yield_stress = 355e6*steel_strength(T)`.
+Curves are available for aluminium_pure, copper, gold, iron, magnesium, molybdenum, silicon,
+silver, titanium_pure, tungsten, zinc, alumina and steel (stiffness and yield stress), and for
+air and water at 101325 Pa. Outside the range of a curve, its end value is used. `[flow]`
+remains incompressible: a variable `density` only affects gravity and inertia. Values given in
+addition to `like` can refer to the tables, for example
+`yield_stress = 355e6*steel_strength(T)`.
 
-`like = magnetic_steel` is mild steel that saturates in `[magnetic]`.
+`like = magnetic_steel` is mild steel with magnetic saturation.
 
-### Materials with an energy
+### Free energy
 
-`energy` couples `[solid]`, `[heat]`, `[magnetic]` and static `[electric]` fields in a material through a single formula, the
-free energy per volume. Everything else follows from its derivatives:
+`energy` defines the coupling of `[solid]`, `[heat]`, `[magnetic]` and static `[electric]`
+fields by a free energy density. The constitutive relations are its derivatives:
 
 | Derivative by | Gives |
 |---|---|
 | strain | stress |
 | flux density | magnetic field |
 | electric field | electric displacement, with the opposite sign |
-| temperature | entropy, and with it the heat that all changes take up or release |
-| `[state.NAME]` | heat that is released when the material remembers something else |
+| temperature | negative entropy, and thus the reversible heat of all processes |
+| `[state.NAME]` | heat released by changes of the state variable |
 
 ```
 [material.rod]
@@ -494,106 +493,106 @@ conductivity = 50
 energy = -10e6*(exx*Bx^2 + eyy*By^2 + 2*exy*Bx*By)
 ```
 
-This rod changes its length in a field, and its permeability under load.
+This example describes magnetostriction and the inverse effect, the stress dependence of the
+permeability.
 
 - The energies of elasticity with thermal expansion and `piezoelectric`, of the magnetic field
   with `relative_permeability` and `remanence`, and of the static electric field with
-  `relative_permittivity` are included. `energy` adds to them; `energy = 0` only
-  adds the counterparts of the usual effects, such as cooling when a body is stretched.
+  `relative_permittivity` are included. `energy` is added to them; `energy = 0` only adds the
+  reciprocal effects, such as thermoelastic cooling.
 - `youngs_modulus` and `poisson_ratio` can be left out if the formula contains squares of the
   strain, and `heat_capacity` if it is nonlinear in `T`. The energy of the field in vacuum is
   always included.
-- As the variable is the electric field and not the displacement, energies of electric fields
-  count negative: that of a dielectric is `-permittivity*E^2/2`. With `energy = c*(T - 300)*Ex`,
-  the displacement contains `-c*(T - 300)`, and the material warms up in a field.
+- Since the independent variable is the electric field and not the displacement, electric
+  energy terms are negative: for a dielectric `-permittivity*E^2/2`. With
+  `energy = c*(T - 300)*Ex`, the displacement contains `-c*(T - 300)`, which describes the
+  electrocaloric effect.
 - The formula may contain the strains `exx`, `exy`, ..., the flux density `Bx`, ..., `B`, the
-  field `Ex`, ..., `E` with `kind = static`, the temperature `T`, states, the position and `t`. In a plane, `ezz` is the strain across it.
-- `T` must be absolute. `heat_capacity` is that at constant stress and field.
-- Forces of the field act on solids as with `field_forces`.
-- Properties may depend on the unknowns, except on those whose law they are: a permeability that
-  depends on `B` has to become part of the formula. For iron that saturates at a magnetization
-  `M`, that is `-M*a*log((exp(B/a) + exp(-B/a))/2)`.
-- A coupling that is too strong leaves no stable state, for example if strains make the
-  permeability negative. The study then does not converge.
-- `free_energy` is the sum, without the part of `heat_capacity`.
+  field `Ex`, ..., `E` with `kind = static`, the temperature `T`, states, the position and
+  `t`. In 2D, `ezz` is the out-of-plane strain.
+- `T` must be absolute. `heat_capacity` refers to constant stress and field.
+- Electromagnetic forces act on solids as with `field_forces`.
+- Properties may depend on unknowns other than their conjugate variable: a permeability that
+  depends on `B` must be expressed in the formula. For iron with the saturation magnetization
+  `M`, this is `-M*a*log((exp(B/a) + exp(-B/a))/2)`.
+- If the coupling is too strong, for example if strains make the permeability negative, no
+  stable state exists and the study does not converge.
+- `free_energy` is the total free energy density without the contribution of `heat_capacity`.
 
 Studies are stationary or in time. Large deformations, plasticity, creep, relaxation, rubber,
-bolts, plates, shells, `[porous]`, fluids, `[moving_mesh]` and a
-`frequency` of `[magnetic]` are not supported together with it. Losses of states are as accurate as
-the steps in time; a smaller `tolerance` of the study improves them.
+bolts, plates, shells, `[porous]`, fluids, `[moving_mesh]` and a `frequency` of `[magnetic]`
+are not supported in combination with it. The accuracy of losses due to state variables
+depends on the time step and thus on the `tolerance` of the study.
 
-### Materials with a dissipation
+### Dissipation potential
 
-`dissipation` describes everything in a material that turns into heat through a single formula: half
-of that power per volume, as a function of what drives it. Its derivatives are the fluxes:
+`dissipation` defines irreversible processes by a potential, half of the dissipated power
+density, as a function of the driving forces. The fluxes are its derivatives:
 
 | Derivative by | Gives |
 |---|---|
 | electric field `Ex`, ... with `kind = currents` | current density |
 | gradient `T_x`, ... of the temperature | flux of heat divided by `T`, with the opposite sign |
-| rates of strains `exx_t`, `exy_t`, ... | viscous stress |
+| strain rates `exx_t`, `exy_t`, ... | viscous stress |
 
 ```
 [material.telluride]
 dissipation = 0.5*1e5*(Ex - 2e-4*T_x)^2 + 0.5*1.5*T_x^2/T
 ```
 
-This is a conductor with the effects of Seebeck and Peltier: both follow from the first square. The
-power also heats the material.
+This example describes a thermoelectric conductor; the Seebeck and Peltier effects both result
+from the first term. The dissipated power is a heat source.
 
-- It adds to `conductivity`, `electrical_conductivity` and `seebeck_coefficient`, which can be left
-  out if the formula contains squares of the same gradient.
-- It may also depend on `T`, strains, the flux density, states, the position and `t`, such as a
-  resistance that changes with the strain. These have no counterpart.
-- Only squares and higher powers of what drives the fluxes are allowed. The formula must grow in
-  every direction; `dissipated_power`, the part of the formula in the heat, must not be negative.
-- With `T_x` in the formula, `T` must be absolute, and `[heat]` needs an `initial` value above zero
-  if the formula divides by it.
-- Currents across the field in a magnetic field (Hall effect) dissipate nothing and cannot be
-  described this way.
-- Viscous stresses are not part of `sxx`, ... and `von_mises`. They need small deformations and no
-  `out_of_plane = stress`.
+- It adds to `conductivity`, `electrical_conductivity` and `seebeck_coefficient`, which can be
+  omitted if the formula contains quadratic terms of the same gradient.
+- It may also depend on `T`, strains, the flux density, states, the position and `t`, for
+  example for a piezoresistive material. These dependencies have no reciprocal effect.
+- The driving forces may only occur in second or higher order, and the formula must increase
+  in every direction of the driving forces. `dissipated_power`, its contribution to the heat
+  source, must not be negative.
+- With `T_x` in the formula, `T` must be absolute, and `[heat]` needs an `initial` value above
+  zero if the formula divides by it.
+- The Hall effect is not dissipative and cannot be described by this potential.
+- Viscous stresses are not part of `sxx`, ... and `von_mises`. They need small deformations
+  and no `out_of_plane = stress`.
 
-Studies are stationary or in time, and the material must not flow.
+Studies are stationary or time-dependent. Flowing materials are not supported.
 
 ## Physics
 
-A section such as `[heat]` switches a physics on, everywhere or in the domains
-listed in `domains`. `initial` sets its initial values, and `order = 1` selects
-linear instead of quadratic elements for heat, solids, flow, electric and planar
-magnetic fields. In three dimensions, models in which all elements are linear are solved
-fastest.
+A section such as `[heat]` activates a physics, in all domains or in those listed in
+`domains`. `initial` sets the initial values. `order = 1` selects linear instead of quadratic
+elements for heat, solids, flow, electric and planar magnetic fields. In 3D, models with only
+linear elements have the shortest solution times.
 
-Accuracy in time and that of `[refinement]` are relative to the size of a field. While it
-is still almost zero, as in a fluid at rest or before a pulse arrives, this would demand
-tiny steps and cells. `typical_size` in the section of a physics, such as 1 m/s for
-`[flow]`, is a size that a field will reach, and errors are relative to it until then.
+The error tolerances of time integration and `[refinement]` are relative to the magnitude of a
+field. For fields close to zero, such as the velocity of a fluid at rest, this leads to
+unnecessarily small steps and cells. `typical_size` in the section of a physics, for example 1
+m/s for `[flow]`, is a lower bound for the reference magnitude.
 
-Conditions follow in sections below it. `[heat.NAME]` applies to the boundary or
-domain with that name. Any other name can be used together with an entry
-`boundaries = a, b` or `domains = a, b`.
+Conditions are defined in subsections. `[heat.NAME]` applies to the boundary or domain with
+that name. Any other name requires an entry `boundaries = a, b` or `domains = a, b`.
 
-One rule applies to all values in a model:
+The following rules apply to all physics:
 
-- Loads and sources add up. `source` in `[heat]` acts everywhere, and that in `[heat.chip]`
-  comes on top of it.
-- Everything else, such as a prescribed value or a thickness, is given once for each place:
-  either in the section of the physics or in those below it. A second value is an error, even
-  if it is the same, and so is a load without any effect next to a prescribed value.
-  Different components of a vector can be in different sections.
+- Loads and sources are additive. `source` in `[heat]` applies everywhere, `source` in
+  `[heat.chip]` is added to it.
+- All other quantities, such as prescribed values or a thickness, must be defined exactly once
+  per location, either in the section of the physics or in a subsection. Duplicate definitions
+  are errors, even with equal values, as are loads that have no effect because of a prescribed
+  value. Different components of a vector can be defined in different sections.
 
-Nothing depends on the order of the sections. At the points and edges where boundaries with
-different prescribed values meet, the mean value applies, or that between the lowest and the
-highest one if there are more than two.
+The order of the sections is irrelevant. At points and edges shared by boundaries with
+different prescribed values, their mean is used, or the mean of the minimum and the maximum if
+there are more than two.
 
-Structures that repeat need only one period of them. A section such as
-`[periodic.x]` with `boundaries = left, right` continues all fields from one
-boundary to the other, which must be its moved copy. Several sections make the
-model repeat in several directions. For solids made of layers, two curves of the sketch
-stand for the sides of all layers. Both boundaries need the same shape, and then get
-the same mesh, also on imported solids, shapes that cross them and layers at walls. Where
-a boundary consists of several materials, each needs a section of its own. A flow without
-any opening needs `zero_pressure_at`, as the level of the pressure is arbitrary.
+**Periodic boundary conditions:** `[periodic.x]` with `boundaries = left, right` couples all
+fields on two boundaries that are congruent by translation. Several sections define
+periodicity in several directions. For layered solids, two curves of the sketch represent the
+lateral faces of all layers. Matching meshes are generated on both boundaries, including
+imported solids, intersecting shapes and boundary layers. If a boundary spans several
+materials, each requires its own section. A flow without an opening requires
+`zero_pressure_at`, since the pressure level is undetermined.
 
 ### Heat
 
@@ -602,27 +601,27 @@ Unknown: temperature `T`. Derived: heat flux `qx`, ...
 | Entry | Where | Meaning |
 |---|---|---|
 | `temperature` | boundary | Prescribed value |
-| `flux` | boundary | Heat flowing in per area |
-| `convection = h, T0` | boundary | Exchange with surroundings at `T0` |
+| `flux` | boundary | Inward heat flux |
+| `convection = h, T0` | boundary | Heat transfer coefficient and ambient temperature |
 | `radiation = e, T0` | boundary | Emissivity and temperature of the surroundings |
-| `source` | `[heat]` or domain | Heat generated per volume |
-| `exterior = k`, `distant_temperature` | outer boundary | Material without end around the model, see [below](#unbounded-exterior) |
-| `contact_conductance` | interface | Heat per area and difference of temperature |
+| `source` | `[heat]` or domain | Volumetric heat source |
+| `exterior = k`, `distant_temperature` | outer boundary | Unbounded exterior material, see [below](#unbounded-exterior) |
+| `contact_conductance` | interface | Thermal contact conductance per area |
 
-The temperature is the same on both sides of an interface unless it has a
-`contact_conductance`, which may depend on `contact_pressure`.
+The temperature is continuous across interfaces without a `contact_conductance`, which may
+depend on `contact_pressure`.
 
-Heat is carried along by `[flow]`, and generated by electric currents, in all
-domains that the physics share.
+Convection by `[flow]` and Joule heating by electric currents are included in all shared
+domains.
 
-**Melting:** a material with a `latent_heat` per mass takes it up between the two
-temperatures of its `melting_range`, for example `latent_heat = 334e3` and
-`melting_range = 273, 273.5` for ice. The name `melted` is the melted fraction. It can be
-used in other properties, such as `viscosity = 1e-3 + 1e3*(1 - melted)` for a flow that
-the solid part stops. A narrow range needs small cells and steps.
+**Phase change:** `latent_heat` (per mass) is absorbed over the temperature interval
+`melting_range`, for example `latent_heat = 334e3` and `melting_range = 273, 273.5` for ice.
+`melted` is the liquid fraction. It can be used in other properties, such as
+`viscosity = 1e-3 + 1e3*(1 - melted)` to immobilize the solid phase in a flow. A narrow
+interval requires small cells and time steps.
 
-**Radiation between surfaces:** surfaces that see each other through empty space exchange
-heat. Hidden surfaces and reflections are taken into account:
+**Surface-to-surface radiation** between gray, diffuse surfaces, with occlusion and multiple
+reflection:
 
 ```
 [radiation.oven]
@@ -638,23 +637,22 @@ emissivity = 0.3
 
 | Entry | Meaning |
 |---|---|
-| `boundaries` | All surfaces that exchange heat, which must be closed around the space |
-| `emissivity` | What a surface emits compared to a black one, from 0 to 1, either for all surfaces here or for each of them in sections below |
-| `surroundings = 293` | Temperature seen through openings, for spaces that are not closed |
-| `domains = air` | The radiation passes through these domains instead of empty space |
-| `mirror_x = 0` | The space continues symmetrically beyond the plane `x = 0`; also for the other axes |
+| `boundaries` | All participating surfaces, which must form a closed enclosure |
+| `emissivity` | Emissivity from 0 to 1, either for all surfaces or per surface in subsections |
+| `surroundings = 293` | Ambient temperature for enclosures with openings |
+| `domains = air` | Transparent domains that the radiation passes through, instead of empty space |
+| `mirror_x = 0` | Symmetry plane at `x = 0`; also for the other axes |
 
-Temperatures must be absolute. The facets of the mesh on these surfaces are coupled with each
-other. If there are more than 4000, neighbors that face the same direction exchange heat
-together. More than about 30000, or less with mirror planes, are refused.
+Temperatures must be absolute. All facets of the participating surfaces are coupled by view
+factors. Above 4000 facets, neighboring facets of equal orientation are grouped. More than
+about 30000 facets, or fewer with symmetry planes, are rejected.
 
-Surfaces may move, with `large_deformation` in `[solid]` or with `[moving_mesh]`. What they
-see of each other and their areas then follow from their current places. This takes about as
-long in each time step as it does once for surfaces at rest.
+For surfaces that move, by `large_deformation` in `[solid]` or by `[moving_mesh]`, view
+factors and areas are recomputed for the current configuration in each time step.
 
-**Radiation in media:** hot gases, flames, foams and glass absorb, emit and scatter radiation
-on its way. With `absorption` or `scattering`, a section `[radiation.NAME]` describes this
-instead of the exchange between surfaces:
+**Radiation in participating media:** with `absorption` or `scattering`, `[radiation.NAME]`
+solves the radiative transfer equation for absorbing, emitting and scattering media instead of
+surface-to-surface exchange:
 
 ```
 [radiation.fire]
@@ -671,29 +669,29 @@ symmetry
 
 | Entry | Meaning |
 |---|---|
-| `domains` | Where the medium is, everywhere by default; needs `[heat]` |
-| `absorption`, `scattering` | Parts of the radiation per length, in 1/m, that turn into heat or into another direction. Formulas, also of `T`; those in sections of domains take the place of the general ones |
-| `emissivity` | All around the medium or for a boundary: an opaque surface, which reflects the rest in all directions |
-| `surroundings = 293` | The same for an open side, which lets all radiation out, and that of black surroundings with this temperature in |
-| `symmetry` | A plane of symmetry perpendicular to an axis |
+| `domains` | Domains of the medium, all by default; requires `[heat]` |
+| `absorption`, `scattering` | Absorption and scattering coefficients, in 1/m. Formulas, also of `T`; values in subsections of domains override the general ones |
+| `emissivity` | Opaque, diffusely reflecting surface, for all boundaries or for a single one |
+| `surroundings = 293` | Open boundary: outgoing radiation leaves, incoming radiation is that of black surroundings at this temperature |
+| `symmetry` | Symmetry plane perpendicular to an axis |
 | `directions` | As for [inner coordinates](#inner-coordinates): 12 by default, 8 in three dimensions |
-| `order` | 1 (default) or 0 in each cell |
-| `bands = 2.7e-6, 4.5e-6` | Limits between bands of wavelengths in vacuum, in m |
-| `weights = 0.3, 0.7 - T/5000, T/5000` | Instead of `bands`: a sum of gray gases, each with its share of the emission, which add up to 1 |
-| `refractive_index` | 1 by default. The medium emits more by its square, and open sides reflect a part, which is only supported in one dimension |
+| `order` | Polynomial order per cell, 1 (default) or 0 |
+| `bands = 2.7e-6, 4.5e-6` | Limits of the wavelength bands in vacuum, in m |
+| `weights = 0.3, 0.7 - T/5000, T/5000` | Instead of `bands`: weights of a weighted sum of gray gases, which must add up to 1 |
+| `refractive_index` | 1 by default. Emission scales with its square. Partial reflection at open boundaries is only supported in 1D |
 
-`fire` is the radiation from all directions together per area, `fire_qx`, ... its heat flux.
-`reaction(window): fire` is the heat that enters the medium as radiation, negative if it leaves.
-What surfaces absorb and emit is part of `[heat]`, so that `reaction(wall): T` contains it, and all heat
-is balanced exactly. Temperatures must be absolute. Oscillations and moving meshes are not supported.
+`fire` is the incident radiation (intensity integrated over all directions), `fire_qx`, ...
+the radiative heat flux. `reaction(window): fire` is the radiative heat flow into the medium.
+Net absorption at surfaces enters `[heat]` and is contained in `reaction(wall): T`; the
+discrete heat balance is exact. Temperatures must be absolute. Studies with a `frequency` and
+moving meshes are not supported.
 
-With `axisymmetric`, light also travels around the axis, as in the example
-`round_furnace.model`. The axis needs no condition, and `symmetry` is only for planes across it.
-A long cylinder is a short piece between two such planes.
+With `axisymmetric`, azimuthal propagation is included, see `examples/round_furnace.model`.
+The axis needs no condition; `symmetry` applies only to planes perpendicular to it. An
+infinite cylinder is modeled as a section between two such planes.
 
-**Bands:** most media are clear for some wavelengths and nearly opaque for others. With `bands` or
-`weights`, `absorption`, `scattering` and `emissivity` are either one value for all or a list with one
-for each: two limits make three bands.
+**Spectral bands:** with `bands` or `weights`, `absorption`, `scattering` and `emissivity` are
+either a single value or a list with one value per band. Two limits define three bands.
 
 ```
 [radiation.glass]
@@ -703,20 +701,20 @@ refractive_index = 1.5
 surroundings = 300
 ```
 
-A large absorption stands for an opaque band, whose radiation comes from the surface. Then
-`radiation` in `[heat]` would count it twice. `glass` is the sum of all bands, and `glass_1`, `glass_2`, ... are the
-single ones. Without `bands`, properties are the same for all wavelengths. For flames, tables of
-`weights` and absorption for mixtures of steam and carbon dioxide are found in the literature
-(weighted sum of gray gases); one of the gases is usually clear, with an absorption of 0. Time and
-memory grow with the number of bands.
+Opaque bands are represented by a large absorption coefficient. Surface emission is then
+included, and an additional `radiation` in `[heat]` would count it twice. `glass` is the sum
+of all bands, `glass_1`, `glass_2`, ... are the individual ones. Without `bands`, the medium
+is gray. For combustion gases, `weights` and absorption coefficients of H2O-CO2 mixtures are
+available in the literature on the weighted-sum-of-gray-gases model; one of the gases is
+usually transparent (absorption 0). Time and memory increase with the number of bands.
 
-More `directions` matter more than a finer mesh: for a hot square with walls as far apart as light
-gets on average, the heat to a wall is about 1 % off with 8 and 0.3 % with 12. Small openings far away from what glows
-need more: that in the example `combustion_chamber.model` is 12 % off with 8, 2 % with 12 and 0.3 %
-with 16.
-In a gas that hardly conducts heat, the temperature changes within a thin layer at walls,
-which needs flat cells there or conduction by turbulence.
-Thick media, in which light only gets through a small part of a cell, take more iterations.
+The angular resolution usually dominates the error: for a hot square of optical thickness 1,
+the wall heat flux has an error of about 1 % with 8 `directions` and 0.3 % with 12. Small
+openings far from the emitting region require more: for `examples/combustion_chamber.model`
+the error is 12 % with 8, 2 % with 12 and 0.3 % with 16. In gases of low thermal conductivity,
+the thermal boundary layer at walls requires boundary layer cells or turbulent heat transport.
+Optically thick media, with a mean free path much smaller than a cell, require more
+iterations.
 
 ### Solids
 
@@ -728,82 +726,76 @@ Unknowns: displacement `ux`, ... Derived: stress `sxx`, `sxy`, ... (`srr`,
 | `fixed` | boundary | No displacement |
 | `displacement = 0, free` | boundary | Prescribed components |
 | `force` | anywhere | Force per volume or area |
-| `pressure` | boundary | Pressure from outside |
-| `spring = 1e8` | boundary | Force per area and displacement of an elastic support, in all directions or as a list for each |
-| `damper` | boundary | The same per velocity |
-| `contact` | interface | The solids on both sides touch but are not joined |
-| `contact_with = other` | boundary | The solid may touch these boundaries of another one, which does not have to be next to it |
-| `friction = 0.2` | with `contact` | Largest ratio of friction and pressure |
-| `gap = 1e-5` | with `contact` | Distance without load |
+| `pressure` | boundary | External pressure |
+| `spring = 1e8` | boundary | Stiffness per area of an elastic support, isotropic or as a list of components |
+| `damper` | boundary | Viscous damping coefficient per area, likewise |
+| `contact` | interface | Unilateral contact between the solids on both sides |
+| `contact_with = other` | boundary | Unilateral contact with boundaries of another solid, which need not be adjacent |
+| `friction = 0.2` | with `contact` | Coefficient of friction |
+| `gap = 1e-5` | with `contact` | Initial gap |
 
-Where curved bodies touch, the zone of contact is often much smaller than the parts, and
-automatic sizes do not know it in advance. A warning tells if it covers only a few cells. A
-`goal` in `[refinement]`, such as the pressure in the middle, resolves it, as does a small
-size along the curve of a sketch in `[mesh.curves]`.
+For curved bodies, the contact zone is often much smaller than the parts and is not known to
+the automatic sizing. A warning is issued if it spans only a few cells. It can be resolved by
+a `goal` in `[refinement]`, such as the pressure at the center, or by a small size in
+`[mesh.curves]`.
 
-Entries of `[solid]`: `out_of_plane = strain` (default) or `stress` for one and
-two dimensions; `reference_temperature`, where there is no thermal strain
-(default 293.15); `inertia` for vibrations and waves, otherwise
-forces are in balance at all times; `large_deformation` for a rubber-like
-material that may stretch and turn by any amount. In that case stresses are
-those in the deformed shape, a `force` refers to the initial area, and a
-`pressure` follows the surface. With `out_of_plane = stress`, sheets become thinner when
-they are stretched.
+Entries of `[solid]`: `out_of_plane = strain` (default) or `stress` for one and two
+dimensions; `reference_temperature`, the temperature of zero thermal strain (default 293.15);
+`inertia` for dynamic analysis, otherwise time-dependent studies are quasi-static;
+`large_deformation` for finite strains and rotations with a hyperelastic law. In that case
+stresses are Cauchy stresses, a `force` refers to the initial area, and a `pressure` is a
+follower load. With `out_of_plane = stress`, the change of thickness is included.
 
-Rubber under large strains is described by one of these laws instead of `youngs_modulus`
-and `poisson_ratio`, with `large_deformation`:
+Hyperelastic laws for rubber, used with `large_deformation` instead of `youngs_modulus` and
+`poisson_ratio`:
 
-| Property | Energy per volume |
+| Property | Strain energy density |
 |---|---|
 | `mooney_rivlin = C10, C01` | `C10*(I1 - 3) + C01*(I2 - 3)` |
 | `yeoh = C1, C2, C3` | `C1*(I1 - 3) + C2*(I1 - 3)^2 + C3*(I1 - 3)^3` |
 
-`I1` and `I2` are the invariants of the stretch. A `bulk_modulus` allows small changes of
-the volume; without it the material is incompressible.
+`I1` and `I2` are the invariants of the isochoric deformation. With a `bulk_modulus` the
+material is nearly incompressible, without it fully incompressible.
 
-Materials that vibrate may lose energy. `loss_factor`, the fraction of the elastic energy
-lost in a radian, is for studies with a `frequency`. `mass_damping` (in 1/s) and
-`stiffness_damping` (in s) also work in time: they resist with a force of
-`mass_damping*density` per velocity and with a stress of `stiffness_damping` times the rate
-of the elastic one. Natural frequencies are those without damping. Solids that yield,
-creep or relax (see below) resist with the stiffness for sudden loads.
+**Damping:** `loss_factor` (structural damping) applies to studies with a `frequency`.
+Rayleigh damping with `mass_damping` (in 1/s) and `stiffness_damping` (in s) also applies to
+time-dependent studies. Natural frequencies are undamped. For materials with plasticity, creep
+or relaxation (see below), stiffness-proportional damping uses the instantaneous stiffness.
 
-Two solids that share a boundary are joined there unless it has a `contact`. Then
-they may separate and slide on each other by distances that are small compared to
-the elements, or by any distance with `large_deformation`. Solids with a gap between
-them can meet through `contact_with`, also without `large_deformation`. Each surface must
-belong to a single solid. A `gap` can depend on the position to describe slightly different
-shapes, and a negative one is the excess of a press or shrink fit. Friction acts
-against the movement in a study in time, and otherwise as if all loads had grown
-steadily from zero. The name `contact_pressure` can be used on boundaries. Where solids
-slide by any distance or have `contact_with`, the `contact_conductance` of other physics
-applies to the same boundaries and only acts where the solids touch. Natural frequencies are those
-of solids that stay together where they touch in the stationary state, and slide there without
-friction.
-A body needs something that holds it in each direction in which forces push it: a support,
-friction or a `symmetry`. Otherwise it would move away, which is an error.
+**Contact:** solids that share a boundary are bonded unless it has a `contact`. With
+`contact`, separation and sliding by distances small compared to the elements are possible,
+and by arbitrary distances with `large_deformation`. Initially separated solids require
+`contact_with`, also without `large_deformation`. Each surface must belong to a single solid.
+`gap` can depend on the position to describe small deviations in shape; a negative value is
+the interference of a press or shrink fit. In time-dependent studies friction depends on the
+load history; in stationary studies proportional loading from zero is assumed.
+`contact_pressure` is available on boundaries. With finite sliding or `contact_with`, the
+`contact_conductance` of other physics applies to the same boundaries and is active only in
+the contact zone. In modal analysis, the contact zone of the stationary state is closed and
+frictionless. Each body must be constrained in all loaded directions by a support, friction or
+`symmetry`; unconstrained rigid-body motion is an error.
 
-With `field_forces`, magnetic fields and those of `[electric]` with `kind = static` pull
-at the solid: at iron and magnets, at conductors with currents, at electrodes and at
-insulators. The deformation changes the field if the solid has `large_deformation` and
-if the region next to it is part of `[moving_mesh]`.
+**Electromagnetic forces:** `field_forces` applies the forces of magnetic fields and of
+`[electric]` with `kind = static` to the solid, including forces on magnetic materials,
+current-carrying conductors, electrodes and dielectrics. The effect of the deformation on the
+field is included if the solid has `large_deformation` and the adjacent region is part of
+`[moving_mesh]`.
 
-With `plasticity`, materials with a `yield_stress` keep part of their deformation
-once the equivalent stress reaches it. This needs a study in time, since the order
-of the loads matters, but not how fast they change. The name `ep` stands for the
-sum of all plastic strain so far. A yield stress that rises with it describes
-hardening: `yield_stress = 250e6 + 2e9*ep`. `plastic_heating = 0.9` turns that
-fraction of the work into `[heat]`. Without hardening there is a largest load that
-the solid can carry, and no solution beyond it.
+**Plasticity:** `plasticity` activates rate-independent von Mises plasticity for materials
+with a `yield_stress`. It requires a time-dependent study, since the result depends on the
+load history. `ep` is the accumulated equivalent plastic strain. Isotropic hardening is
+defined by a yield stress that depends on it: `yield_stress = 250e6 + 2e9*ep`.
+`plastic_heating = 0.9` is the fraction of the plastic work converted to heat in `[heat]`.
+Without hardening, no solution exists above the limit load.
 
-With `creep`, materials with a `creep_rate` deform slowly under a load that lasts. It is
-the equivalent strain per time, which may depend on `von_mises`, `ep` and
-the temperature: `creep_rate = 1e-20*von_mises^4*exp(-3e5/(8.314*T))` for a hot metal.
-`ep` then includes this strain. Creep can be combined with `plasticity`.
+**Creep:** `creep` activates creep for materials with a `creep_rate`, the equivalent strain
+rate, which may depend on `von_mises`, `ep` and the temperature, for example a power law:
+`creep_rate = 1e-20*von_mises^4*exp(-3e5/(8.314*T))`. `ep` includes the creep strain. Creep
+can be combined with `plasticity`.
 
-With `relaxation`, a part of the stiffness fades with time, as in plastics and rubber.
-Materials have a list of these parts, as fractions of the shear modulus, and one of the
-times they take. `youngs_modulus` and `poisson_ratio` are those of a sudden load:
+**Viscoelasticity:** `relaxation` activates a Prony series of the shear modulus, given by the
+relative moduli and the relaxation times. `youngs_modulus` and `poisson_ratio` are the
+instantaneous values:
 
 ```
 [material.polymer]
@@ -813,20 +805,18 @@ relaxation_fractions = 0.3, 0.5
 relaxation_times = 1, 20
 ```
 
-Relaxation is possible in studies in time and with a `frequency`, creep only in time.
-A smaller `tolerance` in `[study]` helps to follow stresses that become small.
+Relaxation is available in time-dependent studies and with a `frequency`, creep only in
+time-dependent studies. Strongly relaxed stresses may require a smaller `tolerance` in
+`[study]`.
 
-All three also work with materials that depend on the direction, and with
-`large_deformation`. The strain is the logarithmic one then, so `ep` is 0.69 if a metal bar
-has become twice as long, and `yield_stress` refers to the current area. If the yield stress
-rises by less than the stress itself as the strain grows by one, the material gives way in
-narrow bands, and a solution may not be found any more.
+All three can be combined with orthotropic materials and with `large_deformation`. Strains are
+then logarithmic, and `yield_stress` is a Cauchy stress. If the hardening modulus is smaller
+than the stress, the deformation localizes and the solution may not converge.
 
-The laws for rubber can be combined with all three as well. `relaxation_fractions` are
-then parts of all its coefficients.
+The hyperelastic laws can be combined with all three. `relaxation_fractions` then apply to all
+of their coefficients.
 
-**Loads at a distance** from a solid, such as those of a shaft that is not part of the model, have
-sections of their own:
+**Remote loads** act on a solid through a point outside of the model:
 
 ```
 [remote.shaft]
@@ -837,22 +827,23 @@ force = 0, -500, 0
 
 | Entry | Meaning |
 |---|---|
-| `boundaries` | Boundaries of the solid that take up the load |
-| `point` | Where the force acts, by default the origin |
-| `force` | Total force, one value per axis; per length in a plane, and only along the axis with axial symmetry |
-| `moment` | Total moment, one value per axis, or a single one in a plane |
-| `rigid` | The boundaries move as a rigid body, as if a stiff part was attached |
-| `displacement = 0, 0, free` | With `rigid`: prescribed movement of the point |
-| `rotation = 0, 0, free` | With `rigid`: prescribed angles in radians, or a single one in a plane |
+| `boundaries` | Boundaries to which the load is distributed |
+| `point` | Point of application, by default the origin |
+| `force` | Total force, one value per axis; per length in 2D, and only along the axis with axial symmetry |
+| `moment` | Total moment, one value per axis, or a single one in 2D |
+| `rigid` | The boundaries are constrained to rigid-body motion |
+| `displacement = 0, 0, free` | With `rigid`: prescribed displacement of the point |
+| `rotation = 0, 0, free` | With `rigid`: prescribed rotations in radians, or a single one in 2D |
 
-Without `rigid`, the boundaries share the load as a force per area that changes linearly, and
-become no stiffer. With it, `shift_x_NAME`, ... are the movement of the point, `tilt_x_NAME`, ...
-its angles (`tilt_z_NAME` in a plane), and `force_x_NAME`, ..., `moment_x_NAME`, ... what holds it
-where something is prescribed. They can be used like `[global.NAME]`, also in `force`:
-`force = -1e6*shift_x_shaft, 0, 0` is a spring at the point. `rigid` needs small deformation.
+Without `rigid`, the load is distributed as a linearly varying traction and adds no stiffness.
+With `rigid`, `shift_x_NAME`, ... is the displacement of the point, `tilt_x_NAME`, ... its
+rotation (`tilt_z_NAME` in 2D), and `force_x_NAME`, ..., `moment_x_NAME`, ... are the
+reactions of prescribed components. They can be used like `[global.NAME]`, also in `force`:
+`force = -1e6*shift_x_shaft, 0, 0` is a spring at the point. `rigid` is limited to small
+deformation.
 
-**Bolts** are tightened with a section for the straight part of the shank, which should be a domain
-of its own:
+**Bolt preload** is applied to the straight part of the shank, which should be a separate
+domain:
 
 ```
 [bolt.shank]
@@ -864,48 +855,46 @@ until = 1
 | Entry | Meaning |
 |---|---|
 | `domains` | The shank, by default the domain with the name of the bolt |
-| `axis` | Direction along it, not needed with axial symmetry |
-| `preload` | The force that pulls in it, per length in a plane |
-| `until` | In a study in time: from then on, the bolt keeps the length it was tightened to, and its force follows from the other loads |
-| `tightening` | Instead of `preload`: how much shorter the shank is made |
+| `axis` | Axial direction, not needed with axial symmetry |
+| `preload` | Axial tensile force, per length in 2D |
+| `until` | Time-dependent studies: time at which the bolt is locked. After it, the shortening is constant and the force results from the other loads |
+| `tightening` | Instead of `preload`: prescribed shortening of the shank |
 
-Without `until`, `preload` is the force under all loads of the model. `tightening_NAME` is how much
-the shank was shortened, and `average(NAME): bolt_force_NAME` its force. A second model can use the
-first one as its `tightening`. Bolts need small deformation and a material without a direction,
-plasticity or creep.
+Without `until`, `preload` is the force under all loads of the model. `tightening_NAME` is the
+shortening of the shank, `average(NAME): bolt_force_NAME` its axial force. The shortening from
+one model can be used as `tightening` in another. Bolts are limited to small deformation and
+isotropic materials without plasticity or creep.
 
-**Fatigue:** `[fatigue]` estimates how many cycles a load can be repeated until a crack begins. The
-solution is that for the largest load, and all stresses change in proportion to it:
+**Fatigue:** `[fatigue]` estimates the number of cycles to crack initiation by the stress-life
+method. The solution represents the maximum load, and proportional loading is assumed:
 
 | Entry | Meaning |
 |---|---|
-| `stress_ratio` | The other end of each cycle compared to the solution: -1 (default) for alternating loads, 0 for loads that come and go |
+| `stress_ratio` | Ratio of minimum to maximum stress: -1 (default) for fully reversed, 0 for pulsating loads |
 | `mean_stress` | `goodman` (default), which needs an `ultimate_strength` unless the ratio is -1, `smith_watson_topper` or `ignored` |
 | `cycles` | Number of cycles for which `fatigue_safety` is computed |
 
-Materials need a `fatigue_strength = A, b`: an amplitude of the stress of `A*(2*N)^b` leads to
-failure after `N` cycles. `fatigue_life` is this number for the amplitude of the equivalent stress
-at each place, and `fatigue_safety` the factor by which the load could be larger for the given
-`cycles`. Surfaces, size and welds need their own reductions of `A`, and loads that do not
-change in proportion need another method.
+Materials require `fatigue_strength = A, b` of the Basquin law: a stress amplitude of
+`A*(2*N)^b` leads to failure after `N` cycles. `fatigue_life` is the local number of cycles
+for the amplitude of the equivalent stress, `fatigue_safety` the permissible load factor for
+the given `cycles`. Effects of surface finish, size and welds must be included in `A`.
+Non-proportional loading is not covered.
 
 ### Plates and beams
 
-Parts that are thin compared to their length are better described by their middle:
-`[plate]` in two dimensions, where the sketch is the plate seen from above, and `[beam]`
-in one. Unknowns: deflection `w` and the slopes `rx`, `ry` of the cross-section.
-Derived: moments `Mxx`, `Mxy`, `Myy` per length and shear forces `Qx`, `Qy`, or `M`
-and `Q` in beams, and `bending_stress`, the equivalent stress at both surfaces. Moments
-are positive where the plate curves towards positive `w`. Shear deformation is
-included, so thick plates are possible as well.
+`[plate]` (2D, the sketch is the midplane) and `[beam]` (1D) solve the shear-deformable plate
+and beam equations. Unknowns: deflection `w` and rotations `rx`, `ry` of the cross-section.
+Derived: moments `Mxx`, `Mxy`, `Myy` per length and shear forces `Qx`, `Qy`, or `M` and `Q` in
+beams, and `bending_stress`, the equivalent stress at the surfaces. Moments are positive where
+the plate curves towards positive `w`.
 
 | Entry | Where | Meaning |
 |---|---|---|
 | `thickness` | `[plate]` or domain | |
 | `width`, `height` | `[beam]` or domain | Rectangular cross-section |
-| `area`, `second_moment` | `[beam]` or domain | Any other one; `height` adds stresses |
+| `area`, `second_moment` | `[beam]` or domain | Arbitrary cross-section; `height` is needed for stresses |
 | `load` | `[plate]`, `[beam]` or domain | Force per area, or per length of a beam |
-| `tension` | `[plate]`, `[beam]` or domain | Force per length, or of a beam, that pulls it straight |
+| `tension` | `[plate]`, `[beam]` or domain | Axial tension, a force per length in plates and a force in beams |
 | `temperature_difference` | `[plate]`, `[beam]` or domain | Upper minus lower surface, with the `expansion` of the material |
 | `shear_factor` | `[plate]`, `[beam]` | 5/6 by default |
 | `clamped` | boundary | Neither deflection nor rotation |
@@ -913,48 +902,49 @@ included, so thick plates are possible as well.
 | `deflection`, `rotation = 0, free` | boundary | Prescribed values |
 | `force`, `moment` | boundary | Per length of an edge, or at the end of a beam |
 
-`inertia` and studies with `modes` or a `frequency` work as for solids. An elastic
-foundation is a load that depends on the deflection: `load = -1e6*w`. A `[solid]` with
-`out_of_plane = stress` in the same model describes how the plate stretches; its stress
-then acts as tension, or as compression that makes the plate softer until it buckles.
+`inertia` and studies with `modes` or a `frequency` work as for solids. An elastic foundation
+is a load that depends on the deflection: `load = -1e6*w`. A `[solid]` with
+`out_of_plane = stress` in the same model adds the membrane problem; the membrane stress
+contributes to the bending stiffness, including softening and buckling under compression.
 
-A deflection larger than about half of the thickness also stretches a plate that is held
-at its edges, which makes it much stiffer. The switch `large_deflection` in `[plate]` or
-`[beam]` includes this, together with a `[solid]` in the same domains. Slopes must remain
-small, up to about 0.3. Beyond the critical load, there are several solutions; a `[sweep]`
-that raises the load in steps and a small sideways load lead to the buckled one.
+For deflections above about half of the thickness, membrane stiffening is relevant if the
+edges are held. `large_deflection` in `[plate]` or `[beam]` includes it and requires a
+`[solid]` in the same domains. Slopes are limited to about 0.3. Above the critical load the
+solution is not unique; a `[sweep]` of the load and a small lateral load lead to the buckled
+solution.
 
 ### Shells
 
-`[shell]` describes thin parts of any shape by their middle surface: a model of `surfaces` in
-`[geometry]`, or [boundaries of volumes](#shells-on-boundaries). Unknowns: displacement `ux`, `uy`, `uz` and rotation `rx`, `ry`, `rz` around the
-axes. Derived: `von_mises`, the larger equivalent stress of both sides, `von_mises_outside` on
-that of the normal and `von_mises_inside` on the other one; forces `Nxx`, `Nxy`, ... and
-moments `Mxx`, ... per length, and shear forces `Qx`, ... Shear deformation is included.
-Surfaces that meet at an edge are welded together there.
+`[shell]` solves the shear-deformable shell equations on the mid-surface: a model of
+`surfaces` in `[geometry]`, or [boundaries of volumes](#shells-on-boundaries). Unknowns:
+displacement `ux`, `uy`, `uz` and rotation `rx`, `ry`, `rz` around the axes. Derived:
+`von_mises`, the maximum of the equivalent stresses at both faces, `von_mises_outside` at the
+face on the side of the normal and `von_mises_inside` at the opposite one; forces `Nxx`,
+`Nxy`, ... and moments `Mxx`, ... per length, and shear forces `Qx`, ... Surfaces that share
+an edge are rigidly connected.
 
 | Entry | Where | Meaning |
 |---|---|---|
 | `thickness` | `[shell]` or domain | |
 | `load = 0, 0, -770` | `[shell]` or domain | Force per area |
 | `pressure` | `[shell]` or domain | Pressure on the side of the normal; a negative one acts on the other side, as in a tank |
-| `temperature_difference` | `[shell]` or domain | That of the side of the normal minus the other one, with the `expansion` of the material |
-| `reference_temperature` | `[shell]` | Where there is no thermal strain (default 293.15) |
+| `temperature_difference` | `[shell]` or domain | Temperature on the side of the normal minus that on the opposite side, with the `expansion` of the material |
+| `reference_temperature` | `[shell]` | Temperature of zero thermal strain (default 293.15) |
 | `shear_factor` | `[shell]` | 5/6 by default |
 | `clamped` | boundary | Neither displacement nor rotation |
 | `supported` | boundary | No displacement, free to rotate |
-| `symmetry = x` | boundary | The other half is a mirror image; the axis is the one across the plane of symmetry |
+| `symmetry = x` | boundary | Symmetry plane; the axis is its normal |
 | `displacement = 0, 0, free`, `rotation` | boundary | Prescribed components |
 | `force`, `moment` | boundary | Per length of an edge, with three components |
 
-`inertia` and studies with `modes` or a `frequency` work as for solids. Displacements must be
-small compared to the size of the part. Thin shells bend within a distance of about
-`sqrt(radius*thickness)` from edges and folds, where the mesh should be finer than that.
+`inertia` and studies with `modes` or a `frequency` work as for solids. The formulation is
+limited to small displacements. The bending boundary layer at edges and folds has a width of
+about `sqrt(radius*thickness)`, which the mesh must resolve.
 
 #### Shells on boundaries
 
-In a model of volumes in three dimensions, `boundaries` selects the faces that are shells,
-such as the wall of a tank with a fluid inside or the skin of a foam core:
+In 3D models, `boundaries` selects the faces that are treated as shells, such as the wall of a
+fluid-filled tank or the skin of a foam core:
 
 ```
 [shell]
@@ -979,25 +969,24 @@ clamped
   are possible there, but no `force` or `moment`.
 - With `[solid]`, both share their displacement, and `inertia` belongs to `[solid]`. The shell
   can continue where there is no solid.
-- `[sound]`, `[flow]` and `[gas]` push at the shell and move with it. They can be on both
-  sides, with different pressures; two gases must be different domains.
-- For `[heat]` the shell only has a temperature; a [film](#thin-films) lets it conduct heat
-  as well.
+- `[sound]`, `[flow]` and `[gas]` are fully coupled to the shell. They can be on both sides,
+  with different pressures; two gases must be separate domains.
+- For `[heat]` the shell only takes the temperature of the boundary; tangential heat
+  conduction requires a [film](#thin-films).
 
 All names of derived quantities start with `shell_`, such as `shell_von_mises` and `shell_Nxx`.
 They, and the unknowns if there is no `[solid]`, only exist on these boundaries, as in
 `max(wall): shell_von_mises`. The normal points out of the volume. If there are volumes on
 both sides, `nx`, `ny` and `nz` show which way it points.
 
-The displacements must be small, so `large_deformation` is not possible. Regions of
-`[moving_mesh]`, and flows with `deforms`, follow the shell nevertheless, for instance a gas
-that is compressed. `[refinement]` only considers
-the errors of what is computed in the volumes.
+`large_deformation` is not supported. Regions of `[moving_mesh]` and flows with `deforms`
+follow the displacement of the shell. `[refinement]` only considers errors of the volume
+fields.
 
 ### Thin films
 
-Foils, coatings and traces on circuit boards are too thin for a mesh. A film adds what
-they do to a boundary or interface instead:
+`[film.NAME]` models layers that are thin compared to the cells, such as foils, coatings and
+circuit traces, on a boundary or interface:
 
 ```
 [film.copper]
@@ -1006,18 +995,19 @@ thickness = 35e-6
 like = copper
 ```
 
-It has the same properties as a material. Along the boundary it
+It has the same properties as a material. The film
 
-- conducts and stores heat with `[heat]`; `source` is heat generated in it per volume,
-- conducts currents and becomes warm with `[electric]` of `kind = currents`, if it has an
-  `electrical_conductivity`,
-- stretches with a `[solid]` if it has a `youngs_modulus`, but does not resist bending.
-  `prestress` is its stress without deformation, and `copper_von_mises` the equivalent
-  stress on its boundaries. It takes part in `inertia`.
+- conducts heat tangentially and stores it with `[heat]`; `source` is a volumetric heat
+  source,
+- conducts current tangentially, with Joule heating, with `[electric]` of `kind = currents`
+  and an `electrical_conductivity`,
+- acts as a membrane without bending stiffness on a `[solid]` if it has a `youngs_modulus`.
+  `prestress` is the initial stress, `copper_von_mises` the equivalent stress. Its mass is
+  included with `inertia`.
 
-Fields do not change across the thickness of a film. For films that resist heat or
-currents, use `contact_conductance`. With `large_deformation` or a mesh that moves,
-`thickness` is the initial one, and a film that is stretched becomes thinner.
+Fields are assumed constant across the thickness. For insulating or resistive layers, use
+`contact_conductance`. With `large_deformation` or a moving mesh, `thickness` is the initial
+value, and the change of thickness is included.
 
 ### Electric fields
 
@@ -1029,63 +1019,60 @@ currents, `Dx`, ... for static fields.
 |---|---|---|
 | `kind = currents` | `[electric]` | What is computed, `currents` or `static` |
 | `potential` | boundary | Prescribed value |
-| `current_density` | anywhere, `currents` | Current that enters per area or volume |
+| `current_density` | anywhere, `currents` | Inward current per area or volume |
 | `charge_density` | anywhere, `static` | Charge per area or volume |
 | `contact_conductance` | interface, `currents` | Current per area and jump of the potential |
-| `current = 2` | boundary, `currents` | Total current that enters |
+| `current = 2` | boundary, `currents` | Total inward current |
 | `charge = 1e-9` | boundary, `static` | Total charge |
-| `circuit = 12, 0.3` | boundary, `currents` | Source with a voltage and a resistance in series |
-| `floating` | boundary | A conductor that is not connected |
-| `exterior = 1` | outer boundary | Space without end around the model, see [below](#unbounded-exterior) |
-| `magnetic_field = 0, 0, 1.5` | `[electric]`, `currents` | Flux density in which gases and liquids move |
-| `displacement_current` | `[electric]`, `currents` | In studies in time, changing fields also pass a current, see below |
+| `circuit = 12, 0.3` | boundary, `currents` | Voltage source with a series resistance |
+| `floating` | boundary | Conductor at floating potential |
+| `exterior = 1` | outer boundary | Unbounded exterior, see [below](#unbounded-exterior) |
+| `magnetic_field = 0, 0, 1.5` | `[electric]`, `currents` | Applied flux density for moving conductive fluids |
+| `displacement_current` | `[electric]`, `currents` | Includes the displacement current in time-dependent studies, see below |
 
-`current`, `charge`, `circuit` and `floating` describe electrodes: the potential is the same everywhere on the boundary and
-follows from the entry. The heat generated at a `contact_conductance` goes to both sides in
-equal parts.
+`current`, `charge`, `circuit` and `floating` define equipotential boundaries whose potential
+is determined by the entry. The heat generated at a `contact_conductance` is distributed
+equally to both sides.
 
-A `magnetic_field` induces a voltage in the fluids of `[gas]` and `[flow]` that move through
-it, `J = electrical_conductivity*(E + v×B)`. It pushes at the currents with the force
-`lorentz_x`, ... per volume, which acts on the fluids by itself. To let the currents also heat
-a gas, give it the `source = joule_heating`. The field always has three components, along
-`x, y, z` or, with `axisymmetric`, along `r`, around the axis and along `z`. They can be formulas
-and contain `Bx` and `By` of `[magnetic]`. Currents across the plane of a model are not driven by
-a potential, as if they returned outside without any resistance. The field of the currents in
-the fluid itself is left out, so it has to be weak in comparison: `4e-7*pi` times the
-conductivity, the speed and the size must be far below 1.
+**Magnetohydrodynamics:** with a `magnetic_field`, the current density in the fluids of
+`[gas]` and `[flow]` is `J = electrical_conductivity*(E + v×B)`. The Lorentz force
+`lorentz_x`, ... per volume is applied to the fluids automatically. Joule heating of a gas
+requires `source = joule_heating` in `[gas]`. The field always has three components:
+`x, y, z`, or radial, azimuthal and axial with `axisymmetric`. They can be formulas and
+contain `Bx` and `By` of `[magnetic]`. Out-of-plane currents are assumed to be short-circuited
+outside of the model. The induced magnetic field is neglected, which requires a small magnetic
+Reynolds number: `4e-7*pi` times conductivity, velocity and length must be far below 1.
 
-In a study with a `frequency`, a `relative_permittivity` adds the displacement current. In time, the
-switch `displacement_current` adds it, with a permittivity of 1 where a material gives none. This is
-for poor conductors whose charges need as long as the voltage changes, `8.854e-12*relative_permittivity`
-divided by the conductivity. In metals, it only costs time.
+In studies with a `frequency`, a `relative_permittivity` adds the displacement current. In
+time-dependent studies it is activated by `displacement_current`, with a default permittivity
+of 1. It is relevant for poor conductors whose charge relaxation time,
+`8.854e-12*relative_permittivity` divided by the conductivity, is comparable to the time scale
+of the voltage. In metals it is negligible.
 
-In planar models, currents and charges are those per depth.
-`average(NAME): V` and `reaction(NAME): V` give the potential and what flows in.
+In 2D models, currents and charges are per unit depth. `average(NAME): V` is the potential of
+an electrode, `reaction(NAME): V` its inward current or charge.
 
-With `[heat]`, materials with a `seebeck_coefficient` in V/K generate a voltage from
-differences in temperature, as in thermocouples, and currents carry heat, as in
-Peltier coolers. `T` must be absolute then. The heat flux includes what the
-currents carry, so `reaction(cold): T` is the power of a cooler at its cold side.
+**Thermoelectricity:** with `[heat]`, a `seebeck_coefficient` in V/K activates the Seebeck,
+Peltier and Thomson effects. `T` must be absolute. The heat flux includes the Peltier heat, so
+`reaction(cold): T` is the cooling power at the cold side.
 
-Piezoelectric materials deform in an electric field and generate one if they are
-deformed. This couples `[solid]` with `[electric]` of `kind = static`, also for
-oscillations and natural frequencies. They need two properties:
+**Piezoelectricity** couples `[solid]` with `[electric]` of `kind = static`, also in the
+frequency domain and in modal analysis. Two properties are required:
 
 | Property | Meaning |
 |---|---|
-| `piezoelectric = d31, d33, d15` | Strain per field in m/V: across the polarization, along it, and shear |
+| `piezoelectric = d31, d33, d15` | Strain coefficients in m/V: transverse, longitudinal and shear |
 | `polarization = 0, 1` | Direction along the axes of the model, of any length, not turned by `angle` |
 
-`youngs_modulus` and the other elastic properties are those without a field, and
-`relative_permittivity` is that without stress. A boundary without a condition
-carries no charge, as if it was not connected.
+Elastic properties refer to constant field, `relative_permittivity` to constant stress. A
+boundary without a condition carries no charge (open circuit).
 
 ### Semiconductors
 
-`[semiconductor]` describes electrons and holes in diodes, transistors, detectors and solar cells
-together with the electric field. Unknowns: the electric potential `V` and, where materials have a
-`band_gap`, the potentials `phi_n` and `phi_p` of electrons and holes, whose difference to `V` gives
-their densities. Other domains are insulators such as oxides. A diode:
+`[semiconductor]` solves the drift-diffusion equations for electrons and holes with the
+Poisson equation. Unknowns: the electric potential `V` and, in materials with a `band_gap`,
+the quasi-Fermi potentials `phi_n` and `phi_p` of electrons and holes. Other domains are
+insulators. Example of a diode:
 
 ```
 [material.silicon]
@@ -1114,50 +1101,52 @@ current = reaction(anode): current
 | Property of materials | Meaning |
 |---|---|
 | `band_gap` | In eV |
-| `electron_affinity` | Energy from the conduction band to the vacuum, in eV |
+| `electron_affinity` | Electron affinity, in eV |
 | `conduction_states`, `valence_states` | Effective densities of states of both bands, in 1/m³ |
 | `electron_mobility`, `hole_mobility` | In m²/(V s) |
-| `electron_lifetime`, `hole_lifetime` | Recombination at traps in the middle of the band gap, in s. Without them, there is none |
-| `radiative_recombination` | Rate per product of both densities, in m³/s |
-| `auger_recombination` | Two factors for collisions with a second electron and a second hole, in m⁶/s |
+| `electron_lifetime`, `hole_lifetime` | Lifetimes of Shockley-Read-Hall recombination at midgap traps, in s. Not included if omitted |
+| `radiative_recombination` | Coefficient of radiative recombination, in m³/s |
+| `auger_recombination` | Auger coefficients for electrons and holes, in m⁶/s |
 | `relative_permittivity` | Also for insulators |
 
-Properties may depend on `T`, the density of `impurities` (donors and acceptors together), the
-position and all unknowns. `electron_mobility = 0.1/(1 + 0.1*E/1e5)` saturates in strong fields, for
-example. `like = silicon` has all but the lifetimes, which depend on how pure the crystal is.
+Properties may depend on `T`, the total doping density `impurities` (donors plus acceptors),
+the position and all unknowns, for example `electron_mobility = 0.1/(1 + 0.1*E/1e5)` for
+velocity saturation. `like = silicon` provides all properties except the lifetimes, which
+depend on the material quality.
 
 | Entry | Where | Meaning |
 |---|---|---|
-| `donors`, `acceptors` | `[semiconductor]`, domains | Densities of ionized impurities in 1/m³, formulas of the position. Those of the section itself and of a domain add up |
-| `generation` | `[semiconductor]`, domains | Pairs that light creates, in 1/(m³ s) |
+| `donors`, `acceptors` | `[semiconductor]`, domains | Densities of ionized dopants in 1/m³, formulas of the position. Values of the main section and of a domain are added |
+| `generation` | `[semiconductor]`, domains | Optical generation rate of electron-hole pairs, in 1/(m³ s) |
 | `temperature` | `[semiconductor]` | 300 K by default, or `T` where `[heat]` is active |
-| `statistics` | `[semiconductor]` | `boltzmann`, or `fermi` for densities close to those of the states, above about 1e24 1/m³ |
-| `voltage` | boundaries | Contact with a metal at this voltage, where nothing is charged |
-| `schottky` | with `voltage` | Barrier for electrons from the metal in eV instead |
-| `gate`, `work_function` | boundaries | Voltage and work function in eV of a metal on an insulator |
-| `surface_recombination = 10, 10` | boundaries | Velocities at which electrons and holes disappear at a surface, in m/s |
-| `charge_density` | boundaries | Fixed charge, such as between silicon and its oxide, in C/m² |
+| `statistics` | `[semiconductor]` | `boltzmann`, or `fermi` for degenerate densities, above about 1e24 1/m³ |
+| `voltage` | boundaries | Ohmic contact at this voltage |
+| `schottky` | with `voltage` | Schottky contact instead, with this electron barrier in eV |
+| `gate`, `work_function` | boundaries | Voltage and work function (in eV) of a gate electrode on an insulator |
+| `surface_recombination = 10, 10` | boundaries | Surface recombination velocities of electrons and holes, in m/s |
+| `charge_density` | boundaries | Fixed interface charge, in C/m² |
 
-At least one boundary needs a `voltage`. At all others, no current leaves. Derived: the densities
-`electrons` and `holes`, the field `Ex`, ... and `E`, the current densities `Jnx`, ... of
-electrons, `Jpx`, ... of holes and `Jx`, ... of both, and `recombination`.
+At least one boundary requires a `voltage`. All other boundaries are insulating. Derived: the
+densities `electrons` and `holes`, the field `Ex`, ... and `E`, the current densities `Jnx`,
+... of electrons, `Jpx`, ... of holes and `Jx`, ... of both, and `recombination`.
 
-`reaction(anode): current` is the current into the device through contacts and gates. In time and with
-a `frequency`, it includes that of changing electric fields. It is much more accurate than
-an integral of `Jx`, also for the smallest currents in the reverse direction. With `frequency` and
-`operating_point`, `voltage = 0.6 + oscillating(1e-3)` gives conductances and capacitances.
+`reaction(anode): current` is the terminal current into the device through contacts and gates,
+including the displacement current in time-dependent and frequency-domain studies. It is
+substantially more accurate than an integral of `Jx`, in particular for reverse currents. With
+`frequency` and `operating_point`, `voltage = 0.6 + oscillating(1e-3)` yields the small-signal
+conductance and capacitance.
 
-A solution is found by raising all voltages and the light together, and `[sweep]` starts from the
-last one. The mesh must be fine where densities change: across junctions and below gates, a few
-nanometers. With `[heat]`, currents and recombination heat the device; light then only adds the energy
-that pairs still have when they recombine. A temperature gradient alone drives no current. Avalanches,
-tunneling and the confinement of electrons in very thin layers are not included. An example is
+The solver ramps all voltages and the generation simultaneously; `[sweep]` starts from the
+previous solution. The mesh must resolve junctions and inversion layers, typically with a few
+nanometers. With `[heat]`, Joule heating and recombination heat are included; of the absorbed
+light, only the energy released by recombination is considered. Not included: thermoelectric
+currents, impact ionization, tunneling and quantum confinement. See
 `examples/transistor.model`.
 
 ### Particles
 
-`[particles.NAME]` follows particles through the model: electrons and ions, drops, dust or bubbles.
-Each track stands for a steady stream. Electrons between two plates:
+`[particles.NAME]` computes trajectories of particles, such as electrons, ions, droplets, dust
+or bubbles. Each trajectory represents a steady stream. Example: electrons between two plates:
 
 ```
 [electric]
@@ -1186,55 +1175,55 @@ power = arriving(anode): electrons_energy
 |---|---|
 | `mass` | In kg, or `diameter` and `density` of spheres |
 | `charge` | In C, with its sign |
-| `force = 0, 1e-15` | Any force in N, a formula that may contain the velocity |
-| `magnetic_field = 0, 0, 0.1` | Three components in T, in place of the computed field |
-| `gravity = 0, -9.81` | With the buoyancy in a fluid |
-| `relativistic` | The mass grows at speeds close to that of light |
+| `force = 0, 1e-15` | Additional force in N, a formula that may contain the velocity |
+| `magnetic_field = 0, 0, 0.1` | Three components in T, instead of the computed field |
+| `gravity = 0, -9.81` | Gravity, including buoyancy in a fluid |
+| `relativistic` | Relativistic equation of motion |
 | `pulse` | A function of the time `t` that multiplies all sources |
-| `longest_time` | Ends the tracks after this time in s. Required if particles are trapped |
-| `domains` | Where the particles are, everywhere by default |
+| `longest_time` | Maximum time of flight in s. Required if particles can be trapped |
+| `domains` | Domains of the particles, all by default |
 
-Charged particles feel the fields of `[electric]` and `[magnetic]`, and those with a `diameter` the
-drag of `[flow]` and `[gas]`, with a coefficient for spheres. All of this acts back: the
-charge of the particles on the electric field, the drag on the fluid, and the energy with which
-they hit a body heats it if `[heat]` is active there. The fields and the tracks are computed in
-turn until both agree.
+Charged particles are subject to the fields of `[electric]` and `[magnetic]`, particles with a
+`diameter` to the drag of `[flow]` and `[gas]`, with the drag coefficient of a sphere. The
+coupling is two-way: space charge enters the electric field, drag acts on the fluid, and the
+kinetic energy of impacting particles is a heat source where `[heat]` is active. Fields and
+trajectories are iterated to convergence.
 
-Sections below release particles from a boundary, a domain or a point, or tell what happens at a
-boundary. Without `bounce`, particles end where they reach the outline of their domains.
+Subsections release particles from a boundary, a domain or a point, or define boundary
+conditions. Without `bounce`, trajectories end at the outer boundary of the domains.
 
 | Entry of `[particles.NAME.PLACE]` | Meaning |
 |---|---|
-| `rate`, `current` | Particles per second or their current in A, in total |
-| `flux` | Particles per second and area or volume, a formula of the position |
-| `position = 0, 0.01` | Releases all at this point. The name of the section is then free |
-| `speed` | Away from the boundary, in m/s |
-| `velocity = 1e6, 0` | Instead of `speed`. Three components include the one out of the plane or around the axis |
-| `temperature` | Adds the velocities of a gas at this temperature in K, at boundaries those of the particles that leave a hot surface |
-| `spread = 5` | Largest angle to the mean direction in degrees; all directions within are equally frequent |
-| `count = 200` | Number of tracks |
-| `bounce = 1` | Particles return with this part of their normal speed, which may depend on the velocity |
-| `absorbs` | Ends the tracks at a boundary between domains |
+| `rate`, `current` | Total rate in particles per second, or total current in A |
+| `flux` | Rate per area or volume, a formula of the position |
+| `position = 0, 0.01` | Point source. The name of the section is then arbitrary |
+| `speed` | Normal to the boundary, in m/s |
+| `velocity = 1e6, 0` | Instead of `speed`. A third component is the out-of-plane or azimuthal one |
+| `temperature` | Adds a thermal velocity distribution at this temperature in K; at boundaries, that of thermionic emission |
+| `spread = 5` | Half-angle of the emission cone in degrees, with uniform distribution over the solid angle |
+| `count = 200` | Number of trajectories |
+| `bounce = 1` | Reflection with this coefficient of restitution for the normal velocity, which may depend on the velocity |
+| `absorbs` | Ends trajectories at an interface between domains |
 
-`NAME` is the number of particles per volume. Single particles have the velocity `NAME_vx`, ...
-(`NAME_vr`, `NAME_vz` and `NAME_vphi` with axial symmetry), `NAME_speed` and the kinetic energy
-`NAME_energy` in J. `force`, `bounce` and results can use them.
-`arriving(screen): beam` adds up all particles that end at a boundary per second, and
-`arriving(screen): beam*r^2` weights them with a formula of the position, the velocity and the time
-of flight `t`. Divided by `arriving(screen): beam`, this is a mean value.
+`NAME` is the number density. Individual particles have the velocity `NAME_vx`, ...
+(`NAME_vr`, `NAME_vz` and `NAME_vphi` with axial symmetry), `NAME_speed` and the kinetic
+energy `NAME_energy` in J. `force`, `bounce` and results can use them.
+`arriving(screen): beam` is the total rate of particles that end at a boundary.
+`arriving(screen): beam*r^2` is weighted by a formula of the position, the velocity and the
+time of flight `t`; divided by `arriving(screen): beam`, it is a mean value.
 
-The density is a mean over the cells around each vertex, so that it needs several tracks in each
-of them. In a study in time, streams are steady at each moment, which is right as long as fields
-change little during the time of flight. `pulse = sin(100*t)^2` in `[particles.NAME]` multiplies all
-sources by a function of the time `t`. Particles do not hit each other. If the current
-through a gap comes close to the largest possible one, the space charge needs a fine mesh at the
-source.
+The density is averaged over the cells around each vertex, which requires several trajectories
+per cell. In time-dependent studies, streams are quasi-steady, which is valid if fields change
+little during the time of flight. `pulse = sin(100*t)^2` in `[particles.NAME]` multiplies all
+sources by a function of `t`. Collisions between particles are neglected. Near the
+space-charge limit, a fine mesh is required at the emitter.
 
 ### Light rays
 
-`[rays.NAME]` follows light whose waves are much shorter than anything in the model. For others there
-are [waves](#electromagnetic-waves). Light goes through the domains whose material has a
-`refractive_index`; all others absorb it at their surface. A beam that heats a filter:
+`[rays.NAME]` implements geometrical optics, valid for wavelengths much smaller than the model
+dimensions; otherwise use [waves](#electromagnetic-waves). Rays propagate in domains whose
+material has a `refractive_index`; all others absorb them at the surface. Example: a laser
+beam that heats a filter:
 
 ```
 [material.glass]
@@ -1255,39 +1244,41 @@ passed = arriving(right): laser
 
 | Property of materials | Meaning |
 |---|---|
-| `refractive_index` | Compared to vacuum; 1 for air. In a continuous formula of the position or of unknowns such as `T`, light bends |
-| `absorption` | Part of the power that is absorbed per length, in 1/m |
+| `refractive_index` | Relative to vacuum; 1 for air. May be a continuous formula of the position or of unknowns such as `T` (gradient-index media) |
+| `absorption` | Absorption coefficient, in 1/m |
 
-At surfaces between two of these domains, light is divided into a refracted and a reflected part by
-the formulas of Fresnel for light without a polarization. At the outline, light leaves the model.
+At interfaces between two of these domains, rays are split into a refracted and a reflected
+part by the Fresnel equations for unpolarized light. Rays leave the model at outer boundaries.
 
 | Entry of `[rays.NAME.PLACE]` | Meaning |
 |---|---|
-| `power` | In W, in total |
-| `intensity` | In W per area of the surface, or per volume of a domain, a formula of the position |
-| `position = 0, 0.01` | All light comes from this point. The name of the section is then free |
-| `direction = 1, 0` | At boundaries, away from them by default |
-| `spread = 5` | Largest angle to the direction in degrees |
-| `diffuse` | Light from a dull surface, in all directions |
+| `power` | Total power in W |
+| `intensity` | Power per area of a boundary, or per volume of a domain, a formula of the position |
+| `position = 0, 0.01` | Point source. The name of the section is then arbitrary |
+| `direction = 1, 0` | Direction of emission, by default normal to the boundary |
+| `spread = 5` | Half-angle of the emission cone in degrees |
+| `diffuse` | Diffuse (Lambertian) emission |
 | `count = 200` | Number of rays |
-| `mirror = 0.95` | Reflects this part and absorbs the rest |
-| `coating = 0.01` | Reflects this part and lets the rest pass, instead of the formulas of Fresnel |
-| `absorbs` | Ends all light at this boundary |
+| `mirror = 0.95` | Reflectance; the remainder is absorbed |
+| `coating = 0.01` | Reflectance of a coating, instead of the Fresnel equations; the remainder is transmitted |
+| `absorbs` | Absorbs all rays at this boundary |
 
-`NAME` is the intensity in W/m² as the sum over all directions, and `NAME_absorbed` the power that
-is absorbed per volume. Where `[heat]` is active, it heats materials, and so does the light that
-mirrors and other bodies absorb. `arriving(screen): laser` is the power that arrives in W, also
-with a formula of the position, the time of flight `t` and the direction `laser_kx`, ... as for
-[particles](#particles). `pulse` and studies in time are also the same. Plots with
-`tracks = laser` leave out reflections with less than a tenth of the power.
+`NAME` is the fluence rate in W/m², summed over all directions, and `NAME_absorbed` the
+absorbed power density. Where `[heat]` is active, absorption in the volume and at surfaces is
+a heat source. `arriving(screen): laser` is the incident power in W, also with a formula of
+the position, the time of flight `t` and the direction `laser_kx`, ... as for
+[particles](#particles). `pulse` and time-dependent studies are treated in the same way. Plots
+with `tracks = laser` omit reflected rays with less than 10 % of the power.
 
-There is no interference, and intensities at a focus are limited by the size of cells.
+Interference and diffraction are not included. The resolution of a focus is limited by the
+cell size.
 
 ### Electrolytes and electrodes
 
-`[electrolyte]` describes currents of ions in batteries, plating baths and corroding parts,
-and `[electrode.NAME]` where they react. Unknown: potential `Ve` of the electrolyte, and with
-`initial` also the concentration `ce` of its salt in mol/m³. Derived: current density `Jex`, ...
+`[electrolyte]` solves ion transport in electrolytes, for example for batteries,
+electroplating and corrosion; `[electrode.NAME]` defines the electrode reactions. Unknown:
+potential `Ve` of the electrolyte, and with `initial` also the concentration `ce` of its salt
+in mol/m³. Derived: current density `Jex`, ...
 
 ```
 [electrolyte]
@@ -1303,66 +1294,66 @@ maximum_concentration = 3e4
 initial_filling = 0.8
 ```
 
-Materials need an `ionic_conductivity` in S/m, and with `initial` a `diffusivity` and a
-`transference_number`: the share of the current that cations carry where the concentration is
-uniform. A `thermodynamic_factor` (1 by default) is `1 + d(ln f)/d(ln c)` with the activity
-coefficient `f`. All of them are those of the free electrolyte. With a `porosity`, only the pores
-conduct, along longer ways: values are multiplied by `porosity/tortuosity`, and by
-`porosity^1.5` without a `tortuosity`. The `electrical_conductivity` of a porous electrode is that
-of the whole domain.
+Materials require an `ionic_conductivity` in S/m and, with `initial`, a `diffusivity` and the
+cation `transference_number`. `thermodynamic_factor` (1 by default) is `1 + d(ln f)/d(ln c)`
+with the activity coefficient `f`. All values are those of the bulk electrolyte. In materials
+with a `porosity`, effective values are obtained by the factor `porosity/tortuosity`, or
+`porosity^1.5` (Bruggeman) without a `tortuosity`. The `electrical_conductivity` of a porous
+electrode is the effective value.
 
 | Entry of `[electrolyte]` | Where | Meaning |
 |---|---|---|
-| `initial` | `[electrolyte]` | Concentration at the start. A stationary state keeps this amount of salt in the pores, unless a `concentration` is given |
+| `initial` | `[electrolyte]` | Initial concentration. Stationary studies conserve this amount of salt unless a `concentration` is prescribed |
 | `temperature` | `[electrolyte]` | 298.15 K by default, or `T` where `[heat]` is active |
-| `charge_number` | `[electrolyte]` | Elementary charges of each cation and anion, 1 by default |
+| `charge_number` | `[electrolyte]` | Charge number of cation and anion, 1 by default |
 | `potential`, `concentration` | boundary | Prescribed values |
-| `current_density` | anywhere | Current of cations that enters per area or volume |
-| `inflow` | anywhere | Amount of salt that enters |
+| `current_density` | anywhere | Inward cation current per area or volume |
+| `inflow` | anywhere | Inward salt flux |
 
-An electrode is a boundary, or a porous domain that conducts in its pores. Without `boundaries`
-or `domains`, it is the one with its name. The current per area of the electrode, positive from
-the metal into the electrolyte, follows from the overpotential `n = V - Ve - equilibrium` by
-Butler and Volmer:
+An electrode is a boundary or a porous domain. Without `boundaries` or `domains`, the name of
+the section selects it. The reaction current density, positive from the metal into the
+electrolyte, follows from the overpotential `n = V - Ve - equilibrium` by the Butler-Volmer
+equation:
 
     exchange_current * (exp(a*F*n/(R*T)) - exp(-c*F*n/(R*T)))
 
 | Entry of `[electrode.NAME]` | Meaning |
 |---|---|
-| `exchange_current` | In A/m², may depend on all unknowns |
-| `equilibrium` | Potential of the metal in V, relative to the electrolyte, at which nothing reacts |
-| `transfer = 0.5, 0.5` | The factors `a` and `c`, which include the number of electrons |
-| `kinetics = linear` | In proportion to the overpotential, instead of `butler_volmer` |
-| `limiting_current` | The largest possible current per area, for example due to the supply of oxygen |
-| `entropy` | Change of the equilibrium per temperature in V/K, for `[heat]` |
-| `cation_fraction` | The share of the current that cations of the salt carry through the surface, 1 by default |
-| `potential` | That of the metal, if `[electric]` does not describe it |
-| `current` | Instead of it, the total current into the electrolyte. `potential_NAME` follows |
-| `area` | Of the surface per volume of a porous domain, in 1/m |
+| `exchange_current` | Exchange current density in A/m², may depend on all unknowns |
+| `equilibrium` | Equilibrium potential in V, metal relative to electrolyte |
+| `transfer = 0.5, 0.5` | Transfer coefficients `a` and `c`, including the number of electrons |
+| `kinetics = linear` | Linearized kinetics, instead of `butler_volmer` |
+| `limiting_current` | Limiting current density, for example due to oxygen transport |
+| `entropy` | Entropic coefficient, the temperature derivative of the equilibrium potential in V/K, for `[heat]` |
+| `cation_fraction` | Fraction of the reaction current carried by cations of the salt, 1 by default |
+| `potential` | Potential of the metal, if not computed by `[electric]` |
+| `current` | Instead of `potential`: total current into the electrolyte. The resulting potential is `potential_NAME` |
+| `area` | Specific surface area of a porous domain, in 1/m |
 
-Without `potential` and `current`, `[electric]` with `kind = currents` describes the metal: in the
-same porous domain, or on the other side of the boundary. At least one potential must be
-prescribed somewhere.
+Without `potential` and `current`, the potential of the metal is computed by `[electric]` with
+`kind = currents`, in the same porous domain or on the other side of the boundary. At least
+one potential must be prescribed.
 
-Particles in a porous electrode take up what reacts, such as lithium. Diffusion along their
-radius is solved at every place of the electrode, which needs a study in time:
+**Intercalation:** diffusion in spherical active particles is solved along the radius at every
+point of the porous electrode. This requires a time-dependent study:
 
 | Entry of `[electrode.NAME]` | Meaning |
 |---|---|
 | `particle_radius` | In m |
-| `active_fraction` | Share of the volume that the particles fill, instead of `area` |
+| `active_fraction` | Volume fraction of the active material, instead of `area` |
 | `particle_diffusivity` | In m²/s, may depend on `filling` |
 | `maximum_concentration` | In mol/m³ |
 | `initial_filling` | Between 0 and 1 |
 
-In the formulas of an electrode, `filling` is the concentration at the surface of the particles
-relative to the largest one. Elsewhere it is `filling_NAME`, and `mean_filling_NAME` is the mean in
-the particles. `reaction_NAME` is the current per area and `overpotential_NAME` the voltage that
-drives it. At a boundary to a metal, both exist on the side of the electrolyte.
+In the formulas of an electrode, `filling` is the surface concentration of the particles
+relative to `maximum_concentration`. In other formulas it is `filling_NAME`;
+`mean_filling_NAME` is the mean over the particle. `reaction_NAME` is the reaction current
+density, `overpotential_NAME` the overpotential. At a boundary to a metal, both are defined on
+the electrolyte side.
 
-Further reactions at the same electrode have sections of their own with the entries from
-`exchange_current` to `cation_fraction`. If `[electrode.NAME]` has no `exchange_current`, these are
-all. Steel that rusts:
+Additional reactions at the same electrode are defined by `[reaction.NAME]` with the entries
+from `exchange_current` to `cation_fraction`. If `[electrode.NAME]` has no `exchange_current`,
+only these reactions apply. Example: corrosion of steel:
 
 ```
 [electrode.wall]
@@ -1381,53 +1372,52 @@ equilibrium = 0.6
 limiting_current = 0.5
 ```
 
-Then `reaction_iron` and `overpotential_iron` belong to one of them, and `reaction_wall` is the sum.
-Reactions can supply or consume `[species]`: `inflow = reaction_oxygen/(4*96485)`. With `[heat]`,
-currents, overpotentials and the `entropy` heat the cell. An example is `examples/battery.model`.
+`reaction_iron` and `overpotential_iron` refer to the individual reaction, `reaction_wall` is
+the sum. Reactions can be coupled to `[species]`: `inflow = reaction_oxygen/(4*96485)`. With
+`[heat]`, Joule heating, overpotential losses and the reversible heat (`entropy`) are
+included. See `examples/battery.model`.
 
 ### Magnetic fields
 
-Two dimensions: currents are perpendicular to the plane, or run around the axis,
-and the unknown `A` is the vector potential in the same direction. Three
-dimensions: the components are `Ax`, `Ay`, `Az`. One dimension: currents run along `z`,
-and the field is `By`. Derived: flux density `Bx`, ...
-and its strength `B`, field strength `Hx`, ...
+2D: currents are out-of-plane, or azimuthal with axial symmetry; the unknown `A` is the vector
+potential in the same direction. 3D: the unknowns are `Ax`, `Ay`, `Az`. 1D: currents flow
+along `z`, and the field is `By`. Derived: flux density `Bx`, ... and its magnitude `B`, field
+strength `Hx`, ...
 
 | Entry | Where | Meaning |
 |---|---|---|
-| `insulated` | boundary | No flux passes |
-| `exterior` | outer boundary | Empty space without end around the model, see [below](#unbounded-exterior) |
+| `insulated` | boundary | No normal flux |
+| `exterior` | outer boundary | Unbounded vacuum around the model, see [below](#unbounded-exterior) |
 | `current_density` | anywhere | Current per area in a domain or per length on a boundary, with one or three components |
-| `frequency` | `[magnetic]` | The field oscillates, see below |
-| `phase = 90` | with `current_density` | Phase of an oscillating current in degrees |
+| `frequency` | `[magnetic]` | Time-harmonic field, see below |
+| `phase = 90` | with `current_density` | Phase of a time-harmonic current in degrees |
 
-Changing fields induce currents in materials with an `electrical_conductivity`.
-The heat of these currents, `induction_heating`, acts on `[heat]`.
+Eddy currents are included in materials with an `electrical_conductivity`. Their losses,
+`induction_heating`, are a source in `[heat]`.
 
-`frequency` in `[magnetic]` lets the field oscillate while everything else is
-steady or changes slowly, as in induction heating. Currents are then amplitudes.
-`A`, `Bx`, `Hx`, ... are the real parts and `A_im`,
-`Bx_im`, `Hx_im`, ... the imaginary parts, `B` is the amplitude and
-`induction_heating` the mean over time. Materials may depend on `T` and `B`; one
-that depends on `B` is taken to be linear with the permeability for the amplitude.
+`frequency` in `[magnetic]` selects a time-harmonic field, while all other physics are
+stationary or time-dependent on a slower scale, as in induction heating. Currents are then
+amplitudes. `A`, `Bx`, `Hx`, ... are the real parts, `A_im`, `Bx_im`, `Hx_im`, ... the
+imaginary parts, `B` is the amplitude and `induction_heating` the time average. Materials may
+depend on `T` and `B`; for a dependence on `B`, the permeability at the amplitude is used
+(equivalent linearization).
 
-Cores consist of thin sheets with insulation between them or of ferrite. Their losses, the heat
-`core_loss` per volume, follow from properties of the material. They act on `[heat]`, but not
-back on the field. They need a study in time or a `frequency` in `[magnetic]`:
+**Core losses** of laminated or ferrite cores are computed from the solution as `core_loss`
+per volume. They are a source in `[heat]` but have no effect on the field. A time-dependent
+study or a `frequency` in `[magnetic]` is required:
 
 | Property | Loss per volume for a frequency `f` and an amplitude `B` |
 |---|---|
-| `hysteresis_loss = k, n` | `k*f*B^n`, with `n = 2` if it is left out |
-| `lamination_thickness = d` | `pi^2/6*electrical_conductivity*(d*f*B)^2`, for currents around the cross-section of each sheet. No other currents are induced then |
+| `hysteresis_loss = k, n` | `k*f*B^n`, with `n = 2` by default |
+| `lamination_thickness = d` | `pi^2/6*electrical_conductivity*(d*f*B)^2`, eddy current losses within the sheets. Macroscopic eddy currents are then suppressed |
 | `excess_loss = k` | `k*(f*B)^1.5` |
 
-Data sheets give losses per mass; fits to them have to be multiplied by the density. In a study
-in time, the losses follow from the rate of the flux density at each moment. For oscillations of
-any frequency, their mean is that of the table; of a field that only turns, hysteresis with
-`n = 2` takes twice as much. Small oscillations around a large mean value are the least accurate.
+Losses per mass from data sheets must be multiplied by the density. In time-dependent studies,
+the losses are computed from the instantaneous rate of the flux density. For sinusoidal fields
+their mean equals the values in the table; for purely rotating fields, the hysteresis loss
+with `n = 2` is twice as large. The accuracy is lowest for minor loops with a large DC bias.
 
-**Coils** and bars that carry a known current or are connected to a voltage have sections
-of their own:
+**Coils** and bars driven by a current or a voltage:
 
 ```
 [coil.primary]
@@ -1441,30 +1431,30 @@ length = 0.05
 
 | Entry | Meaning |
 |---|---|
-| `domains` | Where the current flows along `z`, around the axis or along `direction`; by default the domain with the name of the coil |
-| `return` | Where it flows the opposite way, in a plane |
-| `current` or `voltage` | Formula of the time and of single numbers such as `current_b` of another coil |
+| `domains` | Domains with current along `z`, around the axis or along `direction`; by default the domain with the name of the coil |
+| `return` | Domains with current in the opposite direction, in 2D |
+| `current` or `voltage` | Formula of the time and of global quantities such as `current_b` of another coil |
 | `phase` | Phase of a given current or voltage in degrees, with a `frequency` in `[magnetic]` |
 | `turns` | Number of turns in series, 1 by default |
 | `resistance` | Of the whole coil, instead of the one from `electrical_conductivity` |
-| `fill` | Part of the cross-section filled by the conductor, 1 by default |
-| `solid` | One solid conductor, in which the current is displaced to the surface |
-| `length` | Length perpendicular to the plane, 1 m by default |
+| `fill` | Fill factor of the conductor in the cross-section, 1 by default |
+| `solid` | Solid conductor with skin and proximity effect |
+| `length` | Out-of-plane length, 1 m by default |
 | `direction`, `area` | Direction of the current and area across it, in three dimensions |
-| `copies` | Number of equal parts in series of which the model contains one |
+| `copies` | Number of identical parts in series, of which the model contains one |
 
-The voltage of a coil is `resistance*current` plus the rate of the flux through all turns.
-Its wires are thin, so the current density is the same everywhere, and no other currents
-are induced. In a `solid` conductor, for two dimensions, the density follows from the
-voltage and the changing field. It needs an `electrical_conductivity` and has no other
-`resistance`, `turns`, `fill` or `return`.
+The voltage of a coil is `resistance*current` plus the time derivative of the flux linkage.
+Coils are modeled as stranded: the current density is uniform, and eddy currents in the wires
+are neglected. In a `solid` conductor (2D only), the current density results from the voltage
+and the induced field. It requires an `electrical_conductivity`; `resistance`, `turns`, `fill`
+and `return` are not applicable.
 
 `current_NAME`, `voltage_NAME` and `flux_NAME` can be used in all formulas like the unknowns
-of `[global.NAME]`, and `average: current_NAME` in `[results]` gives the value. The heat
-`coil_heating` acts on `[heat]`. With a `frequency` in `[magnetic]`, the names with `_im`
-are the imaginary parts, currents and voltages are amplitudes, and the heat is the mean over
-time. Formulas such as `voltage = -50*current_b`, for a resistor of 50 ohms at a coil, then
-apply to both parts. This connects three coils at a point:
+of `[global.NAME]`; `average: current_NAME` in `[results]` returns the value. The losses
+`coil_heating` are a source in `[heat]`. With a `frequency` in `[magnetic]`, currents and
+voltages are amplitudes, names with `_im` are imaginary parts, and losses are time averages.
+Formulas such as `voltage = -50*current_b`, for a coil with a load of 50 ohms, then apply to
+both parts. Example: star connection of three coils:
 
 ```
 [coil.a]
@@ -1475,12 +1465,11 @@ storage = 0
 source = current_a + current_b + current_c
 ```
 
-In three dimensions, the current must flow in closed loops or end at the outside: around
-the axis `z`, `direction` is `-y, x, 0`. Its length has no meaning.
+In 3D, the current must flow in closed loops or end at outer boundaries: around the `z` axis,
+`direction` is `-y, x, 0`. The magnitude of `direction` is irrelevant.
 
-**Turning parts** of motors and generators, for models in a plane, need a circle in the air gap
-as a boundary between the part that turns and the rest, with a domain of its own for the air on
-each side:
+**Rotating machines** in 2D require a circular boundary in the air gap between the rotating
+and the stationary part, with a separate air domain on each side:
 
 ```
 [rotation]
@@ -1491,18 +1480,18 @@ angle = 360*50*t           # in degrees
 | Entry | Meaning |
 |---|---|
 | `boundaries` | The circle |
-| `angle` | Formula of the time and of single numbers such as `[global.NAME]`, in degrees |
+| `angle` | Formula of the time and of global quantities such as `[global.NAME]`, in degrees |
 | `center` | Center of the circle, `0, 0` by default |
-| `outer` | The outer part turns instead of the inner one |
+| `outer` | The outer part rotates instead of the inner one |
 
-Neither the mesh nor the coordinates turn. In the turning part, `x`, `y`, `Bx`, ...
-belong to axes that turn with it, so `magnetization` stays as it is given for the angle 0, and
-`at(x, y)` is a place on the part. Images and files show it turned. A `torque` needs cells of
-air between the listed domains and the circle. A study in time with magnets should begin
-with `start = stationary` in `[study]`, or their field appears within the first step.
+The rotating part is described in co-rotating coordinates; the mesh is not moved. `x`, `y`,
+`Bx`, ... refer to these axes there, so `magnetization` is specified for the angle 0, and
+`at(x, y)` is a material point. Images and files show the rotated position. A `torque`
+requires cells of air between the listed domains and the circle. Time-dependent studies with
+magnets should use `start = stationary` in `[study]`; otherwise the field builds up within the
+first time step.
 
-A machine with several equal poles needs only one of them, between two cuts from the center
-to the outside:
+For machines with identical poles, a single sector between two radial cuts is sufficient:
 
 ```
 [sector.rotor]
@@ -1516,71 +1505,71 @@ antiperiodic
 
 | Entry | Meaning |
 |---|---|
-| `boundaries` | Both cuts, or the parts of them on one side of the circle |
+| `boundaries` | Both cuts, or their parts on one side of the circle |
 | `antiperiodic` | Fields and currents have the opposite sign in the next sector, as for a single pole. Without it, they are the same |
 | `center` | Center of the rotation, `0, 0` by default |
 
-Torques and heat are those of one sector. The voltage of a coil is that of the whole machine
-with the number of sectors as its `copies`.
+Torques and losses refer to one sector. Coil voltages refer to the whole machine if `copies`
+is the number of sectors.
 
-In three dimensions, `order = 1` selects elements with a constant flux density per
-cell. They need fewer unknowns for the same mesh but many more for the same
-accuracy.
+In 3D, `order = 1` selects edge elements with a constant flux density per cell. They have
+fewer unknowns on the same mesh but require many more for the same accuracy.
 
-Large models in three dimensions are solved iteratively, also with conductors, iron and
-a `frequency`, and need several times less memory than with `linear_solver = direct`.
+Large 3D models are solved iteratively, including models with conductors, iron and a
+`frequency`. The memory demand is several times lower than with `linear_solver = direct`.
 
 ### Electromagnetic waves
 
-`[waves]` describes microwaves, radio waves and light, usually of a single `frequency`. This
-is that of `[study]`, or an entry in `[waves]` if everything else is steady or
-changes slowly, as in microwave heating. A study with `modes` and `near_frequency`
-finds the resonances of cavities without losses, and the cut-off frequencies of
-waveguides in two dimensions.
+`[waves]` solves Maxwell's equations for full-wave problems, usually in the frequency domain.
+The `frequency` is given in `[study]`, or in `[waves]` if all other physics are stationary or
+time-dependent on a slower scale, as in microwave heating. A study with `modes` and
+`near_frequency` computes resonances of lossless cavities and, in 2D, cut-off frequencies of
+waveguides.
 
-Unknown: the amplitude of the electric field. In three dimensions its components
-are `Ex`, `Ey` and `Ez`. In two dimensions, `polarization = out_of_plane` (default)
-has `Ez`, or `Ephi` with axial symmetry, and `polarization = in_plane` has the
-others. In one dimension the field is `Ey`. Derived: its strength `E`, the magnetic
-field strength `Hx`, ..., the flux of energy `Sx`, ... and `wave_heating`, which
-acts on `[heat]`. With a separate `frequency`, `Ex_im`, `Hx_im`, ... are the
-imaginary parts, and `Sx` and `wave_heating` means over time.
+Unknown: the complex amplitude of the electric field. 3D: `Ex`, `Ey` and `Ez`. 2D: `Ez`, or
+`Ephi` with axial symmetry, for `polarization = out_of_plane` (default), and the other
+components for `polarization = in_plane`. 1D: `Ey`. Derived: magnitude `E`, magnetic field
+strength `Hx`, ..., Poynting vector `Sx`, ... and `wave_heating`, a source in `[heat]`. With a
+separate `frequency`, `Ex_im`, `Hx_im`, ... are the imaginary parts, and `Sx` and
+`wave_heating` are time averages.
 
 Materials may have a `relative_permittivity`, a `relative_permeability`, a
 `loss_tangent` and an `electrical_conductivity`. With a `frequency` in `[study]`, the first two
 may also be complex, with a negative imaginary part for losses: `relative_permeability = 4 - 0.5*i`.
 
-`order = 3` in `[waves]` suits fields that travel over many wavelengths, in three dimensions
-and with `polarization = in_plane`. Errors fall with the cube of the size of the cells, which are
-twice as large by default. A long waveguide then needs a fifth of the unknowns for the same accuracy.
-At sharp edges, where the field is not smooth, and at round walls, which cells only follow
-with quadratic functions, the advantage is smaller. Pulses in time have at most order 2.
+`order = 3` in `[waves]`, available in 3D and with `polarization = in_plane`, is recommended
+for propagation over many wavelengths. The error is of third order in the cell size, and the
+default cell size is doubled. For a long waveguide this reduces the number of unknowns to one
+fifth at the same accuracy. The gain is smaller at sharp edges, where the field is singular,
+and at curved walls, where the geometry is approximated quadratically. Time-dependent studies
+support at most order 2.
 
 | Entry | Where | Meaning |
 |---|---|---|
-| `conductor` | boundary | Metal without losses |
-| `metal = 5.8e7` | boundary | Metal with this conductivity and a thin skin |
-| `open` | boundary | Waves leave without reflection at a right angle, also from materials with losses |
-| `impedance` | boundary | Ratio of the electric and magnetic field along the boundary |
-| `port = TE10` | boundary | End of a waveguide, with the pattern of its wave |
-| `power = 1` | with `port` | Mean power that enters, by default none |
-| `axis = 0, 0, 1` | with `port` | Direction of the field in the middle of a circle, for `TE11` |
-| `incoming = 0, 1` | with `open` or `impedance` | Electric field of a wave that enters |
-| `direction = 1, 0` | with `incoming` | Its direction, by default at a right angle |
-| `electric_field` | boundary | Prescribed field along the boundary |
-| `current_density` | anywhere | Currents of a source, per width on boundaries |
+| `conductor` | boundary | Perfect electric conductor |
+| `metal = 5.8e7` | boundary | Metal with this conductivity, for small skin depth |
+| `open` | boundary | First-order absorbing boundary, reflection-free at normal incidence, also for lossy materials |
+| `impedance` | boundary | Surface impedance, the ratio of tangential electric and magnetic field |
+| `port = TE10` | boundary | Waveguide port with the given mode |
+| `power = 1` | with `port` | Time-averaged incident power, 0 by default |
+| `axis = 0, 0, 1` | with `port` | Field direction at the center of a circular port, for `TE11` |
+| `incoming = 0, 1` | with `open` or `impedance` | Electric field of an incident wave |
+| `direction = 1, 0` | with `incoming` | Direction of propagation, by default normal to the boundary |
+| `electric_field` | boundary | Prescribed tangential field |
+| `current_density` | anywhere | Impressed current density, per width on boundaries |
 | `phase` | with a source | Phase in degrees, possibly a formula |
-| `absorbing` | domain | Layer that absorbs waves of all directions |
+| `absorbing` | domain | Perfectly matched layer |
 
-Other boundaries reflect like planes of symmetry with the electric field along them.
+Boundaries without a condition are perfect magnetic conductors, that is, symmetry planes with
+tangential electric field.
 
-An `absorbing` layer surrounds the box that contains all other domains. Half a
-wavelength of thickness and five cells across are sufficient. Where it consists of several
-materials, continue those of the inside.
+An `absorbing` layer encloses the box that contains all other domains. A thickness of half a
+wavelength with five cells is sufficient. Material regions adjacent to the layer must be
+continued in it.
 
-**Ports:** waveguides and cables end at a `port`, which lets one pattern of waves in and out.
-Its shape is recognized from the boundary, which must be flat, with a single material without
-losses. The first number of a mode counts half waves along the longer side:
+**Ports** excite and absorb a single mode of a waveguide or cable. The cross-section is
+recognized from the boundary, which must be plane and adjacent to a single lossless material.
+The first mode index refers to the longer side:
 
 | Cross-section | Modes |
 |---|---|
@@ -1592,15 +1581,16 @@ losses. The first number of a mode counts half waves along the longer side:
 | Axisymmetric | `TEM` for a ring, `TM01` for a circle, `TE01` for a circle with `out_of_plane` |
 | 1D | `TEM` |
 
-The rest of the outline must be a `conductor`, or a plane of symmetry where the pattern allows it.
-In 2D `power` is that per depth. Results are those of the wave that leaves:
-`port(NAME): decibel` or `amplitude` relative to the power that enters through all ports,
-its `phase` in degrees, and its mean `power`. `NAME` is that of the section `[waves.NAME]`. With `power` at a
-single port, the values in decibels are the parameters S11, S21, ... Other patterns than the one of the
-port are partly reflected, so keep some distance to what disturbs the waves; half the width of the
+The edges of the port must be adjacent to a `conductor`, or to a symmetry plane if compatible
+with the mode. In 2D, `power` is per unit depth. Results refer to the outgoing wave:
+`port(NAME): decibel` or `amplitude` relative to the power that enters through all ports, its
+`phase` in degrees, and its mean `power`. `NAME` is that of the section `[waves.NAME]`. With
+`power` at a single port, the values in decibels are the parameters S11, S21, ... Other modes
+are partly reflected, so ports require a distance to discontinuities; half the width of the
 waveguide is often sufficient.
 
-**Far field:** `[far_field]` computes what antennas radiate from the fields at a surface around them:
+**Far field:** `[far_field]` computes radiation patterns by a near-to-far-field transformation
+on a closed surface:
 
 ```
 [far_field]
@@ -1618,208 +1608,201 @@ far_field = z, x
 | Entry | Meaning |
 |---|---|
 | `boundaries` | Closed surface around all sources and bodies, such as the inside of an `absorbing` layer |
-| `ground = z` | Conducting plate at `z = 0` that extends to infinity; nothing is radiated behind it |
-| `electric_symmetry = z` | Plane at `z = 0` with a `conductor` that stands for the other half |
-| `magnetic_symmetry = x, y` | Planes of symmetry without a condition |
+| `ground = z` | Infinite conducting ground plane at `z = 0` |
+| `electric_symmetry = z` | Symmetry plane at `z = 0`, modeled by a `conductor` |
+| `magnetic_symmetry = x, y` | Symmetry planes without a condition |
 
-The surface ends at these planes. Next to it, the material has no losses and is the same
-everywhere, and there are no currents within one element of it. `far_field(max)` is about the direction
-with the largest value, others are given by a vector, `r, z` with axial symmetry. `directivity` compares
-the power per angle with the mean over all directions, `decibel` is the same in decibels, and
-`intensity` is the power per solid angle, or per angle and depth in 2D. Losses in the antenna
-and reflections at its port are not included. The graph shows decibels over the angle from the first axis to
-the second one, at most 40 below the largest value.
+The surface ends at these planes. The adjacent material must be homogeneous and lossless,
+without currents within one element of the surface. `far_field(max)` refers to the direction
+of the maximum; other directions are given by a vector, `r, z` with axial symmetry.
+`directivity` is the radiation intensity relative to its mean over all directions, `decibel`
+the same in dB, and `intensity` the power per solid angle, or per angle and depth in 2D.
+Losses in the antenna and mismatch at its port are not included. The graph shows the
+directivity in dB over the angle from the first axis to the second one, with a range of 40 dB.
 
-In a study with an `end` and without a `frequency`, the waves have any shape in time,
-such as the pulses of a radar. `incoming`, `electric_field` and `current_density` are
-then formulas with `t`. All names have their values at the moment, and `wave_energy` is
-the energy per volume. `metal`, `phase` and `loss_tangent` belong to a single frequency
-and are not available, and `absorbing` layers must not conduct a current. Materials must not change with time. An `initial`
-electric field is possible if it has one component. Steps in time dampen the waves
-slightly, which a smaller `tolerance` of the study reduces.
+**Time domain:** in a study with an `end` and without a `frequency`, waves are solved in the
+time domain, for example for radar pulses. `incoming`, `electric_field` and `current_density`
+are then formulas with `t`. All quantities are instantaneous, and `wave_energy` is the energy
+density. `metal`, `phase` and `loss_tangent` are not available, and `absorbing` layers must
+not be conductive. Material properties must be constant in time. An `initial` electric field
+is supported if it has one component. Time integration introduces slight numerical damping,
+which decreases with the `tolerance` of the study.
 
 ### Sound
 
-Unknown: the sound pressure `p`, or `p_sound` next to `[flow]` or `[gas]`. Needs `density` and `sound_speed`, and a study in
-time, of modes or with a frequency.
+Unknown: the sound pressure `p`, or `p_sound` in combination with `[flow]` or `[gas]`.
+Requires `density` and `sound_speed`, and a time-dependent, modal or frequency-domain study.
 
 | Entry | Where | Meaning |
 |---|---|---|
-| `pressure` | boundary | Prescribed pressure, zero for an opening |
-| `velocity` | boundary | Velocity of a vibrating wall towards the inside |
-| `open` | boundary | Waves leave without reflection, except from materials with an `electrical_conductivity` |
-| `impedance` | boundary | Pressure divided by velocity of an absorbing wall |
-| `exterior` | boundary | The same fluid continues without end, with a `frequency` |
-| `incoming = 1` | with `exterior` | Pressure of a plane wave that arrives from there, possibly complex |
-| `direction = 1, 0` | with `incoming` | Direction in which it travels, along the axis with `axisymmetric` |
+| `pressure` | boundary | Prescribed pressure, 0 for a sound-soft opening |
+| `velocity` | boundary | Inward normal velocity of a vibrating wall |
+| `open` | boundary | Non-reflecting boundary, except for materials with an `electrical_conductivity` |
+| `impedance` | boundary | Specific acoustic impedance of an absorbing wall |
+| `exterior` | boundary | Unbounded exterior of the same fluid, with a `frequency` |
+| `incoming = 1` | with `exterior` | Pressure amplitude of an incident plane wave, possibly complex |
+| `direction = 1, 0` | with `incoming` | Direction of propagation, along the axis with `axisymmetric` |
 
-With a `frequency`, `Ix`, ... is the sound intensity, and `integral(BOUNDARY): Ix*nx + Iy*ny`
-the power that passes a boundary, as mean value.
+With a `frequency`, `Ix`, ... is the time-averaged sound intensity, and
+`integral(BOUNDARY): Ix*nx + Iy*ny` the sound power through a boundary.
 
-Other boundaries are hard walls. A solid with `inertia` and the sound at its
-surface act on each other.
+Boundaries without a condition are sound-hard walls. Solids with `inertia` are fully coupled
+to the adjacent sound field.
 
-The region may be part of `[moving_mesh]`. Its shape may change a lot, but slowly compared
-to the speed of sound. Only solids emit sound as they move; other walls need a `velocity`.
+The region may be part of `[moving_mesh]`. Large changes of shape are supported if they are
+slow compared to the speed of sound. Only moving solids generate sound; other walls require a
+`velocity`.
 
 ### Incompressible flow
 
-Unknowns: velocity `vx`, ... and pressure `p`. Derived: `speed` and `shear_rate`.
-Needs `density` and `viscosity`. The viscosity may depend on the shear rate, as in
-melts, paint or blood: `viscosity = 5 * max(shear_rate, 0.01)^-0.6` becomes thinner in
-fast flow. Friction heats the fluid with `source = 0.1 * shear_rate^2` in `[heat]`, where
-0.1 is the viscosity.
+Unknowns: velocity `vx`, ... and pressure `p`. Derived: `speed` and `shear_rate`. Requires
+`density` and `viscosity`. Non-Newtonian fluids are defined by a viscosity that depends on the
+shear rate, for example the power law `viscosity = 5 * max(shear_rate, 0.01)^-0.6`. Viscous
+heating is added by `source = 0.1 * shear_rate^2` in `[heat]`, where 0.1 is the viscosity.
 
 | Entry | Where | Meaning |
 |---|---|---|
-| `wall` | boundary | No velocity, or the `velocity` of a wall that moves or slides |
+| `wall` | boundary | No-slip wall, at rest or with the given `velocity` |
 | `velocity = 1, free` | boundary | Prescribed components |
 | `pressure` | boundary | Pressure at an inlet or outlet |
 | `force` | anywhere | Force per volume or area |
-| `gravity = 0, -9.81` | `[flow]` | Weight, which follows from the `density` |
-| `rotation = 10` | boundary | A wall turns around the axis, in rad/s |
-| `swirl` | boundary | Prescribed velocity around the axis, 0 by default where fluid enters |
+| `gravity = 0, -9.81` | `[flow]` | Gravity, with the `density` of the material |
+| `rotation = 10` | boundary | Angular velocity of a rotating wall, in rad/s |
+| `swirl` | boundary | Prescribed azimuthal velocity, 0 by default at inlets |
 
-With the switch `swirl` in `[flow]`, a flow with axial symmetry also turns around the
-axis, as in stirred vessels, bearings and cyclones. Its velocity is `vt`, and the name
-`swirl_stress` on boundaries gives the torque: `integral(lid): r*swirl_stress`. With
-`turbulent`, the model `sst` suits swirling flow best.
+`swirl` in `[flow]` adds the azimuthal velocity `vt` to axisymmetric flow, for example for
+stirred vessels, bearings and cyclones. `swirl_stress` is the azimuthal wall shear stress; the
+torque is `integral(lid): r*swirl_stress`. For turbulent swirling flow, the model `sst` is
+recommended.
 
-Boundaries without a condition are open to still surroundings at the pressure 0. Where
-fluid enters there, its pressure is lower by the energy `rho*speed^2/2` that it needs to
-speed up. With `pressure`, it is as given, whether the fluid enters or leaves. If a flow
-that a pressure drives through an inlet grows without limit, leave out the condition or
-use `velocity`. If the velocity is prescribed everywhere, the pressure is
-only known up to a constant, which `zero_pressure_at = x, y` in `[flow]` fixes.
+Boundaries without a condition are openings to quiescent surroundings: the static pressure is
+0 for outflow, and the total pressure is 0 for inflow. `pressure` prescribes the static
+pressure for inflow and outflow. If a pressure-driven flow diverges at an inlet, omit the
+condition or use `velocity`. If the velocity is prescribed on all boundaries,
+`zero_pressure_at = x, y` in `[flow]` is required to fix the pressure level.
 
-A flow that carries heat or momentum quickly may cause oscillations on a coarse
-mesh, which `weakform run` warns of. The switch `stabilized` in `[flow]` and
-`[heat]` suppresses them and hardly affects smooth solutions.
+Convection-dominated transport of heat or momentum can cause spurious oscillations on coarse
+meshes; `weakform run` issues a warning. `stabilized` in `[flow]` and `[heat]` adds a
+consistent stabilization, with little effect on smooth solutions.
 
-`order = 1` in `[flow]` selects linear elements for the velocity, which are always
-stabilized. They suit large volumes: with the same number of cells, they need a fraction
-of the time and memory, but about half the size of the cells for the same accuracy. Nothing
-flows through a gap that is a single linear cell wide, which `weakform run` warns of.
+`order = 1` in `[flow]` selects linear elements for the velocity, which are always stabilized.
+They are intended for large 3D models: time and memory per cell are a fraction of those of
+quadratic elements, but about half the cell size is required for the same accuracy. A gap
+resolved by a single linear cell has no flow; `weakform run` issues a warning.
 
-`method = volumes` describes the flow by balances of small volumes around the points of
-the mesh instead. No mass, heat or substance is lost between them. It has the same
-number of unknowns as `order = 1`, and everything else can be coupled to it in the same way:
-heat, substances, turbulence, solids and meshes that move. The flow itself is as accurate as
-with `order = 1`. Temperatures and concentrations hardly exceed their real limits at sharp
-changes, which are a little wider instead.
+`method = volumes` selects a vertex-centered finite volume method. It is locally conservative
+for mass, heat and species, has the same number of unknowns as `order = 1`, and supports the
+same couplings: heat, species, turbulence, solids and moving meshes. The accuracy of the
+velocity is that of `order = 1`. Over- and undershoots of temperature and concentration at
+steep gradients are largely suppressed, at the cost of slightly more numerical diffusion.
 
-Volumes suit concentrations and temperatures that change suddenly, and heat that turbulent
-flow carries through a volume. Quadratic elements describe the flow itself far better with
-the same mesh, as long as they converge.
-`weakform run` and the interface suggest volumes where they are likely to be better.
+Finite volumes are recommended for steep gradients of concentration or temperature and for
+turbulent heat transfer in 3D. For the flow field itself, quadratic elements are substantially
+more accurate on the same mesh, provided they converge. `weakform run` and the interface
+suggest volumes where they are expected to be advantageous.
 
-Without these entries, turbulent flow in three dimensions uses linear elements. All other
-flows use quadratic elements, which `order = 2` also selects.
+By default, turbulent flow in 3D uses linear elements, all other flows quadratic elements
+(`order = 2`).
 
-With linear elements and volumes, temperatures, concentrations and the fraction of two
-fluids also use linear elements, unless their section has an `order` of its own.
+With linear elements and volumes, temperature, concentrations and the phase fraction also use
+linear elements, unless their section defines an `order`.
 
-The switch `turbulent` in `[flow]` computes the mean flow at high Reynolds numbers.
-It can name a model:
+`turbulent` in `[flow]` solves the Reynolds-averaged equations with an eddy viscosity model:
 
-| Entry | Suits |
+| Entry | Recommended for |
 |---|---|
-| `turbulent = spalart_allmaras` | Flow along walls and around slender bodies, with one more unknown; the default |
-| `turbulent = k_epsilon` | Flow far from walls, mixing; detaches too late from curved walls |
-| `turbulent = sst` | Flow that slows down and detaches from walls, after Menter |
+| `turbulent = spalart_allmaras` | Attached boundary layers and slender bodies; one equation; the default |
+| `turbulent = k_epsilon` | Free shear flow and mixing; predicts separation from curved walls too late |
+| `turbulent = sst` | Adverse pressure gradients and separation; Menter's shear stress transport model |
 
-Friction follows from the known velocity profile next to a
-`wall`, so the mesh need not resolve the thin viscous layer. For that, the velocity
-at the wall is not zero but that at a small distance from it. Where all components
-of the velocity are prescribed, the fluid enters, and `turbulence` sets how much it
-is turbulent there: `3` (default) for calm air, 100 or more behind obstacles. The
-name `nu_t` stands for the kinematic viscosity that the turbulence adds, which also
-spreads heat. For `k_epsilon` and `sst`, `intensity` is the size of the fluctuations
-where the fluid enters compared to its velocity, 0.02 by default, and there are the names
-`k_t` for their energy per mass and `omega_t` for their frequency. The temperature next to a wall also follows from a known profile, so `T`
-in the fluid differs from the temperature of the wall, which is the one that is
-prescribed or that of a domain with `[heat]` behind the wall. `convection` and `radiation` act
-at the temperature of the wall as well.
-Solids in the flow are walls as well. If they move in a study in time, `[flow]` needs `deforms`.
+A `wall` uses wall functions, so the viscous sublayer need not be resolved. The velocity at
+the boundary is then nonzero; it represents the velocity at a small distance from the wall.
+Boundaries with all velocity components prescribed are inlets, where `turbulence` is the ratio
+of eddy to molecular viscosity: `3` (default) for low free-stream turbulence, 100 or more
+downstream of obstacles. `nu_t` is the kinematic eddy viscosity, which also contributes to
+heat transport. For `k_epsilon` and `sst`, `intensity` is the turbulence intensity at inlets,
+0.02 by default; `k_t` is the turbulent kinetic energy and `omega_t` the specific dissipation
+rate. The thermal wall function implies that `T` in the fluid at the wall differs from the
+wall temperature, which is the prescribed one or that of an adjacent domain with `[heat]`.
+`convection` and `radiation` also refer to the wall temperature. Surfaces of solids are walls.
+If they move in a time-dependent study, `[flow]` requires `deforms`.
 
-The most accurate results need `[mesh.layers]` at the walls, with a `first` height for
-which `average(wall): y_plus` is about 1 or less. `y_plus` on walls is the distance of the
-edge of the mesh from the wall in units of the viscous layer. Values up to a few hundred
-work as well, but the layers next to the wall should be much thinner than the flow.
+For the highest accuracy, use `[mesh.layers]` with a `first` height that results in
+`average(wall): y_plus` of about 1 or less. `y_plus` is the dimensionless wall distance of the
+mesh boundary. Values up to a few hundred are permissible if the wall-adjacent cells are thin
+compared to the boundary layer.
 
-On all walls, also of laminar flows, `friction_x` and so on are the force per area by
-friction. The pressure adds `p*nx`, so that `integral(wing): friction_x + p*nx` is a drag.
+On all walls, `friction_x`, ... is the wall shear stress, also in laminar flow. The total drag
+is `integral(wing): friction_x + p*nx`.
 
-A stationary flow that is not found directly is approached step by step in time.
-Some flows never come to rest, such as jets that swing to and fro. The solution is their mean
-then, and a warning tells by how much they fluctuate. A study with an `end` shows the changes.
+If Newton's method does not converge for a stationary flow, pseudo-time stepping is used. For
+inherently unsteady flows, the result is a time average, and a warning reports the amplitude
+of the fluctuations. Use a study with an `end` to resolve them.
 
-Where the fluid touches a domain with `[solid]`, it sticks to the solid and both
-act on each other, without any condition. With the switch `deforms` in `[flow]`,
-the region of the fluid also follows the solid. Its other boundaries keep their
-place, unless `mesh_displacement = free, 0` lets the mesh slide along them, as at
-a wall next to a piston.
+**Fluid-structure interaction:** at interfaces with a domain with `[solid]`, no-slip and
+two-way coupling are applied automatically. With `deforms` in `[flow]`, the fluid domain
+follows the deformation of the solid. Its other boundaries are fixed unless
+`mesh_displacement = free, 0` allows the mesh to slide along them, for example at a wall next
+to a piston.
 
-### Regions that change their shape
+### Moving mesh
 
-Fluids and gaps next to solids can follow their movement. `[moving_mesh]` lists such
-`domains`, which do not contain solids; for a flow, the switch `deforms` does the same.
-All other equations in these regions hold in their current shape. A material with
-`[porous]` moves with the mesh, like a sponge that is too soft to resist, and the fluid in
-its pores has to leave when it is squeezed.
-This describes valves and pumps, and actuators whose electrodes come closer.
+`[moving_mesh]` lists `domains` without solids whose mesh follows the deformation of adjacent
+solids, for example in valves, pumps and electrostatic actuators. For a flow, `deforms` is
+equivalent. All equations in these regions are solved in the current configuration (arbitrary
+Lagrangian-Eulerian formulation). A `[porous]` material moves with the mesh without mechanical
+stiffness, and the pore fluid is displaced by compression.
 
-The mesh follows solids at the edge of the region and keeps its place at other
-boundaries. `[moving_mesh.NAME]` changes that with `displacement`, for instance
-`free, 0` to slide along a wall, or `0, 0.01*sin(20*t)` for a piston that is not part of
-the model. The fluid at such a piston needs a matching `velocity`. The mesh cannot
-follow a solid that closes a gap. If no solution is found because cells have lost nearly all
-of their volume, the message tells where.
+The mesh follows adjacent solids and is fixed at other boundaries. `displacement` in
+`[moving_mesh.NAME]` overrides this, for example `free, 0` for sliding along a wall, or
+`0, 0.01*sin(20*t)` for a prescribed piston motion. The fluid at such a boundary requires a
+matching `velocity`. Closure of a gap (change of topology) is not supported. If the solution
+fails because of collapsed cells, their location is reported.
 
-In these regions and in solids with `large_deformation`, integrals and mean values refer
-to the current shape, as do fluxes and fields. `at` expects the initial position, and
-in results `x`, `y` and `z` are initial coordinates. `mesh_x` and so on tell how far the
-mesh of a region that is not a solid has moved.
+In these regions and in solids with `large_deformation`, integrals, mean values, fluxes and
+fields refer to the current configuration. `at` and the coordinates `x`, `y`, `z` in results
+refer to the initial configuration. `mesh_x`, ... is the mesh displacement of non-solid
+regions.
 
-### Two fluids
+### Two-phase flow
 
-`[phases]` describes two fluids that do not mix, such as air and water. Unknown:
-`phase`, which is 1 in the first fluid and 0 in the second one. The properties of
-the material depend on it: `density = 1.2 + 997*phase`. Together with `[flow]`, the
-fluids move, and drops and bubbles can merge and break up. Needs a study in time.
+`[phases]` models two immiscible fluids by a phase-field method. Unknown: `phase`, 1 in the
+first fluid and 0 in the second one. Material properties are functions of it:
+`density = 1.2 + 997*phase`. In combination with `[flow]`, coalescence and breakup are
+captured. Requires a time-dependent study.
 
 | Entry | Where | Meaning |
 |---|---|---|
-| `surface_tension` | `[phases]` | Force per length, or energy per area of the interface |
-| `thickness` | `[phases]` | Distance over which `phase` rises from 0.1 to 0.9 |
+| `surface_tension` | `[phases]` | Surface tension, in N/m |
+| `thickness` | `[phases]` | Interface thickness, over which `phase` rises from 0.1 to 0.9 |
 | `speed` | `[phases]` | Typical speed of the flow |
 | `distance` | `[phases]` | Initial distance from the interface, positive in the first fluid |
 | `initial` | `[phases]` | Initial value of `phase`, instead of `distance` |
-| `source` | `[phases]` | Rate at which the second fluid turns into the first one |
-| `boiling_temperature` | `[phases]` | The liquid boils where its surface is hotter, and the vapor condenses where it is colder. Needs `[heat]` |
-| `saturation` | `[phases]` | Concentration of the vapor at the surface of the liquid, which evaporates into a gas |
-| `vapor`, `molar_mass` | `[phases]` | Name of the vapor in `[species]` and its mass per amount |
-| `evaporation` | `[phases]` | Mass that evaporates per area of the surface and time, as a formula instead of the laws above |
-| `evaporation_heat` | `[phases]` | Heat that this takes per mass |
-| `contact_angle` | boundary | Angle in degrees at which the interface meets a wall, measured in the first fluid, 90 by default |
+| `source` | `[phases]` | Conversion rate of the second fluid into the first one |
+| `boiling_temperature` | `[phases]` | Saturation temperature: evaporation above it and condensation below it at the interface. Requires `[heat]` |
+| `saturation` | `[phases]` | Equilibrium vapor concentration at the interface, for evaporation into a gas |
+| `vapor`, `molar_mass` | `[phases]` | Name of the vapor in `[species]` and its molar mass |
+| `evaporation` | `[phases]` | Evaporation mass flux as a formula, instead of the laws above |
+| `evaporation_heat` | `[phases]` | Latent heat per mass |
+| `contact_angle` | boundary | Contact angle at a wall in degrees, measured in the first fluid, 90 by default |
 | `phase` | boundary | Prescribed value, for an inlet |
 
-`distance = 0.01 - sqrt(x^2 + y^2)` is a round drop, `distance = 0.1 - y` a layer at
+`distance = 0.01 - sqrt(x^2 + y^2)` defines a circular drop, `distance = 0.1 - y` a layer at
 the bottom.
 
-A real interface is much thinner than any cell. The `thickness` is a compromise: it
-should be a fraction of the size of the drops, and the cells must not be larger than
-two thirds of it. Results approach those of a sharp interface as it decreases. The
-`speed` sets how quickly the interface returns to its shape. If it is much too
-small, the flow distorts the interface, and if it is much too large, small drops
-dissolve and feed large ones. The amount of each fluid remains the same.
+`thickness` is a numerical parameter, much larger than the physical interface thickness. It
+should be a fraction of the drop size, and the cell size must not exceed two thirds of it.
+Results converge to the sharp-interface limit as it decreases. `speed` scales the mobility,
+that is, the relaxation of the interface profile. If it is far too small, the interface is
+distorted by the flow; if far too large, small drops dissolve in favor of large ones. The
+volume of each fluid is conserved.
 
-`surface_tension` may depend on `T` or on a concentration. The flow is then also
-pulled along the interface.
+`surface_tension` may depend on `T` or on a concentration; the resulting Marangoni stress is
+included.
 
-With `boiling_temperature`, `saturation` or `evaporation`, one fluid turns into the other.
-The lighter one is the vapor, so that the `density` must differ. The flow makes room for the
-vapor, which needs an opening, and `[heat]` supplies what the change takes:
+**Phase change** is activated by `boiling_temperature`, `saturation` or `evaporation`. The
+fluid of lower density is the vapor, so the densities must differ. The volume expansion is
+included in the flow, which requires an opening, and the latent heat in `[heat]`:
 
 ```
 [phases]
@@ -1827,8 +1810,8 @@ boiling_temperature = 373.15
 evaporation_heat = 2.257e6
 ```
 
-A drop that dries in air needs the vapor as a substance, whose concentration at the surface
-follows from the vapor pressure. Its `diffusivity` should be far smaller in the liquid:
+Evaporation into a gas requires the vapor as a species, whose concentration at the interface
+follows from the vapor pressure. Its `diffusivity` should be much smaller in the liquid:
 
 ```
 [phases]
@@ -1841,50 +1824,47 @@ evaporation_heat = 2.45e6
 names = steam
 ```
 
-`evaporation` is available in results and plots, there as mass per volume and time.
-Its integral is the whole mass per time. Layers in which the temperature or the concentration
-changes should be several times thicker than the interface. With `[flow]`, `speed` should
-not be much smaller than the velocity of the vapor at the surface, or the interface becomes
-blurred. Small drops that dry slowly hardly need `[flow]`. Without it, `speed` can be that at
-which the surface retreats, such as `1e-5`, so that the drop does not dissolve otherwise.
-With `method = volumes` and a vapor that is hundreds of times lighter, three cells per
-`thickness` allow far longer time steps than two.
+In results and plots, `evaporation` is the mass rate per volume; its integral is the total
+mass rate. Thermal and concentration boundary layers should be several times thicker than the
+interface. With `[flow]`, `speed` should not be much smaller than the vapor velocity at the
+interface; otherwise the interface is smeared. For small, slowly evaporating drops, `[flow]`
+can be omitted. `speed` should then be the regression rate of the surface, such as `1e-5`, to
+avoid spurious dissolution. With `method = volumes` and density ratios of several hundred,
+three cells per `thickness` allow much larger time steps than two.
 
-### Flow through pores
+### Flow in porous media
 
-`[porous]` describes water in soil, filters and the like by Darcy's law. Unknown:
-the pressure in the pores `pp`. Derived: `wx`, ..., the volume that flows through a
-unit area per time. Materials need a `permeability` and the `viscosity` of the
-fluid; `storage` is the volume of fluid that a unit volume takes up per pressure.
+`[porous]` solves Darcy's law. Unknown: the pore pressure `pp`. Derived: Darcy velocity `wx`,
+... Materials require a `permeability` and the `viscosity` of the fluid; `storage` is the
+specific storage per pressure, in 1/Pa.
 
 | Entry | Where | Meaning |
 |---|---|---|
 | `pressure` | boundary | Prescribed value |
-| `inflow` | boundary | Volume flowing in per area and time |
-| `source` | domain | Volume supplied per volume and time |
-| `compressible` | `[porous]` | Balance of the mass instead of the volume, for gases |
-| `gravity = 0, -9.81` | `[porous]` | Weight of the fluid, which needs a `fluid_density` |
+| `inflow` | boundary | Inward volume flux |
+| `source` | domain | Volumetric source rate |
+| `compressible` | `[porous]` | Mass balance instead of volume balance, for gases |
+| `gravity = 0, -9.81` | `[porous]` | Gravity, requires a `fluid_density` |
 
-With `compressible`, the `fluid_density` is a formula such as `pp/(287*T)`. `inflow` and
-`source` are masses then, and a study in time needs the `porosity`. The section needs an
-`initial` pressure.
+With `compressible`, `fluid_density` is a formula such as `pp/(287*T)`, `inflow` and `source`
+are mass rates, and an `initial` pressure is required, in time-dependent studies also the
+`porosity`.
 
-With `[solid]` in the same domain, the pressure acts on the solid, and the solid
-takes up fluid when it expands, as when wet ground settles. The stresses are those
-of solid and fluid together. `biot_coefficient` of the material is 1 by default.
+With `[solid]` in the same domain, Biot poroelasticity is solved, for example for
+consolidation. Stresses are total stresses. `biot_coefficient` of the material is 1 by
+default.
 
-The fluid carries `[species]`, which needs the `porosity`, and heat, which needs
-`fluid_density` and `fluid_heat_capacity`. `density`, `heat_capacity` and
-`conductivity` then describe the material with the fluid inside. Where `[flow]`
-touches the porous domain, the fluid enters and leaves without any condition. If there is
-also a `[solid]`, the flow pushes at it and the solid moves through the fluid.
+Convection of `[species]` requires the `porosity`, convection of heat `fluid_density` and
+`fluid_heat_capacity`. `density`, `heat_capacity` and `conductivity` are then the effective
+values of the saturated material. Interfaces with `[flow]` are coupled automatically. If the
+porous domain also has a `[solid]`, the interaction with the flow is two-way.
 
-### Substances
+### Species transport
 
-`[species]` describes dissolved substances that spread, react and are carried along
-by `[flow]` and `[porous]`. Unknowns are the concentrations with the `names` listed
-in the section. Materials need a `diffusivity`, one for all substances or one for
-each. Derived: the flux due to diffusion `j_NAME_x`, ...
+`[species]` solves diffusion, reaction and convection of dilute species in `[flow]` and
+`[porous]`. Unknowns are the concentrations with the `names` listed in the section. Materials
+require a `diffusivity`, one for all species or one for each. Derived: diffusive flux
+`j_NAME_x`, ...
 
 ```
 [species]
@@ -1898,18 +1878,18 @@ concentration = 1, 0
 | Entry | Where | Meaning |
 |---|---|---|
 | `concentration = 1, free` | boundary | Prescribed values |
-| `inflow` | boundary | Amounts flowing in per area and time |
-| `source` | `[species]` or domain | Amounts produced per volume and time |
-| `membrane` | interface | Amounts that pass per area, time and difference of concentration |
+| `inflow` | boundary | Inward fluxes |
+| `source` | `[species]` or domain | Volumetric production rates |
+| `membrane` | interface | Permeances, flux per difference of concentration |
 
-`charges = 1, -1` in `[species]` lets `[electric]` move ions. They need a
-`temperature` in `[species]` or `[heat]`, and concentrations in mol/m³. The charge
-they carry is not added by itself: `charge_density = 96485*(a - b)`.
-`stabilized` works as for heat.
+`charges = 1, -1` in `[species]` adds electromigration in the field of `[electric]`
+(Nernst-Planck equation). It requires a `temperature` in `[species]` or `[heat]`, and
+concentrations in mol/m³. The space charge must be added explicitly:
+`charge_density = 96485*(a - b)`. `stabilized` has the same meaning as for heat.
 
-### Equations of your own
+### User-defined equations
 
-`[equation.NAME]` adds an unknown with this name that follows
+`[equation.NAME]` adds an unknown of this name with the equation
 
     storage * d(NAME)/dt + div(flux) = source
 
@@ -1919,44 +1899,43 @@ they carry is not added by itself: `charge_density = 96485*(a - b)`.
 | `source`, `storage` | Formulas |
 | `domains`, `initial`, `order` | As for all physics |
 
-Formulas may contain every unknown, so equations can depend on each other and on
-all physics. A section `[equation.NAME.BOUNDARY]` prescribes the `value` or the
-`inflow`, which is the flux towards the inside. `[equation.NAME.DOMAIN]` can contain
-`flux`, `source` and `storage`. Sources add up; `flux` and `storage` are given either there or
-for all domains.
+Formulas may contain all unknowns, so equations can be coupled to each other and to all
+physics. `[equation.NAME.BOUNDARY]` prescribes the `value` or the `inflow`, the inward flux.
+`[equation.NAME.DOMAIN]` can contain `flux`, `source` and `storage`. Sources are additive;
+`flux` and `storage` are defined either there or for all domains.
 
 ### Inner coordinates
 
-`[inner.NAME]` adds a coordinate besides those in space, such as the radius inside of particles
-that are too small for the mesh, the size of droplets, or the direction of radiation. An
-equation with `inner = NAME` has an unknown that depends on it as well.
+`[inner.NAME]` defines an additional, non-spatial coordinate, such as the radius in unresolved
+particles, a droplet size or a direction of radiation. The unknown of an equation with
+`inner = NAME` depends on space and on this coordinate.
 
 | Entry | Meaning |
 |---|---|
-| `range = 0, 1e-3` | The coordinate goes from one value to another |
+| `range = 0, 1e-3` | Interval of the coordinate |
 | `shape` | `line` (default), `cylinder` or `sphere`, for which the coordinate is the radius |
-| `divisions`, `order` | Cells along the range, 8, and order of the polynomials in them, 2, up to 12 |
-| `directions = 16` | Instead of `range`: directions in space, a multiple of 4. This is the number in one dimension, a quarter of its square in two dimensions or with axial symmetry, and half of its square in three dimensions |
+| `divisions`, `order` | Number of cells (default 8) and polynomial order (default 2, at most 12) |
+| `directions = 16` | Instead of `range`: discrete ordinates, a multiple of 4. The number of directions is this value in 1D, a quarter of its square in 2D or with axial symmetry, and half of its square in 3D |
 
 With `[inner.a]` and `[equation.c]`, `c` follows
 
     storage * dc/dt + div(flux) + d(inner_flux)/da = source
 
-where the last derivative is the divergence in a cylinder or a sphere. All formulas of this
-equation can contain `a`, and `c_a` is the slope along it. `[equation.c.a_min]` and
-`[equation.c.a_max]` contain the `value` or the `inflow` at the ends of the range; without them,
-nothing passes. If `c` is carried along and not smoothed, because `inner_flux` does not contain
-`c_a`, what reaches an end leaves.
+where the last derivative is the divergence for a cylinder or a sphere. All formulas of this
+equation can contain `a`; `c_a` is the derivative with respect to it. `[equation.c.a_min]` and
+`[equation.c.a_max]` define the `value` or the `inflow` at the ends of the range; the default
+is zero flux. For pure advection, that is, if `inner_flux` does not contain `c_a`, the default
+is outflow.
 
-All other formulas use one of these functions:
+In all other formulas, `c` must be reduced by one of these functions:
 
 | Function | Meaning |
 |---|---|
 | `integral_a(f)` | Integral over the length, the area of the circle, the volume of the sphere, or all directions |
-| `mean_a(f)` | Mean value; that of `c` is also `mean_c`. Result files contain it and, as parts of `c`, all values along the coordinate |
-| `at_a(f, 1e-3)` | Value at a constant position |
+| `mean_a(f)` | Mean value; `mean_c` is that of `c`. Result files contain it and, as components of `c`, all values along the coordinate |
+| `at_a(f, 1e-3)` | Value at a fixed coordinate |
 
-This is a layer of porous spheres which consume a gas that spreads between them:
+Example: a packed bed of porous catalyst spheres with diffusion in the gas between them:
 
 ```
 [inner.a]
@@ -1978,10 +1957,9 @@ flux = -D*gas_x, -D*gas_y
 source = -0.6*k*mean_a(c)
 ```
 
-With `[inner.s]` and `directions`, the parts of the direction along the axes are `sx`, `sy` and
-`sz`, also in one and two dimensions. This is light in a medium that absorbs and scatters
-it, with a wall that reflects 20 % in all directions. For heat, there is a
-[ready-made form](#heat):
+With `[inner.s]` and `directions`, `sx`, `sy` and `sz` are the direction cosines, also in 1D
+and 2D. Example: radiative transfer in an absorbing and scattering medium with a wall of 20 %
+diffuse reflectance. Thermal radiation is [built in](#heat):
 
 ```
 [inner.s]
@@ -1999,21 +1977,20 @@ value = 0.2/pi*integral_s(max(sx*nx + sy*ny, 0)*I)
 value = 100/pi
 ```
 
-If no `flux` contains a slope such as `I_x`, the unknown is carried along and may jump between
-cells. Then `value` is what enters through a boundary, where nothing enters without it, and
-`order` is 1 (default) or 0. In two and three dimensions, few directions cause stripes that a
-finer mesh does not remove; `directions` must be raised together with the divisions of the mesh.
-Every value along the coordinate is an unknown at each place, so memory limits their number.
-`reaction(BOUNDARY): c` is what enters through a boundary, integrated over the coordinate.
-What leaves is part of it, so it balances the sources exactly, unlike an integral of `I`.
-`directions` are not available with axial symmetry, except in the ready-made form, and unknowns that are carried along not with
-`[moving_mesh]`.
+If no `flux` contains a spatial derivative such as `I_x`, the equation is purely advective and
+is discretized by a discontinuous Galerkin method. `value` is then the inflow value (0 by
+default), and `order` is 1 (default) or 0. In 2D and 3D, a small number of directions causes
+ray effects that are not reduced by mesh refinement; refine `directions` together with the
+mesh. The number of unknowns is multiplied by the number of values along the coordinate, which
+is limited by memory. `reaction(BOUNDARY): c` is the net inflow through a boundary, integrated
+over the coordinate. It balances the sources exactly, unlike an integral of `I`. `directions`
+are not supported with axial symmetry, except in the built-in form, and advective unknowns are
+not supported with `[moving_mesh]`.
 
 ### Unbounded exterior
 
-Around a magnet, an electrode or a hot body, fields often continue in empty space or in one
-other material without end. With `exterior` at the outer boundaries, this space needs no mesh
-and no boundary far away:
+`exterior` at outer boundaries couples the model to an unbounded homogeneous exterior by a
+boundary element method. No exterior mesh or truncation boundary is needed:
 
 ```
 [magnetic]
@@ -2025,73 +2002,73 @@ exterior
 
 | Condition | Meaning |
 |---|---|
-| `exterior` in `[magnetic.BOUNDARY]` | Empty space |
+| `exterior` in `[magnetic.BOUNDARY]` | Vacuum |
 | `exterior = 1` in `[electric.BOUNDARY]` | Relative permittivity for `static`, conductivity for `currents` |
 | `exterior = 0.5` in `[heat.BOUNDARY]` | Thermal conductivity, for stationary studies |
-| `distant_temperature = 293` | Temperature far away, needed with `[heat]` except in a plane |
-| `exterior` in `[sound.BOUNDARY]` | The fluid inside, for studies with a `frequency` |
+| `distant_temperature = 293` | Temperature at infinity, required with `[heat]` except in 2D |
+| `exterior` in `[sound.BOUNDARY]` | Fluid of the adjacent domain, for studies with a `frequency` |
 | `exterior = 1` in `[equation.NAME.BOUNDARY]` | Factor `k` of the flux `-k*grad(NAME)` |
 
-- All outer boundaries of all bodies in this space need the entry, with the same value. The
-  bodies may be apart from each other, and a gap between them is part of the space.
-- Potentials are zero far away. In a plane, the potential or temperature far away follows from the
-  balance of all charges, currents or heat instead, which add up to zero.
-- Boundaries where the space ends are symmetry planes and must be perpendicular to an axis. Their
-  own condition, or none, holds for the whole plane. For magnetic fields in space, `insulated`
-  keeps the field along the plane, and it is perpendicular to a plane without a condition.
+- All outer boundaries of all bodies in this exterior require the entry, with the same value.
+  The bodies may be disconnected; gaps between them are part of the exterior.
+- Potentials are zero at infinity. In 2D, the potential or temperature at infinity is instead
+  determined by the condition that all charges, currents or heat flows add up to zero.
+- Boundaries at which the exterior ends are symmetry planes and must be perpendicular to an
+  axis. Their condition, or the default one, applies to the whole plane. For 3D magnetic
+  fields, `insulated` gives a tangential field, no condition a normal field.
 - `force(BODY)`, `torque(BODY)` and `field_forces` include the space outside.
-- `at(x, y): p` gives a result at any place outside as well, such as the sound pressure in some
-  distance. Places closer to the surface than the size of its cells are only possible for
-  magnetic fields in space.
-- Sound leaves without reflection at every frequency. `p` is the whole pressure, also with an
-  `incoming` wave, whose phase is that at the origin.
-- Each part of the surface acts on all others, so the memory grows with the square of their number.
-  Quadratic elements in space reach the limit with about 2,400 triangles, linear ones with
-  about four times as many. For magnetic fields, it is about 1,600, or three times as many.
+- `at(x, y): p` can also be evaluated in the exterior. Points closer to the surface than the
+  cell size are only supported for 3D magnetic fields.
+- The acoustic formulation is reflection-free and free of spurious resonances at all
+  frequencies. `p` is the total pressure. The phase of an `incoming` wave refers to the
+  origin.
+- The boundary element matrix is dense, so memory grows with the square of the number of
+  surface unknowns. In 3D the limit is about 2,400 triangles for quadratic elements and four
+  times as many for linear ones; for magnetic fields about 1,600, or three times as many for
+  linear ones.
 
-`examples/magnets.model` calculates the force between two magnets, and
-`examples/horn.model` the sound of a horn in the open air.
+Examples: `examples/magnets.model` (force between two magnets) and `examples/horn.model`
+(sound radiation of a horn).
 
-### Materials with a memory
+### State variables
 
-`[state.NAME]` adds a value that the material remembers at each place, such as damage, hardening
-or the state of a magnet. Nothing passes from one place to the next, and the value may jump
-between cells. All properties of materials and all other formulas can use it by its name.
+`[state.NAME]` defines a local internal variable for history-dependent material laws, such as
+damage, hardening or magnetic hysteresis. It has no spatial coupling and is discontinuous
+between cells. Material properties and all other formulas can refer to it by name.
 
 | Entry | Meaning |
 |---|---|
-| `value = max(NAME_old, T)` | The value at the end of each step in time. `NAME_old` is that at its beginning |
-| `rate = -NAME/20` | Its change per time, instead of `value` |
-| `initial` | Value at the beginning, 0 by default |
-| `domains` | Where it exists |
-| `values` | `points` for values at the points of integration in each cell, 7 in a triangle and 14 in a tetrahedron (default), or `cell` for one value per cell |
-| `typical_size` | Size below which values count as zero |
+| `value = max(NAME_old, T)` | Value at the end of each time step. `NAME_old` is the value at its beginning |
+| `rate = -NAME/20` | Time derivative, instead of `value` |
+| `initial` | Initial value, 0 by default |
+| `domains` | Domains in which it is defined |
+| `values` | `points` (default) for values at the integration points, 7 per triangle and 14 per tetrahedron, or `cell` for one value per cell |
+| `typical_size` | Magnitude below which values are considered zero |
 
-The law holds at each of these points, so that the values never leave its range. Elsewhere, such
-as in plots, they are continued within the range of the cell.
+The law is satisfied at each integration point, so values remain within its bounds. For output
+they are extrapolated, limited to the range within the cell.
 
 `[state.NAME.DOMAIN]` gives the `value` or `rate` in a domain, instead of one for all domains.
-`rate` and `NAME_old` need a
-study with an `end`. The law may contain every unknown, also the value itself, and is solved
-together with everything that depends on it.
+`rate` and `NAME_old` require a study with an `end`. The law may contain all unknowns,
+including the variable itself, and is solved implicitly with the coupled system.
 
-For such laws, `[solid]` defines the strains `exx`, `eyy`, `exy`, ..., or `err`, `ezz`, `erz` and
-`ett` around the axis. They are those of small displacements and contain thermal expansion.
+`[solid]` provides the strains `exx`, `eyy`, `exy`, ..., or `err`, `ezz`, `erz` and `ett` with
+axial symmetry. These are total infinitesimal strains, including thermal strain.
 
-A material that loses its strength tears in a single row of cells, whatever their size, unless
-its damage follows from a strain that is averaged over some length. `examples/crack.model`
-does this with an equation of its own. Where a part tears all at once, there is no solution at
-rest, and the study may take very long or fail there.
+Strain softening localizes in a single row of cells and is mesh-dependent unless the damage is
+driven by a nonlocal strain. `examples/crack.model` implements this by a gradient equation.
+Under unstable crack growth no static equilibrium exists, and the study may require very small
+steps or fail.
 
 ### Global unknowns
 
-`[global.NAME]` adds a single number that changes in time and follows
+`[global.NAME]` adds a scalar unknown with the ordinary differential equation
 
     storage * d(NAME)/dt = source
 
-Without a study in time, the source vanishes. Sections below it add the `integral` or
-the `average` of a formula over a boundary or a domain to the source. This describes
-controllers, electric circuits, or bodies that need no mesh:
+In stationary studies, the solution satisfies `source = 0`. Subsections add the `integral` or
+the `average` of a formula over a boundary or a domain to the source. Applications are
+controllers, electric circuits and lumped bodies:
 
 ```
 [global.power]                  # of a heater, for example in "flux = power/area"
@@ -2105,60 +2082,60 @@ average = 293 - T
 |---|---|
 | `source` | Formula, 0 by default |
 | `storage` | Formula, 1 by default |
-| `initial` | Value at the start |
+| `initial` | Initial value |
 
-The name can be used in all formulas for sources, fluxes and materials, and in `current`
-and `circuit` of electrodes, but not for prescribed values such as `temperature`.
-`average: NAME` in `[results]` gives its value.
+The name can be used in all formulas for sources, fluxes and materials, and in `current` and
+`circuit` of electrodes, but not in prescribed values such as `temperature`. `average: NAME`
+in `[results]` returns its value.
 
 ### Compressible flow
 
-`[gas]` needs `heat_capacity_ratio`, `gas_constant` and `initial`, which lists
-density, velocity and pressure. Names in formulas: `rho`, `vx`, ..., `p`, `T`,
-`speed`, `mach`. `heat_capacity`, at constant pressure per mass, can replace the ratio and may
-depend on the temperature `T`: `heat_capacity = 950 + 0.2*T`. Where a formula gives no possible
-value, far from the temperatures of the model, the last one is kept.
+`[gas]` solves the compressible Euler or Navier-Stokes equations of an ideal gas. It requires
+`heat_capacity_ratio`, `gas_constant` and `initial`, a list of density, velocity and pressure.
+Names in formulas: `rho`, `vx`, ..., `p`, `T`, `speed`, `mach`. The specific `heat_capacity`
+at constant pressure can replace the ratio and may depend on the temperature `T`:
+`heat_capacity = 950 + 0.2*T`. At temperatures where the formula yields inadmissible values,
+the last admissible value is used.
 
 | Entry | Where | Meaning |
 |---|---|---|
-| `state = rho, vx, ..., p` | boundary | Gas on the other side, for inflow and outflow |
+| `state = rho, vx, ..., p` | boundary | External state, for inflow and outflow |
 | `state = rho, vx, ..., p` with these names | boundary | Outlet of a supersonic flow |
-| `pressure = p` | boundary | Outlet into a space with this pressure |
-| `pressure = p`, `total_temperature = T` | boundary | The same if gas can also enter, which then has this temperature at rest |
-| `total_pressure = p`, `total_temperature = T` | boundary | Inlet from a vessel in which the gas is at rest |
-| `direction = 1, 0` | with `total_pressure` | Direction in which the gas enters, perpendicular to the boundary by default |
-| `turbulence = 3` | openings | How turbulent the entering gas is, see below |
-| `slip` | boundary | Wall without friction, the default |
-| `wall = T` | boundary | Wall with friction at a temperature |
-| `wall = insulated` | boundary | Wall with friction that no heat passes |
-| `gravity = 0, -9.81` | `[gas]` | Weight |
-| `source` | `[gas]` | Heat generated per volume and time, for example by a flame |
+| `pressure = p` | boundary | Outlet with this static pressure |
+| `pressure = p`, `total_temperature = T` | boundary | Outlet with possible backflow of this total temperature |
+| `total_pressure = p`, `total_temperature = T` | boundary | Inlet from a reservoir with these stagnation conditions |
+| `direction = 1, 0` | with `total_pressure` | Inflow direction, normal to the boundary by default |
+| `turbulence = 3` | openings | Eddy viscosity ratio of the entering gas, see below |
+| `slip` | boundary | Inviscid wall, the default |
+| `wall = T` | boundary | Isothermal no-slip wall |
+| `wall = insulated` | boundary | Adiabatic no-slip wall |
+| `gravity = 0, -9.81` | `[gas]` | Gravity |
+| `source` | `[gas]` | Volumetric heat source, for example due to combustion |
 
-The gas is described by elements that need not be continuous, `method = elements`, or by
-control volumes, `method = volumes`. If neither this nor `order` is given, the one that suits
-the model better is used: volumes if `initial` or a `state` shows a Mach number above 0.8 or a
-pressure ratio at which the gas may become faster than sound, and in three dimensions. The
-choice appears below the size of the mesh.
+Two discretizations are available: a discontinuous Galerkin method (`method = elements`) and a
+vertex-centered finite volume method (`method = volumes`). If neither `method` nor `order` is
+given, volumes are used in 3D and if `initial` or a `state` indicates a Mach number above 0.8
+or a supercritical pressure ratio, otherwise elements. The selected method is reported after
+the mesh size.
 
-`order = 1` (default for elements) is the more accurate one in smooth flow. Friction, which
-a material with `viscosity` and `conductivity` adds, needs it or volumes. `order = 0`
-captures shocks without oscillations, but smears everything. At shocks, `order = 1` flattens
-the slopes in the cells to keep the solution from overshooting, which takes more time.
+`order = 1` (default for elements) is the more accurate choice in smooth flow. Viscous flow,
+defined by a material with `viscosity` and `conductivity`, requires `order = 1` or volumes.
+`order = 0` is monotone at shocks but highly diffusive. `order = 1` uses slope limiting at
+shocks, which increases the computing time.
 
-`method = volumes` describes the gas by balances of small volumes around the points of the
-mesh, with slopes of density, velocity and pressure between them. It captures shocks of any
-strength, such as those in front of blunt bodies at Mach 20, and gases that expand almost to
-a vacuum. In smooth flows, errors fall as fast as with `order = 1`. They are up to three
-times as large on the same mesh, with six times fewer unknowns, but smaller in slow flows
-around bodies. Friction, `[species]`,
-`[moving_mesh]` and all other physics work in the same way. Volumes have flat sides, so
-curved walls need cells that are small enough. Where a strong shock lies along the cells of a
-regular mesh from a file, whose diagonals all point the same way, the pressure in front of a blunt
-body can be 3 % too high, even with small cells. Streams that part so fast that nothing at all
-remains between them have no solution.
+`method = volumes` uses control volumes around the mesh vertices with linear reconstruction of
+density, velocity and pressure. It is robust for strong shocks, such as bow shocks at Mach 20,
+and for expansion to near vacuum. In smooth flow it has the same order of convergence as
+`order = 1`. The error on the same mesh is up to three times larger, with six times fewer
+unknowns, but smaller in low-speed flow around bodies. Viscous flow, `[species]`,
+`[moving_mesh]` and all couplings are supported in the same way. Control volumes have plane
+faces, so curved walls require sufficiently small cells. Known limitation: for strong shocks
+aligned with a structured imported mesh with uniform diagonal orientation, the stagnation
+pressure at blunt bodies can be 3 % too high, independent of the cell size. Expansions that
+generate a complete vacuum cannot be solved.
 
-With a section `[mesh.gas]`, the gas has a mesh of its own, so that it can have small cells at
-shocks and walls while solids, fields and liquids have the cells of `[mesh]`:
+`[mesh.gas]` defines a separate mesh for the gas, for example with refinement at shocks and
+walls, while solids, fields and liquids use `[mesh]`:
 
 ```
 [mesh]
@@ -2173,97 +2150,93 @@ first = 0.0001
 ```
 
 `[mesh.gas]`, `[mesh.gas.curves]` and `[mesh.gas.layers]` have the entries of `[mesh]`,
-`[mesh.curves]` and `[mesh.layers]`, except for `coefficient_degree`. Neither mesh takes over
-anything from the other. Without a size, that of the gas follows from what the gas needs. Both
-meshes may lie at the same place, for example with
-`[electric]` in the gas, and need not fit together at walls. What they exchange leaves one
-and reaches the other: heat, forces, currents. Other physics know the mean state of the gas in
-each of their cells. Results and images use the cells of the gas for its quantities, and
-`[output]` writes a second file whose name ends with `_gas`. `[refinement]` changes both
-meshes unless its entry `meshes` selects one. The other one then keeps its cells, as does a
-mesh without any of the selected `physics`, and its errors are not part of the estimated ones.
-With `[moving_mesh]`, both meshes follow the solids at their edges, each with its own cells.
-A mesh of its own does not work together with `[periodic]`, `surfaces` and meshes from files. If `viscosity` or `conductivity` of the gas depend on
-other physics, both need the same mesh.
+`[mesh.curves]` and `[mesh.layers]`, except for `coefficient_degree`. The settings of the two
+meshes are independent. Without a size, automatic sizing is applied to the gas mesh. The
+meshes may overlap, for example with `[electric]` in the gas, and need not match at walls. The
+transfer of heat, forces and currents is conservative. Other physics use the cell averages of
+the gas state. Results and images evaluate gas quantities on the gas mesh, and `[output]`
+writes a second file with the suffix `_gas`. `[refinement]` adapts both meshes unless `meshes`
+selects one. A mesh that is not selected, or that has none of the selected `physics`, is not
+changed, and its errors are excluded from the estimate. With `[moving_mesh]`, both meshes
+follow the adjacent solids. A separate mesh cannot be combined with `[periodic]`, `surfaces`
+and imported meshes. If `viscosity` or `conductivity` of the gas depend on other physics, a
+common mesh is required.
 
-Where a shock separates the flow from a wall, the cells of `[mesh.layers]` should reach beyond the
-flow that has left the wall, about three times the thickness of the layer ahead of it. At the outlet
-of a supersonic flow, gas must not flow back: a stationary solution whose separated part reaches the
-outlet is not the one that is sought. A warning tells where this happens.
+For shock-induced separation, `[mesh.layers]` should cover the separated region, about three
+times the thickness of the incoming boundary layer. Backflow at a supersonic outlet is not
+permissible: a stationary solution whose separation bubble extends to the outlet is not valid.
+A warning reports the location.
 
-At a boundary with a `pressure`, gas that leaves faster than sound does not notice the pressure
-outside, unless it is high enough to push a shock into the domain. If gas enters there, the
-pressure is its total pressure. Its temperature and composition are those inside, which nothing
-determines if this goes on. A warning tells where, and `total_pressure` or `state` describe such
-gas. Gas with a `total_pressure` enters at most with the speed of sound, as fast as the pressure
-inside allows, and does not leave.
+At a boundary with a `pressure`, supersonic outflow is unaffected by the prescribed value
+unless it is high enough to drive a shock into the domain. For backflow, the prescribed value
+is the total pressure, and temperature and composition are taken from the interior; under
+persistent backflow they are undetermined. A warning reports the location; use
+`total_pressure` or `state` in this case. Inflow with a `total_pressure` is limited to sonic
+velocity, and outflow is not possible there.
 
-Without an opening, a stationary state keeps the mass of `initial`.
+In closed domains, stationary studies conserve the mass of `initial`.
 
-The switch `turbulent` in `[gas]` computes the mean flow at high Reynolds numbers with the
-model of Spalart and Allmaras. It needs `method = volumes`, which is then chosen automatically,
-and a material with `viscosity` and `conductivity`. The name `nu_t` stands for the kinematic
-viscosity that the turbulence adds. It also spreads heat and the substances of `[species]`.
-`turbulence` compares it, before it is damped near walls, to the viscosity of the gas that
-enters: `3` (default) for calm air. Unlike in `[flow]`, the mesh must resolve the viscous layer
-at walls: `average(wall): y_plus`, the height of the cells there in units of this layer, should
-be about 1 or less, and a warning tells if it is above 5. If neither a `size` nor
-`[mesh.layers]` is given, suitable layers are added automatically. Let a plate in a supersonic
-flow begin at the inlet: long thin cells ahead of its edge make the flow restless and hard to
-solve.
+`turbulent` in `[gas]` solves the Reynolds-averaged equations with the Spalart-Allmaras model.
+It requires `method = volumes`, which is then selected automatically, and a material with
+`viscosity` and `conductivity`. `nu_t` is the kinematic eddy viscosity, which also contributes
+to the transport of heat and `[species]`. `turbulence` is the ratio of the undamped eddy
+viscosity variable to the molecular viscosity at inlets: `3` (default) for low free-stream
+turbulence. Unlike in `[flow]`, there are no wall functions, and the mesh must resolve the
+viscous sublayer: `average(wall): y_plus`, the dimensionless height of the wall cells, should
+be about 1 or less; a warning is issued above 5. If neither a `size` nor `[mesh.layers]` is
+given, suitable layers are added automatically. For plates in supersonic flow, the leading
+edge should coincide with the inlet, since cells of high aspect ratio upstream of the edge
+impair convergence.
 
-On walls with friction, `friction_x` and so on are the force per area by friction, and
-`wall_heat` is the heat per area that enters the wall. Next to a domain with `[heat]`,
-`wall_heat` is less accurate than the balance of the solid, such as `reaction(outside): T`. The
-cells there must be thin, see `[mesh.layers]`. About 15 cells across the slow layer at a wall, for
-example with `growth = 1.1`, make friction accurate to a few percent; with 9 cells, it was too
-high by a tenth at a plate. If the model also has a `[flow]`, `friction_x` is that of the
+On no-slip walls, `friction_x`, ... is the wall shear stress and `wall_heat` the heat flux
+into the wall. Next to a domain with `[heat]`, `wall_heat` is less accurate than the balance
+of the solid, such as `reaction(outside): T`. Boundary layers must be resolved, see
+`[mesh.layers]`. With about 15 cells across the boundary layer, for example with
+`growth = 1.1`, the error of the wall shear stress is a few percent; with 9 cells, it was 10 %
+too high for a flat plate. If the model also has a `[flow]`, `friction_x` refers to the
 liquid.
 
-A stationary flow is found more easily if `initial` resembles it: `z/length` may be used, for example, to
-describe how the pressure falls.
+Convergence to a stationary flow is improved if `initial` approximates the solution, for
+example by a linear pressure profile in `z/length`.
 
-The gas can fill some of the domains, given by `domains`, and touch others. It pushes
-at those with a `[solid]`. With friction, it exchanges heat with those with `[heat]` and
-sticks to them. The temperature of the gas is then called `T_gas`. No conditions are
-needed for this, and there can be none in `[gas]`. A section for the boundary selects another
-contact:
+**Coupling to solids:** `domains` restricts the gas to some domains. At interfaces, pressure
+loads on domains with `[solid]` and, for viscous flow, no-slip and conjugate heat transfer
+with domains with `[heat]` are applied automatically. The gas temperature is then named
+`T_gas`. Conditions in `[gas]` are not permitted at these interfaces. `[coupling.NAME]`
+selects a different type of interface:
 
 ```
 [coupling.liner]
 contact = insulated
 ```
 
-| `contact` | What the gas exchanges at the interface |
+| `contact` | Exchange at the interface |
 |---|---|
 | none | Pressure, friction and heat |
 | `insulated` | Pressure and friction |
 | `slip` | Pressure |
 
-The movement of the solid only changes the flow if the domains of the gas
-are part of `[moving_mesh]`, all of them or none.
+The effect of the solid's motion on the flow is only included if the gas domains are part of
+`[moving_mesh]`. Either all or none of them must be listed there.
 
-There, walls move with the mesh: `slip` walls push the gas like a piston. At a `wall` with
-friction, the gas has the velocity of the solid. Without a solid, only the movement
-perpendicular to the wall is known, and `velocity = 1, 0` in the same section gives
-the whole velocity, also for a wall that slides without any movement of the mesh. Boundaries
-with a `state` are free of friction, so place them where the flow hardly changes.
-Other `domains` of the same model can contain a liquid with `[flow]`, also with `[phases]`,
-or a porous material. The names `p`, `vx` and `speed` stand for those of the gas or of the
-liquid, depending on the place. A liquid that touches the gas has a surface that keeps its
-place: friction pulls at the liquid along it, and heat passes if the gas has a
-`conductivity`. Gas enters and leaves the pores of `[porous]` with its heat.
+Walls then move with the mesh: a `slip` wall acts as a piston, and at a no-slip `wall` the gas
+has the velocity of the solid. Without a solid, only the normal velocity of the wall is known;
+`velocity = 1, 0` in the same section defines the full velocity, also for walls that slide
+without mesh motion. Viscous stresses are neglected at boundaries with a `state`, so these
+should be placed in regions of small gradients.
 
-The gas carries the substances of `[species]` in the same domains. They move with the
-mass: `a/rho` stays in the range of the values that start or enter where the mesh resolves the
-layers between them. In jets that are only a few cells wide, it can exceed this range by a tenth
-or more, which `max: a/rho` shows. `concentration` at
-a boundary with a `state` is that of the gas that enters there, and at a wall it is kept
-by diffusion. A `diffusivity` is optional and needs `order = 1` or `method = volumes`; the flux follows from
-the fraction `a/rho`. `fraction` gives `a/rho` of the gas that enters instead, which is the
-only way at a `total_pressure`, and also applies to gas that enters at a `pressure`.
+Other `domains` of the model can contain a liquid with `[flow]`, also with `[phases]`, or a porous material. `p`, `vx` and `speed` refer to the gas or the liquid, depending on the location. The interface between gas and liquid is fixed; shear stress and, if the gas has a `conductivity`, heat are exchanged. Exchange of gas with `[porous]` domains includes the convected heat.
 
-The properties of the gas depend on its composition if the substances have a `gas_constant`:
+**Species and mixtures:** the gas convects the `[species]` in the same domains. The mass
+fraction `a/rho` remains within the bounds of the initial and inflow values if mixing layers
+are resolved; in jets only a few cells wide, overshoots of 10 % or more can occur, which
+`max: a/rho` shows. `concentration` applies to the inflow at a boundary with a `state`; at a
+wall it is imposed through diffusion. `diffusivity` is optional and requires `order = 1` or
+`method = volumes`; the diffusive flux is proportional to the gradient of `a/rho`.
+Alternatively, `fraction` defines `a/rho` of the inflow. It is required with `total_pressure`
+and also applies to backflow at a `pressure`.
+
+The gas properties depend on the composition if the species have a `gas_constant`:
 
 ```
 [gas]                         # air
@@ -2280,100 +2253,101 @@ heat_capacity_ratio = 1.667   # or heat_capacity = 5193, 520
 fraction = 1, 0
 ```
 
-Concentrations are then masses per volume, and `[gas]` describes the rest of `rho`. This needs
-`method = volumes`, which is chosen automatically. `viscosity` and other properties of the material
-can depend on `helium/rho`. Substances that spread carry their heat along. Gas that enters at
-a `pressure` has the composition inside, unless a `total_temperature` and a `fraction` are given.
-Where gases of different temperature and composition
-meet, the pressure is disturbed by about a percent, less on finer meshes. If a reaction turns
-substances into each other, their energy counted from `T = 0` stays the same, to which `source`
-in `[gas]` adds the heat of the reaction.
+Concentrations are then partial densities, and `[gas]` defines the properties of the remainder
+of `rho`. This requires `method = volumes`, which is selected automatically. `viscosity` and
+other material properties can depend on `helium/rho`. Enthalpy transport by species diffusion
+is included. Backflow at a `pressure` has the interior composition unless a
+`total_temperature` and a `fraction` are given. At contacts between gases of different
+temperature and composition, spurious pressure disturbances of about 1 % occur, decreasing
+with mesh refinement. Reactions conserve the thermal energy relative to `T = 0`; the heat of
+reaction must be added by `source` in `[gas]`.
 
-Together with a `source` in `[gas]`, this describes flames and explosions, see
-`examples/detonation.model`.
+For combustion and detonation with a `source` in `[gas]`, see `examples/detonation.model`.
 
-### Fast flow next to slow changes
+### Time-scale separation
 
-Gas that sheds vortices or pulsates changes within milliseconds, while a solid next to it takes
-minutes to warm up. The time steps have to follow the vortices, so the whole time would need
-millions of them. With `time_scale` in `[gas]` or `[flow]`, everything in the domains of the flow
-changes more slowly by this factor: `time_scale = 100` leaves one of a hundred vortices, and each
-takes a hundred times as long. The solid receives the same mean heat, with a hundredth of the steps.
-See `examples/thermocouple.model`.
+In conjugate heat transfer with unsteady flow, the time scales of the flow (milliseconds) and
+of the solid (minutes) can differ by orders of magnitude. `time_scale` in `[gas]` or `[flow]`
+slows down all processes in the flow domains by this factor. With `time_scale = 100`, one of
+100 vortices is computed with a period 100 times as long; the mean heat flux into the solid is
+unchanged, and the number of time steps is reduced by a factor of 100. See
+`examples/thermocouple.model`.
 
 ```
 [flow]
 time_scale = min(1000, 1 + t/0.5e-3)
 ```
 
-The factor can depend on `t`. It is best to begin with 1, because the start of the flow also
-takes longer by the factor, during which the solid receives too much or too little.
+The factor can depend on `t`. An initial value of 1 is recommended, since the start-up of the
+flow is also prolonged by the factor, which causes an error in the heat transferred to the
+solid.
 
-- The error grows in proportion to the factor. The changes of the solid have to remain slow
-  compared to the vortices as they appear in the results, and it has to store far more heat than
-  the flow times the factor. Compare the results for a factor and half of it.
-- Vortices also need their own time to develop, so keep the factor small until they have.
-- Mean values are right, such as temperatures of the solid. The solid also sees slower
-  fluctuations, so its own fluctuations are too large by the factor.
-- Periods of the flow are longer by the factor in all results, and its frequencies are lower.
-- Conditions of the flow that depend on `t` are taken as they are. An inlet that pulsates by
-  itself needs a frequency that is divided by the factor.
-- The factor also applies to heat, substances and turbulence in the domains of the flow. A region
-  of the flow whose mesh moves cannot have one, and it has no effect on stationary states.
+- The error is proportional to the factor. The time scale of the solid must remain long
+  compared to the slowed-down flow, and its heat capacity must be much larger than that of the
+  fluid multiplied by the factor. Verify the results with half the factor.
+- The factor should remain small until vortex shedding is fully developed.
+- Mean values, such as solid temperatures, are correct. Fluctuations in the solid are
+  overestimated by the factor.
+- In all results, flow periods are longer and frequencies lower by the factor.
+- Boundary conditions that depend on `t` are not scaled. The frequency of a pulsating inlet
+  must be divided by the factor.
+- The factor also applies to heat, species and turbulence in the flow domains. It is not
+  supported in domains with a moving mesh and has no effect on stationary solutions.
 
-If a flow settles, no factor is needed: the steps grow by themselves as soon as only the
-solid still changes.
+Flows that reach a steady state need no factor, since the adaptive time step then increases
+automatically.
 
 ## Study
 
-Without `[study]`, or without `end`, the stationary state is computed.
+Without `[study]`, or without `end`, the study is stationary.
 
 | Entry | Meaning |
 |---|---|
-| `end` | Time up to which the model is solved |
-| `step` | Constant time step, divided only where the solver finds no solution |
-| `stop = voltage < 3` | Ends earlier, once a result falls below a limit, or exceeds it with `>`. The last step is shortened to end there, except with a constant `step` |
-| `start` | `initial` values (default), or `stationary` for the state in which nothing changes yet at the time 0 |
-| `tolerance` | Error per step relative to the largest change of each unknown from its mean value at the start, 1e-3 |
+| `end` | Final time |
+| `step` | Constant time step, subdivided only if the solver does not converge |
+| `stop = voltage < 3` | Termination criterion for a result, with `<` or `>`. The last step ends at the crossing, except with a constant `step` |
+| `start` | `initial` values (default), or `stationary` for the stationary solution at time 0 |
+| `tolerance` | Error per step relative to the maximum deviation of each unknown from its initial mean value, 1e-3 |
 | `first_step`, `largest_step` | Limits of the time step, `end`/10000 and `end`/10 |
-| `iterations` | Largest number of Newton iterations, 25 |
+| `iterations` | Maximum number of Newton iterations, 25 |
 | `linear_solver` | `automatic`, `direct` or `iterative`, which needs less memory for large volumes |
 | `modes` | Number of natural frequencies to compute instead |
-| `near_frequency` | Finds those closest to this frequency instead of the lowest |
-| `buckling` | Number of factors for the loads at which a structure buckles |
-| `period` | Everything repeats in cycles of this length, see below |
+| `near_frequency` | Computes the natural frequencies closest to this value instead of the lowest |
+| `buckling` | Number of critical load factors to compute (linear buckling) |
+| `period` | Period of a cyclic study, see below |
 | `steps_per_period` | With `period`: number of time steps in each cycle, 40 |
-| `frequency` | Everything oscillates with this frequency |
-| `operating_point` | With `frequency`: everything oscillates around the stationary state, see below |
+| `frequency` | Frequency of a time-harmonic study |
+| `operating_point` | With `frequency`: linearization around the stationary state, see below |
 
-Errors of the steps add up, so accurate results in time need a small tolerance.
-Steps end at the peaks of everything that depends on nothing but `t`, such as a source that is
-switched on for a moment, so that none is missed. A constant `step` is taken as given.
+Errors accumulate over the steps, so accurate transient results require a small tolerance.
+Steps are aligned with the extrema of expressions that depend only on `t`, so short pulses are
+not skipped. A constant `step` is not adjusted.
 
-Natural frequencies are those around the stationary state, which matters for
-large deformations: compression lowers them, and a negative frequency means that
-the state is unstable, for example because a column buckles.
+Natural frequencies refer to the linearization around the stationary state. With large
+deformation, stress stiffening and softening are therefore included. A negative frequency
+indicates an unstable state, for example a buckled column.
 
-With `buckling = 3`, `[solid]`, `[plate]`, `[beam]` or `[shell]` is solved for the loads as given,
-and then for the three lowest factors by which all of them together, also temperatures and
-prescribed displacements, can grow until the structure buckles. A factor below 1 means that it
-buckles before the full load. Compression inside a plate comes from `[solid]` with
-`out_of_plane = stress` or from a negative `tension`. Deformation before that must be small, and
-loads keep their direction. Real parts are not perfectly straight, and thin curved shells may
-fail at a fraction of the computed load. `load_factor_1`, ... can be used like results in
-`[graph.NAME]`, as `goal` in `[refinement]` and in `[optimization]`.
+**Buckling:** `buckling = 3` performs a linear buckling analysis of `[solid]`, `[plate]`,
+`[beam]` or `[shell]`. It returns the three lowest critical factors for all loads together,
+including temperatures and prescribed displacements. A factor below 1 indicates buckling below
+the given load. Membrane compression of a plate is defined by `[solid]` with
+`out_of_plane = stress` or by a negative `tension`. The analysis assumes small prebuckling
+deformation and loads of constant direction. Imperfections are not considered; thin curved
+shells can fail at a fraction of the computed load. `load_factor_1`, ... can be used like
+results in `[graph.NAME]`, as `goal` in `[refinement]` and in `[optimization]`.
 
-With a `frequency`, the equations must be linear. All loads and prescribed values
-are amplitudes, complex ones if needed: `force = 10 + 5*i`, where the oscillation
-is the real part of the amplitude times `exp(i*2*pi*frequency*t)`. Materials can
-have losses, such as `youngs_modulus = 2e9*(1 + 0.02*i)`, which stresses and other derived
-quantities contain. `i` may be used in products, quotients, sums, whole and half powers, `sqrt`,
-`exp`, `sin` and `cos`, and any power of a number, such as `(2*i)^0.3`. `abs` is the size of a
-complex number. Results have an amplitude and a phase; those that oscillate twice as fast, like a power,
-have a mean value. Files contain the real and the imaginary part.
+**Frequency domain:** with a `frequency`, the equations must be linear. All loads and
+prescribed values are complex amplitudes, for example `force = 10 + 5*i`, with the time
+dependence `exp(i*2*pi*frequency*t)`. Material losses are defined by complex properties, such
+as `youngs_modulus = 2e9*(1 + 0.02*i)`, and are included in stresses and other derived
+quantities. `i` may be used in products, quotients, sums, whole and half powers, `sqrt`,
+`exp`, `sin` and `cos`, and any power of a number, such as `(2*i)^0.3`. `abs` is the
+magnitude. Linear results are given as amplitude and phase, quadratic ones, such as power, as
+time average. Files contain the real and the imaginary part.
 
-**Cycles:** alternating currents, pulses and loads that come and go repeat thousands of times
-while a part slowly warms up, wears or ages. With `period`, only few of these cycles are computed:
+**Cyclic studies:** for periodic loads combined with slow processes such as heating, wear or
+aging, `period` activates a multiscale time integration in which only selected cycles are
+resolved:
 
 ```
 [study]
@@ -2381,27 +2355,28 @@ period = 0.02
 end = 3600
 ```
 
-What a cycle changes is the rate of the slow changes, which steps over many cycles follow. Unlike
-with a `frequency`, the equations may be nonlinear in any way, such as steel that saturates, and all
-couplings act within each cycle. See `examples/saturated_rod.model`, where 102 cycles stand
-for 90000.
+The change over one cycle defines the rate of the slow process, which is integrated with steps
+over many cycles. Unlike with a `frequency`, arbitrary nonlinearities, such as magnetic
+saturation, are permitted, and all couplings are resolved within each cycle. In
+`examples/saturated_rod.model`, 102 computed cycles represent 90000.
 
-Without `end`, the solution is the cycle that ends as it begins, however long it would take to get
-there. It exists only if something limits the slow changes: a heated body needs cooling.
+Without `end`, the periodic steady state is computed directly. It must exist: a heated body,
+for example, requires cooling.
 
-- Everything that depends on `t` has to repeat with the period, or change little from one cycle to
-  the next. A load that is switched on later for a moment may be missed. `largest_step` limits
-  the time that is skipped, `end`/10 by default, and `tolerance` the error of each slow step.
-- Times are those of the model. Tables and graphs contain all steps of the cycles that were
-  computed, and `mean(0.02): power` in `[results]` is the mean over the last one.
-- The number of cycles is rounded up. Below about a hundred, nothing is gained.
-- Materials with a memory may change in each cycle, also by `NAME_old`. Vibrations with weak
-  damping take more cycles.
-- `step`, `first_step` and `stop`, `[refinement]`, `plasticity`, particles and light rays are not supported.
+- All functions of `t` must be periodic or vary slowly from cycle to cycle. Short,
+  non-periodic events may be skipped. `largest_step` limits the skipped time, `end`/10 by
+  default, and `tolerance` the error of each slow step.
+- Output times are physical times. Tables and graphs contain all steps of the computed cycles;
+  `mean(0.02): power` in `[results]` is the mean over the last one.
+- The number of cycles is rounded up. Below about 100 cycles, the method offers no advantage.
+- State variables may change in each cycle, also by `NAME_old`. Weakly damped vibrations
+  require more cycles.
+- `step`, `first_step` and `stop`, `[refinement]`, `plasticity`, particles and light rays are
+  not supported.
 
-**Operating point:** with the switch `operating_point`, the stationary state is computed first, and
-then small oscillations around it. The function `oscillating` marks what oscillates, everything else
-belongs to the stationary state:
+**Small-signal analysis:** with `operating_point`, the stationary state is computed first,
+followed by the time-harmonic response of the equations linearized around it. The function
+`oscillating` marks the perturbation; all other values define the stationary state:
 
 ```
 [electrode.negative]
@@ -2412,31 +2387,30 @@ frequency = 50
 operating_point
 ```
 
-The equations may be nonlinear. Examples are the impedance of batteries and electrodes, sound in a gas
-that flows or in hot air, and vibrations of parts under tension, with large deformations, contacts or
-bolts. Results are proportional to the amplitudes, however large these are. `t` is not available. Mean
-values are those of the operating point. Only what vanishes there and is a product of oscillating
-quantities, such as the intensity of sound, has the mean value of the product. `[sweep]`, tables and
-goals use the amplitude. In files, the real and the imaginary part contain the operating point, which
-also has a file of its own with the ending `_operating_point.vtu`. Touching surfaces do not slip.
-`[flow]` and `[gas]` need `method = elements`. Particles in electrodes, plasticity and creep need a
-study in time. In other studies, `oscillating` is zero, and in a study with a `frequency` alone, it
-changes nothing.
+The equations may be nonlinear. Applications include the impedance of batteries and
+electrodes, sound in moving or hot gases, and vibrations of prestressed structures with large
+deformation, contact or bolts. Results are proportional to the amplitudes. `t` is not
+available. Mean values refer to the operating point; for quantities that vanish there and are
+products of oscillating quantities, such as the sound intensity, the time average of the
+product is given. `[sweep]`, tables and goals use the amplitude. In files, the real and the
+imaginary part include the operating point, which is also written separately with the suffix
+`_operating_point.vtu`. Contact is assumed to stick. `[flow]` and `[gas]` require
+`method = elements`. Electrode particles, plasticity and creep require a time-dependent study.
+In other studies, `oscillating` is zero; in studies with a `frequency` but without
+`operating_point`, it has no effect.
 
-Natural frequencies are found for `[solid]`, also with piezoelectric materials,
-`[sound]` or `[waves]`, but not for
-several of them together.
+Modal analysis is available for `[solid]`, including piezoelectric materials, `[sound]` and
+`[waves]`, but not for combinations of these.
 
-`[sweep]` solves the model for several values of a parameter: `load = 0, 5, 10`. The
-values can use parameters as given in `[parameters]`: `load = load/2, load, 2*load`.
-Each stationary solution starts from the previous one, so a sweep also helps if a
-strongly nonlinear model does not converge at once.
+`[sweep]` solves the model for several values of a parameter: `load = 0, 5, 10`. The values
+can use parameters as given in `[parameters]`: `load = load/2, load, 2*load`. Each stationary
+solution starts from the previous one, so a sweep can also serve as a continuation method for
+strongly nonlinear models.
 
-### Best values of parameters
+### Optimization
 
-`[optimization]` solves the model again and again to find the best values of
-parameters. Each solution brings it closer, usually with 10 to 100 of them for a few
-parameters:
+`[optimization]` determines optimal parameter values by a derivative-free local search,
+typically with 10 to 100 model evaluations for a few parameters:
 
 ```
 [optimization]
@@ -2452,22 +2426,21 @@ sag = 1e-3
 | Entry | Meaning |
 |---|---|
 | `minimize`, `maximize` | Formula of names in `[results]` |
-| `tolerance` | Accuracy of the parameters relative to their range, 1e-3 |
-| `first_step` | First change of the parameters relative to their range, 0.1 |
-| `solutions` | Largest number of solutions, 200 |
+| `tolerance` | Tolerance of the parameters relative to their range, 1e-3 |
+| `first_step` | Initial step of the parameters relative to their range, 0.1 |
+| `solutions` | Maximum number of model evaluations, 200 |
 
-`[optimization.variables]` lists the lowest and the highest value of each parameter.
-The search starts at the value in `[parameters]`. `[optimization.limits]` lists the
-largest value of results, or the lowest and the largest one.
+`[optimization.variables]` defines the lower and upper bound of each parameter. The search
+starts at the value in `[parameters]`. `[optimization.limits]` defines constraints: the upper
+bound of a result, or its lower and upper bound.
 
-Instead of `minimize`, `[optimization.targets]` lists measured values of results, such as
-`T1 = 320, 0.5`, and the parameters are found that match them best. The second number
-is the uncertainty of the measurement. The parameters then get an uncertainty as well,
-if there are enough targets. Without uncertainties, differences relative to the targets
-count.
+**Parameter estimation:** instead of `minimize`, `[optimization.targets]` lists measured
+values of results, such as `T1 = 320, 0.5`, for a least-squares fit. The second number is the
+measurement uncertainty. If there are enough targets, the uncertainty of the parameters is
+also reported. Without uncertainties, relative differences are minimized.
 
-To match a curve that was measured over time, let a global unknown sum up the squares of
-the differences and minimize it, with the curve as a table:
+To fit a measured time series, provide it as a table, integrate the squared difference by a
+global unknown and minimize the result:
 
 ```
 [table.measured]
@@ -2482,15 +2455,15 @@ average = (T - measured(t))^2
 misfit = average: difference
 ```
 
-Natural frequencies can be used by the names `frequency_1`, `frequency_2`, .... The mean
-value counts of what oscillates, or its amplitude if the mean value is zero.
+Natural frequencies are available as `frequency_1`, `frequency_2`, .... For time-harmonic
+results, the mean value is used, or the amplitude if the mean value is zero.
 
-Only the surroundings of the start are searched, so another start may lead to a better
-result. Where the model cannot be solved, the search turns back.
+The search is local, so the result can depend on the initial values. Parameter sets for which
+the model does not converge are rejected.
 
 ## Results
 
-Entries of `[results]` are printed at the end.
+Entries of `[results]` are evaluated and printed at the end of the study.
 
 | Entry | Meaning |
 |---|---|
@@ -2498,85 +2471,84 @@ Entries of `[results]` are printed at the end.
 | `integral(left): qx*nx` | Integral over boundaries or domains |
 | `average(steel): T` | Mean value |
 | `at(0.1, 0.2): T` | Value at a point |
-| `reaction(left): T` | What a prescribed value supplies: heat, force, current |
-| `reaction(anode): current` | Current through contacts of a `[semiconductor]` |
-| `arriving(screen): beam` | Number of [particles](#particles) that arrive per second, or power of [light](#light-rays) |
-| `force(magnet): x` | Force of magnetic and static electric fields on domains |
-| `port(output): decibel` | The wave that leaves through a port, see [waves](#electromagnetic-waves) |
-| `far_field(max): decibel` | Radiation far from an antenna, see [waves](#electromagnetic-waves) |
-| `torque(rotor): z` | Torque of these fields around an axis through the origin |
-| `mean(0.02): power` | Mean over the last 0.02 s of a formula of the results above it, in a study in time |
+| `reaction(left): T` | Reaction of a prescribed value: heat flow, force, current |
+| `reaction(anode): current` | Terminal current of a `[semiconductor]` |
+| `arriving(screen): beam` | Rate of incident [particles](#particles), or incident power of [rays](#light-rays) |
+| `force(magnet): x` | Electromagnetic force on domains |
+| `port(output): decibel` | Outgoing wave at a port, see [waves](#electromagnetic-waves) |
+| `far_field(max): decibel` | Far-field radiation, see [waves](#electromagnetic-waves) |
+| `torque(rotor): z` | Electromagnetic torque about an axis through the origin |
+| `mean(0.02): power` | Mean over the last 0.02 s of a formula of previously defined results, in time-dependent studies |
 
-An entry without an operation is a formula of parameters and of the results above it:
+An entry without an operation is a formula of parameters and previously defined results:
 
 ```
 drag = reaction(cylinder): vx
 drag_coefficient = -2*drag/(density*speed^2*diameter)
 ```
 
-For oscillations, it uses the mean value of a result, or the amplitude if the mean value is
-zero. The time is `t`. A formula can also be the `goal` in `[refinement]`.
+For time-harmonic results, it uses the mean value, or the amplitude if the mean value is zero.
+The time is `t`. A formula can also be the `goal` in `[refinement]`.
 
-At boundaries between domains, derivatives are taken from the first domain in which something
-contributes to the formula, such as the fluid for `friction_x` or `y_plus`. A
-domain after the boundary selects a side: `integral(a/b, b): qx*nx`. Domains without the
-fields of a formula do not count, for example the wall of a pipe in `average(inlet): vz`.
-`force` and `torque` need cells without currents and charges, usually air, around the
-domains. If the field oscillates with the `frequency` in `[magnetic]`, they are the
-mean over time. `reaction` is much more accurate than an integral of fluxes or stresses. With
-axial symmetry, integrals and reactions are those of the full circumference.
+At interfaces, derivatives are evaluated in the first domain in which the formula is defined,
+such as the fluid for `friction_x` or `y_plus`. A domain after the boundary selects a side:
+`integral(a/b, b): qx*nx`. Domains without the fields of a formula are excluded, for example
+the pipe wall in `average(inlet): vz`. `force` and `torque` require surrounding cells without
+currents and charges, usually air. With a `frequency` in `[magnetic]`, they are time averages.
+`reaction` is substantially more accurate than an integral of fluxes or stresses. With axial
+symmetry, integrals and reactions refer to the full circumference.
 
-`[fields]` defines names for formulas that are also written to result files.
+`[fields]` defines named formulas that are also written to result files.
 
-`[plot.NAME]` draws the solution, or each mode, as an image `NAME.png`:
+`[plot.NAME]` renders the solution, or each mode, as `NAME.png`:
 
 | Entry | Meaning |
 |---|---|
-| `color = T` | Formula that is shown, as a graph in one dimension |
+| `color = T` | Plotted formula, shown as a graph in 1D |
 | `title`, `file` | Instead of the formula and `NAME.png` |
 | `domains` | Shows only these |
-| `boundaries` | Shows only these, in three dimensions; formulas can use `nx` and quantities of films and shells |
-| `range = 0, 100` | Limits of the colors. `auto` stands for the limit of the values, as in `0, auto` |
-| `colors = viridis` | `automatic`, `blue`, `blue-red`, `viridis`, `inferno`, `gray` or `rainbow`. By default, blue, or from blue to red if there are values of both signs |
-| `bands = 10` | This number of colors instead of smooth changes |
-| `reversed` | Exchanges the colors of small and large values |
-| `logarithmic` | Equal distances in the colors stand for equal ratios of the values |
-| `contours` | Lines along which the value is the same: between the bands, or at round values |
-| `grid` | Lines at round coordinates |
-| `extremes` | Marks the places of the smallest and the largest value |
-| `arrows = vx, vy` | Arrows for a vector, in three dimensions on the visible surface |
-| `streamlines = vx, vy` | Lines that follow a vector, at about equal distances |
-| `tracks = beam` | The ways of [particles](#particles) or [light](#light-rays) of this name |
-| `density = 2` | Twice as many arrows and streamlines along each axis |
-| `wireframe` | Only the edges of the shape, so that lines inside of bodies are visible |
-| `deformation = 50` | Exaggerates the displacement by a factor, or by `auto`: a round factor that makes it visible, 1 if it is large. The title shows the factor. Domains without a displacement follow the solids next to them, only in the picture |
-| `mesh` | Shows the cells |
-| `revolve = 270` | Shows an axisymmetric model as a body in space with the coordinates `x`, `y` and `z`, revolved by an angle in degrees up to 360 |
-| `view = -35, 25` | Angles in degrees around the axis `z` and above the horizon, in three dimensions or with `revolve` |
-| `cut = x, 0.1` | Removes what is in front of the plane `x = 0.1`, or what is behind it with `x, 0.1, flipped`, in three dimensions or with `revolve` |
-| `whole = core` | Domains of which `cut` and `revolve` remove nothing |
-| `hide = air` | Does not show these domains, so that what they surround is visible |
-| `size = 1200, 800` | In pixels |
+| `boundaries` | Shows only these, in 3D; formulas can use `nx` and quantities of films and shells |
+| `range = 0, 100` | Color range. `auto` selects the minimum or maximum value, as in `0, auto` |
+| `colors = viridis` | `automatic`, `blue`, `blue-red`, `viridis`, `inferno`, `gray` or `rainbow`. By default, blue, or blue to red for values of both signs |
+| `bands = 10` | Number of discrete colors instead of a continuous scale |
+| `reversed` | Reverses the color scale |
+| `logarithmic` | Logarithmic color scale |
+| `contours` | Contour lines, at the limits of the bands or at round values |
+| `grid` | Coordinate grid |
+| `extremes` | Marks the locations of minimum and maximum |
+| `arrows = vx, vy` | Vector arrows, in 3D on the visible surface |
+| `streamlines = vx, vy` | Streamlines of a vector field with approximately uniform spacing |
+| `tracks = beam` | Trajectories of [particles](#particles) or [rays](#light-rays) of this name |
+| `density = 2` | Relative density of arrows and streamlines along each axis |
+| `wireframe` | Shows only the geometry edges, so that interior lines are visible |
+| `deformation = 50` | Scale factor of the displacement, or `auto` for a rounded automatic factor, 1 for large displacements. The title shows the factor. Domains without a displacement follow adjacent solids in the image |
+| `mesh` | Shows the mesh |
+| `revolve = 270` | Shows an axisymmetric model in 3D with the coordinates `x`, `y` and `z`, revolved by an angle in degrees up to 360 |
+| `view = -35, 25` | Azimuth and elevation in degrees, in 3D or with `revolve` |
+| `cut = x, 0.1` | Section plane at `x = 0.1`; `x, 0.1, flipped` removes the other side. In 3D or with `revolve` |
+| `whole = core` | Domains excluded from `cut` and partial `revolve` |
+| `hide = air` | Hidden domains |
+| `size = 1200, 800` | Image size in pixels |
 
-`[graph.NAME]` draws up to eight curves as an image `NAME.png`:
+`[graph.NAME]` plots up to eight curves as `NAME.png`:
 
 | Entry | Meaning |
 |---|---|
 | `results = a, b` | Names in `[results]`, over time or over the values of a `[sweep]`. For studies of `modes`, also `frequency_1`, ..., and of `buckling`, `load_factor_1`, ... |
-| `values = T, sqrt(T)` | Instead of `results`: formulas along a line |
-| `line = 0, 0, 1, 0` | With `values`: the coordinates of its start and its end |
-| `far_field = z, x` | Instead of `results`: radiation over the angle from the axis `z` to `x`, see [`[far_field]`](#electromagnetic-waves) |
-| `logarithmic` | Equal distances stand for equal ratios of the values |
-| `range = 0, 100` | Limits of the values, or `auto` |
+| `values = T, sqrt(T)` | Instead of `results`: line plot of formulas |
+| `line = 0, 0, 1, 0` | With `values`: coordinates of the start and end point |
+| `far_field = z, x` | Instead of `results`: radiation pattern over the angle from the axis `z` to `x`, see [`[far_field]`](#electromagnetic-waves) |
+| `logarithmic` | Logarithmic scale of the values |
+| `range = 0, 100` | Range of the values, or `auto` |
 | `title`, `file`, `size` | As for plots |
 
-For oscillations, `results` are amplitudes, so a sweep of the `frequency` shows the response
-of a structure.
+For time-harmonic studies, `results` are amplitudes; a sweep of the `frequency` yields the
+frequency response.
 
 `[output]` writes files to the working directory:
 
 | Entry | Meaning |
 |---|---|
 | `file` | Fields in VTK format (`.vtu`) |
-| `interval` | Time between files, which a `.pvd` file lists |
-| `table` | Results at every time step, or for each value of a `[sweep]`, as comma-separated values |
+| `interval` | Time between files, which are indexed by a `.pvd` file |
+| `table` | CSV file of the results at every time step, or for each value of a `[sweep]` |
