@@ -616,6 +616,10 @@ impl Draft {
             }
         }
         for key in &kind.settings {
+            // Cycles without an end are those that repeat themselves.
+            if kind.key == Some("period") && *key == "end" {
+                continue;
+            }
             if let Some(value) = topic.setting(key).and_then(|setting| setting.initial)
                 && self.value(section, key).is_none()
             {
@@ -638,7 +642,10 @@ impl Draft {
         let has = |draft: &Draft, key| draft.value("study", key).is_some();
         if has(self, "frequency") || has(self, "modes") {
             self.set("waves", "frequency", None);
-        } else if !has(self, "end") && waves.items.iter().all(|item| item.key != "frequency") {
+        } else if !has(self, "end")
+            && !has(self, "period")
+            && waves.items.iter().all(|item| item.key != "frequency")
+        {
             self.set("waves", "frequency", Some("1e9"));
         }
     }

@@ -269,7 +269,7 @@ impl Model {
         let mut names: Vec<String> = self.axes().iter().map(|&axis| axis.to_owned()).collect();
         let study = self.keys("study");
         let has = |key: &str| study.iter().any(|other| other == key);
-        if has("end") {
+        if has("end") || has("period") {
             names.push("t".to_owned());
         }
         let mut rows = self.described(&names);
@@ -321,7 +321,8 @@ impl Model {
             own.extend(names.iter().map(|name| Row::new(name, remark)));
         }
         // Laws of rates know no value from before.
-        if self.keys("study").iter().any(|key| key == "end") {
+        let study = self.keys("study");
+        if study.iter().any(|key| key == "end" || key == "period") {
             let laws = parts.iter().filter(|part| part.path[0] == "state");
             let is_rate = |name: &String| {
                 let mut laws = laws.clone().filter(|part| part.path.get(1) == Some(name));

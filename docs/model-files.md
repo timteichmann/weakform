@@ -2341,6 +2341,8 @@ Without `[study]`, or without `end`, the stationary state is computed.
 | `modes` | Number of natural frequencies to compute instead |
 | `near_frequency` | Finds those closest to this frequency instead of the lowest |
 | `buckling` | Number of factors for the loads at which a structure buckles |
+| `period` | Everything repeats in cycles of this length, see below |
+| `steps_per_period` | With `period`: number of time steps in each cycle, 40 |
 | `frequency` | Everything oscillates with this frequency |
 | `operating_point` | With `frequency`: everything oscillates around the stationary state, see below |
 
@@ -2369,6 +2371,33 @@ quantities contain. `i` may be used in products, quotients, sums, whole and half
 `exp`, `sin` and `cos`, and any power of a number, such as `(2*i)^0.3`. `abs` is the size of a
 complex number. Results have an amplitude and a phase; those that oscillate twice as fast, like a power,
 have a mean value. Files contain the real and the imaginary part.
+
+**Cycles:** alternating currents, pulses and loads that come and go repeat thousands of times
+while a part slowly warms up, wears or ages. With `period`, only few of these cycles are computed:
+
+```
+[study]
+period = 0.02
+end = 3600
+```
+
+What a cycle changes is the rate of the slow changes, which steps over many cycles follow. Unlike
+with a `frequency`, the equations may be nonlinear in any way, such as steel that saturates, and all
+couplings act within each cycle. See `examples/saturated_rod.model`, where 102 cycles stand
+for 90000.
+
+Without `end`, the solution is the cycle that ends as it begins, however long it would take to get
+there. It exists only if something limits the slow changes: a heated body needs cooling.
+
+- Everything that depends on `t` has to repeat with the period, or change little from one cycle to
+  the next. A load that is switched on later for a moment may be missed. `largest_step` limits
+  the time that is skipped, `end`/10 by default, and `tolerance` the error of each slow step.
+- Times are those of the model. Tables and graphs contain all steps of the cycles that were
+  computed, and `mean(0.02): power` in `[results]` is the mean over the last one.
+- The number of cycles is rounded up. Below about a hundred, nothing is gained.
+- Materials with a memory may change in each cycle, also by `NAME_old`. Vibrations with weak
+  damping take more cycles.
+- `step`, `first_step` and `stop`, `[refinement]`, `plasticity`, particles and light rays are not supported.
 
 **Operating point:** with the switch `operating_point`, the stationary state is computed first, and
 then small oscillations around it. The function `oscillating` marks what oscillates, everything else

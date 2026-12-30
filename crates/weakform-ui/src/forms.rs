@@ -2102,7 +2102,7 @@ impl Model {
         };
         let is_history = path == "graph.*"
             && draft.part("results").is_some()
-            && (draft.part("sweep").is_some() || has("study", "end"));
+            && (draft.part("sweep").is_some() || has("study", "end") || has("study", "period"));
         // Meshes that change in time follow the errors of gradients.
         let is_transient = path == "refinement" && has("study", "end");
         if let Some(kind) = topic.kinds.get(usize::from(is_history || is_transient)) {

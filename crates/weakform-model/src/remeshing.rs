@@ -366,6 +366,7 @@ impl Simulation {
             meshes,
             goal: None,
             fluctuation: None,
+            cycles: None,
         };
         Ok((vec![Solution::new(state)], report))
     }

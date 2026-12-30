@@ -1,0 +1,69 @@
+# An alternating current in a coil heats a steel rod for half an hour. The steel saturates in
+# each half of the 90000 cycles, so that its field is no simple wave. Only a few cycles are
+# computed, and the slow heating is followed from one to the next.
+
+[parameters]
+f = 50
+density = 12e6          # amplitude of the current density in the coil
+
+[geometry]
+axisymmetric
+rectangle = 0, 0, 0.08, 0.06
+
+[domains]
+rod = 0, 0, 0.02, 0.03
+coil = 0.026, 0, 0.034, 0.024
+
+[mesh]
+divisions = 40, 10
+
+[material.steel]
+domains = rod
+electrical_conductivity = 5e6/(1 + 0.004*(T - 293))
+relative_permeability = 1 + 1000/(1 + (B/1.2)^6)
+conductivity = 40
+density = 7800
+heat_capacity = 600
+
+[material.copper]
+# Thin wires, in which no other currents are induced.
+domains = coil
+
+[material.air]
+domains = rest
+
+[magnetic]
+
+[magnetic.outside]
+boundaries = x_max, y_max
+insulated
+
+[magnetic.coil]
+current_density = density*sin(2*pi*f*t)
+
+[heat]
+domains = rod
+initial = 293
+
+[heat.surface]
+boundaries = rest/rod
+convection = 50, 293
+
+[study]
+period = 1/f
+end = 1800
+
+[results]
+heating = integral(rod): induction_heating
+power = mean(1/f): heating
+surface = at(0.0199, 0.001): T
+middle = at(0.0001, 0.001): T
+
+[plot.temperature]
+title = Temperature
+color = T
+domains = rod
+
+[graph.heating]
+title = Heating of the Rod
+results = surface, middle

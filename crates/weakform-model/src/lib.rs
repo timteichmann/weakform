@@ -74,8 +74,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use weakform_fem::{
-    Coordinates, Decision, DomainId, EigenOptions, Error, Field, LinearSolver, Oscillation, Output,
-    Problem, Region, SolveOptions, SolveReport, State, TransientOptions, write_vtu,
+    Coordinates, CycleOptions, Decision, DomainId, EigenOptions, Error, Field, LinearSolver,
+    Oscillation, Output, Problem, Region, SolveOptions, SolveReport, State, TransientOptions,
+    write_vtu,
 };
 
 pub use couplings::Coupling;
@@ -220,6 +221,8 @@ pub enum Progress<'a> {
 enum Kind {
     Stationary,
     Transient(TransientOptions),
+    /// The same with cycles, of which most are skipped.
+    Cycles(CycleOptions),
     /// Natural frequencies around the stationary state, by the squares of
     /// angular frequencies, for the given displacement.
     Modes(EigenOptions),
@@ -235,7 +238,7 @@ impl Kind {
     fn study(&self) -> StudyKind {
         match *self {
             Kind::Stationary => StudyKind::Stationary,
-            Kind::Transient(_) => StudyKind::Transient,
+            Kind::Transient(_) | Kind::Cycles(_) => StudyKind::Transient,
             Kind::Modes(_) => StudyKind::Modes,
             Kind::Buckling(_) => StudyKind::Buckling,
             Kind::Harmonic(frequency) | Kind::Around(frequency) => StudyKind::Harmonic(frequency),
@@ -330,6 +333,8 @@ pub struct Report {
     /// How much a flow without a stationary state fluctuates around the solution, which is
     /// the mean. This compares to its size.
     pub fluctuation: Option<f64>,
+    /// How many cycles were computed, and how many the solution has.
+    pub cycles: Option<[usize; 2]>,
 }
 
 /// The accuracy of a result for which the mesh was refined.
@@ -389,8 +394,8 @@ impl Simulation {
         let study = document.section("study");
         let (solver, mut kind) = read_study(study, &setup.given)?;
         let starts_at_rest = match study.and_then(|study| study.get("start")) {
-            Some(entry) if !matches!(kind, Kind::Transient(_)) => {
-                return Err(entry.error("\"end\" required"));
+            Some(entry) if !matches!(kind, Kind::Transient(_) | Kind::Cycles(_)) => {
+                return Err(entry.error("\"end\" or \"period\" required"));
             }
             Some(entry) => match entry.value.as_str() {
                 "initial" => false,
@@ -429,7 +434,10 @@ impl Simulation {
         if matches!(kind, Kind::Modes(_) | Kind::Buckling(_)) {
             plots.iter_mut().for_each(Plot::without_amplitude);
         }
-        let is_transient = matches!(kind, Kind::Transient(_));
+        let is_transient = matches!(kind, Kind::Transient(_) | Kind::Cycles(_));
+        if matches!(kind, Kind::Cycles(_)) {
+            check_cycles(&setup, &document)?;
+        }
         let names: Vec<&str> = results.iter().map(|result| result.name.as_str()).collect();
         let graphs = read_graphs(&setup, &names, is_transient)?;
         let is_swept = document.section("sweep").is_some();
@@ -749,6 +757,15 @@ impl Simulation {
                 });
             });
         }
+        if let Kind::Cycles(options) = &self.kind {
+            return self.run_cycles(options, |state| {
+                progress(Progress::Time {
+                    time: state.time,
+                    state,
+                    mesh: None,
+                });
+            });
+        }
         let mut start = start.cloned();
         let mut steps = 0;
         let mut newton_iterations = 0;
@@ -850,6 +867,7 @@ impl Simulation {
             newton_iterations,
             goal: goal_report,
             fluctuation: self.fluctuation,
+            cycles: None,
         };
         Ok((solutions, report))
     }
@@ -1157,6 +1175,7 @@ impl Simulation {
             newton_iterations,
             goal: None,
             fluctuation,
+            cycles: None,
         })
     }
 
@@ -1201,11 +1220,8 @@ impl Simulation {
         }
     }
 
-    fn run_transient(
-        &self,
-        options: &TransientOptions,
-        mut progress: impl FnMut(&State),
-    ) -> Result<(Vec<Solution>, Report), ModelError> {
+    /// The state at the start of a study in time.
+    fn first_state(&self) -> Result<State, ModelError> {
         let mut state = self.initial_state()?;
         if self.starts_at_rest {
             self.move_mesh(&self.problem, &mut state);
@@ -1217,6 +1233,49 @@ impl Simulation {
             let only = self.problem.restricted_to(field);
             only.solve(&mut state, &self.solver).map_err(failed)?;
         }
+        Ok(state)
+    }
+
+    fn run_cycles(
+        &self,
+        options: &CycleOptions,
+        mut progress: impl FnMut(&State),
+    ) -> Result<(Vec<Solution>, Report), ModelError> {
+        let mut state = self.first_state()?;
+        let mut recorder = Recorder::new(self);
+        let mut problem_with_files = None;
+        let outcome = self.problem.solve_cycles(&mut state, options, |state| {
+            progress(state);
+            if problem_with_files.is_none() {
+                problem_with_files = recorder.record(self, state).err();
+            }
+        });
+        if let Some(error) = problem_with_files {
+            return Err(error);
+        }
+        let report = outcome.map_err(|error| match (&error, options.end) {
+            (Error::Singular | Error::NotConverged { .. }, None) => ModelError::general(format!(
+                "No cycle found that repeats itself ({error}); \"end\" follows the changes in time"
+            )),
+            _ => self.failed_at(error, &state),
+        })?;
+        recorder.finish(self, &state)?;
+        self.write_plots("", &state)?;
+        let report = Report {
+            steps: report.steps,
+            newton_iterations: report.newton_iterations,
+            cycles: Some([report.computed, report.cycles]),
+            ..Report::default()
+        };
+        Ok((vec![Solution::new(state)], report))
+    }
+
+    fn run_transient(
+        &self,
+        options: &TransientOptions,
+        mut progress: impl FnMut(&State),
+    ) -> Result<(Vec<Solution>, Report), ModelError> {
+        let state = self.first_state()?;
         let mut recorder = Recorder::new(self);
         recorder.record(self, &state)?;
         let mut problem_with_files = None;
@@ -1256,6 +1315,7 @@ impl Simulation {
             newton_iterations: report.newton_iterations,
             goal: None,
             fluctuation: None,
+            cycles: None,
         };
         Ok((vec![Solution::new(state)], report))
     }
@@ -1539,6 +1599,73 @@ impl Recorder {
     }
 }
 
+/// Reads a study of cycles with a period.
+fn read_cycles(
+    section: &Section,
+    names: &Names,
+    period: f64,
+    nonlinear: SolveOptions,
+) -> Result<CycleOptions, ModelError> {
+    const STEPS: usize = 40;
+    const LEAST_STEPS: usize = 4;
+    for key in ["step", "first_step", "stop"] {
+        if let Some(entry) = section.get(key) {
+            return Err(entry.error("Not compatible with \"period\""));
+        }
+    }
+    let end = section.get("end").map(|entry| entry.positive(names));
+    let end = end.transpose()?;
+    let steps = match section.get("steps_per_period") {
+        Some(entry) => {
+            let steps = entry.count(names)?;
+            if steps < LEAST_STEPS {
+                return Err(entry.error("Value ≥ 4 required"));
+            }
+            steps
+        }
+        None => STEPS,
+    };
+    let positive = |key: &str, default: f64| match section.get(key) {
+        Some(entry) => entry.positive(names),
+        None => Ok(default),
+    };
+    let largest_step = match end {
+        Some(end) => positive("largest_step", 0.1 * end)?,
+        None => f64::INFINITY,
+    };
+    Ok(CycleOptions {
+        period,
+        end,
+        steps,
+        tolerance: positive("tolerance", 1e-3)?,
+        largest_step,
+        nonlinear,
+    })
+}
+
+/// Refuses what does not repeat with a cycle, or what the search for one cannot repeat.
+fn check_cycles(setup: &Setup<'_>, document: &Document) -> Result<(), ModelError> {
+    let failed = |line: usize, what: &str| {
+        let message = format!("{what} not compatible with \"period\" in [study]");
+        Err(ModelError::new(line, message))
+    };
+    if let Some(section) = document.section("refinement") {
+        return failed(section.line, "[refinement]");
+    }
+    if let Some(entry) = document
+        .section("solid")
+        .and_then(|solid| solid.peek("plasticity"))
+    {
+        // Many states of stress repeat themselves, so that slow steps are rarely found.
+        return failed(entry.line, "Plasticity");
+    }
+    if !setup.streams.is_empty() {
+        let line = document.section("study").map_or(0, |study| study.line);
+        return failed(line, "Particles and light rays");
+    }
+    Ok(())
+}
+
 fn read_study(
     section: Option<&Section>,
     names: &Names,
@@ -1575,6 +1702,11 @@ fn read_study(
             options.near = (entry.positive(names)? * std::f64::consts::TAU).powi(2);
         }
         return Ok((solver, Kind::Modes(options)));
+    }
+    if let Some(entry) = section.get("period") {
+        let period = entry.positive(names)?;
+        let options = read_cycles(section, names, period, solver)?;
+        return Ok((solver, Kind::Cycles(options)));
     }
     let Some(end) = section.get("end") else {
         return Ok((solver, Kind::Stationary));

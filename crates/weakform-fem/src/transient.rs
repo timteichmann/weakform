@@ -798,7 +798,7 @@ impl Problem {
     ///
     /// Only differences to them say how accurate a solution has to be, as the zero of a
     /// temperature or a potential has no meaning.
-    fn means(&self, state: &State) -> Vec<Vec<f64>> {
+    pub(crate) fn means(&self, state: &State) -> Vec<Vec<f64>> {
         let of_field = |field: &FieldData| {
             let values = &state.values[self.dof_range(field)];
             let mut means = vec![0.0; field.stride];
@@ -814,7 +814,7 @@ impl Problem {
     }
 
     /// The sizes to which errors of a solution are relative.
-    fn sizes_of_change(&self, values: &[f64], means: &[Vec<f64>]) -> Vec<f64> {
+    pub(crate) fn sizes_of_change(&self, values: &[f64], means: &[Vec<f64>]) -> Vec<f64> {
         let fields = self.fields.iter().zip(means);
         let sizes = fields.map(|(field, means)| {
             let values = &values[self.dof_range(field)];
@@ -848,7 +848,7 @@ impl Problem {
     }
 
     /// How the rates at the end of a step follow from the values.
-    fn rate_formula(&self, previous: &[State], step: f64) -> RateFormula {
+    pub(crate) fn rate_formula(&self, previous: &[State], step: f64) -> RateFormula {
         let last_step = previous.get(1).map(|state| previous[0].time - state.time);
         let mut factors = Vec::new();
         let mut history = vec![0.0; self.dof_count()];
@@ -885,7 +885,7 @@ impl Problem {
     }
 
     /// Indices of the fields whose time derivative appears in the equations.
-    fn fields_with_rates(&self, is_approaching: bool) -> Vec<usize> {
+    pub(crate) fn fields_with_rates(&self, is_approaching: bool) -> Vec<usize> {
         let mut graph = Graph::default();
         let terms: Vec<_> = self
             .terms
@@ -987,7 +987,7 @@ impl Mean {
 }
 
 /// Continues the polynomial through all given states to another time.
-fn extrapolate(previous: &[State], time: f64) -> State {
+pub(crate) fn extrapolate(previous: &[State], time: f64) -> State {
     let mut result = previous[0].clone();
     result.time = time;
     if previous.len() == 1 {
@@ -1026,7 +1026,7 @@ fn backward_difference(step: f64, last_step: Option<f64>) -> [f64; 3] {
 /// Error of a step as a fraction of the correction to the extrapolated state.
 ///
 /// Also returns the order that determines how the error depends on the step.
-fn error_factor(previous: &[State], h: f64) -> (f64, f64) {
+pub(crate) fn error_factor(previous: &[State], h: f64) -> (f64, f64) {
     let back = |i: usize| previous[0].time - previous[i].time;
     if previous.len() < 3 {
         let extrapolation = h * (h + back(1)) / 2.0;

@@ -494,6 +494,9 @@ impl RunCommand {
             }
             steps => format!("{steps} time steps and "),
         };
+        if let Some([computed, all]) = report.cycles.filter(|cycles| cycles[1] > 1) {
+            println!("Cycles: {computed} computed instead of {all}");
+        }
         println!(
             "Solved in {:.2} s: {steps}{} updates of the Jacobian",
             start.elapsed().as_secs_f64(),
