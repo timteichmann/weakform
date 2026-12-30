@@ -400,6 +400,7 @@ domains. With an empty list it is not used.
 | Property | Meaning |
 |---|---|
 | `energy` | Free energy per volume, in J/m³, see [below](#materials-with-an-energy) |
+| `dissipation` | Half of the power that turns into heat per volume, in W/m³, see [below](#materials-with-a-dissipation) |
 | `like = steel` | Takes all other properties from a library |
 | `temperature_dependent` | Takes curves over the temperature `T` from the library where it has them |
 | `density` | Mass per volume, in kg/m³ |
@@ -470,13 +471,14 @@ incompressible: a `density` that varies only changes weight and inertia. Values 
 
 ### Materials with an energy
 
-`energy` couples `[solid]`, `[heat]` and `[magnetic]` in a material through a single formula, the
+`energy` couples `[solid]`, `[heat]`, `[magnetic]` and static `[electric]` fields in a material through a single formula, the
 free energy per volume. Everything else follows from its derivatives:
 
 | Derivative by | Gives |
 |---|---|
 | strain | stress |
 | flux density | magnetic field |
+| electric field | electric displacement, with the opposite sign |
 | temperature | entropy, and with it the heat that all changes take up or release |
 | `[state.NAME]` | heat that is released when the material remembers something else |
 
@@ -494,14 +496,18 @@ energy = -10e6*(exx*Bx^2 + eyy*By^2 + 2*exy*Bx*By)
 
 This rod changes its length in a field, and its permeability under load.
 
-- The energies of elasticity with thermal expansion and of the magnetic field with
-  `relative_permeability` and `remanence` are included. `energy` adds to them; `energy = 0` only
+- The energies of elasticity with thermal expansion and `piezoelectric`, of the magnetic field
+  with `relative_permeability` and `remanence`, and of the static electric field with
+  `relative_permittivity` are included. `energy` adds to them; `energy = 0` only
   adds the counterparts of the usual effects, such as cooling when a body is stretched.
 - `youngs_modulus` and `poisson_ratio` can be left out if the formula contains squares of the
   strain, and `heat_capacity` if it is nonlinear in `T`. The energy of the field in vacuum is
   always included.
+- As the variable is the electric field and not the displacement, energies of electric fields
+  count negative: that of a dielectric is `-permittivity*E^2/2`. With `energy = c*(T - 300)*Ex`,
+  the displacement contains `-c*(T - 300)`, and the material warms up in a field.
 - The formula may contain the strains `exx`, `exy`, ..., the flux density `Bx`, ..., `B`, the
-  temperature `T`, states, the position and `t`. In a plane, `ezz` is the strain across it.
+  field `Ex`, ..., `E` with `kind = static`, the temperature `T`, states, the position and `t`. In a plane, `ezz` is the strain across it.
 - `T` must be absolute. `heat_capacity` is that at constant stress and field.
 - Forces of the field act on solids as with `field_forces`.
 - Properties may depend on the unknowns, except on those whose law they are: a permeability that
@@ -512,9 +518,43 @@ This rod changes its length in a field, and its permeability under load.
 - `free_energy` is the sum, without the part of `heat_capacity`.
 
 Studies are stationary or in time. Large deformations, plasticity, creep, relaxation, rubber,
-properties that depend on the direction, bolts, plates, shells, `[porous]`, fluids, `[moving_mesh]` and a
+bolts, plates, shells, `[porous]`, fluids, `[moving_mesh]` and a
 `frequency` of `[magnetic]` are not supported together with it. Losses of states are as accurate as
 the steps in time; a smaller `tolerance` of the study improves them.
+
+### Materials with a dissipation
+
+`dissipation` describes everything in a material that turns into heat through a single formula: half
+of that power per volume, as a function of what drives it. Its derivatives are the fluxes:
+
+| Derivative by | Gives |
+|---|---|
+| electric field `Ex`, ... with `kind = currents` | current density |
+| gradient `T_x`, ... of the temperature | flux of heat divided by `T`, with the opposite sign |
+| rates of strains `exx_t`, `exy_t`, ... | viscous stress |
+
+```
+[material.telluride]
+dissipation = 0.5*1e5*(Ex - 2e-4*T_x)^2 + 0.5*1.5*T_x^2/T
+```
+
+This is a conductor with the effects of Seebeck and Peltier: both follow from the first square. The
+power also heats the material.
+
+- It adds to `conductivity`, `electrical_conductivity` and `seebeck_coefficient`, which can be left
+  out if the formula contains squares of the same gradient.
+- It may also depend on `T`, strains, the flux density, states, the position and `t`, such as a
+  resistance that changes with the strain. These have no counterpart.
+- Only squares and higher powers of what drives the fluxes are allowed. The formula must grow in
+  every direction; `dissipated_power`, the part of the formula in the heat, must not be negative.
+- With `T_x` in the formula, `T` must be absolute, and `[heat]` needs an `initial` value above zero
+  if the formula divides by it.
+- Currents across the field in a magnetic field (Hall effect) dissipate nothing and cannot be
+  described this way.
+- Viscous stresses are not part of `sxx`, ... and `von_mises`. They need small deformations and no
+  `out_of_plane = stress`.
+
+Studies are stationary or in time, and the material must not flow.
 
 ## Physics
 

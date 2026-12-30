@@ -13,6 +13,7 @@ use weakform_symbolic::{Expr, Symbol, sum};
 use crate::ModelError;
 use crate::contact::SlidingContact;
 use crate::couplings::{Coupling, Owners};
+use crate::dissipation::Dissipation;
 use crate::document::{Document, Entry, Section};
 use crate::energy::Material;
 use crate::far_field::FarField;
@@ -25,8 +26,9 @@ use crate::port::Port;
 use crate::streams::Stream;
 
 /// Properties that materials may have.
-pub(crate) const PROPERTIES: [&str; 61] = [
+pub(crate) const PROPERTIES: [&str; 62] = [
     "energy",
+    "dissipation",
     "conductivity",
     "density",
     "heat_capacity",
@@ -291,6 +293,10 @@ pub(crate) struct Setup<'a> {
     pub notes: Notes,
     /// Materials whose equations follow from an energy.
     pub energies: Vec<Material>,
+    /// The potential of an electric field without currents.
+    pub electrostatic: Option<Field>,
+    /// Materials whose losses follow from a single formula.
+    pub dissipations: Vec<Dissipation>,
     /// Fields that follow from all others at the start of a study in time.
     pub following: Vec<Field>,
 }
@@ -519,6 +525,8 @@ impl<'a> Setup<'a> {
             couplings: Vec::new(),
             notes: Notes::default(),
             energies: Vec::new(),
+            dissipations: Vec::new(),
+            electrostatic: None,
             following: Vec::new(),
         };
         setup.check_materials()?;

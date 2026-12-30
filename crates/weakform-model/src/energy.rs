@@ -1,30 +1,55 @@
 //! Materials with an `energy`, from which their equations follow.
 //!
-//! It adds to the energies of a linear elastic and of a magnetic material with the properties
-//! of the domain. Stress, magnetic field, forces of the field and the heat of all changes are
+//! It adds to the energies of a linear elastic, a magnetic and a dielectric material with the
+//! properties of the domain. Stress, magnetic field, electric displacement, forces of the field and the heat of all changes are
 //! derivatives of the sum, so that no coupling between them can be left out.
 
 use weakform_fem::{Coordinates, Field, Region};
 use weakform_mesh::DomainId;
 use weakform_physics::{
-    FreeEnergy, VACUUM_PERMEABILITY, elastic_energy, flux_density, magnetic_energy, missing_strain,
-    small_strain, symbols, thermal_strain, total_rate,
+    FreeEnergy, LinearLaw, Tensor, VACUUM_PERMEABILITY, VACUUM_PERMITTIVITY, elastic_energy,
+    electric_field, flux_density, magnetic_energy, missing_strain, small_strain, symbols,
+    thermal_strain, total_rate,
 };
 use weakform_symbolic::{Expr, Part, Symbol, sum};
 
 use crate::ModelError;
 use crate::document::Entry;
-use crate::physics::{Active, StudyKind, remanence};
+use crate::physics::{Active, StudyKind, directional_material, is_directional, remanence};
 use crate::setup::Setup;
 
-/// The physics whose equations can follow from an energy.
+/// The physics whose equations can follow from an energy or a dissipation.
 pub(crate) struct Partners<'p, 'a> {
     pub solid: Option<&'p Active<'a>>,
     pub heat: Option<&'p Active<'a>>,
     pub magnetic: Option<&'p Active<'a>>,
-    pub states: &'p [Active<'a>],
+    /// Electric fields without currents.
+    pub electrostatic: Option<&'p Active<'a>>,
+    /// Electric fields that drive currents.
+    pub currents: Option<&'p Active<'a>>,
+    pub states: Vec<&'p Active<'a>>,
     /// Physics that let the material flow or push from inside.
     pub fluids: Vec<&'p Active<'a>>,
+}
+
+impl Partners<'_, '_> {
+    /// Those that are active in a domain. Materials must not flow.
+    pub fn inside(&self, domain: DomainId, entry: &Entry) -> Result<Self, ModelError> {
+        let is_active = |active: &&Active<'_>| active.domains.contains(&domain);
+        if let Some(fluid) = self.fluids.iter().find(|active| is_active(active)) {
+            let message = format!("Not compatible with [{}]", fluid.section.name());
+            return Err(entry.error(message));
+        }
+        Ok(Partners {
+            solid: self.solid.filter(is_active),
+            heat: self.heat.filter(is_active),
+            magnetic: self.magnetic.filter(is_active),
+            electrostatic: self.electrostatic.filter(is_active),
+            currents: self.currents.filter(is_active),
+            states: self.states.iter().copied().filter(is_active).collect(),
+            fluids: Vec::new(),
+        })
+    }
 }
 
 /// The material of a domain with an energy.
@@ -48,14 +73,7 @@ const OTHER_LAWS: [&str; 5] = [
 ];
 
 /// Properties that belong to other laws of solids.
-const OTHER_PROPERTIES: [&str; 6] = [
-    "mooney_rivlin",
-    "yeoh",
-    "bulk_modulus",
-    "shear_modulus",
-    "piezoelectric",
-    "polarization",
-];
+const OTHER_PROPERTIES: [&str; 3] = ["mooney_rivlin", "yeoh", "bulk_modulus"];
 
 /// Reads the energies of all materials.
 pub(crate) fn create_energies(
@@ -75,9 +93,6 @@ pub(crate) fn create_energies(
     if !matches!(study, StudyKind::Stationary | StudyKind::Transient) {
         return Err(first.error("Stationary or time-dependent study required"));
     }
-    if partners.solid.is_none() && partners.magnetic.is_none() {
-        return Err(first.error("[solid] or [magnetic] required"));
-    }
     for section in ["moving_mesh", "plate", "beam", "shell"] {
         if setup.document.section(section).is_some() {
             return Err(first.error(format!("Not compatible with [{section}]")));
@@ -85,7 +100,8 @@ pub(crate) fn create_energies(
     }
     let mut outputs = Vec::new();
     for (domain, entry) in found {
-        let material = read_energy(setup, partners, (domain, entry))?;
+        let inside = partners.inside(domain, entry)?;
+        let material = read_energy(setup, &inside, (domain, entry))?;
         outputs.push((domain, material.energy.density()));
         setup.energies.push(material);
     }
@@ -128,9 +144,7 @@ fn store_entropies(setup: &mut Setup<'_>, heat: &Active<'_>) {
 
 /// Whether the derivatives by all unknowns are the same for all their values.
 fn is_linear(value: &Expr) -> bool {
-    let is_field = |symbol: &Symbol| matches!(symbol, Symbol::Field(_));
-    let mut fields = symbols(value).into_iter().filter(is_field);
-    fields.all(|symbol| !symbols(&value.derivative(symbol)).iter().any(is_field))
+    !is_curved(value, |symbol| matches!(symbol, Symbol::Field(_)))
 }
 
 /// The strains along axes that the model leaves out.
@@ -216,14 +230,13 @@ fn read_energy(
     partners: &Partners<'_, '_>,
     (domain, entry): (DomainId, &Entry),
 ) -> Result<Material, ModelError> {
-    let is_active = |active: &&Active<'_>| active.domains.contains(&domain);
-    let solid = partners.solid.filter(is_active);
-    let heat = partners.heat.filter(is_active);
-    let magnetic = partners.magnetic.filter(is_active);
-    if let Some(fluid) = partners.fluids.iter().find(|active| is_active(active)) {
-        let message = format!("Not compatible with [{}]", fluid.section.name());
-        return Err(entry.error(message));
-    }
+    let Partners {
+        solid,
+        heat,
+        magnetic,
+        electrostatic,
+        ..
+    } = *partners;
     // Directions that the model leaves out have a strain as well, which has a stress.
     let mut names = setup.names.clone();
     let dimension = setup.problem.dimension();
@@ -234,8 +247,7 @@ fn read_energy(
         }
     }
     let own = entry.formula(&names)?;
-    let states = partners.states.iter().filter(|state| is_active(state));
-    let states: Vec<Field> = states.map(|state| state.field).collect();
+    let states: Vec<Field> = partners.states.iter().map(|state| state.field).collect();
     check_variables(setup, partners, (entry, &own), &states)?;
 
     let mut value = own.clone();
@@ -251,25 +263,30 @@ fn read_energy(
             }
         }
         // An energy with squares of the strain can describe a material on its own.
-        let is_complete = is_curved(&own, solid.field);
+        let is_complete = is_curved(&own, |symbol| depends(symbol, solid.field));
         if !is_complete || setup.has_property(domain, "youngs_modulus")? {
-            let stiffness = independent(setup, domain, "youngs_modulus", solid)?;
-            let contraction = independent(setup, domain, "poisson_ratio", solid)?;
-            let mut free = Expr::constant(0.0);
-            if let Some(heat) = heat
-                && setup.has_property(domain, "expansion")?
-            {
-                let expansion = independent(setup, domain, "expansion", solid)?;
-                let reference = solid.section.reference_temperature(&setup.given)?;
-                free = thermal_strain(&expansion, &heat.field.value(0), &reference);
-            }
             let mut strain = small_strain(&setup.problem, solid.field);
             if setup.problem.coordinates() == Coordinates::Cartesian {
                 for (axis, row) in strain.iter_mut().enumerate().skip(dimension) {
                     row[axis] = missing_strain(axis);
                 }
             }
-            value = value + elastic_energy((&stiffness, &contraction), &strain, &free);
+            value = value
+                + if is_directional(setup, domain)? {
+                    directional_energy(setup, partners, (domain, solid), &strain)?
+                } else {
+                    let stiffness = independent(setup, domain, "youngs_modulus", solid)?;
+                    let contraction = independent(setup, domain, "poisson_ratio", solid)?;
+                    let mut free = Expr::constant(0.0);
+                    if let Some(heat) = heat
+                        && setup.has_property(domain, "expansion")?
+                    {
+                        let expansion = independent(setup, domain, "expansion", solid)?;
+                        let reference = solid.section.reference_temperature(&setup.given)?;
+                        free = thermal_strain(&expansion, &heat.field.value(0), &reference);
+                    }
+                    elastic_energy((&stiffness, &contraction), &strain, &free)
+                };
         }
     }
     if let Some(magnetic) = magnetic {
@@ -285,6 +302,18 @@ fn read_energy(
         let permeability = VACUUM_PERMEABILITY * relative;
         value = value + magnetic_energy(&permeability, &flux, remanence.as_deref());
     }
+    if let Some(electric) = electrostatic {
+        let field = electric_field(&setup.problem, electric.field);
+        let mut flux = field.clone();
+        if setup.has_property(domain, "relative_permittivity")? {
+            flux = setup.directional_product(domain, "relative_permittivity", &field)?;
+            if !flux.iter().all(|flux| is_linear_in(flux, electric.field)) {
+                return Err(nonlinear(setup, domain, "relative_permittivity")?);
+            }
+        }
+        let product = sum(field.iter().zip(&flux).map(|(e, d)| e * d));
+        value = value - 0.5 * VACUUM_PERMITTIVITY * product;
+    }
     let missing = missing_strains(setup, solid, domain, &value);
     Ok(Material {
         domain,
@@ -292,6 +321,37 @@ fn read_energy(
         entropy: None,
         states,
     })
+}
+
+/// The elastic energy of a material whose properties depend on the direction, or which is
+/// piezoelectric.
+fn directional_energy(
+    setup: &Setup<'_>,
+    partners: &Partners<'_, '_>,
+    (domain, solid): (DomainId, &Active<'_>),
+    strain: &Tensor,
+) -> Result<Expr, ModelError> {
+    let others = (partners.heat, partners.electrostatic);
+    let (material, _) = directional_material(setup, solid, domain, others)?;
+    let stress = material.stress_for(&setup.problem, strain);
+    if !stress
+        .iter()
+        .flatten()
+        .all(|value| is_linear_in(value, solid.field))
+    {
+        return Err(nonlinear(setup, domain, "youngs_modulus")?);
+    }
+    if let Some(electric) = partners.electrostatic {
+        let mut strains = material.free_strain.iter().flatten();
+        if !strains.all(|value| is_linear_in(value, electric.field)) {
+            return Err(nonlinear(setup, domain, "piezoelectric")?);
+        }
+    }
+    let parts = stress.iter().flatten();
+    let strains = strain.iter().flatten();
+    let strains = strains.zip(material.free_strain.iter().flatten());
+    let products = parts.zip(strains).map(|(s, (e, free))| s * (e - free));
+    Ok(0.5 * sum(products))
 }
 
 /// Everything else would have a counterpart of its own that the equations then lack.
@@ -302,7 +362,7 @@ fn check_variables(
     states: &[Field],
 ) -> Result<(), ModelError> {
     let is_axisymmetric = setup.is_axisymmetric();
-    let has_slopes = [partners.solid, partners.magnetic];
+    let has_slopes = [partners.solid, partners.magnetic, partners.electrostatic];
     let has_slopes = has_slopes.into_iter().flatten().map(|active| active.field);
     let has_slopes: Vec<_> = has_slopes.map(Field::id).collect();
     let has_values = partners.heat.iter().map(|heat| heat.field);
@@ -317,6 +377,9 @@ fn check_variables(
                         || is_axisymmetric
                             && slot.component == 0
                             && has_slopes.contains(&slot.field)
+                            && !partners
+                                .electrostatic
+                                .is_some_and(|v| depends(&symbol, v.field))
                 }
                 _ => false,
             },
@@ -324,25 +387,27 @@ fn check_variables(
             _ => false,
         };
         if !is_known {
-            let message = "Only strains, flux density, temperature, states, position and t allowed";
+            let message = "Only strains, flux density, static electric field, temperature, states, position and t allowed";
             return Err(entry.error(message));
         }
     }
     Ok(())
 }
 
-/// Whether the second derivatives by the gradient of a field are not all zero.
-fn is_curved(value: &Expr, field: Field) -> bool {
-    let mut slots = symbols(value)
-        .into_iter()
-        .filter(|symbol| depends(symbol, field));
-    slots.any(|symbol| {
+/// Whether the second derivatives by some of the variables are not all zero.
+pub(crate) fn is_curved(value: &Expr, is_part: impl Fn(&Symbol) -> bool) -> bool {
+    let mut parts = symbols(value).into_iter().filter(&is_part);
+    parts.any(|symbol| {
         let slope = value.derivative(symbol);
-        symbols(&slope).iter().any(|symbol| depends(symbol, field))
+        symbols(&slope).iter().any(&is_part)
     })
 }
 
-fn depends(symbol: &Symbol, field: Field) -> bool {
+fn is_linear_in(value: &Expr, field: Field) -> bool {
+    !is_curved(value, |symbol| depends(symbol, field))
+}
+
+pub(crate) fn depends(symbol: &Symbol, field: Field) -> bool {
     matches!(symbol, Symbol::Field(slot) if slot.field == field.id())
 }
 
@@ -361,13 +426,18 @@ fn independent(
     }
     let value = setup.property(domain, name)?;
     if symbols(&value).iter().any(|s| depends(s, active.field)) {
-        let entry = setup.property_entry(domain, name)?;
-        let entry = entry.expect("a value that depends on something is given");
-        let message =
-            "Nonlinear law not compatible with \"energy\"; enter it as part of the energy";
-        return Err(entry.error(message));
+        return Err(nonlinear(setup, domain, name)?);
     }
     Ok(value)
+}
+
+fn nonlinear(setup: &Setup<'_>, domain: DomainId, name: &str) -> Result<ModelError, ModelError> {
+    let message = "Nonlinear law not compatible with \"energy\"; enter it as part of the energy";
+    let entry = setup.property_entry(domain, name)?;
+    Ok(match entry {
+        Some(entry) => entry.error(message),
+        None => ModelError::general(message),
+    })
 }
 
 impl Setup<'_> {
@@ -392,7 +462,7 @@ impl Material {
 
     /// Whether a change of the temperature alone takes up heat.
     pub fn has_heat_capacity(&self, temperature: Field) -> bool {
-        is_curved(&self.energy.value, temperature)
+        is_curved(&self.energy.value, |symbol| depends(symbol, temperature))
     }
 
     /// Adds the heat that all changes take up: the absolute temperature times the change of

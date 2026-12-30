@@ -17,6 +17,7 @@ use crate::coil::{Coil, create_coils};
 use crate::contact::{Stiff, add_barrier, find_sliding, read_contact};
 use crate::core_loss::{Change, core_loss, is_laminated};
 use crate::couplings::find_couplings;
+use crate::dissipation::create_dissipations;
 use crate::document::{Entry, Section};
 use crate::electrolyte::{Surroundings, add_electrolyte, create_electrolyte};
 use crate::energy::{self, create_energies};
@@ -474,14 +475,22 @@ fn add_equations_of_all(
         gas.as_ref().map(|gas| &gas.active),
         porous.as_ref(),
     ];
+    let potential_if = |is_conducting: bool| {
+        let electric = electric.as_ref();
+        let electric = electric.filter(|electric| electric.is_conducting == is_conducting);
+        electric.map(|electric| &electric.potential)
+    };
     let partners = energy::Partners {
         solid: solid.as_ref(),
         heat: heat.as_ref(),
         magnetic: magnetic.as_ref().map(|field| &field.parts[0].potential),
-        states: &states,
+        electrostatic: potential_if(false),
+        currents: potential_if(true),
+        states: states.iter().collect(),
         fluids: fluids.into_iter().flatten().collect(),
     };
     create_energies(setup, &partners, study)?;
+    create_dissipations(setup, &partners, study)?;
     let mut initial = Vec::new();
     let known_names: HashSet<String> = setup.names.keys().cloned().collect();
     let first_output = setup.outputs.len();
@@ -513,6 +522,9 @@ fn add_equations_of_all(
             None
         }
     };
+    for dissipation in setup.dissipations.clone() {
+        dissipation.add_viscosity(setup);
+    }
     if let Some(solid) = &solid {
         find_sliding(setup, solid)?;
     }
@@ -1517,7 +1529,19 @@ fn add_heat(
         let gradient: Vec<Expr> = (0..setup.problem.dimension())
             .map(|axis| temperature.derivative(0, axis))
             .collect();
-        let mut flow = setup.directional_product(domain, "conductivity", &gradient)?;
+        let mut flow = if setup.is_replaced(domain, "conductivity", temperature)? {
+            vec![0.0.into(); gradient.len()]
+        } else {
+            setup.directional_product(domain, "conductivity", &gradient)?
+        };
+        if let Some(dissipation) = setup.dissipation(domain) {
+            // Heat flows with the entropy, at the absolute temperature.
+            let slopes = dissipation.by_slopes(temperature, gradient.len());
+            for (flow, slope) in flow.iter_mut().zip(slopes) {
+                *flow = &*flow + temperature.value(0) * slope;
+            }
+            dissipation.add_viscous_heat(setup, temperature);
+        }
         let stream = fluids.stream(domain);
         let mut turbulent = Expr::constant(0.0);
         if let Some(viscosity) = fluids.eddy_viscosity(domain) {
@@ -2327,7 +2351,7 @@ struct Directional {
     charge: Option<[Expr; 3]>,
 }
 
-fn is_directional(setup: &Setup<'_>, domain: DomainId) -> Result<bool, ModelError> {
+pub(crate) fn is_directional(setup: &Setup<'_>, domain: DomainId) -> Result<bool, ModelError> {
     for name in ["youngs_modulus", "poisson_ratio", "expansion"] {
         if setup.is_list(domain, name)? {
             return Ok(true);
@@ -2337,14 +2361,14 @@ fn is_directional(setup: &Setup<'_>, domain: DomainId) -> Result<bool, ModelErro
         || setup.has_property(domain, "piezoelectric")?)
 }
 
-fn add_directional(
-    setup: &mut Setup<'_>,
+/// The elastic law of a material whose properties depend on the direction, with all strains
+/// that it would like to have, and what makes it piezoelectric.
+pub(crate) fn directional_material(
+    setup: &Setup<'_>,
     solid: &Active<'_>,
-    (domain, out_of_plane, deformation): (DomainId, OutOfPlane, Option<&Deformation>),
-    (heat, porous): (Option<&Active<'_>>, Option<&Active<'_>>),
-    electric: Option<&Electric<'_>>,
-    inelastic: Option<&Inelastic>,
-) -> Result<Directional, ModelError> {
+    domain: DomainId,
+    (heat, electrostatic): (Option<&Active<'_>>, Option<&Active<'_>>),
+) -> Result<(Orthotropic, Option<Piezoelectric>), ModelError> {
     let triple = |name: &str| -> Result<[Expr; 3], ModelError> {
         let values = setup.list_property(domain, name, 3)?;
         Ok(std::array::from_fn(|i| values[i].clone()))
@@ -2372,22 +2396,17 @@ fn add_directional(
             free_strain = turned(&free_strain, &-angle);
         }
     }
-    let electric = electric.filter(|electric| electric.potential.domains.contains(&domain));
     let mut piezoelectric = None;
     if setup.has_property(domain, "piezoelectric")?
-        && let Some(electric) = electric
+        && let Some(electric) = electrostatic.filter(|active| active.domains.contains(&domain))
     {
-        if electric.is_conducting {
-            let message = "Piezoelectric material requires \"kind = static\"";
-            return Err(ModelError::new(electric.potential.section.line, message));
-        }
         let direction = setup.direction(domain, "polarization")?;
         let length = magnitude(&direction);
         let material = Piezoelectric {
             coefficients: triple("piezoelectric")?,
             polarization: direction.map(|value| value / &length),
         };
-        let known = electric_field(&setup.problem, electric.potential.field);
+        let known = electric_field(&setup.problem, electric.field);
         let field = std::array::from_fn(|i| known.get(i).cloned().unwrap_or_else(|| 0.0.into()));
         let strain = material.free_strain(&field);
         for (row, other) in free_strain.iter_mut().zip(&strain) {
@@ -2397,19 +2416,38 @@ fn add_directional(
         }
         piezoelectric = Some(material);
     }
-    let stiffness = sum(youngs_moduli.iter().cloned()) / 3.0;
-    let mut material = Orthotropic {
+    let material = Orthotropic {
         youngs_moduli,
         poisson_ratios,
         shear_moduli,
         free_strain,
         angle,
-        out_of_plane: if deformation.is_some() {
-            OutOfPlane::Strain
-        } else {
-            out_of_plane
-        },
+        out_of_plane: OutOfPlane::Strain,
     };
+    Ok((material, piezoelectric))
+}
+
+fn add_directional(
+    setup: &mut Setup<'_>,
+    solid: &Active<'_>,
+    (domain, out_of_plane, deformation): (DomainId, OutOfPlane, Option<&Deformation>),
+    (heat, porous): (Option<&Active<'_>>, Option<&Active<'_>>),
+    electric: Option<&Electric<'_>>,
+    inelastic: Option<&Inelastic>,
+) -> Result<Directional, ModelError> {
+    let electric = electric.filter(|electric| electric.potential.domains.contains(&domain));
+    if let Some(electric) = electric.filter(|electric| electric.is_conducting)
+        && setup.has_property(domain, "piezoelectric")?
+    {
+        let message = "Piezoelectric material requires \"kind = static\"";
+        return Err(ModelError::new(electric.potential.section.line, message));
+    }
+    let others = (heat, electric.map(|electric| &electric.potential));
+    let (mut material, piezoelectric) = directional_material(setup, solid, domain, others)?;
+    if deformation.is_none() {
+        material.out_of_plane = out_of_plane;
+    }
+    let stiffness = sum(material.youngs_moduli.iter().cloned()) / 3.0;
     let stress = match deformation {
         Some(_) if let Some(inelastic) = inelastic => inelastic.add(
             setup,
@@ -2710,6 +2748,7 @@ fn create_electric<'a>(setup: &mut Setup<'a>) -> Result<Option<Electric<'a>>, Mo
         _ => return Err(kind.error("Valid values: \"currents\", \"static\"")),
     };
     setup.define_unknown("V", potential.field, 0)?;
+    setup.electrostatic = (!is_conducting).then_some(potential.field);
     let field = electric_field(&setup.problem, potential.field);
     setup.define_vector("E", &field)?;
     setup.define("E", magnitude(&field))?;
@@ -2877,8 +2916,23 @@ fn add_electric(
                 forces.push((domain, force));
                 flux = current[..velocity.len()].to_vec();
             } else {
-                flux = current_density(setup, domain, &field, heat)?;
+                flux = if setup.is_replaced(domain, "electrical_conductivity", active.field)? {
+                    vec![0.0.into(); field.len()]
+                } else {
+                    current_density(setup, domain, &field, heat)?
+                };
                 power = sum(field.iter().zip(&flux).map(|(e, j)| e * j));
+            }
+            // What carries heat along according to the properties.
+            let density = flux.clone();
+            let mut power = power;
+            if let Some(dissipation) = setup.dissipation(domain) {
+                let slopes = dissipation.by_slopes(active.field, field.len());
+                for ((flux, slope), field) in flux.iter_mut().zip(slopes).zip(&field) {
+                    // The field is minus the slope of the potential.
+                    *flux = &*flux - &slope;
+                    power = power - slope * field;
+                }
             }
             let mut total = flux.clone();
             // Changing fields also cause a displacement current.
@@ -2904,7 +2958,6 @@ fn add_electric(
                     *total = &*total + VACUUM_PERMITTIVITY * displaced;
                 }
             }
-            let density = flux.clone();
             inside.push((domain, Current { density, power }));
             add_outflow(setup, region, active.field, &total);
         } else {
@@ -2921,8 +2974,14 @@ fn add_electric(
                     *value = &*value + charge;
                 }
             }
+            let mut stress = field_stress(&field, &flux);
+            if let Some(material) = setup.energy(domain) {
+                flux = material.energy.displacement(&setup.problem, active.field);
+                stress = material
+                    .energy
+                    .electric_stress(&setup.problem, active.field);
+            }
             add_outflow(setup, region, active.field, &flux);
-            let stress = field_stress(&field, &flux);
             setup.field_stresses.push((domain, stress));
         }
         fluxes.push((domain, flux));
@@ -3338,7 +3397,11 @@ fn add_magnetic_part(
         }
         add_magnetic_field(&mut setup.problem, region, active.field, &strength);
         let mut stress = if let Some(material) = &material {
-            material.energy.field_stress(&setup.problem, active.field)
+            let problem = &setup.problem;
+            let electric = setup.electrostatic;
+            material
+                .energy
+                .field_stress(problem, active.field, electric)
         } else if dimension == 1 {
             // The field is perpendicular to the axis.
             let along_second = |value: &Expr| [0.0.into(), value.clone()];

@@ -8,6 +8,7 @@ mod coil;
 mod contact;
 mod core_loss;
 mod couplings;
+mod dissipation;
 mod document;
 mod electrolyte;
 mod energy;
