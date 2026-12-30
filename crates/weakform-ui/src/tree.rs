@@ -263,6 +263,7 @@ impl Model {
             }
             self.show_mesh_of(&name);
             self.selected_section = Some(name);
+            self.left_section = None;
             if self.page().has_places() {
                 self.picked.clear();
             }

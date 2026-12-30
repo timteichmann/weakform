@@ -226,6 +226,9 @@ pub(crate) struct Model {
     pub wanted_line: Option<usize>,
     /// The section whose settings are visible.
     pub selected_section: Option<String>,
+    /// The selected section if another tab than its own was chosen since. A new picture of it
+    /// must not take the place of what the user looks at.
+    pub(crate) left_section: Option<String>,
     /// The setting that is explained.
     pub hint: Option<Hint>,
     /// Changes that wait until everything is drawn.
@@ -321,6 +324,7 @@ impl App {
             folded: HashSet::new(),
             wanted_line: None,
             selected_section: None,
+            left_section: None,
             hint: None,
             edits: Vec::new(),
             wanted: None,
@@ -837,6 +841,8 @@ impl Model {
                             (Wish { outcome, ..wish }, picture)
                         });
                         let chosen = self.selected_section.as_deref();
+                        let chosen =
+                            chosen.filter(|&name| self.left_section.as_deref() != Some(name));
                         let chosen = chosen.and_then(|name| self.tab_of(name));
                         let wanted = chosen.unwrap_or(tab);
                         if self.has_tab(wanted) {
@@ -1465,6 +1471,7 @@ impl Model {
         }
         self.show_mesh_of(&section);
         // Those of an optimization are below each other.
+        self.left_section = None;
         self.selected_section = Some(match section.starts_with("optimization.") {
             true => section.split('.').next().unwrap_or("").to_owned(),
             _ => section,
@@ -1849,6 +1856,7 @@ impl Model {
         }
         if let Some(index) = Self::tabs(ui, strip, &names, selected) {
             let old = std::mem::replace(&mut self.tab, tabs[index]);
+            self.left_section.clone_from(&self.selected_section);
             if old == self.tab {
                 self.picked.clear();
             }
@@ -1861,6 +1869,7 @@ impl Model {
             }
             if self.page == Page::Results && self.tab.is_result() && self.picked.is_empty() {
                 self.selected_section = self.section_of(self.tab);
+                self.left_section = None;
             }
         }
         ui.keep_choosing(focus);
@@ -2871,8 +2880,11 @@ mod tests {
         let text = user.text();
         assert!(text.contains("\nrevolve = 270\ncut = y, 0\n"), "{text}");
 
-        // Back in the plane, nothing is left of it.
+        // Back in the plane, nothing is left of it. The new plot, which is not there yet, does
+        // not take the place of the mesh later on.
         user.click("Mesh");
+        wait(&mut user.app, |app| app.model.has_tab(Tab::Plot(0)));
+        assert_eq!(user.app.model.tab, Tab::Mesh);
         user.click("3D Revolution");
         wait(&mut user.app, is_drawn);
         let mesh = user.app.model.visible_mesh().unwrap();
