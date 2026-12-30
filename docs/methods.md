@@ -147,7 +147,7 @@ Files without a directory are in that of the row above.
 | Value | Used for | Reference | Details |
 |---|---|---|---|
 | Constants of physics | everywhere | CODATA | the permeability of vacuum is the exact one from before 2019, which differs by less than 1e-9 |
-| Constants of the turbulence models | flow | usual constants | closure constants of the models; `turbulence_order.rs` states the equations a second time and compares |
+| Constants of the turbulence models | flow | Menter1992 for the baseline model `k_epsilon`, usual constants for the others | closure constants of the models; `turbulence_order.rs` states the equations a second time and compares |
 | Flow around a cylinder: drag 5.5795, lift 0.010619 | `drag_and_lift_of_cylinder_match_benchmark` | values usually quoted for this benchmark | benchmark 2D-1 at a Reynolds number of 20, coefficients of the whole cylinder |
 | Convection in a cavity | `natural_convection_matches_benchmark` | values usually quoted for this benchmark | mean Nusselt numbers 1.118, 2.245 and 4.522 at Rayleigh numbers of 1e3, 1e4 and 1e5, Prandtl number 0.71 |
 | Cavity with a moving lid, Reynolds number 5000 | `fast_flow_in_cavity_matches_benchmark` | Erturk2005 | horizontal velocity on the vertical middle line, table 6, computed on 601 x 601 points |
@@ -269,6 +269,7 @@ Files without a directory are in that of the row above.
 - **Marquis2019**: S. G. Marquis, V. Sulzer, R. Timms, C. P. Please, S. J. Chapman, "An asymptotic derivation of a single particle model with electrolyte", J. Electrochem. Soc. 166 (2019) A3693-A3706, doi:10.1149/2.0341915jes, arXiv:1905.12553
 - **Marquis2020**: S. G. Marquis, R. Timms, V. Sulzer, C. P. Please, S. J. Chapman, "A suite of reduced-order models of a single-layer lithium-ion pouch cell", J. Electrochem. Soc. 167 (2020) 140513, doi:10.1149/1945-7111/abbce4, arXiv:2008.03691
 - **Matula1979**: R. A. Matula, "Electrical resistivity of copper, gold, palladium, and silver", J. Phys. Chem. Ref. Data 8 (1979) 1147-1298, doi:10.1063/1.555614
+- **Menter1992**: F. R. Menter, "Improved two-equation k-omega turbulence models for aerodynamic flows", NASA Technical Memorandum 103975 (1992), https://ntrs.nasa.gov/citations/19930013620
 - **Munro2002**: R. G. Munro, "Elastic moduli data for polycrystalline oxide ceramics", National Institute of Standards and Technology, NISTIR 6853 (2002), doi:10.6028/nist.ir.6853
 - **NasaTurbulence2026**: NASA Langley Research Center, "Turbulence modeling resource", https://tmbwg.github.io/turbmodels (read in December 2026)
 - **Powell1966**: R. W. Powell, C. Y. Ho, P. E. Liley, "Thermal conductivity of selected materials", National Bureau of Standards, NSRDS-NBS 8 (1966), doi:10.6028/nbs.nsrds.8

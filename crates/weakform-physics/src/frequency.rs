@@ -36,7 +36,8 @@ const CONSTANTS: Constants = Constants {
 
 /// Spreading of the energy next to walls and far from them.
 ///
-/// Next to walls, Menter's model with a limit for the stress has another value.
+/// Next to walls, Menter's model with a limit for the stress has another value than the
+/// baseline model (ref. Menter1992).
 fn energy_spreading(limits_stress: bool) -> [f64; 2] {
     [if limits_stress { 0.85 } else { 0.5 }, 1.0]
 }
