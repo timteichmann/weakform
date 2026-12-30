@@ -159,3 +159,6 @@ version 3 of the License, or (at your option) any later version. It comes withou
 warranty. See [LICENSE](LICENSE).
 
 The license does not extend to your own models and results.
+
+## Contributing
+Pull requests are not accepted for now, see [CONTRIBUTING.md](CONTRIBUTING.md).
