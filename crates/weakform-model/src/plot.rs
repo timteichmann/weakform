@@ -1837,7 +1837,13 @@ impl Quantities {
                 || setup.given.contains_key(name)
                 || setup.global_names.contains_key(name)
                 || name.contains('(');
-            if let Some(formula) = setup.names.get(name).filter(|_| !is_known) {
+            let has_place = |formula: &&Expr| setup.names.check_places(formula).is_ok();
+            if let Some(formula) = setup
+                .names
+                .get(name)
+                .filter(|_| !is_known)
+                .filter(has_place)
+            {
                 formulas.push((name.to_owned(), formula.clone()));
             }
         }

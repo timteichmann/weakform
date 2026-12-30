@@ -205,6 +205,9 @@ pub(crate) fn check_overlaps(setup: &Setup<'_>) -> Result<(), ModelError> {
             if ["particles", "rays"].contains(&name) && section.peek("position").is_some() {
                 continue;
             }
+            if setup.inner_end(section).is_some() {
+                continue;
+            }
             let places = match setup.target(section)? {
                 Target::Boundaries(ids) => ids.into_iter().map(Place::Boundary).collect(),
                 Target::Domains(ids) => ids.into_iter().map(Place::Domain).collect(),

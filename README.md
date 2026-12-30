@@ -44,7 +44,8 @@ Early development. Implemented so far:
   - Flow through porous materials and settling ground
   - Diffusion, transport and reactions of substances, also of ions
   - Equations written by the user, for fields and for single numbers such as those of
-    controllers and electric circuits
+    controllers and electric circuits, also along coordinates besides those in space: the
+    radius of particles, sizes, energies or directions of radiation
   - Compressible flow with shocks and friction, also pushing at solids and heating them,
     carrying substances that react and burn
 - Thin films on surfaces that conduct heat and currents or carry loads

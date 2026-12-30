@@ -9,6 +9,7 @@ use weakform_symbolic::Expr;
 
 use crate::ModelError;
 use crate::document::Section;
+use crate::inner_equation::{add_inner_equation, create_inner_equation};
 use crate::physics::{
     Active, Initial, boundaries, create_field, no_condition, prescribe, read_element, read_initial,
 };
@@ -21,6 +22,10 @@ pub(crate) fn create_equations<'a>(setup: &mut Setup<'a>) -> Result<Vec<Active<'
         if !is_name(name) {
             let message = format!("Invalid name of unknown: \"{name}\"");
             return Err(ModelError::new(section.line, message));
+        }
+        if let Some(entry) = section.get("inner") {
+            equations.push(create_inner_equation(setup, section, (name, entry))?);
+            continue;
         }
         let element = read_element(section, Element::Quadratic)?;
         let unknown = create_field(setup, section, name, 1, element)?;
@@ -37,7 +42,10 @@ pub(crate) fn add_equations(
     initial: &mut Vec<Initial>,
 ) -> Result<(), ModelError> {
     for unknown in equations {
-        add_equation(setup, unknown, has_rates, initial)?;
+        match unknown.section.get("inner") {
+            Some(entry) => add_inner_equation(setup, unknown, entry, has_rates, initial)?,
+            None => add_equation(setup, unknown, has_rates, initial)?,
+        }
     }
     Ok(())
 }

@@ -1957,6 +1957,10 @@ impl Model {
             .iter()
             .find(|part| part.path[0] == "equation" && part.path.len() > 1);
         match equation {
+            // Something that also varies along an inner coordinate has a mean value.
+            Some(part) if part.items.iter().any(|item| item.key == "inner") => {
+                format!("mean_{}", part.path[1])
+            }
             Some(part) => part.path[1].clone(),
             None => known.first().cloned().unwrap_or("T".to_owned()),
         }

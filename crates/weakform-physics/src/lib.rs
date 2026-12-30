@@ -20,6 +20,7 @@ mod flow;
 mod frequency;
 mod gas_turbulence;
 mod heat;
+mod inner;
 mod large_strain;
 mod magnetic;
 mod mixture;
@@ -78,6 +79,7 @@ pub use heat::{
     Melting, STEFAN_BOLTZMANN, WallHeat, add_convection, add_heat_conduction, add_heat_source,
     add_heat_storage, add_radiation,
 };
+pub use inner::{Polynomials, Shape, Weighted, directions, range_points};
 pub use large_strain::Deformation;
 pub use magnetic::{
     VACUUM_PERMEABILITY, add_current, add_eddy_currents, add_gauge, add_magnetic_field, curl,

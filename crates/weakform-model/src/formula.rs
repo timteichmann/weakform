@@ -1,15 +1,78 @@
 //! Formulas as they are written in model files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map};
+use std::ops::{Deref, DerefMut};
 
 use weakform_symbolic::{Expr, Symbol};
 
 use crate::ModelError;
 use crate::document::Entry;
 use crate::functions::argument;
+use crate::inner::Inners;
 
 /// Named quantities that formulas can refer to.
-pub(crate) type Names = HashMap<String, Expr>;
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Names {
+    all: HashMap<String, Expr>,
+    /// Coordinates besides those in space.
+    pub inner: Inners,
+}
+
+impl Names {
+    pub fn new() -> Self {
+        Names::default()
+    }
+}
+
+impl Deref for Names {
+    type Target = HashMap<String, Expr>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.all
+    }
+}
+
+impl DerefMut for Names {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.all
+    }
+}
+
+impl IntoIterator for Names {
+    type Item = (String, Expr);
+    type IntoIter = hash_map::IntoIter<String, Expr>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.all.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Names {
+    type Item = (&'a String, &'a Expr);
+    type IntoIter = hash_map::Iter<'a, String, Expr>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.all.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Names {
+    type Item = (&'a String, &'a mut Expr);
+    type IntoIter = hash_map::IterMut<'a, String, Expr>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.all.iter_mut()
+    }
+}
+
+impl FromIterator<(String, Expr)> for Names {
+    fn from_iter<I: IntoIterator<Item = (String, Expr)>>(all: I) -> Self {
+        Names {
+            all: all.into_iter().collect(),
+            inner: Inners::default(),
+        }
+    }
+}
 
 /// The key under which a function of the user is stored among the names.
 pub(crate) fn function_key(name: &str, count: usize) -> String {
@@ -27,7 +90,16 @@ struct Parser<'a> {
 }
 
 /// Parses a formula with operators `+ - * / ^`, functions, and names.
+///
+/// The result does not depend on an inner coordinate.
 pub(crate) fn parse(text: &str, names: &Names) -> Result<Expr, String> {
+    let result = parse_inside(text, names)?;
+    names.check_places(&result)?;
+    Ok(result)
+}
+
+/// Parses a formula that may depend on an inner coordinate.
+fn parse_inside(text: &str, names: &Names) -> Result<Expr, String> {
     let mut parser = Parser {
         text,
         position: 0,
@@ -80,6 +152,16 @@ impl Entry {
             .into_iter()
             .map(|part| parse(part, names).map_err(|message| self.error(message)))
             .collect()
+    }
+
+    /// Parses a list of formulas that may depend on an inner coordinate.
+    pub fn inner_formulas(&self, names: &Names, count: usize) -> Result<Vec<Expr>, ModelError> {
+        let parts = split_list(&self.value);
+        if parts.len() != count {
+            return Err(self.error(format!("{count} comma-separated values required")));
+        }
+        let parse = |part| parse_inside(part, names).map_err(|message| self.error(message));
+        parts.into_iter().map(parse).collect()
     }
 
     /// Evaluates a formula that may only contain constants.
@@ -293,6 +375,9 @@ impl Parser<'_> {
                 index.map(|index| arguments[index].clone())
             }));
         }
+        if let Some(result) = self.names.inner.call(name, &arguments) {
+            return result;
+        }
         let [x, others @ ..] = arguments.as_slice() else {
             return Err(format!("Function {name}: argument missing"));
         };
@@ -349,7 +434,7 @@ mod tests {
     use super::*;
 
     fn value(text: &str) -> Result<f64, String> {
-        let names = Names::from([("a".to_owned(), Expr::constant(3.0))]);
+        let names = Names::from_iter([("a".to_owned(), Expr::constant(3.0))]);
         parse(text, &names).map(|e| constant(&e).unwrap())
     }
 
@@ -375,7 +460,7 @@ mod tests {
 
     #[test]
     fn derivatives_of_formulas() {
-        let names = Names::from([
+        let names = Names::from_iter([
             ("x".to_owned(), Expr::coordinate(0)),
             ("t".to_owned(), Expr::symbol(Symbol::Time)),
         ]);

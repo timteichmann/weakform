@@ -323,8 +323,44 @@ impl Draft {
             }
             "equation" | "global" if depth == 1 => {
                 self.replace_names(Scope::Formula, &old, &name);
-                for axis in ["x", "y", "z", "r"] {
+                let inner = self
+                    .parts()
+                    .into_iter()
+                    .filter(|part| part.path[0] == "inner");
+                let inner = inner.filter_map(|part| part.path.get(1).cloned());
+                let axes = ["x", "y", "z", "r"].map(str::to_owned).into_iter();
+                for axis in axes.chain(inner) {
                     let [old, new] = [&old, &name].map(|name| format!("{name}_{axis}"));
+                    self.replace_names(Scope::Formula, &old, &new);
+                }
+                let [old, new] = [&old, &name].map(|name| format!("mean_{name}"));
+                self.replace_names(Scope::Formula, &old, &new);
+            }
+            "inner" if depth == 1 => {
+                for axis in ["", "x", "y", "z"] {
+                    let [old, new] = [&old, &name].map(|name| format!("{name}{axis}"));
+                    self.replace_names(Scope::Formula, &old, &new);
+                }
+                let mut before = ["integral", "mean", "at"].map(str::to_owned).to_vec();
+                for other in self.parts() {
+                    if other.path[0] != "equation" || other.path.len() < 2 {
+                        continue;
+                    }
+                    before.push(other.path[1].clone());
+                    for item in other.items.iter().filter(|item| item.key == "inner") {
+                        self.replace_value(item.line, &item.value, &old, &name);
+                    }
+                    for end in ["_min", "_max"] {
+                        if other.path.len() == 3 && other.path[2] == format!("{old}{end}") {
+                            let path = [&other.path[..2], &[format!("{name}{end}")]].concat();
+                            self.rename_head(other.line, &path);
+                        }
+                    }
+                }
+                before.sort_unstable();
+                before.dedup();
+                for before in before {
+                    let [old, new] = [&old, &name].map(|name| format!("{before}_{name}"));
                     self.replace_names(Scope::Formula, &old, &new);
                 }
             }

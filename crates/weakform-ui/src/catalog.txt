@@ -683,10 +683,20 @@ pressure | Pore pressure | given n Pa
 inflow | Normal inflow | n m/s
 [porous@d]
 source | Volume source | n 1/s
+[inner.*] Inner Coordinate | physics | form
+> Range | range | shape divisions order
+> Directions | directions |
+range | Range | c: min max | !0, 1
+shape | Shape | one: line cylinder sphere | line
+divisions | Elements | given n | 8
+order | Polynomial order | given n | 2
+directions | Number of directions | given n | !16 | Per axis; multiple of 4
 [equation.*] PDE | physics | form
 flux | Flux | v | !$gradient
 source | Source | n | !1
 storage | Storage coefficient | n
+inner | Inner coordinate | text | | Name of an [inner] section
+inner_flux | Flux along inner coordinate | n
 initial | Initial value | given n | 0
 domains | Domains | domains | all
 order | Element order | one: 1 2 | 2
@@ -699,6 +709,7 @@ exterior | Unbounded exterior | given n | | Factor of the gradient
 flux | Flux | v
 source | Source | n
 storage | Storage coefficient | n
+inner_flux | Flux along inner coordinate | n
 [state.*] State Variable | physics | form
 value | Value | n
 rate | Rate | n

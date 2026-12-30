@@ -32,7 +32,7 @@ macro_rules! example {
 }
 
 /// Examples in the order of their physics.
-const EXAMPLES: [Example; 43] = [
+const EXAMPLES: [Example; 44] = [
     example!(
         "cantilever",
         "solid",
@@ -215,6 +215,12 @@ const EXAMPLES: [Example; 43] = [
         "equation",
         "Reaction-Diffusion Pattern",
         "User-defined PDE"
+    ),
+    example!(
+        "pellets",
+        "equation",
+        "Catalyst Pellets",
+        "Two-scale model of a packed bed"
     ),
 ];
 

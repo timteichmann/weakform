@@ -1859,6 +1859,87 @@ all physics. A section `[equation.NAME.BOUNDARY]` prescribes the `value` or the
 `flux`, `source` and `storage`. Sources add up; `flux` and `storage` are given either there or
 for all domains.
 
+### Inner coordinates
+
+`[inner.NAME]` adds a coordinate besides those in space, such as the radius inside of particles
+that are too small for the mesh, the size of droplets, or the direction of radiation. An
+equation with `inner = NAME` has an unknown that depends on it as well.
+
+| Entry | Meaning |
+|---|---|
+| `range = 0, 1e-3` | The coordinate goes from one value to another |
+| `shape` | `line` (default), `cylinder` or `sphere`, for which the coordinate is the radius |
+| `divisions`, `order` | Cells along the range, 8, and order of the polynomials in them, 2, up to 12 |
+| `directions = 16` | Instead of `range`: directions in space, a multiple of 4. This is the number in one dimension, half its square in two and four times as many in three dimensions |
+
+With `[inner.a]` and `[equation.c]`, `c` follows
+
+    storage * dc/dt + div(flux) + d(inner_flux)/da = source
+
+where the last derivative is the divergence in a cylinder or a sphere. All formulas of this
+equation can contain `a`, and `c_a` is the slope along it. `[equation.c.a_min]` and
+`[equation.c.a_max]` contain the `value` or the `inflow` at the ends of the range; without them,
+nothing passes. If `c` is carried along and not smoothed, because `inner_flux` does not contain
+`c_a`, what reaches an end leaves.
+
+All other formulas use one of these functions:
+
+| Function | Meaning |
+|---|---|
+| `integral_a(f)` | Integral over the length, the area of the circle, the volume of the sphere, or all directions |
+| `mean_a(f)` | Mean value; that of `c` is also `mean_c`. Result files contain it and, as parts of `c`, all values along the coordinate |
+| `at_a(f, 1e-3)` | Value at a constant position |
+
+This is a layer of porous spheres which consume a gas that spreads between them:
+
+```
+[inner.a]
+range = 0, 1e-3
+shape = sphere
+divisions = 4
+order = 4
+
+[equation.c]
+inner = a
+inner_flux = -1e-8*c_a
+source = -k*c
+
+[equation.c.a_max]
+value = gas
+
+[equation.gas]
+flux = -D*gas_x, -D*gas_y
+source = -0.6*k*mean_a(c)
+```
+
+With `[inner.s]` and `directions`, the parts of the direction along the axes are `sx`, `sy` and
+`sz`, also in one and two dimensions. This is heat radiation in a medium that absorbs it, with a
+wall that emits 80 % and reflects the rest in all directions:
+
+```
+[inner.s]
+directions = 16
+
+[equation.I]
+inner = s
+flux = sx*I, sy*I
+source = absorption*(5.67e-8*T^4/pi - I)
+
+[equation.I.wall]
+value = 0.8*5.67e-8*T^4/pi + 0.2/pi*integral_s(max(sx*nx + sy*ny, 0)*I)
+
+[heat]
+source = absorption*(integral_s(I) - 4*5.67e-8*T^4)
+```
+
+If no `flux` contains a slope such as `I_x`, the unknown is carried along and may jump between
+cells. Then `value` is what enters through a boundary, where nothing enters without it, and
+`order` is 1 (default) or 0. In two and three dimensions, few directions cause stripes that a
+finer mesh does not remove; `directions` must be raised together with the divisions of the mesh.
+Every value along the coordinate is an unknown at each place, so memory limits their number.
+`directions` are not available with axial symmetry, and unknowns that are carried along not with
+`[moving_mesh]`.
+
 ### Unbounded exterior
 
 Around a magnet, an electrode or a hot body, fields often continue in empty space or in one

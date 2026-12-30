@@ -30,6 +30,7 @@ use crate::gas::{GasFlow, GasNeighbors, add_gas, create_gas};
 use crate::gas_mesh::connect_meshes;
 use crate::global::{add_globals, create_globals};
 use crate::inelastic::{Inelastic, Law, create_inelastic};
+use crate::inner::create_inners;
 use crate::mixture::add_mixture;
 use crate::moving_mesh::{add_moving_mesh, convert_names, create_moving_mesh};
 use crate::particles::{Feelings, add_particles, create_particles};
@@ -297,6 +298,7 @@ fn add_equations_of_all(
     }
     check_surface(setup)?;
     define_surface_normal(setup)?;
+    create_inners(setup)?;
     // All unknowns come first, because any formula may refer to any of them.
     // What a flow with linear elements carries along would not be more accurate.
     let flow_element = match setup.document.section("flow") {
@@ -439,7 +441,7 @@ fn add_equations_of_all(
     }
     let has_others = magnetic.is_some() || waves.is_some() || pulses.is_some() || gas.is_some();
     let has_others = has_others || !particles.is_empty() || !rays.is_empty();
-    if setup.unknowns.is_empty() && !has_others {
+    if setup.unknowns.is_empty() && equations.is_empty() && !has_others {
         return Err(ModelError::general("No physics defined"));
     }
 

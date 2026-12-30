@@ -26,6 +26,8 @@ mod geometry;
 mod global;
 mod graph;
 mod inelastic;
+mod inner;
+mod inner_equation;
 mod materials;
 mod mixture;
 mod moving_mesh;

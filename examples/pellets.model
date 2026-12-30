@@ -1,0 +1,82 @@
+# Packed bed of porous catalyst pellets in a cooled tube. The gas reacts inside of the
+# pellets and releases heat. At each place of the tube, the concentration along the radius
+# of a pellet is computed as well, because the gas reacts faster than it spreads there.
+
+[parameters]
+velocity = 0.5
+pellet_radius = 1.5e-3
+share = 0.6
+D_pellet = 1e-6
+D_axial = 7.5e-4
+D_radial = 1.5e-4
+heat_capacity = 1200
+reaction_heat = 1e5
+inlet = 1.5
+cooling = 500
+
+[functions]
+rate(T) = 5*exp(60e3/8.314*(1/500 - 1/T))
+
+[geometry]
+axisymmetric
+rectangle = 0, 0, 0.02, 0.3
+
+[mesh]
+divisions = 8, 60
+
+[inner.a]
+range = 0, pellet_radius
+shape = sphere
+divisions = 4
+order = 3
+
+[equation.gas]
+flux = -D_radial*gas_r, velocity*gas - D_axial*gas_z
+source = -share*mean_a(rate(T)*c)
+initial = inlet
+
+[equation.gas.y_min]
+value = inlet
+
+[equation.gas.y_max]
+inflow = -velocity*gas
+
+[equation.c]
+inner = a
+inner_flux = -D_pellet*c_a
+source = -rate(T)*c
+initial = inlet
+
+[equation.c.a_max]
+value = gas
+
+[equation.T]
+flux = -heat_capacity*D_radial*T_r, heat_capacity*(velocity*T - D_axial*T_z)
+source = reaction_heat*share*mean_a(rate(T)*c)
+initial = cooling
+
+[equation.T.y_min]
+value = cooling
+
+[equation.T.x_max]
+value = cooling
+
+[equation.T.y_max]
+inflow = -heat_capacity*velocity*T
+
+[fields]
+effectiveness = mean_c/gas
+
+[results]
+remaining = average(y_max): gas
+converted = 1 - remaining/inlet
+hottest = max: T
+used = average: effectiveness
+
+[plot.temperature]
+title = Temperature
+color = T
+
+[plot.pellets]
+title = Share of the catalyst that is used
+color = effectiveness
