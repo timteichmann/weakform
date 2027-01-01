@@ -149,8 +149,8 @@ Files without a directory are in the directory of the preceding row.
 |---|---|---|---|
 | Physical constants | all physics | CODATA | the permeability of vacuum is the exact one from before 2019, which differs by less than 1e-9 |
 | Constants of the turbulence models | flow | Menter1992 for the baseline model `k_epsilon`, usual constants for the others | closure constants of the models; `turbulence_order.rs` states the equations a second time and compares |
-| Flow around a cylinder: drag 5.5795, lift 0.010619 | `drag_and_lift_of_cylinder_match_benchmark` | values usually quoted for this benchmark | benchmark 2D-1 at a Reynolds number of 20, coefficients of the whole cylinder |
-| Convection in a cavity | `natural_convection_matches_benchmark` | values usually quoted for this benchmark | mean Nusselt numbers 1.118, 2.245 and 4.522 at Rayleigh numbers of 1e3, 1e4 and 1e5, Prandtl number 0.71 |
+| Flow around a cylinder: drag 5.5795, lift 0.010619 | `drag_and_lift_of_cylinder_match_benchmark` | Cach2025 | benchmark 2D-1 at a Reynolds number of 20, coefficients of the whole cylinder. Table B.1 lists these reference values and confirms them to 9 digits with 10.7 million unknowns |
+| Convection in a cavity | `natural_convection_matches_benchmark` | Gjesdal2003 | mean Nusselt numbers 2.245, 4.522 and 8.825 at Rayleigh numbers of 1e4, 1e5 and 1e6, Prandtl number 0.71 |
 | Cavity with a moving lid, Reynolds number 5000 | `fast_flow_in_cavity_matches_benchmark` | Erturk2005 | horizontal velocity on the vertical middle line, table 6, computed on 601 x 601 points |
 | Exact flow behind a grid | `flow_behind_grid_converges` | exact solution of Kovasznay | satisfies the equations, checked by the test |
 | Friction of a plate in turbulent flow at Mach 2 and 5 | `scripts/validate.py` with `validation/supersonic_plate.model`, `turbulence_slows_a_supersonic_gas_at_a_cold_plate` | NasaTurbulence2026 | case 2DZPH, results of the program CFL3D with the same model on 545 x 385 points, given over the Reynolds number of the lost momentum |
@@ -172,7 +172,7 @@ Files without a directory are in the directory of the preceding row.
 | Buckling loads of plates and cylinders | `plates_buckle`, `shells_buckle` | usual formulas | factors 4 and 9.34 for supported square plates under compression and shear; the formula for a cylinder leaves out the disturbance at its ends |
 | Contact of a ball and a plane | `a_ball_is_flattened_on_a_plate` | formulas of Hertz | formulas for the radius of the contact and the largest pressure |
 | Waves scattered by a ball of glass | `a_ball_scatters_waves` | series of Mie | series for a permittivity of 4 and a circumference of 1.5 wavelengths, summed with a separate script, which gives the same for scattering and extinction |
-| Drag of an array of cylinders, 51.53 | `slow_flow_through_an_array_of_cylinders` | value usually quoted, by Sangani and Acrivos | square array. The drag is a multiple of viscosity and mean velocity |
+| Drag of an array of cylinders, 51.53 | `slow_flow_through_an_array_of_cylinders` | value usually quoted, by Sangani and Acrivos | square array. The drag is a multiple of viscosity and mean velocity. A separate solution by a series fitted to the sides of the cell gives 51.527 |
 | Drag of an array of spheres | `spheres_in_a_cubic_array_resist_a_flow` | value usually quoted, by Zick and Homsy | simple cubic array. The spheres fill 1/8 of the volume |
 | Friction of a plate in turbulent flow, 0.00271 | `friction_of_a_plate_matches_reference` | NasaTurbulence2026 | 0.0027054, computed with the same model on fine meshes for the plate described there, Reynolds number 4.85 million |
 | Curvature of a wafer | `thin_films_carry_loads` | formula of Stoney | formula |
@@ -239,6 +239,7 @@ Files without a directory are in the directory of the preceding row.
 
 - **Arp1998**: V. D. Arp, R. D. McCarty, D. G. Friend, "Thermophysical properties of helium-4 from 0.8 to 1500 K with pressures to 2000 MPa", National Institute of Standards and Technology, Technical Note 1334 (revised, 1998), doi:10.6028/nist.tn.1334
 - **Bugeat2022**: B. Bugeat, J.-C. Robinet, J.-C. Chassaing, P. Sagaut, "Low-frequency resolvent analysis of the laminar oblique shock wave/boundary layer interaction", J. Fluid Mech. 942 (2022) A43, doi:10.1017/jfm.2022.390
+- **Cach2025**: J. Cach, K. Tůma, J. Blechta, S. Schwarzacher, "On bifurcations and traction forces on an obstacle in incompressible flow", arXiv:2512.15424 (2025)
 - **Chi1979**: T. C. Chi, "Electrical resistivity of alkaline earth elements", J. Phys. Chem. Ref. Data 8 (1979) 439-497, doi:10.1063/1.555599
 - **Compumag2026**: International Compumag Society, "TEAM problems", descriptions of the problems 7, 13 and 30a with their results, https://www.compumag.org (read in December 2026)
 - **Corruccini1960**: R. J. Corruccini, J. J. Gniewek, "Specific heats and enthalpies of technical solids at low temperatures", National Bureau of Standards, Monograph 21 (1960), doi:10.6028/nbs.mono.21
@@ -256,6 +257,7 @@ Files without a directory are in the directory of the preceding row.
 - **GaurLau1983**: U. Gaur, S.-F. Lau, B. B. Wunderlich, B. Wunderlich, "Heat capacity and other thermodynamic properties of linear macromolecules. VIII. Polyesters and polyamides", J. Phys. Chem. Ref. Data 12 (1983) 65-89, doi:10.1063/1.555678
 - **GaurLauWunderlich1983**: U. Gaur, S.-F. Lau, B. Wunderlich, "Heat capacity and other thermodynamic properties of linear macromolecules. IX. Final group of aromatic and inorganic polymers", J. Phys. Chem. Ref. Data 12 (1983) 91-108, doi:10.1063/1.555679
 - **GaurWunderlich1981**: U. Gaur, B. Wunderlich, "Heat capacity and other thermodynamic properties of linear macromolecules. IV. Polypropylene", J. Phys. Chem. Ref. Data 10 (1981) 1051-1064, doi:10.1063/1.555650
+- **Gjesdal2003**: T. Gjesdal, C. E. Wasberg, Ø. Andreassen, "Spectral element simulations of buoyancy-driven flow", arXiv:physics/0305049 (2003)
 - **Hakkinen1959**: R. J. Hakkinen, I. Greber, L. Trilling, S. S. Abarbanel, "The interaction of an oblique shock wave with a laminar boundary layer", NASA Memo 2-18-59W (1959)
 - **Ho1968**: C. Y. Ho, R. W. Powell, P. E. Liley, "Thermal conductivity of selected materials, part 2", National Bureau of Standards, NSRDS-NBS 16 (1968), doi:10.6028/nbs.nsrds.16
 - **Ho1972**: C. Y. Ho, R. W. Powell, P. E. Liley, "Thermal conductivity of the elements", J. Phys. Chem. Ref. Data 1 (1972) 279-421, doi:10.1063/1.3253100

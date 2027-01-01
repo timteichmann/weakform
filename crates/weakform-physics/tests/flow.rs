@@ -157,8 +157,8 @@ fn pipe_flow_has_exact_flow_rate() {
     assert!((rate / exact - 1.0).abs() < 1e-8, "{rate} {exact}");
 }
 
-/// Laminar flow around a cylinder in a channel, a benchmark by Schäfer and Turek, with its precise
-/// values.
+/// Laminar flow around a cylinder in a channel, a benchmark by Schäfer and Turek, with the precise
+/// values in ref. Cach2025.
 #[test]
 fn drag_and_lift_of_cylinder_match_benchmark() {
     let (length, height, radius) = (2.2, 0.41, 0.05);
@@ -208,11 +208,11 @@ fn drag_and_lift_of_cylinder_match_benchmark() {
     assert!((lift / 0.010618948146 - 1.0).abs() < 2e-2, "{lift}");
 }
 
-/// Natural convection in a cavity heated from the side.
+/// Natural convection in a cavity heated from the side, values of ref. Gjesdal2003.
 #[test]
 fn natural_convection_matches_benchmark() {
     let prandtl = 0.71;
-    for (rayleigh, nusselt) in [(1e3, 1.118), (1e4, 2.245), (1e5, 4.522)] {
+    for (rayleigh, nusselt) in [(1e4, 2.245), (1e5, 4.522), (1e6, 8.825)] {
         let mut problem = Problem::new(rectangle_mesh([0.0; 2], [1.0; 2], [24, 24]));
         let (u, p) = add_fields(&mut problem);
         let t = problem.add_field("temperature", 1, Element::Quadratic);

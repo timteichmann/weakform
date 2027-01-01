@@ -262,8 +262,8 @@ fn volumes_conserve_what_they_carry() {
     assert!((hot + cold).abs() < 1e-7 * hot.abs(), "{hot} {cold}");
 }
 
-/// Laminar flow around a cylinder in a channel, a benchmark by Schäfer and Turek, with its precise
-/// values.
+/// Laminar flow around a cylinder in a channel, a benchmark by Schäfer and Turek, with the precise
+/// values in ref. Cach2025.
 #[test]
 fn drag_and_lift_of_cylinder_match_benchmark() {
     let (length, height, radius) = (2.2, 0.41, 0.05);
@@ -306,12 +306,12 @@ fn drag_and_lift_of_cylinder_match_benchmark() {
     }
 }
 
-/// Natural convection in a cavity heated from the side.
+/// Natural convection in a cavity heated from the side, values of ref. Gjesdal2003.
 #[test]
 fn natural_convection_matches_benchmark() {
     let prandtl = 0.71;
     for method in Method::ALL {
-        for (rayleigh, nusselt) in [(1e3, 1.118), (1e5, 4.522)] {
+        for (rayleigh, nusselt) in [(1e4, 2.245), (1e5, 4.522)] {
             let mut problem = Problem::new(rectangle_mesh([0.0; 2], [1.0; 2], [56, 56]));
             let (u, p) = add_fields(&mut problem);
             let t = problem.add_field("temperature", 1, Element::Linear);
