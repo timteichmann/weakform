@@ -71,6 +71,19 @@ CASES = {
             },
         },
     ),
+    # Values of Braack and Richter as given in ref. Nikitin2016 (drag, lift) and
+    # ref. Dobroserdova2013 (pressure).
+    "cylinder_in_channel": (
+        "validation/cylinder_in_channel.model",
+        {},
+        {
+            "values": {
+                "drag": (6.18533, 0.002),
+                "lift": (0.009401, 0.01),
+                "pressure_difference": (0.1710, 0.005),
+            }
+        },
+    ),
     # Measured by Driver and Seegmiller as 6.26 ± 0.10. On the website of ref. NasaTurbulence2026,
     # the same model of turbulence gives 6.07, without a study of the mesh and "not truth".
     "backward_step": (

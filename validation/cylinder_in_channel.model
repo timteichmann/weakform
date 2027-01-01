@@ -1,0 +1,61 @@
+# Slow flow around a cylinder between the walls of a square channel, a benchmark by
+# Schäfer and Turek at a Reynolds number of 20. The cylinder is slightly below the middle
+# of the channel, which causes a small lift. One half of the channel is modeled.
+
+[parameters]
+height = 0.41
+peak = 0.45
+
+[geometry]
+extrude = height/2
+
+[sketch]
+a = point 0, 0
+b = point 2.5, 0
+c = point 2.5, height
+d = point 0, height
+floor = line a, b
+outlet = line b, c
+roof = line c, d
+inlet = line d, a
+cylinder = circle 0.5, 0.2, 0.05
+channel = domain floor, outlet, roof, inlet; cylinder
+
+[mesh]
+size = 0.07
+growth = 0.2
+
+[mesh.curves]
+cylinder = 0.012
+
+[material.fluid]
+density = 1
+viscosity = 1e-3
+
+[flow]
+
+[flow.walls]
+boundaries = floor, roof, bottom, cylinder
+wall
+
+[flow.middle]
+boundaries = top
+velocity = free, free, 0
+
+[flow.inlet]
+velocity = 16*peak*y*z*(height - y)*(height - z)/height^4, 0, 0
+
+# The lift is 660 times smaller than the drag and needs a finer mesh in the right places.
+[refinement]
+goal = lift, 1 %
+cells = 70000
+
+# The mean velocity is 4/9 of the peak. Both halves of the cylinder count.
+[results]
+along = reaction(cylinder): vx
+across = reaction(cylinder): vy
+drag = -2*along*2/((4/9*peak)^2*0.1*height)
+lift = -2*across*2/((4/9*peak)^2*0.1*height)
+front = at(0.45, 0.2, 0.205): p
+back = at(0.55, 0.2, 0.205): p
+pressure_difference = front - back
