@@ -3015,6 +3015,98 @@ fn loaded_soil_settles_while_water_leaves() {
 }
 
 #[test]
+fn a_squeezed_slab_gains_pressure_while_its_sides_drain() {
+    // A slab between two smooth rigid plates, one quarter of it. As the sides drain and become
+    // softer, the middle carries more of the load, and its pressure rises above that at the start.
+    let (load, shear, poisson, modulus) = (2e6, 48e6, 0.25, 1200e6);
+    let bulk = 80e6;
+    let skempton = modulus / (bulk + modulus);
+    let part = skempton * (1.0 - 2.0 * poisson);
+    let undrained = (3.0 * poisson + part) / (3.0 - part);
+    // Ref. Haghighat2021 prints `bulk` instead of the stiffness without strain to the side.
+    let diffusivity = 1e-12 / 0.6e-3 / (1.0 / modulus + 1.0 / (bulk + 4.0 / 3.0 * shear));
+    let roots: Vec<f64> = (0..60)
+        .map(|n| {
+            // tan(a) = a (1 - poisson)/(undrained - poisson)
+            let excess = |a: f64| a.sin() * (undrained - poisson) - a * a.cos() * (1.0 - poisson);
+            let (mut low, mut high) = (f64::from(n) * PI + 1e-3, (f64::from(n) + 0.5) * PI);
+            let sign = excess(high).signum();
+            for _ in 0..60 {
+                let middle = 0.5 * (low + high);
+                if excess(middle).signum() == sign {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            0.5 * (low + high)
+        })
+        .collect();
+    let mut pressures = Vec::new();
+    for time in [0.2, 2.0] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            rectangle = 0, 0, 1, 1
+            [mesh]
+            divisions = 24, 24
+            [material.soil]
+            youngs_modulus = 120e6
+            poisson_ratio = 0.25
+            permeability = 1e-12
+            viscosity = 0.6e-3
+            storage = 1/1200e6
+            [solid]
+            [solid.x_min]
+            displacement = 0, free
+            [solid.y_min]
+            displacement = free, 0
+            [solid.y_max]
+            force = 0, 1e13*(plate - uy)
+            [global.plate]
+            storage = 0
+            source = -2e6
+            [global.plate.y_max]
+            average = -1e13*(plate - uy)
+            [porous]
+            [porous.x_max]
+            pressure = 0
+            [study]
+            end = {time}
+            tolerance = 1e-4
+            first_step = 1e-4
+            [results]
+            middle = at(0, 0): pp
+            half = at(0.5, 0.5): pp
+            settlement = average(y_max): uy
+            side = average(x_max): ux
+            "
+        ));
+        let series = |term: &dyn Fn(f64, f64, f64) -> f64| -> f64 {
+            let terms = roots.iter().map(|&a| {
+                let (sin, cos) = a.sin_cos();
+                term(a, sin, cos) / (a - sin * cos) * (-a * a * diffusivity * time).exp()
+            });
+            terms.sum()
+        };
+        let pressure = |x: f64| {
+            let sum = series(&|a, sin, cos| sin * ((a * x).cos() - cos));
+            2.0 * load * skempton * (1.0 + undrained) / 3.0 * sum
+        };
+        let sum = series(&|_, sin, cos| sin * cos);
+        let settlement = load / shear * ((1.0 - undrained) * sum - 0.5 * (1.0 - poisson));
+        let side = load / shear * (0.5 * poisson + (1.0 - undrained) * sum);
+        check(&results, "middle", pressure(0.0), 2e-3);
+        check(&results, "half", pressure(0.5), 2e-3);
+        check(&results, "settlement", settlement, 1e-3);
+        check(&results, "side", side, 1e-3);
+        pressures.push(find(&results, "middle"));
+    }
+    let start = load * skempton * (1.0 + undrained) / 3.0;
+    assert!(pressures[0] > 1.05 * start && pressures[1] < start);
+}
+
+#[test]
 fn wet_ground_settles_far() {
     // The surface sinks by a good part of the height, and all water that was there leaves.
     let results = solve(
@@ -5498,6 +5590,81 @@ fn a_magnetic_field_slows_down_a_liquid_metal() {
     let speed = |y: f64| (1.0 - (5.0 * y).cosh() / 5.0_f64.cosh()) / 25.0;
     check(&results, "middle", speed(0.0), 0.01);
     check(&results, "side", speed(0.8), 0.01);
+}
+
+#[test]
+fn walls_decide_how_a_magnetic_field_slows_liquid_metal_in_a_duct() {
+    // A square duct with half a width of 1, one quarter of it. The field points along y. Series of
+    // cosines along z for the speed and the field of the currents, whose sum and difference
+    // are exponential functions of y.
+    let exact =
+        |hartmann: f64, conducts: bool, along: &dyn Fn(f64) -> f64, across: &dyn Fn(f64) -> f64| {
+            let terms = (0..400).map(|n| {
+                let wave = (f64::from(n) + 0.5) * PI;
+                let root = (0.25 * hartmann * hartmann + wave * wave).sqrt();
+                let rates = [root + 0.5 * hartmann, root - 0.5 * hartmann];
+                // No current along insulating walls y = 1, or none across conducting ones.
+                let weights = rates.map(|rate| if conducts { rate } else { rate.tanh() });
+                let total = weights[0] + weights[1];
+                let layers =
+                    weights[1] / total * across(rates[0]) + weights[0] / total * across(rates[1]);
+                let sign = if n % 2 == 0 { 2.0 } else { -2.0 };
+                sign / wave.powi(3) * along(wave) * (1.0 - layers)
+            });
+            terms.sum::<f64>()
+        };
+    let mean = |hartmann: f64, conducts: bool| {
+        exact(hartmann, conducts, &|wave| wave.sin() / wave, &|rate| {
+            rate.tanh() / rate
+        })
+    };
+    // Flow rates of ref. Wynne2024 with insulating walls, without a field and with a strong one.
+    check_close(4.0 * mean(1e-6, false), 0.5623, 1e-3);
+    check_close(4.0 * mean(100.0, false), 0.03621, 1e-3);
+    for (conducts, wall) in [(false, ""), (true, "[electric.y_max]\npotential = 0")] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            box = 0, 0, 0, 0.1, 1, 1
+            [mesh]
+            divisions = 1, 20, 20
+            [material.metal]
+            density = 1
+            viscosity = 1
+            electrical_conductivity = 1
+            [flow]
+            force = 1, 0, 0
+            zero_pressure_at = 0, 0, 0
+            [flow.walls]
+            boundaries = y_max, z_max
+            wall
+            [flow.y_min]
+            velocity = free, 0, free
+            [flow.z_min]
+            velocity = free, free, 0
+            [periodic.x]
+            boundaries = x_min, x_max
+            [electric]
+            kind = currents
+            magnetic_field = 0, 20, 0
+            [electric.z_min]
+            potential = 0
+            {wall}
+            [results]
+            mean = average(x_max): vx
+            middle = at(0.05, 0, 0): vx
+            side = at(0.05, 0, 0.9): vx
+            "
+        ));
+        let speed = |z: f64| {
+            exact(20.0, conducts, &|wave| (wave * z).cos(), &|rate| {
+                1.0 / rate.cosh()
+            })
+        };
+        check(&results, "mean", mean(20.0, conducts), 2e-3);
+        check(&results, "middle", speed(0.0), 2e-3);
+        check(&results, "side", speed(0.9), 2e-3);
+    }
 }
 
 #[test]

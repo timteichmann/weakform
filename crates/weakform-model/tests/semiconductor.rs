@@ -455,3 +455,65 @@ fn different_materials_in_equilibrium() {
     assert!(results[0] < 1e-3, "{}", results[0]);
     assert!(results[1] > 1e6);
 }
+
+/// An organic solar cell of three layers, computed by five programs in ref. Du2026. Four of them
+/// agree within 0.4 %.
+#[test]
+fn a_solar_cell_agrees_with_other_programs() {
+    let currents = |voltage: f64| {
+        // Doped so much that the Fermi level is 0.045 eV from the band in both outer layers.
+        let results = solve(&format!(
+            "
+            [parameters]
+            thermal = {THERMAL}
+            [geometry]
+            interval = 0, 145e-9
+            [domains]
+            electron_side = 0, 5e-9
+            blend = 5e-9, 125e-9
+            hole_side = 125e-9, 145e-9
+            [mesh]
+            size = 1e-9
+            [material.contacts]
+            domains = electron_side, hole_side
+            band_gap = 1.28
+            electron_affinity = 4.2
+            conduction_states = 1e26
+            valence_states = 1e26
+            relative_permittivity = 3
+            electron_mobility = 1e-3/thermal
+            hole_mobility = 1e-3/thermal
+            [material.blend]
+            domains = blend
+            band_gap = 1.28
+            electron_affinity = 4.2
+            conduction_states = 1e26
+            valence_states = 1e26
+            relative_permittivity = 3
+            electron_mobility = 3.9e-9/thermal
+            hole_mobility = 3.9e-9/thermal
+            radiative_recombination = 1.7e-17
+            [semiconductor]
+            statistics = fermi
+            [semiconductor.electron_side]
+            donors = 1.656e25
+            [semiconductor.hole_side]
+            acceptors = 1.656e25
+            [semiconductor.blend]
+            generation = 1.358e28
+            [semiconductor.x_min]
+            voltage = 0
+            [semiconductor.x_max]
+            voltage = {voltage}
+            [results]
+            current = reaction(x_min): current
+            "
+        ));
+        results[0]
+    };
+    // In A/m2, those of Driftfusion. COMSOL gives the same within 0.002 %.
+    assert_close(currents(0.0), 253.5936, 5e-3);
+    assert_close(0.7236 * currents(0.7236), 167.02997, 5e-3);
+    // The voltage without a current is 0.84867.
+    assert!(currents(0.84867 * 0.995) > 0.0 && currents(0.84867 * 1.005) < 0.0);
+}
