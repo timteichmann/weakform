@@ -11077,6 +11077,111 @@ fn metal_yields_far() {
     }
 }
 
+/// Metal of ref. Abbas2019. Its yield stress counts per initial volume there, which makes a
+/// difference of about 0.2 %.
+const SOFT_METAL: &str = "
+    [material.metal]
+    youngs_modulus = 206.9e9
+    poisson_ratio = 0.29
+    yield_stress = 450e6 + 129.2e6*ep + 265e6*(1 - exp(-16.93*ep))
+    [solid]
+    large_deformation
+    plasticity
+";
+
+#[test]
+fn a_pulled_bar_forms_a_neck() {
+    // A quarter of a bar that is slightly narrower in the middle. Pulled by 3 mm at each end, it
+    // bears the most. The published reactions, in kN/mm, are the true stress at the end times
+    // the initial width: they exceed the force that the narrow part can bear at all.
+    for (pull, published) in [
+        (1, 4.2654),
+        (2, 4.7843),
+        (3, 4.9896),
+        (4, 4.7496),
+        (5, 4.1741),
+    ] {
+        let results = solve(&format!(
+            "
+            [geometry]
+            [sketch]
+            o = point 0, 0
+            a = point 6.2975e-3, 0
+            b = point 6.413e-3, 26.667e-3
+            c = point 0, 26.667e-3
+            neck = line o, a
+            side = line a, b
+            end = line b, c
+            middle = line c, o
+            bar = domain neck, side, end, middle
+            [mesh]
+            size = 1.6e-3
+            [mesh.curves]
+            neck = 0.8e-3
+            end = 0.4e-3
+            {SOFT_METAL}
+            [solid.neck]
+            displacement = free, 0
+            [solid.middle]
+            displacement = 0, free
+            [solid.end]
+            displacement = free, 1e-3*t
+            [study]
+            end = {pull}
+            step = 0.2
+            [results]
+            force = reaction(end): uy
+            stress = average(end): syy
+            narrower = at(6.413e-3, 26.667e-3): ux
+            "
+        ));
+        let (force, stress) = (find(&results, "force"), find(&results, "stress"));
+        let found = stress * 6.413e-3 / 1e6;
+        assert!(
+            (found / published - 1.0).abs() < 1e-2,
+            "{found} {published}"
+        );
+        let bearing = stress * (6.413e-3 + find(&results, "narrower"));
+        assert!((force / bearing - 1.0).abs() < 2e-3, "{force} {bearing}");
+    }
+}
+
+#[test]
+fn a_tapered_panel_bends_and_yields() {
+    // Cook's membrane. Several methods of ref. Abbas2019 converge to a deflection of 7.00 mm.
+    let results = solve(&format!(
+        "
+        [geometry]
+        [sketch]
+        a = point 0, 0
+        b = point 48e-3, 44e-3
+        c = point 48e-3, 60e-3
+        d = point 0, 44e-3
+        bottom = line a, b
+        end = line b, c
+        top = line c, d
+        wall = line d, a
+        panel = domain bottom, end, top, wall
+        [mesh]
+        size = 1e-3
+        [mesh.curves]
+        wall = 0.5e-3
+        {SOFT_METAL}
+        [solid.wall]
+        displacement = 0, 0
+        [solid.end]
+        force = 0, 5e6/16e-3*t
+        [study]
+        end = 1
+        step = 1/15
+        [results]
+        deflection = at(48e-3, 60e-3): uy
+        "
+    ));
+    let deflection = find(&results, "deflection");
+    assert!((deflection / 7.00e-3 - 1.0).abs() < 1e-2, "{deflection}");
+}
+
 #[test]
 fn yielding_does_not_depend_on_turning() {
     // The same stretch with and without a turn by more than a right angle.
