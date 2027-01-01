@@ -3747,6 +3747,165 @@ fn friction_holds_a_block_until_the_pull_is_too_strong() {
     assert!((back[0] / back[1] - 0.3).abs() < 1e-6, "{back:?}");
 }
 
+#[test]
+fn faces_of_a_crack_slide_with_friction() {
+    // A sloping crack of length 2 in a large plate that is compressed from the sides. Exact
+    // solution in ref. Frigo2025.
+    let (slope, stiffness, ratio) = (20_f64.to_radians(), 1e5, 0.4_f64);
+    let slip = |friction: f64, along: f64| {
+        let place = |side: f64| {
+            let (x, y) = (along * slope.cos(), along * slope.sin());
+            let away = 1e-6 * side;
+            format!("at({}, {})", x - away * slope.sin(), y + away * slope.cos())
+        };
+        let (above, below) = (place(1.0), place(-1.0));
+        let results = solve(&format!(
+            "
+            [parameters]
+            slope = {slope}
+            box = 20
+            [geometry]
+            [sketch]
+            a = point -box, -box
+            b = point box, -box
+            c = point box, box*tan(slope)
+            d = point box, box
+            e = point -box, box
+            f = point -box, -box*tan(slope)
+            p = point -cos(slope), -sin(slope)
+            q = point cos(slope), sin(slope)
+            bottom = line a, b
+            lower_right = line b, c
+            upper_right = line c, d
+            top = line d, e
+            upper_left = line e, f
+            lower_left = line f, a
+            before = line f, p
+            crack = line p, q
+            behind = line q, c
+            lower = domain bottom, lower_right, behind, crack, before, lower_left
+            upper = domain top, upper_left, before, crack, behind, upper_right
+            [mesh]
+            size = 4
+            growth = 0.2
+            [mesh.curves]
+            crack = 0.02
+            [material.rock]
+            youngs_modulus = {stiffness}
+            poisson_ratio = {ratio}
+            [solid]
+            [solid.crack]
+            contact
+            friction = {friction}
+            [solid.left]
+            boundaries = upper_left, lower_left
+            displacement = 0, free
+            [solid.right]
+            boundaries = upper_right, lower_right
+            force = -1, 0
+            [solid.bottom]
+            displacement = free, 0
+            [results]
+            x1 = {above}: ux
+            y1 = {above}: uy
+            x2 = {below}: ux
+            y2 = {below}: uy
+            "
+        ));
+        let [x1, y1, x2, y2] = [0, 1, 2, 3].map(|i| results[i].1);
+        ((x1 - x2) * slope.cos() + (y1 - y2) * slope.sin()).abs()
+    };
+    let friction = 30_f64.to_radians().tan();
+    let load = slope.sin() * (slope.cos() - slope.sin() * friction);
+    for along in [0.0, 0.5_f64] {
+        let exact = 4.0 * (1.0 - ratio * ratio) / stiffness * load * (1.0 - along * along).sqrt();
+        let found = slip(friction, along);
+        assert!((found / exact - 1.0).abs() < 1e-2, "{found} {exact}");
+    }
+    // It does not slide if friction exceeds the tangent of the angle between load and normal.
+    assert!(slip(3.0, 0.0) < 1e-3 * load / stiffness);
+}
+
+#[test]
+fn pressed_cylinders_stick_in_the_middle_and_slip_outside() {
+    // Two equal cylinders are pressed together and then pushed sideways. Solution of Cattaneo
+    // and Mindlin for the shear stress as given in ref. Akula2019.
+    let (friction, radius, stiffness, ratio) = (0.2, 0.1, 210e9, 0.3);
+    let places = [0.0, 1.5e-4, 3.6e-4];
+    let stresses: String = places
+        .iter()
+        .enumerate()
+        .map(|(i, x)| format!("shear_{i} = at({x}, -1e-8): sxy\n"))
+        .collect();
+    let results = solve(&format!(
+        "
+        [parameters]
+        size = 0.02
+        [geometry]
+        [sketch]
+        a = point -size, -size
+        b = point size, -size
+        c = point size, 0
+        d = point 0.5e-3, 0
+        e = point -0.5e-3, 0
+        f = point -size, 0
+        g = point size, size
+        h = point -size, size
+        bottom = line a, b
+        lower_right = line b, c
+        far_right = line c, d
+        fit = line d, e
+        far_left = line e, f
+        lower_left = line f, a
+        upper_right = line c, g
+        top = line g, h
+        upper_left = line h, f
+        lower = domain bottom, lower_right, far_right, fit, far_left, lower_left
+        upper = domain far_left, fit, far_right, upper_right, top, upper_left
+        [mesh]
+        size = 0.002
+        growth = 0.2
+        [mesh.curves]
+        fit = 1e-5
+        [material.steel]
+        youngs_modulus = {stiffness}
+        poisson_ratio = {ratio}
+        [solid]
+        [solid.bottom]
+        fixed
+        [solid.top]
+        displacement = 0.5e-6*max(t - 1, 0), -4e-6*min(t, 1)
+        [solid.joint]
+        boundaries = fit, far_left, far_right
+        contact
+        friction = {friction}
+        gap = x^2/(2*{radius})
+        [study]
+        end = 2
+        step = 0.5
+        [results]
+        press = reaction(bottom): uy
+        push = reaction(bottom): ux
+        normal = at(0, -1e-8): syy
+        {stresses}
+        "
+    ));
+    let [press, push] = ["press", "push"].map(|name| find(&results, name).abs());
+    let width = (8.0 * press * radius * (1.0 - ratio * ratio) / (PI * stiffness)).sqrt();
+    let largest = 2.0 * press / (PI * width);
+    let normal = -find(&results, "normal");
+    assert!((normal / largest - 1.0).abs() < 1e-2, "{normal} {largest}");
+    let stick = width * (1.0 - push / (friction * press)).sqrt();
+    // The last place slips, the others stick.
+    assert!(places[1] < stick && stick < places[2] && places[2] < width);
+    for (i, x) in places.iter().enumerate() {
+        let part = |half: f64| (half * half - x * x).max(0.0).sqrt() / width;
+        let exact = friction * largest * (part(width) - part(stick));
+        let found = find(&results, &format!("shear_{i}")).abs();
+        assert!((found / exact - 1.0).abs() < 1e-2, "{x}: {found} {exact}");
+    }
+}
+
 /// Two rings, of which the inner one is widened by a tenth and turned at its hole.
 fn rings(rest: &str) -> String {
     format!(
