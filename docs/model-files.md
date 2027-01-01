@@ -620,6 +620,12 @@ domains.
 `viscosity = 1e-3 + 1e3*(1 - melted)` to immobilize the solid phase in a flow. A narrow
 interval requires small cells and time steps.
 
+With natural convection over long times, a solid with a high viscosity can still creep and
+distort the melting front. A drag in `[flow]` holds it in place instead:
+`force = -drag*(1 - melted)*vx, buoyancy - drag*(1 - melted)*vy`. Increase `drag` until the front
+no longer depends on it. Cells that contain the front are blocked partly, so the melted volume
+converges only with the first order of the cell size.
+
 **Surface-to-surface radiation** between gray, diffuse surfaces, with occlusion and multiple
 reflection:
 
