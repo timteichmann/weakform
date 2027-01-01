@@ -10639,6 +10639,45 @@ fn meshes_from_files_are_used() {
 }
 
 #[test]
+fn what_has_melted_flows_freely() {
+    // Liquid next to a front that runs through the cells in the middle. The solid does not move,
+    // and the liquid flows between it and the wall as between two plates.
+    let results = solve(
+        "
+        [geometry]
+        rectangle = 0, 0, 1, 1
+        [mesh]
+        divisions = 27, 2
+        [material.wax]
+        density = 1
+        viscosity = 1 + 1e6*(1 - melted)
+        conductivity = 1
+        heat_capacity = 1
+        latent_heat = 1
+        melting_range = -0.001, 0.001
+        [heat]
+        [heat.x_min]
+        temperature = 1
+        [heat.x_max]
+        temperature = -1
+        [flow]
+        force = 0, 1
+        zero_pressure_at = 0, 0
+        [flow.walls]
+        boundaries = x_min, x_max
+        wall
+        [periodic.y]
+        boundaries = y_min, y_max
+        [results]
+        fastest = at(0.25, 0.5): vy
+        flux = integral: vy
+        ",
+    );
+    check(&results, "fastest", 0.25 * 0.25 / 2.0, 0.1);
+    check(&results, "flux", 0.5f64.powi(3) / 12.0, 0.15);
+}
+
+#[test]
 fn melts_become_thinner_in_fast_flow() {
     // The last one creeps, with shear rates of about 1e-11 1/s.
     for (power, consistency) in [(1.0, 5.0), (0.4, 5.0), (1.5, 5.0), (0.4, 1e6)] {

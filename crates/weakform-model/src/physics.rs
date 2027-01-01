@@ -1465,15 +1465,25 @@ fn create_melting(setup: &mut Setup<'_>, heat: &Active<'_>) -> Result<(), ModelE
         setup.melting.push((domain, field));
     }
     if !setup.melting.is_empty() {
-        let parts: Vec<(DomainId, Expr)> = setup
-            .melting
-            .iter()
-            .map(|(domain, field)| {
-                // At a front, the field may leave this range a little.
-                let value = field.value(0).max(&0.0.into()).min(&1.0.into());
-                (*domain, value)
-            })
-            .collect();
+        // The field carries the heat. Formulas follow the temperature at every point instead: in
+        // the liquid next to a front, the field is a little below 1, where already a small part
+        // of a solid with a large viscosity would stop the flow.
+        let mut parts = Vec::new();
+        for (domain, fraction) in setup.melting.clone() {
+            let value = match setup.list_property(domain, "melting_range", 2) {
+                Ok(range) if range.iter().all(|end| constant(end).is_some()) => {
+                    let melting = Melting {
+                        fraction,
+                        range: [range[0].clone(), range[1].clone()],
+                        heat: 1.0.into(),
+                    };
+                    melting.fraction_at(&heat.field.value(0))
+                }
+                // It depends on fields that do not exist yet. Mistakes are reported later.
+                _ => fraction.value(0).max(&0.0.into()).min(&1.0.into()),
+            };
+            parts.push((domain, value));
+        }
         let melted = setup.piecewise(&parts);
         setup.define("melted", melted.clone())?;
         setup.output("melted", vec![melted]);
