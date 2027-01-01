@@ -2064,7 +2064,8 @@ axial symmetry. These are total infinitesimal strains, including thermal strain.
 Strain softening localizes in a single row of cells and is mesh-dependent unless the damage is
 driven by a nonlocal strain. `examples/crack.model` implements this by a gradient equation.
 Under unstable crack growth no static equilibrium exists, and the study may require very small
-steps or fail.
+steps or fail. A small `storage` in the equation of the damage lets the crack run instead.
+`validation/notched_plate.model` computes brittle fracture in this way, from a toughness.
 
 ### Global unknowns
 

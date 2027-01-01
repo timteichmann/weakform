@@ -84,6 +84,17 @@ CASES = {
             }
         },
     ),
+    # Table of results in the sources of ref. Castillon2026, model AT2. The plate breaks there
+    # between 5.6 and 5.7 um. The force is in kN per mm of the thickness.
+    "notched_plate": (
+        "validation/notched_plate.model",
+        {},
+        {
+            "values": {"displacement": (5.65, 0.01)},
+            "extremes": {"force": (max, 0.7045, 5.6, 0.01, 0.01)},
+            "curve": ("notched_plate.csv", "length", 15, "displacement", "force", 0.005),
+        },
+    ),
     # Measured by Driver and Seegmiller as 6.26 ± 0.10. On the website of ref. NasaTurbulence2026,
     # the same model of turbulence gives 6.07, without a study of the mesh and "not truth".
     "backward_step": (

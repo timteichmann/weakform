@@ -1,0 +1,90 @@
+# A square steel plate with a notch is pulled until it cracks, in a model in which the crack is a
+# narrow zone of a damage `phi` between 0 (sound) and 1 (broken). Creating the crack takes an
+# energy per area. Only tension opens it: the energy of strains and their compressive part are
+# separated along the principal directions.
+
+[parameters]
+toughness = 2700           # energy of the crack, in J/m^2
+length = 15e-6             # width of the damaged zone
+youngs_modulus = 210e9
+poisson_ratio = 0.3
+lame = youngs_modulus*poisson_ratio/((1 + poisson_ratio)*(1 - 2*poisson_ratio))
+shear = youngs_modulus/(2*(1 + poisson_ratio))
+rounding = 1e-5            # strain over which tension turns into compression
+delay = 1e-3               # of the damage, in um of the displacement; lets the crack run
+
+[geometry]
+[sketch]
+a = point 0, 0
+b = point 1e-3, 0
+c = point 1e-3, 0.5e-3
+d = point 1e-3, 1e-3
+e = point 0, 1e-3
+f = point 0, 0.5005e-3
+g = point 0, 0.4995e-3
+tip = point 0.5e-3, 0.5e-3
+ahead = point 0.58e-3, 0.5e-3
+bottom = line a, b
+lower_right = line b, c
+upper_right = line c, d
+top = line d, e
+upper_left = line e, f
+upper_notch = line f, tip
+lower_notch = line tip, g
+lower_left = line g, a
+path = line tip, ahead
+rest = line ahead, c
+lower = domain bottom, lower_right, rest, path, lower_notch, lower_left
+upper = domain path, rest, upper_right, top, upper_left, upper_notch
+
+[mesh]
+size = 40e-6
+growth = 0.2
+
+[mesh.curves]
+path = 4e-6
+
+[functions]
+positive(x) = (x + sqrt(x^2 + rounding^2))/2
+negative(x) = (x - sqrt(x^2 + rounding^2))/2
+# The larger and the smaller principal strain.
+first(x, y, xy) = (x + y)/2 + sqrt((x - y)^2/4 + xy^2 + rounding^2)
+second(x, y, xy) = (x + y)/2 - sqrt((x - y)^2/4 + xy^2 + rounding^2)
+tension(x, y, xy) = lame/2*positive(x + y)^2 + shear*(positive(first(x, y, xy))^2 + positive(second(x, y, xy))^2)
+compression(x, y, xy) = lame/2*negative(x + y)^2 + shear*(negative(first(x, y, xy))^2 + negative(second(x, y, xy))^2)
+
+[material.steel]
+energy = (1 - damage)^2*tension(exx, eyy, exy) + compression(exx, eyy, exy)
+
+[solid]
+
+[solid.bottom]
+displacement = 0, 0
+
+[solid.top]
+displacement = free, 1e-6*t
+
+# Minimum of the energy of the strain and that of the crack.
+[equation.phi]
+storage = delay*toughness/length
+flux = -toughness*length*phi_x, -toughness*length*phi_y
+source = 2*(1 - phi)*tension(exx, eyy, exy) - toughness/length*phi
+
+# The same as phi, since a material can only refer to states.
+[state.damage]
+value = phi
+
+[study]
+end = 6                    # the displacement in um
+tolerance = 1e-3
+stop = broken > 0.97
+
+[results]
+pull = reaction(top): uy
+force = 1e-6*pull
+broken = max: phi
+lift = average(top): uy
+displacement = 1e6*lift
+
+[output]
+table = notched_plate.csv
