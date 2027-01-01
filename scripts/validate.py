@@ -58,6 +58,19 @@ CASES = {
             },
         },
     ),
+    # Case I of ref. Garcke2023 on its finest mesh, around an axis. Its results change by up to 0.4 %
+    # from the mesh before.
+    "round_bubble": (
+        "validation/round_bubble.model",
+        {"cells": 128},
+        {
+            "values": {"height": (1.4897, 0.01)},
+            "extremes": {
+                "speed": (max, 0.3642, 0.926, 0.01, None),
+                "sphericity": (min, 0.9501, 3.0, 0.01, None),
+            },
+        },
+    ),
     # Measured by Driver and Seegmiller as 6.26 ± 0.10. On the website of ref. NasaTurbulence2026,
     # the same model of turbulence gives 6.07, without a study of the mesh and "not truth".
     "backward_step": (

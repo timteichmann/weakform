@@ -1,0 +1,52 @@
+# A round bubble that rises in a cylinder of liquid, 1 m wide and 2 m high: case I in section 5.1 of
+# ref. Garcke2023. `sphericity` is the surface of a ball of the same volume compared to that
+# of the bubble.
+
+[parameters]
+cells = 16
+thickness = 1/cells
+
+[geometry]
+axisymmetric
+rectangle = 0, 0, 0.5, 2
+
+[mesh]
+divisions = cells, 4*cells
+
+[material.fluids]
+density = 1000 - 900*phase
+viscosity = 10 - 9*phase
+
+[phases]
+surface_tension = 24.5
+thickness = thickness
+speed = 0.25
+distance = 0.25 - sqrt(r^2 + (z - 0.5)^2)
+
+[flow]
+gravity = 0, -0.98
+zero_pressure_at = 0.5, 2
+
+[flow.sides]
+boundaries = x_min, x_max
+velocity = 0, free
+
+[flow.walls]
+boundaries = y_min, y_max
+wall
+
+[study]
+end = 3
+tolerance = 5e-3
+
+[results]
+area = integral: phase
+moment = integral: phase*z
+momentum = integral: phase*vz
+height = moment/area
+speed = momentum/area
+edge = integral: sqrt(phase_r^2 + phase_z^2)
+sphericity = pi^(1/3)*(6*area)^(2/3)/edge
+
+[output]
+table = round_bubble.csv
