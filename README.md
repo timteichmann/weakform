@@ -69,4 +69,8 @@ GNU Affero General Public License as published by the Free Software Foundation, 
 version 3 of the License, or (at your option) any later version. It comes without any
 warranty. See [LICENSE](LICENSE).
 
+Results are not intended for safety-critical decisions without independent verification.
+
 The license does not apply to models created with Weakform or to their results.
+
+Weakform is not affiliated with or endorsed by the owner of the OpenFOAM trademark.
