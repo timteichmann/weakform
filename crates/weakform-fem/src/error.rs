@@ -37,6 +37,14 @@ pub enum Error {
 }
 
 impl Error {
+    /// Iterations of a search that has failed, as far as they are known.
+    pub(crate) fn iterations(&self) -> usize {
+        match self {
+            Error::NotConverged { iterations, .. } => *iterations,
+            _ => 1,
+        }
+    }
+
     /// Whether a solution may still be found from another start or with shorter steps.
     pub fn is_failed_search(&self) -> bool {
         matches!(

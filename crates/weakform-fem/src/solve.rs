@@ -739,11 +739,14 @@ impl Problem {
         rates: &RateFormula,
         options: &SolveOptions,
     ) -> Result<SolveReport, Error> {
-        const LARGEST_STAGE_COUNT: usize = 30;
+        /// Iterations for all stages together.
+        const MOST_ITERATIONS: usize = 400;
         /// Strengths between which solutions are looked for.
         const STRENGTHS: [f64; 2] = [1e-12, 1e4];
         /// Strength below which the solution without resistance should be close.
         const SMALL: f64 = 1e-6;
+        /// Factors by which the strength decreases after a stage.
+        const EASING: [f64; 2] = [1.3, 10.0];
         system.fit(self, state);
         rates.update(self, state);
         let matrix = Arc::make_mut(&mut system.matrix);
@@ -760,9 +763,13 @@ impl Problem {
             ..*options
         };
         let mut strength = 1.0;
+        // Near the limit of what a stage can bridge, smaller steps waste fewer attempts.
+        let mut easing = EASING[1];
+        let mut passed = None;
         let mut iterations = 0;
+        let mut spent = 0;
         let mut last_error = Error::Singular;
-        for _ in 0..LARGEST_STAGE_COUNT {
+        while spent < MOST_ITERATIONS {
             system.factors = None;
             system.hold = Some(Hold {
                 strength,
@@ -776,16 +783,25 @@ impl Problem {
             match outcome {
                 Ok(outcome) => {
                     iterations += outcome.newton_iterations;
+                    spent += outcome.newton_iterations.max(1);
                     *state = next;
-                    strength /= if outcome.newton_iterations <= 4 {
-                        10.0
+                    passed = Some(strength);
+                    if outcome.newton_iterations <= 4 {
+                        strength /= easing;
+                        easing = (1.2 * easing).min(EASING[1]);
                     } else {
-                        3.0
-                    };
+                        strength /= easing.min(3.0);
+                    }
                 }
                 Err(error) if error.is_failed_search() => {
+                    spent += error.iterations().max(1);
                     last_error = error;
-                    strength *= 5.0;
+                    easing = easing.sqrt().max(EASING[0]);
+                    // What was enough for the last stage may not be enough for the next one.
+                    strength = match passed.take() {
+                        Some(passed) => passed / easing,
+                        None => 5.0 * strength,
+                    };
                 }
                 Err(error) => return Err(error),
             }
@@ -798,6 +814,7 @@ impl Problem {
                         return Ok(report);
                     }
                     Err(error) if error.is_failed_search() => {
+                        spent += error.iterations().max(1);
                         last_error = error;
                     }
                     Err(error) => return Err(error),

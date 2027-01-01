@@ -14313,6 +14313,46 @@ fn cracks_do_not_depend_on_the_mesh() {
 }
 
 #[test]
+fn a_bar_breaks_within_a_step() {
+    // No equilibrium is near once the damage runs away in the weak middle. The broken bar is
+    // found nevertheless, far from the state before.
+    let results = solve(
+        "
+        [parameters]
+        length = 0.005
+        [geometry]
+        interval = 0, 1
+        [mesh]
+        divisions = 200
+        [functions]
+        weak(x) = 1 - 0.1*exp(-((x - 0.5)/0.02)^2)
+        [material.brittle]
+        energy = ((1 - damage)^2 + 1e-6)*exx^2/2
+        [solid]
+        out_of_plane = stress
+        [solid.x_min]
+        displacement = 0
+        [solid.x_max]
+        displacement = t
+        [equation.phi]
+        flux = -length*weak(x)*phi_x
+        source = (1 - phi)*exx^2 - weak(x)*phi/length
+        [state.damage]
+        value = phi
+        [study]
+        end = 12
+        step = 3
+        [results]
+        force = reaction(x_max): ux
+        broken = max: phi
+        ",
+    );
+    assert!(find(&results, "broken") > 0.99, "{results:?}");
+    // It bears more than 4 before.
+    assert!(find(&results, "force") < 0.01, "{results:?}");
+}
+
+#[test]
 fn a_slower_flow_equals_a_lighter_solid() {
     // Both change the ratio of the times in the same way.
     let gas = |scale: f64, capacity: f64, end: f64| {
